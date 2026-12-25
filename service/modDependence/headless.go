@@ -5,12 +5,16 @@ package modDependence
 // 边界：服务层只决定流程顺序和审计记录；文件写入、端口检测和进程控制由 helper 子包负责。
 
 import (
+	"DysonSphereBox/core"
 	headlessAudit "DysonSphereBox/helper/modDependence/audit/headless"
 	bepinexInstall "DysonSphereBox/helper/modDependence/bepinex/install"
+	"DysonSphereBox/helper/modDependence/bepinex/mutation"
+	"DysonSphereBox/helper/modDependence/engine/task"
 	"DysonSphereBox/helper/modDependence/gamepath"
 	"DysonSphereBox/helper/modDependence/headless"
 	headlessContract "DysonSphereBox/helper/modDependence/headless/contract"
-	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
+	"context"
+	"errors"
 	"sync"
 )
 
@@ -19,7 +23,7 @@ import (
 // 使用：开服页检测并准备启动 Nebula 无头服务器所需的本地文件、依赖和端口状态。
 // 边界：服务层只决定调用顺序和日志记录，具体文件写入、进程检测和端口检测由 helper 完成。
 type HeadlessService struct {
-	// operationMutex 职责：串行化设置与进程变更；使用：公开操作方法加锁；边界：涉及 BepInEx 写入的环境准备需额外获取全局 operationguard。
+	// operationMutex 职责：串行化开服设置与进程变更；使用：公开操作方法加锁；边界：游戏文件和启动由调用入口额外取得共用模组写锁。
 	operationMutex sync.Mutex
 }
 
@@ -30,20 +34,15 @@ type HeadlessService struct {
 func (service *HeadlessService) GetEnvironmentStatus() (*headlessContract.HeadlessEnvironmentStatus, error) {
 	service.operationMutex.Lock()
 	defer service.operationMutex.Unlock()
-	gameDir, err := gamepath.GetConfiguredGameDir()
-	if err != nil {
-		status := headless.BuildUnconfiguredHeadlessEnvironmentStatus(err.Error())
-		return &status, nil
-	}
-
-	status, err := headless.InspectHeadlessEnvironment(gameDir)
+	status, err := service.inspectEnvironment()
 	if err != nil {
 		headlessAudit.RecordHeadlessFailure("status", "无头服务器环境检测失败", err)
 		return nil, err
 	}
-
-	headlessAudit.RecordHeadlessStatusObservation(status, "status")
-	return &status, nil
+	if status.GameDir != "" {
+		headlessAudit.RecordHeadlessStatusObservation(*status, "status")
+	}
+	return status, nil
 }
 
 // SaveSettings 保存开服页设置。
@@ -53,12 +52,25 @@ func (service *HeadlessService) GetEnvironmentStatus() (*headlessContract.Headle
 func (service *HeadlessService) SaveSettings(hostPort int, serverArchive string) (*headlessContract.HeadlessSettings, error) {
 	service.operationMutex.Lock()
 	defer service.operationMutex.Unlock()
+	release, err := task.Acquire()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	gameDir, err := gamepath.GetConfiguredGameDir()
 	if err != nil {
 		headlessAudit.RecordHeadlessFailure("settings", "无头服务器设置保存失败", err)
 		return nil, err
 	}
 
+	if err := mutation.CheckReady(core.GLOBAL.DB, gameDir); err != nil {
+		headlessAudit.RecordHeadlessFailure("settings", "无头服务器设置保存失败", err)
+		return nil, err
+	}
+	if err := mutation.CheckCurrentGame(gameDir); err != nil {
+		headlessAudit.RecordHeadlessFailure("settings", "无头服务器设置保存失败", err)
+		return nil, err
+	}
 	result, err := headless.SaveHeadlessSettings(gameDir, hostPort, serverArchive)
 	if err != nil {
 		headlessAudit.RecordHeadlessFailure("settings", "无头服务器设置保存失败", err)
@@ -78,10 +90,16 @@ func (service *HeadlessService) SaveSettings(hostPort int, serverArchive string)
 func (service *HeadlessService) PrepareEnvironment() (*headlessContract.HeadlessPrepareResult, error) {
 	service.operationMutex.Lock()
 	defer service.operationMutex.Unlock()
+	release, err := task.Acquire()
+	if err != nil {
+		headlessAudit.RecordHeadlessFailure("prepare", "无头服务器环境准备失败", err)
+		return nil, err
+	}
+	defer release()
 	return service.prepareEnvironment()
 }
 
-// prepareEnvironment 职责：在操作锁与全局 operationguard 内准备基础环境；使用：Prepare/Start 共用；边界：调用方持 operationMutex，运行时禁止覆盖环境，且与 Mod 安装器 V2 和 BepInEx 卸载互斥。
+// prepareEnvironment 职责：准备基础环境；使用：持服务锁和共用模组写锁的 Prepare/Start；边界：已运行的服务器不会重复准备。
 func (service *HeadlessService) prepareEnvironment() (*headlessContract.HeadlessPrepareResult, error) {
 	status, err := service.inspectEnvironment()
 	if err != nil {
@@ -90,13 +108,10 @@ func (service *HeadlessService) prepareEnvironment() (*headlessContract.Headless
 	if status.ProcessRunning {
 		return &headlessContract.HeadlessPrepareResult{GameDir: status.GameDir, Message: "服务器已在运行", Status: *status}, nil
 	}
-	release, err := operationguard.Acquire()
-	if err != nil {
-		headlessAudit.RecordHeadlessFailure("prepare", "无头服务器环境准备失败", err)
-		return nil, err
+	if status.GameDir == "" {
+		return nil, gamepath.ErrGameDirNotConfigured
 	}
-	defer release()
-	bepInExResult, err := bepinexInstall.InstallBepInEx()
+	bepInExResult, err := bepinexInstall.InstallAt(context.Background(), status.GameDir)
 	if err != nil {
 		headlessAudit.RecordHeadlessFailure("prepare", "无头服务器环境准备失败", err)
 		return nil, err
@@ -110,7 +125,14 @@ func (service *HeadlessService) prepareEnvironment() (*headlessContract.Headless
 		return result, nil
 	}
 
-	result, err := headless.EnsureHeadlessBaseEnvironment(bepInExResult.Status.GameDir)
+	gameDir := bepInExResult.Status.GameDir
+	if err := mutation.CheckReady(core.GLOBAL.DB, gameDir); err != nil {
+		return nil, err
+	}
+	if err := mutation.CheckCurrentGame(gameDir); err != nil {
+		return nil, err
+	}
+	result, err := headless.EnsureHeadlessBaseEnvironment(gameDir)
 	if err != nil {
 		headlessAudit.RecordHeadlessFailure("prepare", "无头服务器环境准备失败", err)
 		return nil, err
@@ -136,12 +158,18 @@ func (service *HeadlessService) prepareEnvironment() (*headlessContract.Headless
 func (service *HeadlessService) StartEnvironment() (*headlessContract.HeadlessStartResult, error) {
 	service.operationMutex.Lock()
 	defer service.operationMutex.Unlock()
+	release, err := task.Acquire()
+	if err != nil {
+		headlessAudit.RecordHeadlessFailure("start", "无头服务器启动准备失败", err)
+		return nil, err
+	}
+	defer release()
 	prepareResult, err := service.prepareEnvironment()
 	if err != nil {
 		headlessAudit.RecordHeadlessFailure("start", "无头服务器启动准备失败", err)
 		return nil, err
 	}
-	if !prepareResult.Status.Ready && !prepareResult.Status.ProcessRunning {
+	if prepareResult.Status.ProcessRunning || !prepareResult.Status.Ready {
 		result := &headlessContract.HeadlessStartResult{
 			GameDir:          prepareResult.GameDir,
 			Started:          false,
@@ -150,12 +178,24 @@ func (service *HeadlessService) StartEnvironment() (*headlessContract.HeadlessSt
 			StartCommandText: prepareResult.Status.StartCommandText,
 			Status:           prepareResult.Status,
 		}
+		if result.Status.ProcessRunning {
+			result.ProcessID = result.Status.ProcessID
+			result.Message = "无头服务器已在运行"
+		}
 		headlessAudit.RecordHeadlessStatusObservation(result.Status, "status")
 		return result, nil
 	}
 
+	if err := mutation.CheckCurrentGame(prepareResult.GameDir); err != nil {
+		headlessAudit.RecordHeadlessFailure("start", "无头服务器启动失败", err)
+		return nil, err
+	}
 	result, err := headless.StartHeadlessEnvironment(prepareResult.GameDir)
 	if err != nil {
+		if result != nil {
+			headlessAudit.RecordHeadlessStartResult(result)
+			headlessAudit.RecordHeadlessStatusObservation(result.Status, "start")
+		}
 		headlessAudit.RecordHeadlessFailure("start", "无头服务器启动失败", err)
 		return nil, err
 	}
@@ -204,13 +244,22 @@ func (service *HeadlessService) StopEnvironment() (*headlessContract.HeadlessSto
 	return result, nil
 }
 
-// inspectEnvironment 职责：提供锁内只读状态；使用：准备流程先检查运行状态；边界：不再次获取操作锁。
+// inspectEnvironment 职责：提供锁内只读状态；使用：状态刷新和准备流程；边界：目录未就绪返回引导状态，配置读取失败仍返回错误。
 func (service *HeadlessService) inspectEnvironment() (*headlessContract.HeadlessEnvironmentStatus, error) {
 	gameDir, err := gamepath.GetConfiguredGameDir()
-	if err != nil {
-		status := headless.BuildUnconfiguredHeadlessEnvironmentStatus(err.Error())
+	if errors.Is(err, gamepath.ErrGameDirNotConfigured) {
+		status := headless.BuildUnconfiguredHeadlessEnvironmentStatus()
 		return &status, nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	status, err := headless.InspectHeadlessEnvironment(gameDir)
+	if err == nil && status.Ready && !status.ProcessRunning {
+		if blocked := mutation.CheckReady(core.GLOBAL.DB, gameDir); blocked != nil {
+			status.Ready = false
+			status.Issues = append(status.Issues, blocked.Error())
+		}
+	}
 	return &status, err
 }

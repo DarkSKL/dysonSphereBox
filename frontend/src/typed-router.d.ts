@@ -72,6 +72,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/community/market': RouteRecordInfo<
+      '/community/market',
+      '/community/market',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/community/multiplayer': RouteRecordInfo<
       '/community/multiplayer',
       '/community/multiplayer',
@@ -82,6 +89,13 @@ declare module 'vue-router/auto-routes' {
     '/community/profile': RouteRecordInfo<
       '/community/profile',
       '/community/profile',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/community/studio': RouteRecordInfo<
+      '/community/studio',
+      '/community/studio',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -239,6 +253,12 @@ declare module 'vue-router/auto-routes' {
       views:
         | never
     }
+    'src/pages/community/market.vue': {
+      routes:
+        | '/community/market'
+      views:
+        | never
+    }
     'src/pages/community/multiplayer.vue': {
       routes:
         | '/community/multiplayer'
@@ -248,6 +268,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/community/profile.vue': {
       routes:
         | '/community/profile'
+      views:
+        | never
+    }
+    'src/pages/community/studio.vue': {
+      routes:
+        | '/community/studio'
       views:
         | never
     }

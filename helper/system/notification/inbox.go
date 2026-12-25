@@ -1,15 +1,21 @@
 package notification
 
-// 职责：转换站内信分页用于桌面桥接，并执行批量标读未读站内信；使用：通知服务；边界：投递 ID 在 JavaScript 中始终保留十进制字符串。
+// 职责：转换站内信分页并提交批量标读和删除请求；使用：通知服务；边界：投递 ID 在 JavaScript 中始终保留十进制字符串。
 
 import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
+	api "DysonSphereBox/apiDefinition"
+	community "DysonSphereBox/apiDefinition/community"
+	moderationAPI "DysonSphereBox/apiDefinition/moderation"
 	systemAPI "DysonSphereBox/apiDefinition/system"
+	"DysonSphereBox/core/request"
+	"DysonSphereBox/helper/system/account"
 )
 
 const (
@@ -17,16 +23,22 @@ const (
 	markAllPageSize = 100
 	// markAllMaxBatches 防止服务端返回异常分页时陷入无限循环，单次最多处理 5000 条未读。
 	markAllMaxBatches = 50
+	// 职责：保持单次删除符合服务端容量；使用：按批切分已校验投递 ID；边界：总勾选数可超过单批上限。
+	removeBatchSize = 200
 )
 
 // InboxDetail 职责：提供面向桌面端的结构化站内信明细；使用：站内信手风琴展开详情；边界：全部字段为空时不输出，防止界面渲染空结构区。
 type InboxDetail struct {
+	// ReviewFeedback 职责：保留可展示的审核反馈；使用：星轨详情；边界：通过时清空。
+	moderationAPI.ReviewFeedback
 	// Action 职责：稳定业务动作枚举；使用：前端驱动状态图标、色系与标签；边界：未知值回退默认样式。
 	Action string `json:"action,omitempty"`
 	// ActorName 职责：操作人或审核人昵称快照；使用：元信息行展示；边界：空字符串时不渲染该行。
 	ActorName string `json:"actorName,omitempty"`
 	// ActorAvatar 职责：操作人或审核人头像地址；使用：落款头像渲染；边界：前端经统一安全头像解析器加载并在缺失或失败时回退默认头像。
 	ActorAvatar string `json:"actorAvatar,omitempty"`
+	// ActorTitle 职责：保留操作人或审核人当前佩戴的头衔；使用：落款徽章渲染；边界：缺失或无效时省略。
+	ActorTitle *community.TitleBadge `json:"actorTitle,omitempty"`
 	// Reason 职责：收件人可见的说明或原因；使用：元信息说明块展示；边界：保留内部换行，首尾空白已裁剪。
 	Reason string `json:"reason,omitempty"`
 	// ExpiresAt 职责：限时处置截止时间；使用：限时禁言等场景；边界：RFC3339 字符串，空值不渲染。
@@ -75,6 +87,30 @@ type InboxPage struct {
 	List []InboxEntry `json:"list"`
 }
 
+// normalizeTitleBadge 职责：裁剪远端头衔各字段的首尾空白；使用：toInboxDetail 投影落款头衔；边界：缺少名称或编码时返回 nil，保留原始响应对象。
+func normalizeTitleBadge(badge *community.TitleBadge) *community.TitleBadge {
+	if badge == nil {
+		return nil
+	}
+	name := strings.TrimSpace(badge.Name)
+	code := strings.TrimSpace(badge.Code)
+	if name == "" || code == "" {
+		return nil
+	}
+	return &community.TitleBadge{
+		Code:             code,
+		Name:             name,
+		Category:         strings.TrimSpace(badge.Category),
+		Style:            strings.TrimSpace(badge.Style),
+		Icon:             strings.TrimSpace(badge.Icon),
+		Description:      strings.TrimSpace(badge.Description),
+		GrantedAt:        strings.TrimSpace(badge.GrantedAt),
+		CoverImage:       strings.TrimSpace(badge.CoverImage),
+		OrnamentImage:    strings.TrimSpace(badge.OrnamentImage),
+		OrnamentPosition: strings.TrimSpace(badge.OrnamentPosition),
+	}
+}
+
 // toInboxDetail 职责：清洗并转换远端结构化明细；使用：ToInboxPage 构建桌面条目；边界：所有有效字段均为空时返回 nil，避免向前端传递空对象。
 func toInboxDetail(detail *systemAPI.NotificationDetail) *InboxDetail {
 	if detail == nil {
@@ -84,12 +120,20 @@ func toInboxDetail(detail *systemAPI.NotificationDetail) *InboxDetail {
 		Action:      strings.TrimSpace(detail.Action),
 		ActorName:   strings.TrimSpace(detail.ActorName),
 		ActorAvatar: strings.TrimSpace(detail.ActorAvatar),
+		ActorTitle:  normalizeTitleBadge(detail.ActorTitle),
 		Reason:      strings.TrimSpace(detail.Reason),
 		ExpiresAt:   strings.TrimSpace(detail.ExpiresAt),
 		Permanent:   detail.Permanent,
 		TargetTitle: strings.TrimSpace(detail.TargetTitle),
 	}
-	if projected.Action == "" && projected.ActorName == "" && projected.ActorAvatar == "" && projected.Reason == "" && projected.ExpiresAt == "" && !projected.Permanent && projected.TargetTitle == "" {
+	if projected.Action != "approve" {
+		projected.ReviewFeedback = moderationAPI.ReviewFeedback{
+			RejectKind: detail.RejectKind, Suggestions: detail.Suggestions, IssueTags: detail.IssueTags,
+		}
+	}
+	if projected.RejectKind == "" && len(projected.Suggestions) == 0 && len(projected.IssueTags) == 0 &&
+		projected.Action == "" && projected.ActorName == "" && projected.ActorAvatar == "" && projected.ActorTitle == nil &&
+		projected.Reason == "" && projected.ExpiresAt == "" && !projected.Permanent && projected.TargetTitle == "" {
 		return nil
 	}
 	return projected
@@ -161,4 +205,62 @@ func MarkAllUnread(ctx context.Context, sessionKey string) (systemAPI.Notificati
 		}
 	}
 	return systemAPI.NotificationReadResult{Affected: totalAffected}, nil
+}
+
+// ParseNotificationIDs 职责：将投递 ID 转为无精度损失的整数并去重；使用：删除请求拆批前；边界：保留首次出现顺序，空列表、零值及非正整数报错。
+func ParseNotificationIDs(ids []string) ([]uint64, error) {
+	if len(ids) == 0 {
+		return nil, errors.New("请选择要删除的消息")
+	}
+	seen := make(map[uint64]struct{}, len(ids))
+	parsed := make([]uint64, 0, len(ids))
+	for _, id := range ids {
+		numericID, err := strconv.ParseUint(id, 10, 64)
+		if err != nil || numericID == 0 {
+			return nil, errors.New("消息 ID 无效")
+		}
+		if _, exists := seen[numericID]; exists {
+			continue
+		}
+		seen[numericID] = struct{}{}
+		parsed = append(parsed, numericID)
+	}
+	return parsed, nil
+}
+
+// RemoveNotifications 职责：分批提交指定已读投递的删除请求；使用：通知服务单条与批量删除入口；边界：某批失败时返回此前已完成批次的影响行数。
+func RemoveNotifications(ctx context.Context, sessionKey string, ids []string) (systemAPI.NotificationRemoveResult, error) {
+	return removeNotifications(ctx, account.ServerRequests(), sessionKey, ids)
+}
+
+// 职责：校验整份列表后按服务端上限提交；使用：指定投递的删除接口；边界：各批次独立提交并继续校验原会话。
+// 逻辑流：1. 校验并去重全部 ID => 2. 按上限逐批发送 => 3. 累计成功行数，失败即返回。
+func removeNotifications(ctx context.Context, adapter *request.Adapter, sessionKey string, ids []string) (systemAPI.NotificationRemoveResult, error) {
+	var total systemAPI.NotificationRemoveResult
+	parsed, err := ParseNotificationIDs(ids)
+	if err != nil {
+		return total, err
+	}
+	for batch := range slices.Chunk(parsed, removeBatchSize) {
+		result, err := requestNotificationRemoval(ctx, adapter, sessionKey, systemAPI.NotificationRemoveAPI, &systemAPI.NotificationRemoveRequest{IDs: batch})
+		if err != nil {
+			return total, err
+		}
+		total.Affected += result.Affected
+	}
+	return total, nil
+}
+
+// RemoveAllRead 职责：请求清理全部已读投递；使用：通知服务一键清理入口；边界：服务端处理全部分页并验证当前会话。
+func RemoveAllRead(ctx context.Context, sessionKey string) (systemAPI.NotificationRemoveResult, error) {
+	return requestNotificationRemoval(ctx, account.ServerRequests(), sessionKey, systemAPI.NotificationRemoveReadAPI, &struct{}{})
+}
+
+// 职责：执行删除接口并转换错误文案；使用：指定投递删除与一键清理；边界：认证与会话验收由请求层负责。
+func requestNotificationRemoval(ctx context.Context, adapter *request.Adapter, sessionKey string, desc *api.ApiDesc, payload any) (systemAPI.NotificationRemoveResult, error) {
+	result, err := request.Do[systemAPI.NotificationRemoveResult](ctx, adapter, desc, request.Input{SessionKey: sessionKey, Payload: payload})
+	if err != nil {
+		return result, notificationFailure(err)
+	}
+	return result, nil
 }

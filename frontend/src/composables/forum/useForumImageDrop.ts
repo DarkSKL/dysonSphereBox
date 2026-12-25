@@ -1,6 +1,6 @@
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
-import {prepareForumDroppedImages, releaseForumLocalPreviews, stageForumDroppedImages} from '../../services/forum'
+import {type ForumImageSelector, prepareForumDroppedImages, releaseForumLocalPreviews, stageForumDroppedImages} from '../../services/forum'
 import {
   claimDomFileDrop,
   hasDraggedFiles,
@@ -44,12 +44,14 @@ export interface ForumImageInsertTarget {
 export interface UseForumImageDropOptions {
   /** 当前是否允许接收图片拖入与粘贴（禁用、提交中、纯文本模式、裁剪封面或弹窗打开时返回 false） */
   readonly enabled: () => boolean
-  /** 返回当前剩余可绑定的空闲槽位列表（例如 ['image2', 'image3']） */
-  readonly getFreeSlots: () => string[]
+  /** 返回剩余容量或已有业务的空槽列表，无限量时避免预分配槽位 */
+  readonly getFreeSlots: () => string[] | number
   /** 当前编辑器允许的最大图片总数（按服务端配置动态生效） */
   readonly getMaxImages: () => number
   /** 可选：当前单张图片体积上限（字节），缺省时读取全局动态限制配置 */
   readonly getMaxImageBytes?: () => number
+  /** 其他业务复用拖放时注入对应服务，避免使用论坛单图限额。 */
+  readonly selectImages?: ForumImageSelector
   /** 校验通过后回调，负责写入 bindings.images 并向正文插入资源块节点 */
   readonly onInsertFiles: (files: ForumSelectedLocalFile[], target?: ForumImageInsertTarget | null) => void
   /** 可选：判断当前事件是否位于子级专属区域（如帖子封面区），命中时主动让出避免冲突 */
@@ -326,7 +328,10 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
   const message = useMessage()
   const isDragOver = ref(false)
   const isImporting = ref(false)
-  const remainingSlots = computed(() => options.getFreeSlots().length)
+  const remainingSlots = computed(() => {
+    const free = options.getFreeSlots()
+    return typeof free === 'number' ? free : free.length
+  })
   const isLimitReached = computed(() => remainingSlots.value <= 0)
 
   let dragDepth = 0
@@ -340,6 +345,7 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
   }
 
   function resolveMaxImageBytes(): number {
+    if (!options.selectImages && forumLimits.value.files.unlimitedSingleFileSize) return Infinity
     return options.getMaxImageBytes?.() ?? forumLimits.value.files.maxImageBytes
   }
 
@@ -376,8 +382,8 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
       }
       return
     }
-    const freeSlots = options.getFreeSlots()
-    if (!freeSlots.length) {
+    const freeCount = remainingSlots.value
+    if (!freeCount) {
       message.warning(`最多只能插入 ${options.getMaxImages()} 张图片`)
       return
     }
@@ -402,7 +408,7 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
             skippedOversize += 1
             continue
           }
-          if (acceptedFiles.length >= freeSlots.length) {
+          if (acceptedFiles.length >= freeCount) {
             overflowCount += 1
             continue
           }
@@ -419,7 +425,7 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
             skippedOversize += 1
             continue
           }
-          if (acceptedFiles.length >= freeSlots.length) {
+          if (acceptedFiles.length >= freeCount) {
             overflowCount += 1
             continue
           }
@@ -460,7 +466,9 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
       )
       if (inactive) return
 
-      const result = await stageForumDroppedImages(encoded, freeSlots.length)
+      const result = options.selectImages
+        ? {files: await options.selectImages(freeCount, encoded)}
+        : await stageForumDroppedImages(encoded, freeCount)
       if (inactive) {
         releaseLeakedPreviews(result.files)
         return
@@ -481,8 +489,8 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
 
     // 优先走 Wails 原生解析的本机真实路径：零拷贝且与本地草稿箱无缝兼容。
     if (payload.paths.length > 0) {
-      const freeSlots = options.getFreeSlots()
-      if (!freeSlots.length) {
+      const freeCount = remainingSlots.value
+      if (!freeCount) {
         message.warning(`最多只能插入 ${options.getMaxImages()} 张图片`)
         return
       }
@@ -494,9 +502,11 @@ export function useForumImageDrop(options: UseForumImageDropOptions) {
           message.warning('正文仅支持拖入 JPEG、PNG、GIF、WebP 格式的图片')
           return
         }
-        const acceptedPaths = imagePaths.slice(0, freeSlots.length)
+        const acceptedPaths = imagePaths.slice(0, freeCount)
         const overflowCount = imagePaths.length - acceptedPaths.length
-        const result = await prepareForumDroppedImages(acceptedPaths, freeSlots.length)
+        const result = options.selectImages
+          ? {files: await options.selectImages(freeCount, acceptedPaths)}
+          : await prepareForumDroppedImages(acceptedPaths, freeCount)
         if (inactive) {
           releaseLeakedPreviews(result.files)
           return

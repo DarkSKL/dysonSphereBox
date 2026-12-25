@@ -38,7 +38,7 @@ func IsInstallerManagedDir(managedDirs map[string]struct{}, dirName string) bool
 // CountUnmanagedFirstLevelDirs 统计游戏侧未被安装器托管的一级 Mod 目录数量。
 // 职责：为首次同步预览统计可由环境管理纳管的 Mod 目录。
 // 使用：PreviewInitialSync 和概览构建时调用。
-// 边界：目录不存在返回 0；普通文件和安装器托管目录不计入。
+// 边界：目录不存在返回 0；普通文件、模组暂存目录和安装器托管目录不计入。
 func CountUnmanagedFirstLevelDirs(root string, managedDirs map[string]struct{}) int {
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -46,7 +46,7 @@ func CountUnmanagedFirstLevelDirs(root string, managedDirs map[string]struct{}) 
 	}
 	count := 0
 	for _, entry := range entries {
-		if entry.IsDir() && !IsInstallerManagedDir(managedDirs, entry.Name()) {
+		if entry.IsDir() && !IsModStagingName(entry.Name()) && !IsInstallerManagedDir(managedDirs, entry.Name()) {
 			count++
 		}
 	}

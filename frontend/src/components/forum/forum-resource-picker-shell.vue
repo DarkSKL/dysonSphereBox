@@ -108,7 +108,10 @@ function handleUpdateShow(next: boolean): void {
       <slot name="subbar" />
 
       <!-- 主内容区（文件浏览器列表 / 表单 / 视频预览） -->
-      <div class="picker-body">
+      <div
+        class="picker-body"
+        :class="{'is-bottom-round': !$slots.inspector && !($slots['footer-left'] || $slots['footer-hint'] || $slots['footer-right'])}"
+      >
         <slot />
       </div>
 
@@ -142,7 +145,9 @@ function handleUpdateShow(next: boolean): void {
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-primary);
   box-shadow: 0 20px 48px rgb(0 0 0 / 0.16), 0 2px 8px rgb(0 0 0 / 0.06);
-  overflow: hidden;
+  // 不可对弹窗根容器设置 overflow: hidden，否则 Naive UI 默认挂载到 modal body 的
+  // 日期选择器 / 下拉菜单等浮层会被弹窗边缘裁切；圆角由顶栏与底栏自行承接。
+  overflow: visible;
   outline: none;
 
   &.is-compact {
@@ -166,6 +171,7 @@ function handleUpdateShow(next: boolean): void {
   height: 44px;
   padding: 0 10px 0 16px;
   border-bottom: 1px solid var(--ds-border-subtle);
+  border-radius: 5px 5px 0 0;
   background: var(--ds-bg-panel-elevated);
   flex-shrink: 0;
   user-select: none;
@@ -296,6 +302,10 @@ function handleUpdateShow(next: boolean): void {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+
+  &.is-bottom-round {
+    border-radius: 0 0 5px 5px;
+  }
 }
 
 .picker-footer {
@@ -306,6 +316,7 @@ function handleUpdateShow(next: boolean): void {
   min-height: 46px;
   padding: 8px 14px;
   border-top: 1px solid var(--ds-border-subtle);
+  border-radius: 0 0 5px 5px;
   background: var(--ds-bg-panel-elevated);
   flex-shrink: 0;
   user-select: none;

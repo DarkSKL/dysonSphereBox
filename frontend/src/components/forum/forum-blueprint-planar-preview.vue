@@ -29,6 +29,7 @@ import {
   type AlgoVizScreenAnchor,
   type AlgoVizSelection,
 } from '../../packages/algorithm-viz/src'
+import {claimBlueprintPreview} from '../../pages/services/dysonSphere/blueprint-preview-host'
 import {accountSessionKey} from '../../pages/services/account'
 import {
   algorithmVizIconSheet,
@@ -68,9 +69,11 @@ import StationWindow from '../dysonSphere/factory/panel/station-window.vue'
 const props = withDefaults(defineProps<{
   readonly resource: ForumResource
   /** 嵌于 ForumBlueprintPreview 多视图外壳时开启，复用外层全屏与模式切换栏。 */
+  readonly active?: boolean
   readonly embedded?: boolean
   readonly expanded?: boolean
 }>(), {
+  active: true,
   embedded: false,
   expanded: false,
 })
@@ -122,6 +125,22 @@ const isExpanded = computed(() => (props.embedded ? props.expanded : localExpand
 const inViewport = ref(false)
 const pageActive = ref(true)
 let unmounted = false
+// 与立体预览共用前台席位。另一张卡片接管时取消在途构建，主动释放当前场景，避免隐藏实例继续占用上下文。
+let releasePreview: (() => void) | null = null
+const suspended = ref(false)
+function suspendPlanarPreview(): void {
+  releasePreview?.()
+  releasePreview = null
+  loadVersion++
+  loadedSignature = ''
+  suspended.value = true
+  selection.value = null
+  replaying.value = enqueuing.value = false
+  disposeCurrentInstance()
+  status.value = 'idle'
+  statusMessage.value = '平面预览已暂停'
+}
+
 let loadVersion = 0
 let loadedSignature = ''
 let activeInstance: PooledPlanarInstance | null = null
@@ -385,6 +404,7 @@ async function createFreshInstance(
   code: string,
   blueprintDoc: blueprint.Document,
   byIndex: Map<number, blueprint.Building>,
+  version: number,
 ): Promise<AlgorithmVizController | null> {
   if (activeInstance && activePoolKey === cacheKey && activePoolSession === sessionKey) {
     return activeInstance.viz
@@ -392,7 +412,7 @@ async function createFreshInstance(
   releaseOrParkCurrentInstance()
   await loadThemeMode()
   await nextTick()
-  if (unmounted || !host.value) return null
+  if (version !== loadVersion || unmounted || !host.value || !releasePreview) return null
 
   const hostEl = window.document.createElement('div')
   hostEl.className = 'planar-live-host'
@@ -454,7 +474,7 @@ async function renderDocument(
     return
   }
 
-  const controller = await createFreshInstance(sessionKey, cacheKey, code, document, byIndex)
+  const controller = await createFreshInstance(sessionKey, cacheKey, code, document, byIndex, version)
   if (version !== loadVersion || unmounted || !controller) return
   if (!controller.supported) {
     status.value = 'ready'
@@ -519,15 +539,18 @@ function buildResourceSignature(): string {
 }
 
 async function loadBlueprint(force = false): Promise<void> {
+  if (unmounted || !pageActive.value || !props.active) return
   const sessionKey = accountSessionKey.value
   const inlineCode = props.resource.blueprintCode?.trim() ?? ''
   if (!sessionKey && !inlineCode) return
 
   const signature = buildResourceSignature()
-  if (!force && signature === loadedSignature && (status.value === 'ready' || status.value === 'empty')) {
+  if (!force && signature === loadedSignature && (status.value === 'ready' || status.value === 'loading' || status.value === 'empty')) {
     return
   }
 
+  suspended.value = false
+  releasePreview = claimBlueprintPreview(suspendPlanarPreview)
   const cacheKey = buildForumBlueprintCacheKey(props.resource)
   const version = ++loadVersion
   loadedSignature = signature
@@ -593,6 +616,8 @@ async function loadBlueprint(force = false): Promise<void> {
     replaying.value = false
     enqueuing.value = false
     disposeCurrentInstance()
+    releasePreview?.()
+    releasePreview = null
     status.value = 'error'
     errorMessage.value = formatPreviewError(error)
   }
@@ -689,22 +714,27 @@ watch(accountSessionKey, (nextKey) => {
   syncForumBlueprintCacheSession(nextKey)
   loadedSignature = ''
   if (!nextKey && props.resource.source !== 'inline') {
-    loadVersion++
     localExpanded.value = false
-    disposeCurrentInstance()
+    suspendPlanarPreview()
   }
 })
 
 watch(
   [
     inViewport,
+    () => props.active,
+    pageActive,
     accountSessionKey,
     () => props.resource.id,
     () => props.resource.sha256,
     () => props.resource.source,
     () => props.resource.blueprintCode,
   ],
-  ([visible]) => {
+  ([visible, active, page]) => {
+    if (!active || !page) {
+      if (releasePreview) suspendPlanarPreview()
+      return
+    }
     if (!visible) return
     void loadBlueprint(false)
   },
@@ -717,7 +747,6 @@ onMounted(() => {
   document.addEventListener('keydown', onKeydown, true)
   if (props.embedded) {
     inViewport.value = true
-    void loadBlueprint(false)
     return
   }
   if (typeof IntersectionObserver !== 'undefined' && rootRef.value) {
@@ -748,6 +777,8 @@ onDeactivated(() => {
 
 onBeforeUnmount(() => {
   unmounted = true
+  releasePreview?.()
+  releasePreview = null
   loadVersion++
   document.removeEventListener('keydown', onKeydown, true)
   viewportObserver?.disconnect()
@@ -980,7 +1011,8 @@ defineExpose({
 
           <!-- 加载/空蓝图/异常状态覆盖层 -->
           <div v-if="status !== 'ready'" class="planar-state" role="status">
-            <template v-if="status === 'idle' || status === 'loading'">
+            <n-button v-if="suspended" size="tiny" secondary @click="loadBlueprint(false)">恢复平面预览</n-button>
+            <template v-else-if="status === 'idle' || status === 'loading'">
               <n-spin size="small" />
               <span class="planar-state-text">{{ statusMessage }}</span>
             </template>

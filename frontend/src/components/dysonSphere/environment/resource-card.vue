@@ -3,11 +3,17 @@ import {Check} from '@lucide/vue'
 import OrbitalLoader from '../../common/orbital-loader.vue'
 import type {ResourceCardTone} from '../../../types/environment'
 
+export interface ResourceCardBadge {
+  readonly label: string
+  readonly tone?: 'brand' | 'info' | 'warn'
+}
+
 interface ResourceCardProps {
   readonly name: string
   readonly meta?: string
   readonly status?: string
   readonly tone?: ResourceCardTone
+  readonly badges?: readonly ResourceCardBadge[]
   readonly operating?: boolean
   readonly selectable?: boolean
   readonly selected?: boolean
@@ -17,6 +23,7 @@ withDefaults(defineProps<ResourceCardProps>(), {
   meta: '',
   status: '',
   tone: 'default',
+  badges: () => [],
   operating: false,
   selectable: false,
   selected: false,
@@ -40,6 +47,26 @@ withDefaults(defineProps<ResourceCardProps>(), {
       <Check v-if="selected" :size="11" :stroke-width="2.6" />
     </span>
     <span v-else-if="tone === 'save'" class="resource-card-format" aria-hidden="true">DSV</span>
+    <span v-else-if="badges.length > 0" class="resource-card-badges" aria-hidden="true">
+      <span class="resource-card-badge-row">
+        <span
+          class="resource-card-badge"
+          :class="badges[0].tone ? `is-${badges[0].tone}` : undefined"
+        >
+          {{ badges[0].label }}
+        </span>
+        <span v-if="badges.length > 2" class="resource-card-badge is-more">
+          +{{ badges.length - 2 }}
+        </span>
+      </span>
+      <span
+        v-if="badges.length > 1"
+        class="resource-card-badge"
+        :class="badges[1].tone ? `is-${badges[1].tone}` : undefined"
+      >
+        {{ badges[1].label }}
+      </span>
+    </span>
     <span class="resource-card-icon">
       <n-spin :show="operating" :size="18" :rotate="false">
         <template #icon><OrbitalLoader size="sm" tone="inherit" /></template>
@@ -373,6 +400,71 @@ withDefaults(defineProps<ResourceCardProps>(), {
   pointer-events: none;
 }
 
+// 模组多落位 / 合集微标：固定于右上角两行以内，不侵占左上角图标也不改变卡片正方形尺寸。
+.resource-card-badges {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  max-width: calc(100% - 44px);
+  pointer-events: none;
+}
+
+.resource-card-badge-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  max-width: 100%;
+}
+
+.resource-card-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  max-width: 100%;
+  padding: 0 4px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-shell);
+  color: var(--ds-text-secondary);
+  font-family: var(--ds-font-mono);
+  font-size: 9.5px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &.is-brand {
+    border-color: color-mix(in srgb, var(--ds-brand) 38%, var(--ds-border-default));
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+    font-family: inherit;
+    font-weight: 600;
+  }
+
+  &.is-info {
+    border-color: color-mix(in srgb, var(--ds-info) 40%, var(--ds-border-default));
+    background: color-mix(in srgb, var(--ds-info) 10%, var(--ds-bg-panel));
+    color: var(--ds-info);
+  }
+
+  &.is-warn {
+    border-color: var(--ds-warning-border);
+    background: var(--ds-warning-bg);
+    color: var(--ds-warning);
+  }
+
+  &.is-more {
+    flex-shrink: 0;
+    color: var(--ds-text-muted);
+  }
+}
+
 // 减少动态效果时保持存档蓝色、文件夹金色静态描边，避免边框持续旋转；鼠标悬停反馈不改变流动节奏。
 @media (prefers-reduced-motion: reduce) {
   .resource-card.is-save::before,
@@ -383,6 +475,7 @@ withDefaults(defineProps<ResourceCardProps>(), {
 
 .resource-card-icon {
   display: inline-flex;
+  align-self: flex-start;
   margin-bottom: auto;
 }
 

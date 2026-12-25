@@ -2,7 +2,7 @@ package config
 
 // 文件职责：读取和修复 BepInEx Doorstop 配置及本地版本信息。
 // 使用：bepinex/status 检测状态时读取版本与配置，bepinex/install 安装或跳过时修复配置。
-// 边界：只处理 doorstop_config.ini 与版本文本，不下载 BepInEx、不复制文件、不清理安装记录。
+// 边界：版本与配置读取不受游戏占用影响，实际修复前检查进程。
 
 import (
 	"DysonSphereBox/helper/modDependence/bepinex/winver"
@@ -39,8 +39,27 @@ func IsDoorstopConfigValid(gameDir string) bool {
 		return false
 	}
 
-	return strings.EqualFold(config["enabled"], "true") &&
-		strings.EqualFold(filepath.Clean(config["targetassembly"]), filepath.Clean(filepath.Join("BepInEx", "core", "BepInEx.Preloader.dll")))
+	return strings.EqualFold(config["enabled"], "true") && targetsBepInEx(gameDir, config["targetassembly"])
+}
+
+// DoorstopTarget 职责：识别已有注入目标是否归属 BepInEx；使用：已确认卸载和框架修复；边界：空目标表示无证据。
+func DoorstopTarget(gameDir string) (configured, isBepInEx bool, err error) {
+	settings, err := readDoorstopConfig(gameDir)
+	if err != nil {
+		return false, false, err
+	}
+	target := strings.TrimSpace(settings["targetassembly"])
+	return target != "", targetsBepInEx(gameDir, target), nil
+}
+
+// targetsBepInEx 职责：识别配置是否指向本游戏根的 Preloader；使用：状态、修复和卸载；边界：其他游戏根的 Preloader 仍视为其他注入目标。
+func targetsBepInEx(gameDir, target string) bool {
+	target = filepath.FromSlash(strings.ReplaceAll(target, `\`, "/"))
+	expected := filepath.Join("BepInEx", "core", "BepInEx.Preloader.dll")
+	if filepath.IsAbs(target) {
+		expected = filepath.Join(gameDir, expected)
+	}
+	return strings.EqualFold(filepath.Clean(target), expected)
 }
 
 // readDoorstopConfig 解析 doorstop_config.ini 的简单键值配置。
@@ -72,25 +91,10 @@ func readDoorstopConfig(gameDir string) (map[string]string, error) {
 	return config, nil
 }
 
-// EnsureDoorstopConfig 修复 Doorstop 启用状态和目标程序集路径。
-// 职责：确保 doorstop_config.ini 启用并指向 BepInEx Preloader。
-// 使用：install.InstallBepInEx 在已安装或复制完文件后调用。
-// 边界：只更新 enabled 与 targetAssembly，不改写其他配置项；文件不存在时返回错误。
-// 逻辑流：1. 读取配置文件 => 2. 写入 enabled=true => 3. 写入 targetAssembly => 4. 内容变化时覆盖保存。
-func EnsureDoorstopConfig(gameDir string) error {
-	cfgPath := filepath.Join(gameDir, "doorstop_config.ini")
-	content, err := os.ReadFile(cfgPath)
-	if err != nil {
-		return err
-	}
-
-	nextContent := upsertDoorstopSetting(string(content), "enabled", "true")
-	nextContent = upsertDoorstopSetting(nextContent, "targetAssembly", `BepInEx\core\BepInEx.Preloader.dll`)
-	if nextContent == string(content) {
-		return nil
-	}
-
-	return os.WriteFile(cfgPath, []byte(nextContent), 0o644)
+// RepairContent 职责：计算修复后的 Doorstop 配置；使用：框架写入事务准备新文件；边界：保留其它设置，不直接写入用户文件。
+func RepairContent(content []byte) []byte {
+	updated := upsertDoorstopSetting(string(content), "enabled", "true")
+	return []byte(upsertDoorstopSetting(updated, "targetAssembly", `BepInEx\core\BepInEx.Preloader.dll`))
 }
 
 // upsertDoorstopSetting 更新或追加单个 Doorstop 配置项。

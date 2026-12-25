@@ -54,7 +54,6 @@ export function useActivityView(props: ViewProps) {
     const target = mounts.value.get(control.at)
     return target ? [{target, control}] : []
   }) ?? [])
-  let generation = 0
   let cooldownTimer: ReturnType<typeof setInterval> | undefined
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined
   let style: HTMLStyleElement | undefined
@@ -118,9 +117,8 @@ export function useActivityView(props: ViewProps) {
     if (event.target instanceof HTMLImageElement) event.target.hidden = true
   }
 
-  /** 异步更新正文时先卸载 Teleport，再把所有控件挂回对应原节点。 */
-  watch(view, async (next, previous) => {
-    const sequence = ++generation
+  /** 同步视图状态和草稿，替换正文前卸载旧占位节点上的控件。 */
+  watch(view, (next, previous) => {
     applyStyle(next?.css)
     scheduleDeadline()
     const draft: FormValues = {}
@@ -147,23 +145,29 @@ export function useActivityView(props: ViewProps) {
     values.value = draft
     if (retry.value && Object.entries(retry.value.values).some(([key,value]) =>
       JSON.stringify(value) !== JSON.stringify(draft[key]))) retry.value = null
-    if (!next || !previous || previous.html !== next.html) mounts.value = new Map()
-    if (!next) return
-    await nextTick()
-    if (!current() || sequence !== generation) return
-    const map = new Map<string, HTMLElement>()
-    canvas.value?.querySelectorAll<HTMLElement>('.ac-control[id]').forEach(el => map.set(el.id, el))
-    mounts.value = map
-    await nextTick()
-    if (!current() || sequence !== generation) return
-    if (!previous && route.hash && element(route.hash.slice(1))) locate(route.hash.slice(1), true, true)
-    else if (next.focus && (!previous || changed || previous.focus !== next.focus)) locate(next.focus, true, true)
+    if (!next || previous?.html !== next.html) mounts.value = new Map()
   }, {immediate:true})
+
+  /** 活动数据可能先于画布就绪，等正文和画布引用更新后再查找控件占位节点。 */
+  watch([canvas, view], async ([host, next], [previousHost, previous]) => {
+    if (!host || !next || !current()) {
+      if (mounts.value.size) mounts.value = new Map()
+      return
+    }
+    const map = new Map<string, HTMLElement>()
+    host.querySelectorAll<HTMLElement>('.ac-control[id]').forEach(el => map.set(el.id, el))
+    mounts.value = map
+
+    const firstMount = host !== previousHost
+    await nextTick()
+    if (!current() || canvas.value !== host || view.value !== next) return
+    if (firstMount && route.hash && element(route.hash.slice(1))) locate(route.hash.slice(1), true, true)
+    else if (next.focus && (firstMount || previous?.revision !== next.revision || previous?.focus !== next.focus)) locate(next.focus, true, true)
+  }, {flush:'post'})
   watch(() => route.hash, hash => { if (hash) locate(hash.slice(1), true, true) }, {flush:'post'})
 
   function clear(): void {
     alive = false
-    generation++
     applyStyle()
     clearTimeout(deadlineTimer)
     clearInterval(cooldownTimer)

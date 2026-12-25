@@ -3,10 +3,12 @@ import {
   ArrowLeft,
   Award,
   Ban,
+  Bookmark,
   Calendar,
   Camera,
   Check,
   ChevronRight,
+  Eye,
   FileText,
   Loader2,
   Mail,
@@ -22,6 +24,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  ThumbsUp,
   UserRound,
   X,
 } from '@lucide/vue'
@@ -46,7 +49,13 @@ import ForumMediaImage from './forum-media-image.vue'
 import ForumQuietPostList from './forum-quiet-post-list.vue'
 import ForumSelfStudioFeed from './forum-self-studio-feed.vue'
 import ForumStudioChart from './forum-studio-chart.vue'
+import {
+  FORUM_AUTHOR_SORT_OPTIONS,
+  formatForumCount,
+  formatForumExactCount,
+} from './forum-interaction-meta'
 import UserTitleBadge from '../common/user-title-badge.vue'
+import {useForumPresetUrl} from '../../composables/forum/useForumCoverPresets'
 import {useThemeMode} from '../../composables/useThemeMode'
 import {useCropImagePicker} from '../../composables/useCropImagePicker'
 import {
@@ -68,7 +77,8 @@ import {useForumAuthorCover} from '../../composables/forum/useForumAuthorCover'
 import {isSafeCoCreatorHttpsUrl, type AuthorCoCreator} from '../../types/cocreator'
 import type {
   ForumAuthorProfile,
-  ForumLocalDraftSummary,
+  ForumCategory,
+  ForumFavoritePostItem,
   ForumMyOverview,
   ForumMyPostFilterStatus,
   ForumMyPostSummary,
@@ -79,7 +89,7 @@ import type {ForumAuthorSort, ForumMySection} from '../../composables/forum/useF
 
 // =============== 社区论坛作者主页（知乎风格双栏） ===============
 // 说明：顶部展示作者名片横幅与方形圆角头像，下方 7:3 布局呈现帖子流与右侧创作成就/本人创作管理仪表卡。
-// 交互：访问他人主页展示公开帖子流（搜索与排序）；访问本人主页集成封面扩展菜单、头像点击上传、昵称与邮箱/手机行内编辑，左栏承接全状态帖子管理与本地草稿箱。
+// 交互：访问他人主页展示公开帖子流（搜索与排序）；访问本人主页集成封面扩展菜单、头像点击上传、昵称与邮箱/手机行内编辑，左栏承接帖子、收藏与资源管理。
 // 边界：头像加载失败自动回退盒子默认头像；封面缺失或加载失败时不占位；邮箱与手机仅本人主页展示与编辑。
 
 const props = withDefaults(defineProps<{
@@ -108,15 +118,26 @@ const props = withDefaults(defineProps<{
   readonly myPostsLoading: boolean
   readonly animateMyPosts: boolean
   readonly myPostsError: string
+  readonly withdrawingPostId?: number
+  readonly restoringPostId?: number
   readonly deletingPostId: number
-  readonly localDrafts: ForumLocalDraftSummary[]
-  readonly localDraftsLoading: boolean
+  readonly categories: ForumCategory[]
+  readonly myFavorites: ForumFavoritePostItem[]
+  readonly myFavoritesTotal: number
+  readonly myFavoritesPage: number
+  readonly myFavoritesPageSize: number
+  readonly myFavoritesLoading: boolean
+  readonly myFavoritesError: string
+  readonly myFavoritesSearch: string
+  readonly myFavoritesCategoryId: number
   readonly backLabel: string
   readonly showBack?: boolean
   readonly bannerUploading?: boolean
 }>(), {
   showBack: true,
   overviewLoading: false,
+  withdrawingPostId: 0,
+  restoringPostId: 0,
 })
 
 const emit = defineEmits<{
@@ -127,6 +148,7 @@ const emit = defineEmits<{
   (event: 'update:sort', value: ForumAuthorSort): void
   (event: 'change-page', page: number): void
   (event: 'open-post', postId: number): void
+  (event: 'open-author', authorId: number): void
   (event: 'update:my-section', section: ForumMySection): void
   (event: 'update:my-status', status: ForumMyPostFilterStatus): void
   (event: 'update:my-search', keyword: string): void
@@ -134,9 +156,14 @@ const emit = defineEmits<{
   (event: 'refresh-self'): void
   (event: 'open-my-post', item: ForumMyPostSummary): void
   (event: 'edit-post', postId: number): void
+  (event: 'withdraw-post', postId: number): void
+  (event: 'restore-post', postId: number): void
   (event: 'delete-post', postId: number): void
-  (event: 'open-draft', draftId: number): void
-  (event: 'delete-draft', draftId: number): void
+  (event: 'update:my-favorites-search', keyword: string): void
+  (event: 'update:my-favorites-category', categoryId: number): void
+  (event: 'change-my-favorites-page', page: number): void
+  (event: 'refresh-my-favorites'): void
+  (event: 'remove-my-favorite', postId: number): void
   (event: 'select-studio-filter', status: ForumMyPostFilterStatus, section: ForumMySection): void
   (event: 'open-compose'): void
   (event: 'upload-banner', payload: {fileName: string; contentBase64: string; done: (ok: boolean) => void}): void
@@ -318,6 +345,8 @@ function handleProfileCustomizerSaved(): void {
   profileCustomizerOpen.value = false
 }
 
+const studioSectionResetTick = ref(0)
+
 function handleStudioChartFilter(status: ForumMyPostFilterStatus, section: ForumMySection): void {
   if (isCustomizingProfile.value) {
     if (profileEditor.dirty.value) {
@@ -326,6 +355,7 @@ function handleStudioChartFilter(status: ForumMyPostFilterStatus, section: Forum
     }
     profileCustomizerOpen.value = false
   }
+  studioSectionResetTick.value += 1
   emit('select-studio-filter', status, section)
 }
 
@@ -355,11 +385,12 @@ function openGovernanceAction(kind: 'mute' | 'unmute' | 'ban' | 'unban'): void {
   governanceModalOpen.value = true
 }
 
-function coverUrlOf(item: Pick<ForumPostSummary, 'coverResourceId'>): string {
-  return item.coverResourceId ? buildForumMediaUrl(item.coverResourceId) : ''
+const presetUrl = useForumPresetUrl()
+function coverUrlOf(item: Pick<ForumPostSummary, 'coverResourceId' | 'coverPreset'>): string {
+  return item.coverResourceId ? buildForumMediaUrl(item.coverResourceId) : item.coverPreset ? presetUrl(item.coverPreset) : ''
 }
 
-function isCoverFailed(item: Pick<ForumPostSummary, 'id' | 'coverResourceId'>): boolean {
+function isCoverFailed(item: Pick<ForumPostSummary, 'id' | 'coverResourceId' | 'coverPreset'>): boolean {
   const url = coverUrlOf(item)
   return Boolean(url && failedCovers.value[item.id] === url)
 }
@@ -413,21 +444,21 @@ const hasTitleAsideCard = computed(() => (
   props.isSelf || Boolean(props.profile?.level) || authorUnlockedTitles.value.length > 0
 ))
 
-// =============== 主页封面与头衔底图合并策略 ===============
-// 说明：区分用户自定义横幅与头衔默认封面；当未设置自定义封面（或加载失败回退）时，将顶部横幅与底部资料区合为整卡统一底图，避免同一头衔封面上下重复渲染。
-const {customUrl: resolvedCustomBannerUrl, titleUrl: resolvedTitleCoverUrl, onError: onAuthorCoverError} = useForumAuthorCover(
+// =============== 主页整卡统一封面策略 ===============
+// 说明：自定义封面优先，缺失或加载失败时自动回退至佩戴头衔默认封面；无论来源如何，均作为整张名片卡的统一底图渲染，避免上下出现两张不同封面。
+const {
+  customUrl: resolvedCustomBannerUrl,
+  coverUrl: resolvedUnifiedCoverUrl,
+  onError: onAuthorCoverError,
+} = useForumAuthorCover(
   () => props.profile?.authorId,
   () => props.profile?.banner,
   () => props.profile?.equippedTitle?.coverImage,
 )
 
-const isUnifiedTitleCover = computed(() => (
-  !resolvedCustomBannerUrl.value && Boolean(resolvedTitleCoverUrl.value)
-))
+const isUnifiedCover = computed(() => Boolean(resolvedUnifiedCoverUrl.value))
 
-const hasBannerVisual = computed(() => (
-  Boolean(resolvedCustomBannerUrl.value) || isUnifiedTitleCover.value
-))
+const hasBannerVisual = computed(() => isUnifiedCover.value)
 
 // =============== 封面右上角扩展菜单 ===============
 // 说明：将上传/更换封面与恢复默认封面收纳到单个扩展图标按钮中；恢复默认前需二次确认弹窗。
@@ -484,11 +515,11 @@ const {pick: openAvatarPicker, picking: avatarPicking} = useCropImagePicker(
 async function handleAvatarCropConfirm(file: File): Promise<void> {
   if (!props.isSelf || accountAvatarUploading.value) return
   try {
-    await uploadAccountAvatar(file)
+    const {pendingAvatar} = await uploadAccountAvatar(file)
     avatarFailed.value = false
     avatarCropperOpen.value = false
     pendingAvatarFile.value = null
-    message.success('头像已上传并保存')
+    message.success(pendingAvatar ? '头像已提交审核' : '头像已上传并保存')
   } catch (error) {
     message.error(error instanceof Error ? error.message : String(error))
   }
@@ -695,9 +726,9 @@ function formatResourceSummary(types?: ForumPostResourceKind[]): string {
   return labels.length ? `附带${labels.join('、')}` : ''
 }
 
-function handleCoverError(item: Pick<ForumPostSummary, 'id' | 'coverResourceId'>): void {
+function handleCoverError(item: Pick<ForumPostSummary, 'id' | 'coverResourceId' | 'coverPreset'>): void {
   const url = coverUrlOf(item)
-  if (!url || failedCovers.value[item.id] === url) return
+  if (item.coverPreset || !url || failedCovers.value[item.id] === url) return
   failedCovers.value = {...failedCovers.value, [item.id]: url}
 }
 
@@ -780,11 +811,12 @@ function onSearchInput(event: Event): void {
               <div class="skel-studio-tabs">
                 <span class="skel-studio-tab is-active">
                   <span class="ds-skel ds-skel-strong" style="width: 64px; height: 14px;" />
-                  <span class="ds-skel ds-skel-soft" style="width: 22px; height: 18px;" />
                 </span>
                 <span class="skel-studio-tab">
-                  <span class="ds-skel ds-skel-soft" style="width: 48px; height: 14px;" />
-                  <span class="ds-skel ds-skel-soft" style="width: 20px; height: 18px;" />
+                  <span class="ds-skel ds-skel-soft" style="width: 60px; height: 14px;" />
+                </span>
+                <span class="skel-studio-tab">
+                  <span class="ds-skel ds-skel-soft" style="width: 60px; height: 14px;" />
                 </span>
               </div>
               <div class="skel-studio-controls">
@@ -878,6 +910,11 @@ function onSearchInput(event: Event): void {
                   <span class="ds-skel ds-skel-strong" style="width: 38px; height: 15px;" />
                 </li>
                 <li>
+                  <ThumbsUp :size="15" class="ach-icon" />
+                  <span class="ach-label">累计获赞</span>
+                  <span class="ds-skel ds-skel-strong" style="width: 38px; height: 15px;" />
+                </li>
+                <li>
                   <MessageSquare :size="15" class="ach-icon" />
                   <span class="ach-label">参与讨论</span>
                   <span class="ds-skel ds-skel-strong" style="width: 38px; height: 15px;" />
@@ -891,7 +928,7 @@ function onSearchInput(event: Event): void {
             </section>
 
             <section v-if="isSelf" class="author-card side-card">
-              <ForumStudioChart :overview="null" :local-drafts-count="0" :loading="true" />
+              <ForumStudioChart :overview="null" :loading="true" />
             </section>
           </aside>
         </div>
@@ -900,22 +937,23 @@ function onSearchInput(event: Event): void {
       <!-- 主内容 -->
       <template v-else-if="profile">
         <!-- ~ 顶部整宽作者名片卡 -->
-        <!-- * 说明：有自定义封面时顶部横幅与底部头衔氛围层各自渲染；使用默认头衔封面时合并为整卡统一底图，避免上下重复渲染同一封面 -->
+        <!-- * 说明：设置自定义封面时整张名片（顶部横幅与底部资料区）统一共用该封面，不再叠加默认头衔底图；未设置自定义封面时回退为头衔默认统一封面 -->
         <!-- * 交互：本人主页支持拖拽或点击右上角菜单上传/恢复封面，点击头像上传裁剪，双击昵称与联系方式行内编辑 -->
-        <!-- * 依赖：resolvedCustomBannerUrl、resolvedTitleCoverUrl、isUnifiedTitleCover 与 hasBannerVisual -->
-        <!-- * 边界：自定义封面加载失败时自动回退至头衔默认合并封面；头衔封面也不可用时回退无图渐进底色 -->
+        <!-- * 依赖：resolvedCustomBannerUrl、resolvedUnifiedCoverUrl、isUnifiedCover 与 hasBannerVisual -->
+        <!-- * 边界：自定义封面加载失败时自动回退至头衔默认统一封面；头衔封面也不可用时回退无图渐进底色 -->
         <header
           class="author-card profile-card"
-          :class="{'is-unified-cover': isUnifiedTitleCover, 'has-cocreator-accent': Boolean(displayedCoCreator)}"
+          :class="{'is-unified-cover': isUnifiedCover, 'has-cocreator-accent': Boolean(displayedCoCreator)}"
           :style="coCreatorAccentStyle"
         >
           <span v-if="displayedCoCreator" class="profile-cocreator-accent-border" aria-hidden="true" />
-          <!-- 默认头衔封面整卡底图：横跨顶部横幅与底部资料区作为同一画面渲染 -->
-          <div v-if="isUnifiedTitleCover" class="profile-unified-cover">
+          <!-- 整卡统一封面底图：自定义封面与头衔默认封面共用同一套横跨整卡渲染，底部由柔和过渡层保证文字可读 -->
+          <div v-if="isUnifiedCover" class="profile-unified-cover">
             <img
-              :key="resolvedTitleCoverUrl"
+              :key="resolvedUnifiedCoverUrl"
               class="profile-unified-cover-img"
-              :src="resolvedTitleCoverUrl"
+              :class="{'is-custom-cover': Boolean(resolvedCustomBannerUrl)}"
+              :src="resolvedUnifiedCoverUrl"
               :alt="`${profile.nickName || '戴森球玩家'}的主页封面`"
               draggable="false"
               @error="onAuthorCoverError"
@@ -934,17 +972,6 @@ function onSearchInput(event: Event): void {
             @dragleave="handleBannerDragLeave"
             @drop.prevent.stop="handleBannerDrop"
           >
-            <img
-              v-if="resolvedCustomBannerUrl"
-              :key="resolvedCustomBannerUrl"
-              class="profile-banner-img"
-              :src="resolvedCustomBannerUrl"
-              :alt="`${profile.nickName || '戴森球玩家'}的主页封面`"
-              draggable="false"
-              @error="onAuthorCoverError"
-            />
-            <div v-if="resolvedCustomBannerUrl" class="profile-banner-scrim" aria-hidden="true" />
-
             <div v-if="isSelf && bannerDragOver" class="profile-banner-drop-hint" aria-hidden="true">
               <span>松开以裁剪个人主页封面</span>
             </div>
@@ -980,23 +1007,11 @@ function onSearchInput(event: Event): void {
           <div
             class="profile-body"
             :class="{
-              'has-title-backdrop': Boolean(resolvedTitleCoverUrl) && !isUnifiedTitleCover,
-              'has-unified-cover': isUnifiedTitleCover,
+              'has-unified-cover': isUnifiedCover,
             }"
           >
-            <!-- 默认封面合并过渡层：承接整卡底图并在资料区柔和收敛，保证文字高对比且无中缝断层 -->
-            <div v-if="isUnifiedTitleCover" class="profile-unified-veil" aria-hidden="true" />
-
-            <!-- 自定义封面模式下的头衔专属封面氛围背景层：与顶部自定义封面区分呈现，不裁剪上方悬垂头像 -->
-            <div v-else-if="resolvedTitleCoverUrl" class="profile-title-backdrop" aria-hidden="true">
-              <img
-                :key="resolvedTitleCoverUrl"
-                :src="resolvedTitleCoverUrl"
-                alt=""
-                loading="lazy"
-                @error="onAuthorCoverError"
-              />
-            </div>
+            <!-- 统一封面合并过渡层：承接整卡底图并在资料区柔和收敛，保证文字高对比且无中缝断层 -->
+            <div v-if="isUnifiedCover" class="profile-unified-veil" aria-hidden="true" />
 
             <div
               class="profile-avatar-box"
@@ -1324,7 +1339,7 @@ function onSearchInput(event: Event): void {
 
         <!-- ~ 常规 7:3 双栏内容区（定制模式下仅左栏原位切入定制面板，右栏保留既有信息） -->
         <div class="author-columns">
-          <!-- 左栏：本人主页进入定制模式时原位切入定制面板；否则承接帖子管理与草稿箱；访客视角展示该作者公开帖子流 -->
+          <!-- 左栏：本人主页进入定制模式时原位切入定制面板；否则承接帖子、收藏与资源管理；访客视角展示该作者公开帖子流 -->
           <CoCreatorProfileInlineStudio
             v-if="isSelf && isCustomizingProfile"
             class="author-card feed-card"
@@ -1338,8 +1353,10 @@ function onSearchInput(event: Event): void {
             v-else-if="isSelf"
             class="author-card feed-card"
             :section="mySection"
+            :section-reset-tick="studioSectionResetTick"
             :status="myStatus"
             :search="mySearch"
+            :categories="categories"
             :posts="myPosts"
             :posts-total="myPostsTotal"
             :posts-page="myPostsPage"
@@ -1348,9 +1365,17 @@ function onSearchInput(event: Event): void {
             :animate-posts="animateMyPosts"
             :posts-error="myPostsError"
             :overview="overview"
+            :withdrawing-post-id="withdrawingPostId"
+            :restoring-post-id="restoringPostId"
             :deleting-post-id="deletingPostId"
-            :local-drafts="localDrafts"
-            :local-drafts-loading="localDraftsLoading"
+            :favorites="myFavorites"
+            :favorites-total="myFavoritesTotal"
+            :favorites-page="myFavoritesPage"
+            :favorites-page-size="myFavoritesPageSize"
+            :favorites-loading="myFavoritesLoading"
+            :favorites-error="myFavoritesError"
+            :favorites-search="myFavoritesSearch"
+            :favorites-category-id="myFavoritesCategoryId"
             @update:section="emit('update:my-section', $event)"
             @update:status="emit('update:my-status', $event)"
             @update:search="emit('update:my-search', $event)"
@@ -1358,10 +1383,17 @@ function onSearchInput(event: Event): void {
             @refresh="emit('refresh-self')"
             @open-compose="emit('open-compose')"
             @open-post="emit('open-my-post', $event)"
+            @open-favorite-post="emit('open-post', $event)"
+            @open-author="emit('open-author', $event)"
             @edit-post="emit('edit-post', $event)"
+            @withdraw-post="emit('withdraw-post', $event)"
+            @restore-post="emit('restore-post', $event)"
             @delete-post="emit('delete-post', $event)"
-            @open-draft="emit('open-draft', $event)"
-            @delete-draft="emit('delete-draft', $event)"
+            @update:favorites-search="emit('update:my-favorites-search', $event)"
+            @update:favorites-category="emit('update:my-favorites-category', $event)"
+            @change-favorites-page="emit('change-my-favorites-page', $event)"
+            @refresh-favorites="emit('refresh-my-favorites')"
+            @remove-favorite="emit('remove-my-favorite', $event)"
           />
 
           <section v-else class="author-card feed-card" aria-label="作者帖子列表">
@@ -1395,20 +1427,15 @@ function onSearchInput(event: Event): void {
 
                 <div class="sort-switch" role="group" aria-label="排序方式">
                   <button
+                    v-for="option in FORUM_AUTHOR_SORT_OPTIONS"
+                    :key="option.value"
                     type="button"
                     class="sort-btn"
-                    :class="{'is-active': sort === 'latest'}"
-                    @click="emit('update:sort', 'latest')"
+                    :class="{'is-active': sort === option.value}"
+                    :aria-pressed="sort === option.value"
+                    @click="emit('update:sort', option.value)"
                   >
-                    最新
-                  </button>
-                  <button
-                    type="button"
-                    class="sort-btn"
-                    :class="{'is-active': sort === 'replies'}"
-                    @click="emit('update:sort', 'replies')"
-                  >
-                    最多回复
+                    {{ option.label }}
                   </button>
                 </div>
               </div>
@@ -1444,9 +1471,31 @@ function onSearchInput(event: Event): void {
                     <span class="meta-dot" aria-hidden="true">·</span>
                     <time>{{ formatPostDate(pinned.createdAt) }}</time>
                     <span class="meta-dot" aria-hidden="true">·</span>
-                    <span class="meta-replies">
-                      <MessageSquare :size="12" aria-hidden="true" />
-                      <span>{{ pinned.replyCount }}</span>
+                    <span class="meta-metrics-group">
+                      <span class="meta-metric" :title="`浏览 ${formatForumExactCount(pinned.viewCount)}`">
+                        <Eye :size="11.5" aria-hidden="true" />
+                        <span class="type-display">{{ formatForumCount(pinned.viewCount) }}</span>
+                      </span>
+                      <span
+                        class="meta-metric"
+                        :class="{'is-liked': Boolean(pinned.liked)}"
+                        :title="`点赞 ${formatForumExactCount(pinned.likeCount)}`"
+                      >
+                        <ThumbsUp :size="11.5" :fill="pinned.liked ? 'currentColor' : 'none'" aria-hidden="true" />
+                        <span class="type-display">{{ formatForumCount(pinned.likeCount) }}</span>
+                      </span>
+                      <span
+                        class="meta-metric"
+                        :class="{'is-favorited': Boolean(pinned.favorited)}"
+                        :title="`收藏 ${formatForumExactCount(pinned.favoriteCount)}`"
+                      >
+                        <Bookmark :size="11.5" :fill="pinned.favorited ? 'currentColor' : 'none'" aria-hidden="true" />
+                        <span class="type-display">{{ formatForumCount(pinned.favoriteCount) }}</span>
+                      </span>
+                      <span class="meta-metric" :title="`回复 ${formatForumExactCount(pinned.replyCount)}`">
+                        <MessageSquare :size="11.5" aria-hidden="true" />
+                        <span class="type-display">{{ formatForumCount(pinned.replyCount) }}</span>
+                      </span>
                     </span>
                   </div>
                 </button>
@@ -1519,10 +1568,11 @@ function onSearchInput(event: Event): void {
                   <h3 class="item-title">{{ item.title }}</h3>
                 </div>
 
-                <div class="item-content" :class="{'has-cover': Boolean(item.coverResourceId && !isCoverFailed(item))}">
-                  <div v-if="item.coverResourceId && !isCoverFailed(item)" class="item-cover">
+                <div class="item-content" :class="{'has-cover': Boolean((item.coverResourceId || item.coverPreset) && !isCoverFailed(item))}">
+                  <div v-if="(item.coverResourceId || item.coverPreset) && !isCoverFailed(item)" class="item-cover">
                     <ForumMediaImage
                       :src="coverUrlOf(item)"
+                      keep-placeholder-on-error
                       mode="cover"
                       @error="handleCoverError(item)"
                     />
@@ -1535,9 +1585,31 @@ function onSearchInput(event: Event): void {
                   <span class="meta-dot" aria-hidden="true">·</span>
                   <time>{{ formatPostDate(item.createdAt) }}</time>
                   <span class="meta-dot" aria-hidden="true">·</span>
-                  <span class="meta-replies">
-                    <MessageSquare :size="13" aria-hidden="true" />
-                    <span>{{ item.replyCount }} 条回复</span>
+                  <span class="meta-metrics-group" aria-label="帖子互动数据">
+                    <span class="meta-metric" :title="`浏览 ${formatForumExactCount(item.viewCount)}`">
+                      <Eye :size="12.5" aria-hidden="true" />
+                      <span class="type-display">{{ formatForumCount(item.viewCount) }}</span>
+                    </span>
+                    <span
+                      class="meta-metric"
+                      :class="{'is-liked': Boolean(item.liked)}"
+                      :title="`${item.liked ? '已赞 · ' : ''}点赞 ${formatForumExactCount(item.likeCount)}`"
+                    >
+                      <ThumbsUp :size="12" :fill="item.liked ? 'currentColor' : 'none'" aria-hidden="true" />
+                      <span class="type-display">{{ formatForumCount(item.likeCount) }}</span>
+                    </span>
+                    <span
+                      class="meta-metric"
+                      :class="{'is-favorited': Boolean(item.favorited)}"
+                      :title="`${item.favorited ? '已收藏 · ' : ''}收藏 ${formatForumExactCount(item.favoriteCount)}`"
+                    >
+                      <Bookmark :size="12" :fill="item.favorited ? 'currentColor' : 'none'" aria-hidden="true" />
+                      <span class="type-display">{{ formatForumCount(item.favoriteCount) }}</span>
+                    </span>
+                    <span class="meta-metric" :title="`回复 ${formatForumExactCount(item.replyCount)}`">
+                      <MessageSquare :size="12" aria-hidden="true" />
+                      <span class="type-display">{{ formatForumCount(item.replyCount) }}</span>
+                    </span>
                   </span>
                   <template v-if="formatResourceSummary(item.resourceTypes)">
                     <span class="meta-dot" aria-hidden="true">·</span>
@@ -1635,17 +1707,22 @@ function onSearchInput(event: Event): void {
                 <li>
                   <FileText :size="15" class="ach-icon" aria-hidden="true" />
                   <span class="ach-label">公开发布</span>
-                  <strong class="ach-val type-display">{{ profile.stats.postCount }} 篇</strong>
+                  <strong class="ach-val type-display">{{ formatForumCount(profile.stats.postCount) }} 篇</strong>
+                </li>
+                <li :title="`累计获赞 ${formatForumExactCount(profile.stats.likeCount)} 次`">
+                  <ThumbsUp :size="15" class="ach-icon" aria-hidden="true" />
+                  <span class="ach-label">累计获赞</span>
+                  <strong class="ach-val type-display">{{ formatForumCount(profile.stats.likeCount) }} 次</strong>
                 </li>
                 <li>
                   <MessageSquare :size="15" class="ach-icon" aria-hidden="true" />
                   <span class="ach-label">参与讨论</span>
-                  <strong class="ach-val type-display">{{ profile.stats.replyCount }} 条</strong>
+                  <strong class="ach-val type-display">{{ formatForumCount(profile.stats.replyCount) }} 条</strong>
                 </li>
                 <li>
                   <Package :size="15" class="ach-icon" aria-hidden="true" />
                   <span class="ach-label">分享资源</span>
-                  <strong class="ach-val type-display">{{ profile.stats.resourceCount }} 份</strong>
+                  <strong class="ach-val type-display">{{ formatForumCount(profile.stats.resourceCount) }} 份</strong>
                 </li>
               </ul>
             </section>
@@ -1653,9 +1730,8 @@ function onSearchInput(event: Event): void {
             <section v-if="isSelf" class="author-card side-card" aria-label="创作管理">
               <ForumStudioChart
                 :overview="overview"
-                :local-drafts-count="localDrafts.length"
                 :loading="overviewLoading"
-                :active-section="mySection"
+                :active-section="mySection === 'posts' ? 'posts' : undefined"
                 :active-status="myStatus"
                 @select-filter="handleStudioChartFilter"
               />
@@ -1816,6 +1892,10 @@ function onSearchInput(event: Event): void {
   object-fit: cover;
   object-position: center 60%;
   display: block;
+
+  &.is-custom-cover {
+    object-position: center;
+  }
 }
 
 .profile-unified-cover-top-scrim {
@@ -1844,26 +1924,6 @@ function onSearchInput(event: Event): void {
     border-radius: 4px;
     pointer-events: none;
   }
-}
-
-.profile-banner-img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
-  display: block;
-}
-
-.profile-banner-scrim {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  background:
-    linear-gradient(to bottom, rgba(8, 12, 20, 0.24) 0%, transparent 38%),
-    linear-gradient(to top, rgba(8, 12, 20, 0.3) 0%, transparent 46%);
-  pointer-events: none;
 }
 
 .profile-banner-drop-hint {
@@ -1990,48 +2050,6 @@ function onSearchInput(event: Event): void {
   --unified-veil-mid: 89%;
   --unified-veil-right-mid: 72%;
   --unified-veil-right: 54%;
-}
-
-.profile-title-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  pointer-events: none;
-
-  img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center 45%;
-    display: block;
-    opacity: 0.24;
-    -webkit-mask-image: linear-gradient(
-      90deg,
-      transparent 10%,
-      rgb(0 0 0 / 0.18) 34%,
-      rgb(0 0 0 / 0.68) 72%,
-      rgb(0 0 0 / 0.92) 100%
-    );
-    mask-image: linear-gradient(
-      90deg,
-      transparent 10%,
-      rgb(0 0 0 / 0.18) 34%,
-      rgb(0 0 0 / 0.68) 72%,
-      rgb(0 0 0 / 0.92) 100%
-    );
-  }
-
-  &::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, var(--ds-bg-panel-elevated) 12%, transparent 56%);
-  }
-}
-
-:root[data-theme='dark'] .profile-title-backdrop img {
-  opacity: 0.4;
 }
 
 .profile-avatar-box {
@@ -2588,6 +2606,7 @@ function onSearchInput(event: Event): void {
 .sort-switch {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
   padding: 2px;
   border-radius: 4px;
@@ -2596,13 +2615,14 @@ function onSearchInput(event: Event): void {
 
 .sort-btn {
   height: 26px;
-  padding: 0 10px;
+  padding: 0 8px;
   border: none;
   border-radius: 3px;
   background: transparent;
   color: var(--ds-text-muted);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 
@@ -2884,6 +2904,31 @@ function onSearchInput(event: Event): void {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.meta-metrics-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.meta-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ds-text-muted);
+
+  &.is-liked {
+    color: var(--ds-brand);
+    font-weight: 600;
+  }
+
+  &.is-favorited {
+    color: var(--ds-warning);
+    font-weight: 600;
+  }
 }
 
 .meta-resources {

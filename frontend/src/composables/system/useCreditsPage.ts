@@ -99,13 +99,19 @@ export function useCreditsPage() {
   const draftDisplayName = ref('')
   const draftMessage = ref('')
 
+  const syncDraftFromSettings = (settings: SponsorMyAcknowledgment): void => {
+    draftVisibility.value = settings.visibility
+    draftDisplayName.value = settings.displayName
+    draftMessage.value = settings.canSetMessage ? settings.message : ''
+  }
+
   watch(mySettings, (value, previous) => {
     if (value && (!previous || (
       draftVisibility.value === previous.visibility &&
       draftDisplayName.value === previous.displayName &&
       draftMessage.value === (previous.canSetMessage ? previous.message : '')
     ))) syncDraftFromSettings(value)
-  })
+  }, {immediate: true})
 
   let listSeq = 0
   let mySeq = 0
@@ -151,12 +157,6 @@ export function useCreditsPage() {
     if (saved.canSetMessage && draftMessage.value.trim() !== saved.message.trim()) return true
     return false
   })
-
-  const syncDraftFromSettings = (settings: SponsorMyAcknowledgment): void => {
-    draftVisibility.value = settings.visibility
-    draftDisplayName.value = settings.displayName
-    draftMessage.value = settings.canSetMessage ? settings.message : ''
-  }
 
   // =============== 公开致谢名单加载与翻页 ===============
   /** 从第 1 页加载或全量刷新公开赞助致谢名单。 */
@@ -270,6 +270,9 @@ export function useCreditsPage() {
       })
       if (sessionKey !== accountSessionKey.value) return false
       syncDraftFromSettings(updated)
+      if (currentPage.value === 0) {
+        void loadPublicAcknowledgments('refresh')
+      }
       if (updated.visibility === 'hidden') {
         mySaveFeedback.value = '已撤回公开展示，你的信息已从致谢名单中移除。'
       } else if (updated.visibility === 'anonymous') {
@@ -312,9 +315,6 @@ export function useCreditsPage() {
   // =============== 生命周期与会话/服务器联动 ===============
   onMounted(() => {
     void loadPublicAcknowledgments('initial')
-    if (isVerifiedAccount.value) {
-      void loadMyAcknowledgment()
-    }
   })
 
   watch(accountSessionKey, (nextKey, prevKey) => {
@@ -327,9 +327,6 @@ export function useCreditsPage() {
     draftVisibility.value = 'hidden'
     draftDisplayName.value = ''
     draftMessage.value = ''
-    if (nextKey) {
-      void loadMyAcknowledgment()
-    }
   })
 
   watch(serverEffectiveAddress, (nextAddr, prevAddr) => {

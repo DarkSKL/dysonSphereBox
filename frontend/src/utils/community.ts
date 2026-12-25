@@ -92,6 +92,8 @@ export function formatBannerWindow(publishedAt?: string, startsAt?: string, ends
 /** 资源角标展示信息，固定对应 blueprint / save / mod。 */
 export function forumResourceBadgeMeta(kind: ForumPostResourceKind | string): {label: string; toneClass: string} | null {
   switch (kind) {
+    case 'video':
+      return {label: '含视频', toneClass: 'is-video'}
     case 'blueprint':
       return {label: '含蓝图', toneClass: 'is-blueprint'}
     case 'save':

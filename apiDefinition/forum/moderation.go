@@ -20,25 +20,25 @@ const (
 	// PathModerationWithdrawReply 职责：定位版务撤回接口；使用：POST；边界：与个人自行撤回接口独立。
 	PathModerationWithdrawReply = "/client/forum/moderation/withdraw-reply"
 	// SetPostFeaturedID 职责：标识设精写入；使用：帖子快照失效；边界：仅作请求标识。
-	SetPostFeaturedID = "forum.setPostFeatured"
+	SetPostFeaturedID = community.ForumSetPostFeaturedID
 	// HideTargetID 职责：标识隐藏写入；使用：帖子与回复快照失效；边界：仅作请求标识。
-	HideTargetID = "forum.hideTarget"
+	HideTargetID = community.ForumHideTargetID
 	// WithdrawReplyByModeratorID 职责：标识版务撤回；使用：同帖回复快照失效；边界：仅作请求标识。
-	WithdrawReplyByModeratorID = "forum.withdrawReplyByModerator"
+	WithdrawReplyByModeratorID = community.ForumWithdrawReplyID
 )
 
 // 论坛治理继承普通 JSON 策略与写后失效中间件。
 var (
 	// SetPostFeaturedAPI 职责：提交帖子精华状态；使用：论坛治理；边界：重复提交同一状态由服务端裁决。
-	SetPostFeaturedAPI = moderationWrite(SetPostFeaturedID, "设置帖子精华状态", http.MethodPut, PathPostFeatured)
+	SetPostFeaturedAPI = forumInteractionWrite(SetPostFeaturedID, "设置帖子精华状态", http.MethodPut, PathPostFeatured)
 	// HideTargetAPI 职责：隐藏论坛内容；使用：论坛治理；边界：保留服务端目标保护原因。
-	HideTargetAPI = moderationWrite(HideTargetID, "隐藏论坛内容", http.MethodPost, PathModerationHide)
+	HideTargetAPI = forumInteractionWrite(HideTargetID, "隐藏论坛内容", http.MethodPost, PathModerationHide)
 	// WithdrawReplyByModeratorAPI 职责：撤回回复及其直接子回复；使用：论坛治理；边界：服务端执行状态迁移。
-	WithdrawReplyByModeratorAPI = moderationWrite(WithdrawReplyByModeratorID, "版务撤回回复", http.MethodPost, PathModerationWithdrawReply)
+	WithdrawReplyByModeratorAPI = forumInteractionWrite(WithdrawReplyByModeratorID, "版务撤回回复", http.MethodPost, PathModerationWithdrawReply)
 )
 
-// moderationWrite 职责：构造治理写入策略；使用：三种快捷治理动作；边界：区分目标不存在与旧路由缺失。
-func moderationWrite(id, description, method, path string) *api.ApiDesc {
+// forumInteractionWrite 职责：构造互动及治理写入策略；使用：论坛写接口；边界：区分目标不存在与旧路由缺失。
+func forumInteractionWrite(id, description, method, path string) *api.ApiDesc {
 	desc := forumMutationJSON(id, description, method, path)
 	desc.Envelope.RenewOnHTTPError = true
 	desc.Sensitive = true

@@ -59,7 +59,7 @@
     contain: paint;
     margin: 0 auto;
     max-width: 1180px;
-    padding: 20px var(--ds-page-padding-x) 50px;
+    padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 50px;
   }
   &.is-immersive .av-frame { max-width: none; padding: 0; }
 

@@ -9,7 +9,8 @@ export function addNodes(
   group: THREE.Group, layer: BlueprintLayer, nodes: Map<number, THREE.Vector3>,
   radius: number, gameRadius: number, dense: boolean, daylight: THREE.IUniform<number>,
 ): void {
-  if (!nodes.size) return;
+  const layerNodes = Array.isArray(layer?.nodes) ? layer.nodes : [];
+  if (!nodes.size || !layerNodes.length) return;
   // 接头包含外缘平台、环形电枢及伸向恒星的锥形桅杆。密集层减少轮廓边数。
   const profile = [[0, -1.9], [0.22, -1.3], [0.29, -0.3], [0.78, -0.12], [1, 0.1], [0.85, 0.4], [0.58, 0.55], [0.40, 0.75], [0, 0.78]];
   const geometry = dense ? new THREE.OctahedronGeometry(1) :
@@ -22,8 +23,8 @@ export function addNodes(
   const pos = new THREE.Vector3();
   const size = radius * THREE.MathUtils.clamp(75 / gameRadius, dense ? 0.005 : 0.010, 0.028);
   const scale = new THREE.Vector3(size, size, size);
-  for (let i = 0; i < layer.nodes.length; i++) {
-    const node = layer.nodes[i];
+  for (let i = 0; i < layerNodes.length; i++) {
+    const node = layerNodes[i];
     const n = nodes.get(node.id)!;
     rotation.setFromUnitVectors(up, n);
     mesh.setMatrixAt(i, matrix.compose(pos.copy(n).multiplyScalar(radius), rotation, scale));

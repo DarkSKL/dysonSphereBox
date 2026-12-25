@@ -1,10 +1,13 @@
 {
-  "commit": "d3a6e0eeb98a415a85ed544ee66ff7b8cde1810f",
-  "checksums": {
-    "data.json": "940d5d6eac72b250ddb87cd717189e87eb9a1645d28cfb6081b28a754dc1684b",
-    "zh.json": "54c8646006eb480c4fd1d0c9a63809b00a75e62483daa83a653e4ddf83f4dafc",
-    "LICENSE": "1b17e7ef58a7fe1f0278c5423fa5da9fb2a1829a23f180c1315e359eceec146d",
-    "icons.webp": "0582e42a86970eb2f8c21e833d55f78d3fae28faf6578e439d215b29b5beb0d4"
+  "gameVersion": "0.10.35.29659",
+  "steamBuildId": "27202173",
+  "resourcesSha256": "4d66f26d45a7b7dc9f54c06c1d650e4bcd02eea7d2620f231a038891ee4dbb95",
+  "snapshotAt": "2026-12-23T05:13:56.703Z",
+  "localeSha256": {
+    "2052/base.txt": "6d8527cd599e7cce2c441538792d0c857ba68ab5de984c121cd77f1084b53a12",
+    "2052/prototype.txt": "8da1fd2d1459a962e2593000442e39f4d0ec77f41b424e3e980c25b590b403b4",
+    "1033/base.txt": "915a3c95cd4f7d48583bf9e831f05a50f028a2aaed25644cc1467aed35a60b30",
+    "1033/prototype.txt": "15dc25092cfa0053e03a48f08c83a3005e5318edd5de709447a02bd53f27ad92"
   },
   "categoryIcons": [
     {

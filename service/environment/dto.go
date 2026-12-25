@@ -25,6 +25,12 @@ type EnvironmentOverview struct {
 	BlueprintRoot environmentHelper.RootResolution `json:"blueprintRoot"`
 	// SaveRoot 职责：展示真实存档目录解析结果；使用：存档标签遮罩和扫描；边界：路径缺失时列表为空。
 	SaveRoot environmentHelper.RootResolution `json:"saveRoot"`
+	// MechaRoot 职责：标识游戏机甲目录；使用：展示和确认；边界：不同于应用内镜像。
+	MechaRoot environmentHelper.RootResolution `json:"mechaRoot"`
+	// MechaCount 职责：统计机甲皮肤；使用：本机摘要；边界：同名同内容镜像只计一次。
+	MechaCount int `json:"mechaCount"`
+	// ShellCount 职责：统计托管球壳；使用：本机摘要；边界：仅统计有效的 DYBP 文本。
+	ShellCount int `json:"shellCount"`
 	// LibraryCounts 职责：展示客户端资源库中 Mod、蓝图和文件夹数量；使用：页头摘要和工具栏计数；边界：只统计当前文件系统。
 	LibraryCounts EnvironmentLibraryCounts `json:"libraryCounts"`
 	// InitialSync 职责：展示本机真实目录中可纳管资源数量；使用：首次同步提示入口；边界：第一阶段只预览不执行纳管。
@@ -316,8 +322,12 @@ type EnvironmentModItem struct {
 	Supported bool `json:"supported"`
 	// Warning 职责：保存扫描警告；使用：前端提示；边界：为空表示无提示。
 	Warning string `json:"warning"`
-	// InstallerManaged 职责：标记资源库目录与模组市场安装器托管的插件目录重名；使用：前端禁用启用/禁用并引导到模组页处理；边界：只按目录名判断，不比较文件内容。
+	// InstallerManaged 职责：提示市场版本已占用对应目录或可信包身份。使用：前端引导点击后确认切换。边界：仅作提示，实际授权以文件预检为准。
 	InstallerManaged bool `json:"installerManaged"`
+	// BackedUp 职责：标记本机旧版正在备份中。使用：界面禁用暂停来源的操作。边界：仅暂停时返回，不改变库项名称。
+	BackedUp bool `json:"backedUp,omitempty"`
+	// ModPackage 职责：提供模组五路布局摘要；使用：创作台和详情入口；边界：历史或非法包为空。
+	ModPackage *environmentHelper.ModPackageInspection `json:"modPackage,omitempty"`
 }
 
 // EnvironmentModDetail 描述 Mod 详情弹窗数据。
@@ -347,6 +357,8 @@ type EnvironmentModDetail struct {
 	Warning string `json:"warning"`
 	// RawManifest 职责：保存 manifest 原始 JSON 文本；使用：详情弹窗展示原始解析信息；边界：缺失时为空对象文本。
 	RawManifest string `json:"rawManifest"`
+	// ModPackage 职责：提供完整布局、依赖和预览信息；使用：详情页；边界：解析失败为空。
+	ModPackage *environmentHelper.ModPackageInspection `json:"modPackage,omitempty"`
 }
 
 // EnvironmentModDependency 描述 Mod manifest 中的单条依赖。

@@ -9,6 +9,7 @@ import LobbyBrowser from '../../components/multiplayer/lobby-browser.vue'
 import NetworkDiagnostics from '../../components/multiplayer/network-diagnostics.vue'
 import {useMultiplayerState} from '../../composables/multiplayer/useMultiplayerState'
 import {codeText, type LobbyQuery} from '../../types/multiplayer'
+import type {ModerationFeedback} from '../../utils/moderation-feedback'
 
 definePage({meta: {layout: 'main', title: '联机', keepAlive: true}})
 
@@ -37,15 +38,31 @@ const message = useMessage()
 const dialog = useDialog()
 
 const createOpen = ref(false)
+const createRoomModeration = ref<ModerationFeedback | null>(null)
 const joinOpen = ref(false)
 const diagnosticsOpen = ref(false)
 const joinMode = ref<'invite' | 'room'>('invite')
 const joinTarget = ref('')
 
+// 说明：拼接摘要与补充原因时自动去重，避免 codeText 已包含服务端详情或两侧文本重合并置重复两遍。
+function joinDistinctMessage(primary: string, detail: string): string {
+  const head = primary.trim()
+  const tail = detail.trim()
+  if (!tail) return head
+  if (!head) return tail
+  if (head.includes(tail)) return head
+  if (tail.includes(head)) return tail
+  return `${head}：${tail}`
+}
+
 const connectionState = computed(() => state.value?.connection.state ?? 'offline')
 const connectionError = computed(() => {
   const code = state.value?.connection.lastErrorCode ?? 0
-  return code ? [codeText(code), state.value?.connection.lastErrorMessage].filter(Boolean).join('：') : ''
+  const detail = state.value?.connection.lastErrorMessage?.trim() || ''
+  if (!code) return ''
+  const summary = codeText(code, detail)
+  if (detail && /暂时无法校验|服务暂时不可用|503/i.test(detail)) return summary
+  return joinDistinctMessage(summary, detail)
 })
 
 // 说明：空状态文案直述当前阻塞原因与下一步动作，避免装饰性口号。
@@ -70,12 +87,12 @@ const policyNotice = computed(() => {
   const policy = state.value?.session?.policy
   if (!policy || (!policy.maintenance && policy.admissionEnabled)) return ''
   const status = policy.maintenance ? '服务器维护中' : '服务器已暂停创建和加入房间，已有房间可继续退出或关闭'
-  return [status, policy.message].filter(Boolean).join('：')
+  return joinDistinctMessage(status, policy.message || '')
 })
 const roomNotice = computed(() => {
   const notice = state.value?.notice
   if (!notice || (!notice.code && !notice.message)) return ''
-  return [notice.code ? codeText(notice.code) : '', notice.message].filter(Boolean).join('：')
+  return joinDistinctMessage(notice.code ? codeText(notice.code, notice.message || '') : '', notice.message || '')
 })
 const bannerNotice = computed(() => {
   if (policyNotice.value) return {tone: 'warning' as const, text: policyNotice.value}
@@ -103,8 +120,19 @@ const maxMembers = computed(() => state.value?.session?.limits.maxMembers || 16)
 
 watch(lastAction, (action) => {
   if (!action) return
-  if (action.ok) message.success(action.text)
-  else message.error(action.text)
+  if (action.ok) {
+    createRoomModeration.value = null
+    message.success(action.text)
+    return
+  }
+  if (createOpen.value && action.moderation) {
+    createRoomModeration.value = action.moderation
+    return
+  }
+  message.error(action.text)
+})
+watch(createOpen, (open) => {
+  if (!open) createRoomModeration.value = null
 })
 // 说明：目标变化即使尚在 resolve 请求中也使旧预览失效，防止使用 A 房间密码加入 B 房间。
 watch(joinTarget, () => mp.clearResolved(), {flush: 'sync'})
@@ -276,7 +304,9 @@ function closeRoom(): void {
       :max-ports="maxPorts"
       :game-port-presets="gamePortPresets"
       :presets-loading="gamePortPresetsLoading"
-      @create="mp.create($event)"
+      :moderation-feedback="createRoomModeration"
+      @clear-moderation="createRoomModeration = null"
+      @create="createRoomModeration = null; mp.create($event)"
     />
     <JoinDialog
       v-model:show="joinOpen"
@@ -316,7 +346,7 @@ function closeRoom(): void {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: clamp(14px, 1.8vw, 22px) var(--ds-page-padding-x) 0;
+  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 0;
   overflow: hidden;
 }
 

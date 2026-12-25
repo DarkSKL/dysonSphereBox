@@ -24,7 +24,8 @@ export const ABOUT_PROJECT_LINKS: readonly AboutLinkItem[] = [
 
 export const ABOUT_CONTACTS: readonly AboutContactItem[] = [
   { label: '微信', value: 'DarkSKL' },
-  { label: 'QQ 群', value: '779182569' },
+  { label: 'QQ 一群', value: '779182569' },
+  { label: 'QQ 二群', value: '711458977' },
 ]
 
 // =============== 开发者专属轨道档案 ===============

@@ -6,9 +6,15 @@ export function BindEmail(arg1:system.AccountBindEmailRequest):Promise<system.Ac
 
 export function ChangePassword(arg1:system.AccountChangePasswordRequest):Promise<void>;
 
+export function FetchAvatarReviewPreview(arg1:number):Promise<string>;
+
+export function GetAvatarReview():Promise<system.PendingAvatarReview>;
+
 export function GetCaptcha():Promise<system.AccountCaptcha>;
 
 export function GetCurrentUser():Promise<system.AccountUser>;
+
+export function GetDefaultAvatars():Promise<Array<system.AccountDefaultAvatar>>;
 
 export function GetSessionState():Promise<system.AccountSessionState>;
 
@@ -30,4 +36,4 @@ export function SetSelfSetting(arg1:Record<string, any>):Promise<void>;
 
 export function SyncSession(arg1:boolean):Promise<system.AccountSessionSnapshot>;
 
-export function UploadAvatar(arg1:string,arg2:string):Promise<system.AccountUser>;
+export function UploadAvatar(arg1:string,arg2:string):Promise<system.AccountAvatarData>;

@@ -2,29 +2,25 @@ package modDependence
 
 // 文件职责：提供 BepInEx 前置框架安装、卸载、更新和状态检测的 Wails 服务。
 // 使用：设置页、Mod 页或开服准备流程需要维护 BepInEx 环境时调用。
-// 边界：服务层只编排 helper 和审计日志；具体下载、解压、文件校验由 helper 子包负责。
+// 边界：服务层编排卸载事务和审计日志，运行占用检查、下载、解压与文件校验由写入入口统一负责。
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
-	"time"
 
+	"DysonSphereBox/constant/logging"
 	"DysonSphereBox/core"
-	environmentHelper "DysonSphereBox/helper/environment"
 	bepinexAudit "DysonSphereBox/helper/modDependence/audit/bepinex"
 	bepinexContract "DysonSphereBox/helper/modDependence/bepinex/contract"
 	bepinexInstall "DysonSphereBox/helper/modDependence/bepinex/install"
+	"DysonSphereBox/helper/modDependence/bepinex/mutation"
 	"DysonSphereBox/helper/modDependence/bepinex/remote"
 	bepinexStatus "DysonSphereBox/helper/modDependence/bepinex/status"
-	bepinexUninstall "DysonSphereBox/helper/modDependence/bepinex/uninstall"
-	"DysonSphereBox/helper/modDependence/fileops"
+	"DysonSphereBox/helper/modDependence/engine/paths"
+	"DysonSphereBox/helper/modDependence/engine/task"
 	"DysonSphereBox/helper/modDependence/gamepath"
-	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
-	v2ProgressSnapshot "DysonSphereBox/helper/modDependence/installer/v2/progress/snapshot"
-	environmentModel "DysonSphereBox/model/environment"
-	installedModel "DysonSphereBox/model/modDependence/installed"
-	"gorm.io/gorm"
+	systemHelper "DysonSphereBox/helper/system"
 )
 
 // BepInExService 提供前端可调用的 BepInEx 安装、卸载、检测和更新能力。
@@ -46,12 +42,27 @@ type BepInExService struct {
 // @MCP:destructive false
 // @MCP:handler toolInstallBepInEx
 func (service *BepInExService) Install() (*bepinexContract.BepInExInstallResult, error) {
-	release, err := operationguard.Acquire()
+	return service.installFramework(nil)
+}
+
+// InstallForGame 职责：在设置页确认的游戏目录安装或修复 BepInEx；使用：提交确认时传入绝对目录；边界：目录已切换时请重新确认。
+func (service *BepInExService) InstallForGame(expectedGameDir string) (*bepinexContract.BepInExInstallResult, error) {
+	return service.installFramework(&expectedGameDir)
+}
+
+// installFramework 职责：在写入许可内选定安装目录并记录结果；使用：新旧安装入口；边界：旧入口在取得许可后读取配置，设置页入口还须匹配确认目录。
+func (service *BepInExService) installFramework(expectedGameDir *string) (*bepinexContract.BepInExInstallResult, error) {
+	release, err := task.Acquire()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	result, err := bepinexInstall.InstallBepInEx()
+
+	var result *bepinexContract.BepInExInstallResult
+	gameDir, err := service.frameworkGameDir(expectedGameDir)
+	if err == nil {
+		result, err = bepinexInstall.InstallAt(context.Background(), gameDir)
+	}
 	if err != nil {
 		bepinexAudit.RecordBepInExFailure("install", "BepInEx 安装失败", err)
 		return nil, err
@@ -61,11 +72,7 @@ func (service *BepInExService) Install() (*bepinexContract.BepInExInstallResult,
 	return result, nil
 }
 
-// Uninstall 卸载当前游戏目录中的 BepInEx 前置框架。
-// 职责：触发 BepInEx 文件卸载，并在实际移除后事务清理 V2 安装表与环境 Mod 同步记录，最后记录审计日志。
-// 使用：设置页用户明确移除前置框架时调用。
-// 边界：仅当 result.Removed 为真时清理数据库记录；跳过卸载或文件删除失败时不触碰安装记录与环境同步表。
-// 逻辑流：1. 获取全局操作锁 => 2. 调用卸载 helper 删除 BepInEx 文件 => 3. 若实际移除则在事务内清理 V2 安装记录并重置环境 Mod 同步状态 => 4. 清空内存进度快照并记录审计。
+// Uninstall 职责：卸载当前游戏的 BepInEx 和关联文件记录；使用：设置页明确确认后；边界：文件暂存和归属清理一并提交，只处理当前游戏根。
 // @MCP:tool
 // @MCP:name uninstall_bepinex
 // @MCP:description 卸载当前游戏目录中的 BepInEx 前置框架并清理对应安装与同步记录；不会删除游戏本体
@@ -74,139 +81,57 @@ func (service *BepInExService) Install() (*bepinexContract.BepInExInstallResult,
 // @MCP:destructive true
 // @MCP:handler toolUninstallBepInEx
 func (service *BepInExService) Uninstall() (*bepinexContract.BepInExUninstallResult, error) {
-	release, err := operationguard.Acquire()
+	gameDir, err := gamepath.GetConfiguredGameDir()
+	if err != nil {
+		return nil, err
+	}
+	return service.UninstallForGame(gameDir, false)
+}
+
+// UninstallForGame 职责：按设置页确认的游戏目录卸载框架或清理缺失框架的登记；使用：前端提交确认时传入绝对目录；边界：过期根请求、占位和受保护备份会阻止操作。
+func (service *BepInExService) UninstallForGame(expectedGameDir string, recordsOnly bool) (*bepinexContract.BepInExUninstallResult, error) {
+	release, err := task.Acquire()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	result, err := bepinexUninstall.UninstallBepInEx()
+
+	gameDir, err := service.frameworkGameDir(&expectedGameDir)
 	if err != nil {
-		bepinexAudit.RecordBepInExFailure("uninstall", "BepInEx 卸载失败", err)
 		return nil, err
 	}
-	if result != nil && result.Removed {
-		if err := service.cleanupRecordsAfterUninstall(result.GameDir); err != nil {
-			bepinexAudit.RecordBepInExFailure("uninstall", "BepInEx 卸载后清理安装记录失败", err)
-			return nil, err
+	result, err := service.uninstallFrameworkAt(gameDir, recordsOnly)
+	if result != nil && !result.Skipped {
+		task.Reset()
+		if result.Removed {
+			bepinexAudit.RecordBepInExUninstallSuccess(result)
+		} else {
+			systemHelper.RecordLogSilently(systemHelper.LogEntry{
+				Namespace: "modDependence.bepInEx.clearMissingRecords",
+				Source:    "backend.bepInEx", Handler: "User", Level: logging.Info,
+				Action: result.Message, Reason: "确认框架缺失后提交本根登记清理", Data: map[string]interface{}{"gameDir": gameDir},
+			})
 		}
-		v2ProgressSnapshot.Clear()
 	}
-
-	bepinexAudit.RecordBepInExUninstallSuccess(result)
-	return result, nil
+	if err != nil {
+		bepinexAudit.RecordBepInExFailure("uninstall", "BepInEx 卸载或暂存清理未完成", err)
+	}
+	return result, err
 }
 
-// cleanupRecordsAfterUninstall 在 BepInEx 卸载成功后同步清理 V2 安装记录和环境 Mod 同步状态。
-// 职责：在单个事务内清空 V2 安装表，删除指向该游戏 BepInEx 目录的 Mod 同步记录，并将对应环境 Mod 重置为 disabled。
-// 使用：BepInExService.Uninstall 在确认 result.Removed 为真且仍持有 operationguard 锁时调用。
-// 边界：只清理 Mod 同步记录，不触碰蓝图记录与客户端资源库镜像文件；数据库未初始化时返回错误。
-// 逻辑流：1. 清空 mod_installed_* 四张表 => 2. 筛选并删除指向该游戏 BepInEx 目录的 mod 同步文件记录 => 3. 将无剩余同步记录的受影响或遗留已启用 Mod 项重置为 disabled。
-func (service *BepInExService) cleanupRecordsAfterUninstall(gameDir string) error {
-	if core.GLOBAL.DB == nil {
-		return fmt.Errorf("database is not initialized")
+// frameworkGameDir 职责：核对设置页确认的目录并返回本次操作根；使用：持写入许可的安装和卸载入口；边界：仅旧安装入口可以省略确认目录。
+func (service *BepInExService) frameworkGameDir(expectedGameDir *string) (string, error) {
+	if expectedGameDir != nil && !filepath.IsAbs(*expectedGameDir) {
+		return "", fmt.Errorf("请确认一个绝对游戏目录后再操作")
 	}
-	bepInExDir := strings.ToLower(filepath.Clean(filepath.Join(strings.TrimSpace(gameDir), "BepInEx")))
-	now := time.Now()
-
-	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledFile{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledPackageComponent{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledComponent{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("1 = 1").Delete(&installedModel.ModInstalledPackage{}).Error; err != nil {
-			return err
-		}
-
-		syncedMods := make([]environmentModel.EnvSyncedFile, 0)
-		if err := tx.Where("kind = ?", "mod").Find(&syncedMods).Error; err != nil {
-			return err
-		}
-		matchedFileIDs := make([]uint, 0, len(syncedMods))
-		affectedItemSet := make(map[string]struct{})
-		remainingItemSet := make(map[string]struct{})
-		for _, record := range syncedMods {
-			if service.syncedFileBelongsToBepInExDir(bepInExDir, record) {
-				matchedFileIDs = append(matchedFileIDs, record.ID)
-				if record.ItemID != "" {
-					affectedItemSet[record.ItemID] = struct{}{}
-				}
-			} else if record.ItemID != "" {
-				remainingItemSet[record.ItemID] = struct{}{}
-			}
-		}
-
-		if len(matchedFileIDs) > 0 {
-			if err := tx.Where("id IN ?", matchedFileIDs).Delete(&environmentModel.EnvSyncedFile{}).Error; err != nil {
-				return err
-			}
-		}
-
-		resetItemIDs := make([]string, 0, len(affectedItemSet))
-		for itemID := range affectedItemSet {
-			if _, stillSynced := remainingItemSet[itemID]; !stillSynced {
-				resetItemIDs = append(resetItemIDs, itemID)
-			}
-		}
-		if len(resetItemIDs) > 0 {
-			if err := tx.Model(&environmentModel.EnvItem{}).
-				Where("id IN ? AND kind = ?", resetItemIDs, "mod").
-				Updates(map[string]interface{}{
-					"state":      environmentHelper.EnvironmentStateDisabled,
-					"updated_at": now,
-				}).Error; err != nil {
-				return err
-			}
-		}
-
-		// 若存在已标记为 enabled 但无其它有效同步记录的 Mod 项，一并复位为 disabled 避免残留假启用态。
-		enabledMods := make([]environmentModel.EnvItem, 0)
-		if err := tx.Where("kind = ? AND state = ?", "mod", environmentHelper.EnvironmentStateEnabled).Find(&enabledMods).Error; err != nil {
-			return err
-		}
-		orphanEnabledIDs := make([]string, 0, len(enabledMods))
-		for _, item := range enabledMods {
-			if _, stillSynced := remainingItemSet[item.ID]; !stillSynced {
-				orphanEnabledIDs = append(orphanEnabledIDs, item.ID)
-			}
-		}
-		if len(orphanEnabledIDs) > 0 {
-			if err := tx.Model(&environmentModel.EnvItem{}).
-				Where("id IN ? AND kind = ?", orphanEnabledIDs, "mod").
-				Updates(map[string]interface{}{
-					"state":      environmentHelper.EnvironmentStateDisabled,
-					"updated_at": now,
-				}).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// syncedFileBelongsToBepInExDir 判断一条环境 Mod 同步记录是否指向被卸载的 BepInEx 目录。
-// 职责：按 Windows 大小写不敏感路径规则检查 TargetRootPath 与 TargetPath 是否位于目标 BepInEx 目录内。
-// 使用：cleanupRecordsAfterUninstall 筛选待清理的 environment_synced_files 记录时调用。
-// 边界：bepInExDir 必须是已清洗并转小写的绝对路径；仅做路径归属判断，不访问文件系统。
-func (service *BepInExService) syncedFileBelongsToBepInExDir(lowerBepInExDir string, record environmentModel.EnvSyncedFile) bool {
-	if lowerBepInExDir == "" {
-		return false
+	gameDir, err := gamepath.GetConfiguredGameDir()
+	if err != nil {
+		return "", err
 	}
-	if root := strings.TrimSpace(record.TargetRootPath); root != "" {
-		if fileops.IsSubPath(lowerBepInExDir, strings.ToLower(filepath.Clean(root))) {
-			return true
-		}
+	if expectedGameDir != nil && !paths.Equal(gameDir, *expectedGameDir) {
+		return "", fmt.Errorf("游戏目录已变化，请在设置页重新确认后操作")
 	}
-	if target := strings.TrimSpace(record.TargetPath); target != "" {
-		if fileops.IsSubPath(lowerBepInExDir, strings.ToLower(filepath.Clean(target))) {
-			return true
-		}
-	}
-	return false
+	return gameDir, nil
 }
 
 // Update 更新或补装 BepInEx 前置框架。
@@ -222,28 +147,35 @@ func (service *BepInExService) syncedFileBelongsToBepInExDir(lowerBepInExDir str
 // @MCP:destructive true
 // @MCP:handler toolUpdateBepInEx
 func (service *BepInExService) Update() (*bepinexContract.BepInExInstallResult, error) {
-	release, err := operationguard.Acquire()
+	release, err := task.Acquire()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	status, err := service.GetStatus()
+	gameDir, err := gamepath.GetConfiguredGameDir()
 	if err != nil {
 		return nil, err
 	}
+	if err := mutation.CheckAvailable(core.GLOBAL.DB, gameDir); err != nil {
+		return nil, err
+	}
+	status := bepinexStatus.CheckBepInExStatus(gameDir)
 	if status.Installed {
+		if err := mutation.CheckSelectedGame(gameDir); err != nil {
+			return nil, err
+		}
 		result := &bepinexContract.BepInExInstallResult{
 			GameDir:   status.GameDir,
 			Installed: false,
 			Skipped:   true,
 			Message:   "BepInEx 已安装，跳过重复安装",
-			Status:    *status,
+			Status:    status,
 		}
 		bepinexAudit.RecordBepInExInstallResult("update", result)
 		return result, nil
 	}
 
-	result, err := bepinexInstall.InstallBepInEx()
+	result, err := bepinexInstall.InstallAt(context.Background(), gameDir)
 	if err != nil {
 		bepinexAudit.RecordBepInExFailure("update", "BepInEx 更新失败", err)
 		return nil, err
@@ -282,6 +214,9 @@ func (service *BepInExService) GetStatus() (*bepinexContract.BepInExStatus, erro
 	}
 
 	status := bepinexStatus.CheckBepInExStatus(gameDir)
+	if !status.Installed {
+		status.CanClearMissingRecords = service.canClearMissingFrameworkRecords(gameDir)
+	}
 	return &status, nil
 }
 

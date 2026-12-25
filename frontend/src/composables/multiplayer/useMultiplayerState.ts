@@ -4,10 +4,11 @@
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch} from 'vue'
 import {accountIsAuthenticated} from '../../pages/services/account'
 import * as api from '../../pages/services/multiplayer'
+import {parseModerationFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 import {codeText, type GamePortPreset, type LobbyQuery, type MultiplayerActionResult, type MultiplayerState, type RoomCreateForm, type RoomResolveResult} from '../../types/multiplayer'
 
 const state = ref<MultiplayerState | null>(null)
-const lastAction = ref<{ok: boolean; text: string} | null>(null)
+const lastAction = ref<{ok: boolean; text: string; moderation?: ModerationFeedback} | null>(null)
 let listenerCount = 0
 let disposeListener: (() => void) | null = null
 
@@ -23,7 +24,10 @@ async function restore(): Promise<void> {
 // 说明：用户操作反馈使用统一码表，自动恢复不重复弹出错误。
 function report(result: MultiplayerActionResult, successText = ''): boolean {
   const ok = result.code === 0
-  if (!ok) lastAction.value = {ok, text: codeText(result.code, result.msg)}
+  if (!ok) {
+    const moderation = result.code === 20212 ? parseModerationFeedback(result.data, 'MODERATION_KEYWORD_BLOCKED') : null
+    lastAction.value = {ok, text: moderation?.reason || codeText(result.code, result.msg), moderation: moderation ?? undefined}
+  }
   else if (successText) lastAction.value = {ok, text: successText}
   return ok
 }

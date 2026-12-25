@@ -106,14 +106,15 @@ export function scopedQueries(domain: string, scope: Readonly<Ref<string>>, back
     }
 
     // 主动写后刷新只强刷在用的查询，其余视图在重新进入时向 Go 校准。
-    async function refresh(key?: K, predicate?: QueryFilters['predicate']): Promise<void> {
+    async function refresh(key?: K, predicate?: QueryFilters['predicate'], includeObservers = false): Promise<void> {
       const selection = {...filter(key), predicate}
       const expectedScope = scope.value
       await queryClient.cancelQueries(selection)
       if (expectedScope !== scope.value) return
       await queryClient.invalidateQueries({...selection, refetchType: 'none'})
       if (expectedScope !== scope.value) return
-      await Promise.allSettled(queryClient.getQueryCache().findAll({...selection, type: 'active'})
+      await Promise.allSettled(queryClient.getQueryCache().findAll(selection)
+        .filter(query => query.isActive() || (includeObservers && query.getObserversCount() > 0))
         .map((query) => load(query.queryKey[3] as K, true)))
     }
 

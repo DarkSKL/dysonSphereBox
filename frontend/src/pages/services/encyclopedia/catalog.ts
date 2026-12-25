@@ -1,5 +1,6 @@
 import {shallowRef} from 'vue'
 import manifestData from '../../../data/encyclopedia/manifest.json'
+import {encyclopediaAchievements} from '../../../data/encyclopedia/achievements'
 import {encyclopediaGuides} from '../../../data/encyclopedia/guides'
 import type {EncyclopediaEntry, EncyclopediaKey, EncyclopediaKind} from '../../../types/encyclopedia'
 import {EncyclopediaDataError, validateManifest, validateRelations, validateShard} from './catalog-core'
@@ -48,7 +49,8 @@ export async function loadCatalogShard(kind: EncyclopediaKind): Promise<Encyclop
 export async function loadAllCatalog(): Promise<EncyclopediaEntry[]> {
   await Promise.all((Object.keys(loaders) as EncyclopediaKind[]).map(loadCatalogShard))
   const entries = cachedCatalog()
-  validateRelations(entries)
+  if (encyclopediaAchievements.length !== encyclopediaManifest.counts.achievement) throw new EncyclopediaDataError('schemaMismatch', '图鉴成就数量与清单不符')
+  validateRelations(entries, encyclopediaAchievements)
   return entries
 }
 export function resolveCatalogEntry(key: EncyclopediaKey): EncyclopediaEntry | undefined {

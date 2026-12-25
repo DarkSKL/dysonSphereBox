@@ -11,40 +11,37 @@ import type {ForumMyOverview, ForumMyPostFilterStatus} from '../../types/forum'
 
 // =============== 创作管理可视化仪表卡 ===============
 // 说明：面向本人主页右侧栏，默认以简略态仅展示交互式轨道环形图，底部提供展开触发条；
-//       点击底部触发条或将光标移至触发条位置时，平滑展开下方的状态占比列表与 2 GiB 云端托管空间刻度条。
-// 交互：悬停或聚焦任意环段或列表行时双向高亮并切换环心读数；点击任一状态直接筛选左侧「我的主页」列表或切至「草稿箱」；
+//       点击底部触发条或将光标移至触发条位置时，平滑展开下方的帖子状态占比列表与 2 GiB 云端托管空间刻度条。
+// 交互：悬停或聚焦任意环段或列表行时双向高亮并切换环心读数；点击任一状态直接筛选左侧「我的帖子」列表；
 //       悬停底部触发条可临时预览明细，移出卡片自动收起，点击触发条可固定或收起展开面板。
 // 边界：总数为 0 时渲染虚线空轨道与可读空态；单状态占 100% 时绘制整环不留断口；微小占比保留最小可见弧长但展示真实百分比。
 
 interface StudioSegmentItem {
-  readonly key: 'published' | 'pending' | 'rejected' | 'hidden' | 'drafts'
+  readonly key: 'published' | 'pending' | 'rejected' | 'withdrawn' | 'hidden'
   readonly label: string
   readonly count: number
   readonly share: number
   readonly colorVar: string
-  readonly isLocal?: boolean
   readonly isAlert?: boolean
   readonly targetStatus: ForumMyPostFilterStatus
-  readonly targetSection: 'posts' | 'drafts'
+  readonly targetSection: 'posts'
 }
 
 interface ArcGeometry {
   readonly key: StudioSegmentItem['key']
   readonly path: string
   readonly colorVar: string
-  readonly isLocal: boolean
   readonly isFullCircle: boolean
   readonly label: string
   readonly count: number
   readonly share: number
   readonly targetStatus: ForumMyPostFilterStatus
-  readonly targetSection: 'posts' | 'drafts'
+  readonly targetSection: 'posts'
 }
 
 const props = withDefaults(defineProps<{
   readonly overview: ForumMyOverview | null
-  readonly localDraftsCount: number
-  readonly activeSection?: 'posts' | 'drafts'
+  readonly activeSection?: 'posts'
   readonly activeStatus?: ForumMyPostFilterStatus
   readonly loading?: boolean
 }>(), {
@@ -54,27 +51,27 @@ const props = withDefaults(defineProps<{
 const isChartSkeleton = computed(() => Boolean(props.loading && !props.overview))
 
 const emit = defineEmits<{
-  (event: 'select-filter', status: ForumMyPostFilterStatus, section: 'posts' | 'drafts'): void
+  (event: 'select-filter', status: ForumMyPostFilterStatus, section: 'posts'): void
 }>()
 
 const uid = `forum-studio-${++studioChartSerial}`
 const activeKey = ref<StudioSegmentItem['key'] | null>(null)
 
 // =============== 状态口径与占比计算 ===============
-// 说明：云端帖子使用服务端 postCounts，本地草稿使用 SQLite 草稿计数；仅当存在已下架帖时展示「已下架」行以保持侧栏紧凑。
+// 说明：云端帖子使用服务端 postCounts；仅当存在已下架或版务隐藏帖时展示对应行以保持侧栏紧凑（本机草稿统一收口在创作工作台）。
 const rawCounts = computed(() => {
   const counts = props.overview?.postCounts
   const published = Math.max(0, counts?.published ?? 0)
   const pending = Math.max(0, counts?.pending ?? 0)
   const rejected = Math.max(0, counts?.rejected ?? 0)
+  const withdrawn = Math.max(0, counts?.withdrawn ?? 0)
   const hidden = Math.max(0, counts?.hidden ?? 0)
-  const drafts = Math.max(0, props.localDraftsCount ?? 0)
-  return {published, pending, rejected, hidden, drafts}
+  return {published, pending, rejected, withdrawn, hidden}
 })
 
 const totalCreations = computed(() => {
   const c = rawCounts.value
-  return c.published + c.pending + c.rejected + c.hidden + c.drafts
+  return c.published + c.pending + c.rejected + c.withdrawn + c.hidden
 })
 
 const segments = computed<StudioSegmentItem[]>(() => {
@@ -111,25 +108,27 @@ const segments = computed<StudioSegmentItem[]>(() => {
       targetStatus: 'rejected',
       targetSection: 'posts',
     },
-    {
-      key: 'drafts',
-      label: '本地草稿',
-      count: c.drafts,
-      share: ratio(c.drafts),
-      colorVar: 'var(--ds-brand)',
-      isLocal: true,
-      targetStatus: 'all',
-      targetSection: 'drafts',
-    },
   ]
 
-  if (c.hidden > 0) {
-    list.splice(3, 0, {
-      key: 'hidden',
+  if (c.withdrawn > 0) {
+    list.push({
+      key: 'withdrawn',
       label: '已下架',
+      count: c.withdrawn,
+      share: ratio(c.withdrawn),
+      colorVar: 'var(--ds-text-muted)',
+      targetStatus: 'withdrawn',
+      targetSection: 'posts',
+    })
+  }
+
+  if (c.hidden > 0) {
+    list.push({
+      key: 'hidden',
+      label: '版务隐藏',
       count: c.hidden,
       share: ratio(c.hidden),
-      colorVar: 'var(--ds-text-muted)',
+      colorVar: 'var(--ds-error)',
       targetStatus: 'hidden',
       targetSection: 'posts',
     })
@@ -197,7 +196,6 @@ const arcs = computed<ArcGeometry[]>(() => {
       key: only.key,
       path: '',
       colorVar: only.colorVar,
-      isLocal: Boolean(only.isLocal),
       isFullCircle: true,
       label: only.label,
       count: only.count,
@@ -235,7 +233,6 @@ const arcs = computed<ArcGeometry[]>(() => {
       key: item.key,
       path: buildArcPath(RING_R, startDeg, endDeg),
       colorVar: item.colorVar,
-      isLocal: Boolean(item.isLocal),
       isFullCircle: false,
       label: item.label,
       count: item.count,
@@ -406,7 +403,6 @@ function setActive(key: StudioSegmentItem['key'] | null): void {
 
 function isSegmentSelected(item: Pick<StudioSegmentItem, 'targetStatus' | 'targetSection'>): boolean {
   if (!props.activeSection) return false
-  if (item.targetSection === 'drafts') return props.activeSection === 'drafts'
   return props.activeSection === 'posts' && props.activeStatus === item.targetStatus
 }
 
@@ -424,7 +420,7 @@ const chartAriaLabel = computed(() => {
   <!-- ~ 创作管理可视化仪表卡 -->
   <!-- * 说明：默认展示简略版轨道环形图，底部扩展触发条可展开状态占比快捷列表与云端托管空间刻度条 -->
   <!-- * 交互：点击底部扩展条固定/收起，或悬停扩展条临时预览下方图表；悬停/聚焦环段或状态行同步切换环心指标，点击直达对应筛选 -->
-  <!-- * 依赖：overview（MyOverview 配额与状态计数）与 localDraftsCount（本地草稿数量） -->
+  <!-- * 依赖：overview（MyOverview 配额与状态计数） -->
   <!-- * 边界：全部计数为 0 时呈现虚线空轨道与可点击空态行；未通过计数大于 0 时突出警示色；折叠态屏蔽下方按钮键盘焦点 -->
   <div
     v-if="isChartSkeleton"
@@ -497,20 +493,6 @@ const chartAriaLabel = computed(() => {
         role="img"
         :aria-label="chartAriaLabel"
       >
-        <defs>
-          <!-- 本地草稿斜纹纹理：视觉区分本机 SQLite 草稿与云端帖子 -->
-          <pattern
-            :id="`${uid}-draft-hatch`"
-            width="6"
-            height="6"
-            patternUnits="userSpaceOnUse"
-            patternTransform="rotate(45)"
-          >
-            <rect width="6" height="6" fill="var(--ds-brand)" fill-opacity="0.24" />
-            <line x1="0" y1="0" x2="0" y2="6" stroke="var(--ds-brand)" stroke-width="2.4" />
-          </pattern>
-        </defs>
-
         <!-- 外圈 24 道精密刻度线 -->
         <g class="dial-ticks" aria-hidden="true">
           <line
@@ -545,12 +527,11 @@ const chartAriaLabel = computed(() => {
               :class="{
                 'is-active': activeKey === arc.key,
                 'is-dimmed': activeKey !== null && activeKey !== arc.key,
-                'is-local': arc.isLocal,
               }"
               :cx="CX"
               :cy="CY"
               :r="RING_R"
-              :stroke="arc.isLocal ? `url(#${uid}-draft-hatch)` : arc.colorVar"
+              :stroke="arc.colorVar"
               tabindex="0"
               role="button"
               :aria-label="`${arc.label} ${arc.count} 篇，占比 ${formatPercentText(arc.share)}，点击查看`"
@@ -567,10 +548,9 @@ const chartAriaLabel = computed(() => {
               :class="{
                 'is-active': activeKey === arc.key,
                 'is-dimmed': activeKey !== null && activeKey !== arc.key,
-                'is-local': arc.isLocal,
               }"
               :d="arc.path"
-              :stroke="arc.isLocal ? `url(#${uid}-draft-hatch)` : arc.colorVar"
+              :stroke="arc.colorVar"
               tabindex="0"
               role="button"
               :aria-label="`${arc.label} ${arc.count} 篇，占比 ${formatPercentText(arc.share)}，点击查看`"
@@ -674,7 +654,6 @@ const chartAriaLabel = computed(() => {
               >
                 <span
                   class="row-swatch"
-                  :class="{'is-local': item.isLocal}"
                   :style="{'--swatch-color': item.colorVar}"
                   aria-hidden="true"
                 />
@@ -682,7 +661,6 @@ const chartAriaLabel = computed(() => {
                 <span class="row-bar-track" aria-hidden="true">
                   <span
                     class="row-bar-fill"
-                    :class="{'is-local': item.isLocal}"
                     :style="{
                       width: item.count > 0 ? `${Math.max(8, Math.round(item.share * 100))}%` : '0%',
                       '--swatch-color': item.colorVar,
@@ -971,15 +949,6 @@ const chartAriaLabel = computed(() => {
   height: 8px;
   border-radius: 2px;
   background: var(--swatch-color);
-
-  &.is-local {
-    background: repeating-linear-gradient(
-      45deg,
-      var(--swatch-color) 0 2px,
-      transparent 2px 4px
-    );
-    box-shadow: inset 0 0 0 1px var(--swatch-color);
-  }
 }
 
 .row-name {
@@ -1002,14 +971,6 @@ const chartAriaLabel = computed(() => {
   border-radius: 2px;
   background: var(--swatch-color);
   transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
-
-  &.is-local {
-    background: repeating-linear-gradient(
-      -45deg,
-      var(--swatch-color) 0 3px,
-      transparent 3px 5px
-    );
-  }
 }
 
 .row-count {

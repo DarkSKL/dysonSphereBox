@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {ArrowUp, RotateCw, Store, Wrench, X} from '@lucide/vue'
 import {computed} from 'vue'
+import {backupHint} from '../../../services/installed-mod-repository'
 import ResourceCard from './resource-card.vue'
 
 // =============== 市场资源展示契约 ===============
@@ -10,6 +11,7 @@ const props = withDefaults(defineProps<{
   title: string
   version: string
   description: string
+  backedUp?: boolean
   updateVersion?: string
   updateDisabled?: boolean
   updating?: boolean
@@ -45,8 +47,8 @@ const emit = defineEmits<{
 // 说明：全局禁用仅限制升级入口；失败时仍显示传入的已安装版本，错误详情收进悬停提示。
 const busy = computed(() => props.updating || props.uninstalling)
 const upgradeDisabled = computed(() => busy.value || props.updateDisabled)
-const hasFailure = computed(() => Boolean(props.failureMessage.trim()))
-const hasUpgradeBadge = computed(() => Boolean(props.updateVersion) && !hasFailure.value && !props.conflicted && !props.updating)
+const hasFailure = computed(() => !props.backedUp && Boolean(props.failureMessage.trim()))
+const hasUpgradeBadge = computed(() => !props.backedUp && Boolean(props.updateVersion) && !hasFailure.value && !props.conflicted && !props.updating)
 const upgradeLabel = computed(() => `升级至 ${props.updateVersion}`)
 const retryLabel = computed(() => props.updateVersion ? `重试升级至 ${props.updateVersion}` : '重试更新')
 const percent = computed(() => Number.isFinite(props.progress)
@@ -57,6 +59,7 @@ const progressLabel = computed(() => [stage.value, `${percent.value}%`, props.do
 const status = computed(() => {
   if (props.uninstalling) return '卸载中'
   if (props.updating) return '更新中'
+  if (props.backedUp) return '已备份'
   if (props.conflicted) return '待修复'
   if (hasFailure.value) return '更新失败'
   return '已启用'
@@ -64,7 +67,7 @@ const status = computed(() => {
 const cardTitle = computed(() => [
   props.title,
   `已安装版本：${props.version}`,
-  props.updateVersion ? `可更新至：${props.updateVersion}` : '',
+  props.backedUp ? backupHint : props.updateVersion ? `可更新至：${props.updateVersion}` : '',
   props.description,
   props.updating ? progressLabel.value : '',
   props.failureMessage,
@@ -104,10 +107,11 @@ function repairConflict(): void {
   >
     <ResourceCard
       class="market-resource-card__main w-full"
+      :class="{'is-backed-up': backedUp}"
       :name="title"
       :meta="version"
       :status="status"
-      :tone="conflicted && !updating ? 'conflict' : 'enabled'"
+      :tone="backedUp ? 'disabled' : conflicted && !updating ? 'conflict' : 'enabled'"
       :operating="busy"
       :aria-disabled="busy"
       :title="cardTitle"

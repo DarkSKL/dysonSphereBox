@@ -25,8 +25,8 @@ import (
 
 // 个人主页封面尺寸与体积约束，与服务端 POST /client/forum/my/banner 契约保持一致。
 const (
-	// MaxProfileBannerBytes 职责：限制单次个人主页封面上传不超过 2 MiB；使用：Base64 解码前后双重校验；边界：独立于 2 GiB 帖子托管配额。
-	MaxProfileBannerBytes = 2 << 20
+	// MaxProfileBannerBytes 职责：提供主页封面默认上限；使用：Base64 解码前后双重校验；边界：独立于帖子托管配额。
+	MaxProfileBannerBytes = 5 << 20
 	// MaxProfileBannerWidth 职责：限制个人主页封面最大宽度为 2560 像素；使用：客户端提前拦截超宽图；边界：比例自由。
 	MaxProfileBannerWidth = 2560
 	// MaxProfileBannerHeight 职责：限制个人主页封面最大高度为 1024 像素；使用：客户端提前拦截超高图；边界：比例自由。
@@ -36,7 +36,7 @@ const (
 // UploadMyBanner 校验 Base64 图片并以 multipart 表单字段 banner 上传个人主页封面。
 // 职责：检查大小、MIME 类型与图像合法性，通过论坛请求层上传并返回服务端最新封面路径。
 // 使用：ForumService.UploadMyBanner 在用户确认裁剪或选择封面图后调用。
-// 边界：仅接受 JPEG/PNG/WebP 且不超过 2 MiB、2560×1024；失败不缓存也不修改前端状态。
+// 边界：仅接受 JPEG/PNG/WebP，体积受当前会话限制，尺寸不超过 2560×1024；失败不缓存也不修改前端状态。
 // 逻辑流：1. 限长解码 Base64 并嗅探图片类型 => 2. 校验 JPEG/PNG 完整性与宽高上限 => 3. 构造单字段 banner multipart => 4. 发送认证请求并映射业务错误。
 func UploadMyBanner(ctx context.Context, sessionKey, fileName, contentBase64 string) (api.AuthorBannerResult, error) {
 	maxBytes := ActiveLimits(sessionKey).Files.MaxAuthorBannerBytes

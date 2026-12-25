@@ -5,14 +5,10 @@ import {
   IconFileText,
   IconGitBranch,
   IconHeartHandshake,
-  IconHome,
-  IconMessage2,
-  IconNetwork,
   IconRobot,
-  IconUser,
 } from '@tabler/icons-vue'
+import {communityNavigationIcons} from './community-icons'
 import CommunityPlanetsIcon from './community-planets-icon.vue'
-import FeedbackNebulaIcon from './feedback-nebula-icon.vue'
 import {gameNavigationIcons} from './game-icons'
 
 /** 描述可由侧边导航渲染的路由入口。 */
@@ -73,11 +69,13 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
     icon: CommunityPlanetsIcon,
     requiresAuth: true,
     navigation: [
-      { key: 'home', label: '首页', to: '/community', icon: IconHome, requiresAuth: true },
-      { key: 'forum', label: '论坛', to: '/community/forum', icon: IconMessage2, requiresAuth: true },
-      { key: 'multiplayer', label: '联机', to: '/community/multiplayer', icon: IconNetwork, requiresAuth: true },
-      { key: 'feedback', label: '反馈星系', to: '/community/feedback', icon: FeedbackNebulaIcon, requiresAuth: true },
-      { key: 'profile', label: '个人', to: '/community/profile', icon: IconUser, requiresAuth: true },
+      { key: 'home', label: '首页', to: '/community', icon: communityNavigationIcons.home, requiresAuth: true },
+      { key: 'forum', label: '论坛', to: '/community/forum', icon: communityNavigationIcons.forum, requiresAuth: true },
+      { key: 'market', label: '资源市场', to: '/community/market', icon: communityNavigationIcons.market, requiresAuth: true },
+      { key: 'multiplayer', label: '联机', to: '/community/multiplayer', icon: communityNavigationIcons.multiplayer, requiresAuth: true },
+      { key: 'feedback', label: '反馈星系', to: '/community/feedback', icon: communityNavigationIcons.feedback, requiresAuth: true },
+      { key: 'studio', label: '创作台', to: '/community/studio', icon: communityNavigationIcons.studio, requiresAuth: true },
+      { key: 'profile', label: '个人', to: '/community/profile', icon: communityNavigationIcons.profile, requiresAuth: true },
     ],
   },
   {
@@ -88,7 +86,7 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
     icon: IconRobot,
     navigation: [],
     requiresAuth: false,
-  }
+  },
 ]
 
 /** 根据实际匹配到的路由查找工作区，供侧栏和路由缓存共用。 */

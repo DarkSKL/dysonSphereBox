@@ -3,13 +3,13 @@ import {ExternalLink, Heart} from '@lucide/vue'
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {ABOUT_CREDIT_GROUPS, ABOUT_DISCLAIMER} from '../../../data/about-dossier'
+import {useSponsorModal} from '../../../composables/system/useSponsorModal'
 import type {AboutAccentTone, AboutDeveloperProfile, AboutTagTone} from '../../../types/about'
 import MemberAvatar from './member-avatar.vue'
-import SponsorPopover from './sponsor-popover.vue'
 
 // =============== 右上角开发者头像群与切角履历浮卡 ===============
 // 说明：仿 GitHub Contributors 无外框重叠头像群，悬停时平滑扇开头像、高亮对应开发者星轨并弹出量化切角履历卡；
-//       右侧并置轻量的「致谢」与「赞助」按钮，按需互斥展开致谢名单浮卡或服务端驱动的赞助选择浮卡。
+//       右侧并置轻量的「致谢」与「赞助」按钮，分别展开致谢名单浮卡与全局居中赞助弹窗。
 // 使用：由 pages/system/about.vue 置于页面右上角，双向同步选中作者与悬停高亮轨道状态。
 // 边界：不在 <style scoped> 内使用 :global()；所有动效均受 animationsEnabled 与 reduced-motion 约束。
 
@@ -30,11 +30,11 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const {sponsorModalOpen, toggleSponsorModal} = useSponsorModal()
 const rootRef = ref<HTMLDivElement | null>(null)
 const openDevId = ref<string | null>(null)
 const activeTagIndex = ref(0)
 const creditsOpen = ref(false)
-const sponsorOpen = ref(false)
 let hideTimer: number | null = null
 
 const activeDev = computed<AboutDeveloperProfile | null>(() => {
@@ -106,7 +106,6 @@ const scheduleCloseDev = (delay = 210): void => {
 const handleAvatarEnter = (devId: string): void => {
   clearHideTimer()
   creditsOpen.value = false
-  sponsorOpen.value = false
   openDevId.value = devId
   emit('hover-dev', devId)
 }
@@ -118,7 +117,6 @@ const handleAvatarLeave = (): void => {
 const handleAvatarClick = (devId: string): void => {
   clearHideTimer()
   creditsOpen.value = false
-  sponsorOpen.value = false
   openDevId.value = devId
   emit('toggle-author', devId)
 }
@@ -135,7 +133,6 @@ const toggleCredits = (): void => {
   clearHideTimer()
   openDevId.value = null
   emit('hover-dev', null)
-  sponsorOpen.value = false
   creditsOpen.value = !creditsOpen.value
 }
 
@@ -144,7 +141,7 @@ const toggleSponsor = (): void => {
   openDevId.value = null
   emit('hover-dev', null)
   creditsOpen.value = false
-  sponsorOpen.value = !sponsorOpen.value
+  toggleSponsorModal()
 }
 
 const closeAll = (): void => {
@@ -154,7 +151,6 @@ const closeAll = (): void => {
     emit('hover-dev', null)
   }
   creditsOpen.value = false
-  sponsorOpen.value = false
 }
 
 const openCreditsPage = (): void => {
@@ -250,8 +246,8 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="dock-tool-btn dock-sponsor-btn"
-        :class="{ 'is-active': sponsorOpen }"
-        :aria-expanded="sponsorOpen"
+        :class="{ 'is-active': sponsorModalOpen }"
+        :aria-expanded="sponsorModalOpen"
         aria-haspopup="dialog"
         @click.stop="toggleSponsor"
       >
@@ -422,14 +418,6 @@ onBeforeUnmount(() => {
         </footer>
       </div>
     </div>
-
-    <!-- ~ 赞助选择切角浮卡 -->
-    <!-- * 说明：展示服务端赞助档位、当前赞助权益与爱发电跳链支付及订单认领入口 -->
-    <SponsorPopover
-      :open="sponsorOpen"
-      :animations-enabled="animationsEnabled"
-      @open-url="(url) => emit('open-url', url)"
-    />
   </div>
 </template>
 

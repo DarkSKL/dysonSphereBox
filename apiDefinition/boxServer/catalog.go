@@ -8,6 +8,7 @@ import (
 	api "DysonSphereBox/apiDefinition"
 	"DysonSphereBox/apiDefinition/cocreator"
 	"DysonSphereBox/apiDefinition/community"
+	"DysonSphereBox/apiDefinition/community/pages"
 	"DysonSphereBox/apiDefinition/feedback"
 	"DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/apiDefinition/modTranslation"
@@ -19,6 +20,7 @@ import (
 func Endpoints() []*api.ApiDesc {
 	endpoints := system.Endpoints()
 	endpoints = append(endpoints, community.Endpoints()...)
+	endpoints = append(endpoints, pages.Endpoints()...)
 	endpoints = append(endpoints, cocreator.Endpoints()...)
 	endpoints = append(endpoints, forum.Endpoints()...)
 	endpoints = append(endpoints, feedback.Endpoints()...)

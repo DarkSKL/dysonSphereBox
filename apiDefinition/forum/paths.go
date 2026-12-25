@@ -8,12 +8,18 @@ package forum
 const (
 	// PathCategories 查询启用的论坛分类列表。
 	PathCategories = "/client/forum/categories"
+	// PathCoverPresets 职责：定位官方论坛封面清单；使用：登录后按会话读取；边界：不拼接静态图片地址。
+	PathCoverPresets = "/client/forum/cover-presets"
 	// PathLimits 查询服务端当前生效的论坛内容与附件限制配置。
 	PathLimits = "/client/forum/limits"
 	// PathPosts 分页查询可见帖子（支持分类、作者、关键词与排序）或发布新帖子。
 	PathPosts = "/client/forum/posts"
 	// PathPostDetail 查询单篇帖子详情、提交编辑更新或删除帖子。
 	PathPostDetail = "/client/forum/posts/{{ID}}"
+	// PathPostWithdraw 职责：定位作者下架接口；使用：按帖子编号提交 POST；边界：不删除正文。
+	PathPostWithdraw = "/client/forum/posts/{{ID}}/withdraw"
+	// PathPostRestore 职责：定位作者重新上架接口；使用：按帖子编号提交 POST；边界：不能恢复版务隐藏。
+	PathPostRestore = "/client/forum/posts/{{ID}}/restore"
 	// PathPostShare 生成或获取公开可见帖子的分享短链。
 	PathPostShare = "/client/forum/posts/{{ID}}/share"
 	// PathShareResolve 按有效分享短码定位公开可见帖子。
@@ -83,3 +89,22 @@ type ReplyPathParams struct {
 	// ReplyID 职责：保存目标主楼或待定位回复的正整数 ID；使用：替换路径模板中的 {{ReplyID}}；边界：必须为正整数。
 	ReplyID uint
 }
+
+const (
+	// PathPostLike 职责：定位帖子点赞接口；使用：PUT；边界：仅保存相对路径。
+	PathPostLike = "/client/forum/posts/{{ID}}/like"
+	// PathPostFavorite 职责：定位帖子收藏接口；使用：PUT；边界：仅保存相对路径。
+	PathPostFavorite = "/client/forum/posts/{{ID}}/favorite"
+	// PathMyFavorites 职责：定位我的收藏接口；使用：GET；边界：仅保存相对路径。
+	PathMyFavorites = "/client/forum/my/favorites"
+	// PathPostReplyLike 职责：定位回复点赞接口；使用：PUT；边界：仅保存相对路径。
+	PathPostReplyLike = "/client/forum/posts/{{PostID}}/replies/{{ReplyID}}/like"
+)
+
+// 网页与收集表写入路由由论坛请求目录使用。
+const (
+	// PathSurveyResponse 职责：定位收集表填报路由；使用：PUT；边界：ID 为收集表编号。
+	PathSurveyResponse = "/client/forum/surveys/{{ID}}/response"
+	// PathSurveyState 职责：定位收集表开关路由；使用：PUT；边界：仅作者操作。
+	PathSurveyState = "/client/forum/surveys/{{ID}}/state"
+)

@@ -6,21 +6,16 @@ package headless
 
 import (
 	"fmt"
-	"strings"
 
 	"DysonSphereBox/helper/modDependence/headless/contract"
 )
 
 // unconfiguredHeadlessIssues 构造未配置游戏目录时的问题列表。
-// 职责：为设置页引导用户选择 DSPGAME.exe 提供基础问题文案。
+// 职责：引导用户在设置页选择游戏目录。
 // 使用：BuildUnconfiguredHeadlessEnvironmentStatus 调用。
 // 边界：只处理未配置状态，不访问游戏目录。
-func unconfiguredHeadlessIssues(reason string) []string {
-	issues := []string{"未检测到 DSPGAME.exe，请先在设置页选择《戴森球计划》游戏目录。"}
-	if strings.TrimSpace(reason) != "" {
-		issues = append(issues, reason)
-	}
-	return issues
+func unconfiguredHeadlessIssues() []string {
+	return []string{"未找到有效的游戏目录，请先在设置页选择《戴森球计划》游戏目录。"}
 }
 
 // collectHeadlessIssues 汇总当前开服环境的阻塞问题。

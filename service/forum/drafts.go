@@ -51,12 +51,15 @@ func (service *ForumService) SaveLocalDraft(input api.SaveLocalDraftRequest) (ap
 	if err := forumHelper.ValidateDraftTextLengthsWithLimits(input.Title, input.Body, limits); err != nil {
 		return api.LocalDraftSummary{}, err
 	}
+	if err := forumHelper.ValidatePostCover("", input.CoverJPEG, input.CoverPreset); err != nil {
+		return api.LocalDraftSummary{}, err
+	}
 	if strings.TrimSpace(input.CoverJPEG) != "" {
 		if _, err := forumHelper.CoverPartWithLimit(input.CoverJPEG, limits.Files.MaxCoverBytes); err != nil {
 			return api.LocalDraftSummary{}, err
 		}
 	}
-	if strings.TrimSpace(input.Title) == "" && strings.TrimSpace(input.Body) == "" && strings.TrimSpace(input.CoverJPEG) == "" && strings.TrimSpace(input.ResourceSummary) == "" {
+	if strings.TrimSpace(input.Title) == "" && strings.TrimSpace(input.Body) == "" && strings.TrimSpace(input.CoverJPEG) == "" && input.CoverPreset == "" && strings.TrimSpace(input.ResourceSummary) == "" {
 		return api.LocalDraftSummary{}, forumHelper.InvalidInput("草稿内容为空，无需保存")
 	}
 	summary, err := forumHelper.SaveDraft(scopeKey, input)

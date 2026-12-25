@@ -11,11 +11,22 @@ const emit = defineEmits<{(event: 'open', key: EncyclopediaKey): void; (event: '
 // =============== 网格列数 ===============
 // 直接读取 auto-fill 排出的列，末页不足一行时仍能计入空列。名称开关可能只改变列宽，不改变容器尺寸。
 const grid = ref<HTMLElement>()
+const columns = ref(1)
 let observer: ResizeObserver | undefined
 function measureColumns(): void {
   if (!grid.value?.clientWidth) return
   const tracks = getComputedStyle(grid.value).gridTemplateColumns
-  if (tracks && tracks !== 'none') emit('columns', tracks.split(' ').length)
+  if (tracks && tracks !== 'none') {
+    columns.value = tracks.split(' ').length
+    emit('columns', columns.value)
+  }
+}
+/** 靠近边缘的两列向网格内展开名称，兼容末行未排满、缩放和窄窗口。 */
+function labelEdge(index: number): string | undefined {
+  if (props.showNames) return
+  const column = index % columns.value
+  if (column < 2 && column < columns.value / 2) return 'from-left'
+  if (column >= columns.value - 2) return 'from-right'
 }
 onMounted(() => {
   measureColumns()
@@ -38,10 +49,10 @@ onBeforeUnmount(() => observer?.disconnect())
       <div v-if="$slots.actions" class="section-actions"><slot name="actions" /></div>
     </header>
     <div ref="grid" class="entry-grid" :class="{'with-names': showNames}">
-      <button v-for="entry in entries" :key="`${entry.kind}:${entry.id}`" type="button" class="entry-button ds-bracket-hover" :aria-label="`${entry.name.zh}，${encyclopediaKindLabels[entry.kind]}，${entry.group}`"
+      <button v-for="(entry, index) in entries" :key="`${entry.kind}:${entry.id}`" type="button" class="entry-button ds-bracket-hover" :aria-label="`${entry.name.zh}，${encyclopediaKindLabels[entry.kind]}，${entry.group}`"
         :data-entry="`${entry.kind}:${entry.id}`" @click="emit('open', `${entry.kind}:${entry.id}`)">
         <EntryIcon :entry="entry" :size="40" />
-        <span class="entry-name">{{ entry.name.zh }}<span v-if="showKinds" class="entry-kind">{{ encyclopediaKindLabels[entry.kind] }}</span></span>
+        <span class="entry-name" :class="labelEdge(index)">{{ entry.name.zh }}<span v-if="showKinds" class="entry-kind">{{ encyclopediaKindLabels[entry.kind] }}<template v-if="entry.gameId !== undefined"> · {{ entry.gameId }}</template></span></span>
       </button>
     </div>
   </section>
@@ -64,12 +75,15 @@ onBeforeUnmount(() => observer?.disconnect())
 .entry-button { --bracket-size: 10px; --bracket-color: var(--ds-brand); --bracket-inset: -1px; }
 .entry-button:hover, .entry-button:focus-visible { z-index: 2; outline: none; background: var(--ds-active-bg); transform: translateY(-1px); }
 .entry-button:active { transform: scale(.96); transition-duration: 70ms; }
-.entry-name { position: absolute; top: calc(100% + 4px); left: 50%; z-index: 3; max-width: 180px; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 3px 7px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-primary); font-size: 12px; line-height: 1.5; opacity: 0; visibility: hidden; transform: translateX(-50%); pointer-events: none; white-space: nowrap; }
-.entry-button:hover .entry-name, .entry-button:focus-visible .entry-name { opacity: 1; visibility: visible; }
+// 隐藏时不生成布局盒，避免不可见的长等级名称计入页面可滚动宽度。
+.entry-name { display: none; position: absolute; top: calc(100% + 4px); z-index: 3; width: max-content; max-width: min(180px, calc(50cqi - 16px)); box-sizing: border-box; border: 1px solid var(--ds-border-default); border-radius: 2px; padding: 3px 7px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-primary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; pointer-events: none; }
+.entry-name.from-left { left: 0; }
+.entry-name.from-right { right: 0; }
+.entry-button:hover .entry-name, .entry-button:focus-visible .entry-name, .with-names .entry-name { display: block; }
 .entry-kind { display: block; color: var(--ds-text-secondary); font-size: 11px; }
 .with-names { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
 .with-names .entry-button { justify-content: flex-start; padding: 8px 4px 6px; }
-.with-names .entry-name { position: static; width: 100%; max-width: 100%; border: 0; padding: 4px 2px 0; background: transparent; line-height: 1.4; opacity: 1; visibility: visible; transform: none; white-space: normal; overflow-wrap: anywhere; }
+.with-names .entry-name { position: static; width: 100%; max-width: 100%; border: 0; padding: 4px 2px 0; background: transparent; line-height: 1.4; }
 @container encyclopedia (max-width: 600px) { .entry-section { padding: 0 12px 12px; } .section-heading { margin-inline: -12px; padding-inline: 12px 16px; } .entry-grid { grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); } .with-names { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); } }
 @media (prefers-reduced-motion: reduce) { .entry-button { transition: none; } }
 </style>

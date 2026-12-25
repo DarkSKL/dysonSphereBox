@@ -1,6 +1,6 @@
 package environment
 
-// 文件职责：解析环境管理涉及的客户端资源库、游戏 Mod、蓝图和存档目录。
+// 文件职责：解析环境管理涉及的客户端资源库、游戏 Mod、蓝图、存档和机甲目录。
 // 使用：环境管理服务在概览、列表扫描和首次同步预览时调用。
 // 边界：只解析和探测目录，不创建资源文件、不复制资源、不写入数据库配置。
 
@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,8 @@ const (
 	ConfigKeyBlueprintDirPath = "BlueprintDirPath"
 	// ConfigKeySaveDirPath 职责：保存用户确认的存档根目录配置键；使用：存档根目录解析优先读取；边界：值不存在时回退自动探测。
 	ConfigKeySaveDirPath = "SaveDirPath"
+	// ConfigKeyMechaDirPath 职责：记录机甲皮肤目录配置键；使用：自动探测前读取；边界：仅保存用户确认过的目录。
+	ConfigKeyMechaDirPath = "MechaDirPath"
 	// EnvironmentStateDefault 职责：表示资源库项目尚未明确启用或禁用；使用：只读扫描和新导入项展示；边界：临时 syncing 不写入该值。
 	EnvironmentStateDefault = "default"
 	// EnvironmentStateEnabled 职责：表示资源已同步到游戏目录；使用：首次纳管和后续启用成功后展示；边界：只读资源库扫描不会猜测启用状态。
@@ -91,6 +94,64 @@ func (resolver Resolver) LibraryRoot(resourceParts ...string) (string, error) {
 
 	parts := append([]string{appDataRoot}, resourceParts...)
 	return filepath.Join(parts...), nil
+}
+
+// LibrarySubdir 职责：将资源类型映射到便携库固定子目录。
+// 使用：库路径解析、市场导入选址时调用；边界：游戏存档和未知类型不属于便携库。
+func (resolver Resolver) LibrarySubdir(kind string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "mod":
+		return "plugins", true
+	case "blueprint":
+		return "blueprints", true
+	case "mecha":
+		return "mechas", true
+	case "shell":
+		return "shells", true
+	default:
+		return "", false
+	}
+}
+
+// ResolveLibraryPath 职责：将相对 appData 或相对类型子目录的库路径统一为绝对路径。
+// 使用：环境对账、启停删除、依赖检查和市场操作按资源类型定位库源时调用。
+// 边界：只做路径校验，不展开环境变量或探测磁盘；拒绝绝对路径、穿越、库根和模组的一级暂存路径。
+// 逻辑流：1. 校验类型与原始路径分段 => 2. 忽略大小写剥离一层类型前缀 => 3. 拼接后复核根目录边界。
+func (resolver Resolver) ResolveLibraryPath(kind, libraryPath string) (string, error) {
+	subdir, ok := resolver.LibrarySubdir(kind)
+	if !ok {
+		return "", fmt.Errorf("不支持的资源库类型: %s", kind)
+	}
+	path := strings.ReplaceAll(strings.TrimSpace(libraryPath), "\\", "/")
+	if !fs.ValidPath(path) || path == "." || strings.ContainsAny(path, ":\x00") || !filepath.IsLocal(filepath.FromSlash(path)) {
+		return "", fmt.Errorf("资源库相对路径无效: %q", libraryPath)
+	}
+	if first, rest, _ := strings.Cut(path, "/"); strings.EqualFold(first, subdir) {
+		path = rest
+	}
+	first, _, _ := strings.Cut(path, "/")
+	if subdir == "plugins" && IsModStagingName(strings.TrimRight(first, ". ")) {
+		return "", fmt.Errorf("模组暂存路径不能作为资源库项目: %q", libraryPath)
+	}
+	root, err := resolver.LibraryRoot(subdir)
+	if err != nil {
+		return "", err
+	}
+	fullPath := filepath.Join(root, filepath.FromSlash(path))
+	rel, err := filepath.Rel(root, fullPath)
+	if err != nil || !filepath.IsLocal(rel) || filepath.Clean(rel) == "." {
+		return "", fmt.Errorf("资源路径必须位于 %s 库内: %q", subdir, libraryPath)
+	}
+	return fullPath, nil
+}
+
+// cleanResourcePath 职责：规范已经选定的本地资源路径，保留真实文件名中的美元符号。
+// 使用：解压、镜像复制和按登记路径清理时调用；边界：空值不转换为当前目录，绝不展开环境变量。
+func cleanResourcePath(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	return filepath.Clean(path)
 }
 
 // ResolveModRoot 解析游戏侧 BepInEx/plugins 目录。
@@ -205,6 +266,25 @@ func (resolver Resolver) ResolveSaveRoot() RootResolution {
 	}
 
 	return RootResolution{Source: "missing", Confidence: "missing", Message: "未发现存档目录"}
+}
+
+// ResolveMechaRoot 职责：优先读取已确认的机甲目录；使用：概览、机甲扫描与导入；边界：缺失的默认候选需要确认，探测不创建目录。
+func (resolver Resolver) ResolveMechaRoot() RootResolution {
+	if path := resolver.configuredDir(ConfigKeyMechaDirPath); path != "" {
+		if !filepath.IsAbs(path) {
+			return RootResolution{Source: "missing", Confidence: "missing", NeedConfirm: true, Message: "请重新选择机甲目录"}
+		}
+		return RootResolution{Path: path, Source: "configured", Confidence: "confirmed", Exists: dirExists(path), Message: "已使用用户确认的机甲目录"}
+	}
+	documents := documentsRoot()
+	if documents == "" {
+		return RootResolution{Source: "missing", Confidence: "missing", NeedConfirm: true, Message: "未找到用户文档目录，请选择机甲目录"}
+	}
+	path := filepath.Join(documents, "Dyson Sphere Program", "Customize", "Mecha")
+	if dirExists(path) {
+		return RootResolution{Path: path, Source: "detected", Confidence: "detected", Exists: true, Message: "已从用户文档目录探测到机甲目录"}
+	}
+	return RootResolution{Path: path, Source: "default", Confidence: "guessed", NeedConfirm: true, Message: "默认机甲目录尚不存在，创建前需要确认"}
 }
 
 // configuredDir 读取并清理 Game 分组下的目录配置。

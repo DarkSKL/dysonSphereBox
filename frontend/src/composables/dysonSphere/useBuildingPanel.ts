@@ -14,14 +14,17 @@ import {parseStationParameters, STATION_FACTS} from '../../utils/station-paramet
 
 const LAB_ITEMS = new Set([2901, 2902])
 
-// 图鉴建筑功率（瓦），按图鉴中文名与稳定 ID 索引
-type EncyclopediaBuilding = {id: string; name?: {zh?: string}; properties?: {label: string; value: number}[]}
-const encyclopediaPower = new Map<string, {work: number; idle: number}>()
-for (const entry of buildingData as unknown as EncyclopediaBuilding[]) {
-  const value = (label: string): number => entry.properties?.find(property => property.label === label)?.value ?? 0
-  const power = {work: value('工作功率'), idle: value('待机功率')}
+// 图鉴建筑功率（瓦）优先按原版数字 ID 索引，缺少对应编号时再用译名解析出的稳定键。
+const encyclopediaPower = new Map<number | string, {work: number; idle: number}>()
+for (const entry of buildingData) {
+  const watts = (label: string): number | undefined => {
+    const value = entry.properties.find(property => property.label === label)?.value
+    return typeof value === 'number' ? value : undefined
+  }
+  // 分馏塔实际功率随流量变化，量化数据缺失时采用原型标注的基础值。
+  const power = {work: watts('工作功率') ?? watts('基础工作功率') ?? 0, idle: watts('待机功率') ?? 0}
   encyclopediaPower.set(entry.id, power)
-  if (entry.name?.zh) encyclopediaPower.set(entry.name.zh, power)
+  encyclopediaPower.set(entry.gameId, power)
 }
 
 /** 增产剂效果表，与后端 helper/quant/graph.go effects 一致：返回产出倍率、速度倍率与耗电倍率 */
@@ -119,7 +122,7 @@ export const useBuildingPanel = (w: BuildingPanelWorkspace, selection: Ref<AlgoV
     const recipe = building.recipeId ? recipes.value.get(building.recipeId) : undefined
     const production = productionOf(building)
     const spray = sprayOf(production)
-    const reference = encyclopediaPower.get(factoryEncyclopediaName(head.name))
+    const reference = encyclopediaPower.get(building.itemId) ?? encyclopediaPower.get(factoryEncyclopediaName(head.name))
     const baseWork = machine && machine.workEnergyPerTick > 0 ? machine.workEnergyPerTick * 60 : reference?.work ?? 0
     const workPower = baseWork * spray.effects.power
     const idlePower = machine && machine.idleEnergyPerTick > 0 ? machine.idleEnergyPerTick * 60 : reference?.idle ?? 0

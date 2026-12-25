@@ -1,9 +1,20 @@
 import type {EncyclopediaAchievement, EncyclopediaAchievementGroup} from '../../types/encyclopedia'
-import achievementsData from './achievements.json'
+import achievements from './achievements.json'
 
-// =============== 成就索引 ===============
-// 说明：128 个 Steam 成就，名称与达成条件对照游戏内成就列表，编号与顺序参考 BWIKI「成就」页；
-//       提示为本模块编写的简要说明，分组为本模块的阅读归类，不代表游戏内分类。数据位于 achievements.json，供前端与后端 MCP 共用。
-// 边界：不读取 Steam 或存档进度；关联条目只引用已收录的实体 key，构建期由 catalog 校验。
-export const encyclopediaAchievementGroups = achievementsData.groups as unknown as readonly {key: EncyclopediaAchievementGroup; label: string}[]
-export const encyclopediaAchievements = achievementsData.items as unknown as readonly EncyclopediaAchievement[]
+// =============== 成就阅读分组 ===============
+// 说明：分组只用于图鉴筛选，黑雾模式要求由成就各自的达成条件决定。
+export const encyclopediaAchievementGroups: readonly {key: EncyclopediaAchievementGroup; label: string}[] = [
+  {key: 'gathering', label: '采集与开局'},
+  {key: 'construction', label: '建造与物流'},
+  {key: 'icarus', label: '伊卡洛斯'},
+  {key: 'exploration', label: '星际探索'},
+  {key: 'production', label: '生产规模'},
+  {key: 'power', label: '电力与戴森球'},
+  {key: 'challenge', label: '通关挑战'},
+  {key: 'combat', label: '黑雾战斗'},
+]
+
+// =============== 原版成就索引 ===============
+// 说明：scripts/encyclopedia/achievements.py 校验分组和关联键，按原版编号生成中文条目。
+// 边界：仅展示离线数据，不读取平台或存档的解锁进度。
+export const encyclopediaAchievements: readonly EncyclopediaAchievement[] = achievements as EncyclopediaAchievement[]

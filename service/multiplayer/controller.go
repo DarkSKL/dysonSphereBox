@@ -33,8 +33,8 @@ import (
 // options 是控制器的可注入依赖。
 // 职责：隔离服务器地址、token、监听地址与状态推送；使用：生产默认值见 service.go，测试注入替身；边界：函数必须并发安全。
 type options struct {
-	socketURL      func() (string, error)
-	token          func() string
+	socketURL func() (string, error)
+	token     func() string
 	// dialTarget 职责：原子捕获同一会话快照下的控制链路地址与 token；使用：runSession 拨号前优先调用；边界：为空时回退 socketURL 与 token 以兼容测试替身。
 	dialTarget     func() (string, string, error)
 	listenAddrs    []string
@@ -821,6 +821,10 @@ func (c *controller) request(name string, opcode int, data any, out any) ActionR
 		if err := json.Unmarshal(reply.Data, out); err == nil {
 			result.Data = out
 		}
+	} else if opcode == mpConstant.OpRoomCreate && reply.Code == mpAPI.CodeBadRoomName {
+		if detail := socket.RoomNameFailure(reply); detail != nil {
+			result.Data = detail
+		}
 	} else if reply.Code != 0 && len(reply.Data) > 2 {
 		result.Data = reply.Data
 	}
@@ -842,7 +846,7 @@ func (c *controller) lobbyList(req mpAPI.LobbyListRequest) ActionResult {
 	if result.Code == 0 {
 		c.mu.Lock()
 		c.lobby.Total = reply.Total
-		c.lobby.List = append([]mpAPI.RoomSummary{}, reply.List...)
+		c.lobby.List = cloneRoomSummaries(reply.List)
 		c.mu.Unlock()
 		c.emit()
 	}
@@ -1290,6 +1294,24 @@ func (c *controller) finishRelayAdmissionRetry(sess *session, roomID string) {
 	c.mu.Unlock()
 }
 
+// cloneRoomSummary 深拷贝单个房间摘要中的切片字段。
+// 职责：隔离大厅缓存、事件合并与前端状态投影之间的 Ports 与 Members 切片；使用：lobbyList、mergeLobby、snapshotState；边界：保留 nil 语义（兼容旧服务端未返回 members），不修改原始结构体。
+func cloneRoomSummary(item mpAPI.RoomSummary) mpAPI.RoomSummary {
+	item.Ports = slices.Clone(item.Ports)
+	item.Members = slices.Clone(item.Members)
+	return item
+}
+
+// cloneRoomSummaries 深拷贝房间摘要列表。
+// 职责：生成不共享底层切片的房间摘要列表副本；使用：lobbyList 写入缓存与 snapshotState 构建投影；边界：入参为空时返回非 nil 空切片，保证前端 JSON 序列化为 [] 而非 null。
+func cloneRoomSummaries(list []mpAPI.RoomSummary) []mpAPI.RoomSummary {
+	cloned := make([]mpAPI.RoomSummary, len(list))
+	for i, item := range list {
+		cloned[i] = cloneRoomSummary(item)
+	}
+	return cloned
+}
+
 // mergeLobby 合并 lobby.change（持锁调用）。
 func (c *controller) mergeLobby(data mpAPI.LobbyChangeEvent) {
 	removed := map[string]bool{}
@@ -1299,11 +1321,11 @@ func (c *controller) mergeLobby(data mpAPI.LobbyChangeEvent) {
 	next := make([]mpAPI.RoomSummary, 0, len(c.lobby.List)+len(data.Upserted))
 	upserted := map[string]mpAPI.RoomSummary{}
 	for _, item := range data.Upserted {
-		upserted[item.RoomID] = item
+		upserted[item.RoomID] = cloneRoomSummary(item)
 	}
 	for _, item := range data.Upserted {
 		if !slices.ContainsFunc(c.lobby.List, func(old mpAPI.RoomSummary) bool { return old.RoomID == item.RoomID }) {
-			next = append(next, item)
+			next = append(next, cloneRoomSummary(item))
 			c.lobby.Total++
 		}
 	}
@@ -1331,7 +1353,7 @@ func (c *controller) snapshotState() State {
 		Connection:    ConnectionView{State: c.connState, LastErrorCode: c.lastErr, LastErrorMessage: c.lastMessage},
 		Notice:        c.notice,
 		Account:       AccountView{LoggedIn: c.opts.token() != ""},
-		Lobby:         LobbyView{Watching: c.lobby.Watching, Total: c.lobby.Total, List: append([]mpAPI.RoomSummary{}, c.lobby.List...)},
+		Lobby:         LobbyView{Watching: c.lobby.Watching, Total: c.lobby.Total, List: cloneRoomSummaries(c.lobby.List)},
 		Links:         []LinkView{},
 		LocalPorts:    []forward.LocalPort{},
 		Network: NetworkView{ObservedAddrs: []string{}, Targets: []forward.TargetState{}, ReportedAddrs: []p2p.ClassifiedAddr{},

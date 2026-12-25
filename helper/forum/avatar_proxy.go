@@ -21,6 +21,7 @@ import (
 
 	api "DysonSphereBox/apiDefinition/forum"
 	"DysonSphereBox/core"
+	"DysonSphereBox/core/diagnostics"
 	"DysonSphereBox/helper/forum/mediacache"
 	"DysonSphereBox/helper/system/account"
 )
@@ -235,6 +236,7 @@ func fetchAvatarImage(ctx context.Context, targetURL, serverHost string) (*media
 	req.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5")
 
 	clientCopy := *sharedAvatarHTTPClient()
+	clientCopy.Transport = avatarTransportWithDialGuard(clientCopy.Transport, serverHost)
 	clientCopy.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
 		if len(via) >= avatarProxyMaxRedirects {
 			return avatarProxyFetchError{status: http.StatusBadGateway}
@@ -285,6 +287,68 @@ func fetchAvatarImage(ctx context.Context, targetURL, serverHost string) (*media
 	header.Set("Content-Type", contentType)
 	header.Set("Content-Length", strconv.Itoa(len(data)))
 	return &mediacache.Image{Header: header, Data: data}, nil
+}
+
+// avatarTransportWithDialGuard 为单次头像请求复制传输并注入 DNS 后置校验。
+// 职责：让初始请求和重定向请求都在实际 TCP 建连前校验解析出的地址。
+// 使用：fetchAvatarImage 为每次请求克隆共享客户端后调用。
+// 边界：当前应用服务器同主机沿用原有本机访问能力，其它主机必须解析到公网 IP。
+func avatarTransportWithDialGuard(roundTripper http.RoundTripper, serverHost string) http.RoundTripper {
+	wrapped, ok := roundTripper.(diagnostics.Transport)
+	if !ok {
+		if wrappedPointer, pointerOK := roundTripper.(*diagnostics.Transport); pointerOK && wrappedPointer != nil {
+			wrapped = *wrappedPointer
+			ok = true
+		}
+	}
+	if !ok {
+		return roundTripper
+	}
+	transport, ok := wrapped.Base.(*http.Transport)
+	if !ok || transport == nil {
+		return roundTripper
+	}
+	transportCopy := transport.Clone()
+	transportCopy.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return dialAvatarTargetForHost(ctx, network, address, serverHost)
+	}
+	return diagnostics.Transport{Base: transportCopy}
+}
+
+// dialAvatarTargetForHost 解析并校验 DNS 返回的全部地址后建立 TCP 连接。
+// 职责：消除域名字面量检查与实际拨号之间的 DNS rebinding 窗口。
+// 使用：头像 HTTP 传输的 DialContext 调用，每次新建连接都会重新执行。
+// 边界：非同服主机只允许所有解析地址均为公网 IP；同服主机保留应用服务器本机访问能力。
+func dialAvatarTargetForHost(ctx context.Context, network, address, serverHost string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	normalizedHost := strings.ToLower(strings.TrimSuffix(host, "."))
+	allowServerHost := serverHost != "" && strings.EqualFold(normalizedHost, strings.TrimSuffix(strings.ToLower(serverHost), "."))
+	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(resolved) == 0 {
+		return nil, errors.New("头像目标 DNS 未返回地址")
+	}
+	for _, candidate := range resolved {
+		if !allowServerHost && !isPublicAvatarIP(candidate.IP) {
+			return nil, errors.New("头像目标 DNS 解析到非公网地址")
+		}
+	}
+
+	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+	var lastErr error
+	for _, candidate := range resolved {
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(candidate.IP.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
 }
 
 // detectSafeAvatarMIME 基于文件魔数校验响应正文是否为安全位图图片。

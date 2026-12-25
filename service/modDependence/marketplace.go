@@ -21,6 +21,11 @@ import (
 type MarketplaceService struct {
 }
 
+// GetThunderstoreCatalog 职责：提供全局排序所需的关键字命中集；使用：模组页中文分类、下载或点赞排序；边界：原分页签名和安装流程不变。
+func (service *MarketplaceService) GetThunderstoreCatalog(keyword string, force bool) ([]ModDependenceResponse.RemoteModPackageDTO, error) {
+	return marketplaceHelper.ThunderstoreCatalog(context.Background(), keyword, force)
+}
+
 // TranslateDescriptions 职责：暴露可选的描述批量翻译；使用：市场页为可见描述传入最多二十项及会话标识；边界：token 仅由 Go 持有，错误由页面保留原文并手动重试。
 func (service *MarketplaceService) TranslateDescriptions(texts []string, sessionKey string) (translationAPI.BatchData, error) {
 	return translationHelper.TranslateBatch(context.Background(), texts, sessionKey)

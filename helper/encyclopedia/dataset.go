@@ -1,6 +1,6 @@
 package encyclopedia
 
-// 文件职责：从嵌入的离线 JSON 加载图鉴分片、成就与科技说明，并建立只读索引。
+// 文件职责：从嵌入的离线 JSON 加载图鉴 schema v2 分片与成就，并建立只读索引。
 // 使用：helper/encyclopedia 查询函数与 service/system 业务契约；边界：不联网、不读取游戏文件、不修改嵌入数据。
 
 import (
@@ -15,13 +15,24 @@ import (
 // shardKinds 职责：固定图鉴分片类别顺序；使用：稳定加载和展示顺序；边界：与前端 white list 一致。
 var shardKinds = []string{"building", "item", "recipe", "technology", "resource"}
 
+// achievementGroups 职责：定义成就阅读分组与展示名；使用：成就搜索筛选；边界：与前端 achievements.ts 保持一致。
+var achievementGroups = []AchievementGroup{
+	{Key: "gathering", Label: "采集与开局"},
+	{Key: "construction", Label: "建造与物流"},
+	{Key: "icarus", Label: "伊卡洛斯"},
+	{Key: "exploration", Label: "星际探索"},
+	{Key: "production", Label: "生产规模"},
+	{Key: "power", Label: "电力与戴森球"},
+	{Key: "challenge", Label: "通关挑战"},
+	{Key: "combat", Label: "黑雾战斗"},
+}
+
 // dataset 职责：保存已加载的只读图鉴数据与索引；使用：所有查询共享；边界：加载后不再修改。
 type dataset struct {
 	manifest               Manifest
 	entries                []Entry
 	byKey                  map[string]int
-	notes                  TechnologyNotesFile
-	achievements           AchievementFile
+	achievements           []Achievement
 	achievementGroupLabels map[string]string
 }
 
@@ -68,10 +79,7 @@ func buildDataset() (*dataset, error) {
 	if err := readEmbeddedJSON("achievements.json", &result.achievements); err != nil {
 		return nil, err
 	}
-	if err := readEmbeddedJSON("technology-notes.json", &result.notes); err != nil {
-		return nil, err
-	}
-	for _, group := range result.achievements.Groups {
+	for _, group := range achievementGroups {
 		result.achievementGroupLabels[group.Key] = group.Label
 	}
 	return result, nil
@@ -94,39 +102,4 @@ func readEmbeddedJSON(name string, target any) error {
 // entryKey 职责：拼装图鉴实体唯一键；使用：关联解析与详情查询；边界：固定为 kind:id。
 func entryKey(entry Entry) string {
 	return entry.Kind + ":" + entry.ID
-}
-
-// technologyNote 职责：按实体 ID 与末尾等级匹配科技说明；使用：科技详情；边界：未收录的新等级不复用相邻等级效果。
-func (data *dataset) technologyNote(id string) (TechnologyNote, bool) {
-	if note, ok := data.notes.Research[id]; ok {
-		return TechnologyNote{Description: note[0], Effect: note[1]}, note[0] != "" || note[1] != ""
-	}
-	index := len(id) - 1
-	for index >= 0 && id[index] >= '0' && id[index] <= '9' {
-		index--
-	}
-	if index <= 0 || index >= len(id)-1 || id[index] != '-' {
-		return TechnologyNote{}, false
-	}
-	level := 0
-	for _, char := range id[index+1:] {
-		level = level*10 + int(char-'0')
-		if level > 1000 {
-			return TechnologyNote{}, false
-		}
-	}
-	series, ok := data.notes.Upgrades[id[:index]]
-	if !ok || level < 1 {
-		return TechnologyNote{}, false
-	}
-	if !series.Multiple {
-		if series.SingleEffect == "" {
-			return TechnologyNote{}, false
-		}
-		return TechnologyNote{Description: series.Description, Effect: series.SingleEffect}, true
-	}
-	if level > len(series.Effects) || series.Effects[level-1] == "" {
-		return TechnologyNote{}, false
-	}
-	return TechnologyNote{Description: series.Description, Effect: series.Effects[level-1]}, true
 }

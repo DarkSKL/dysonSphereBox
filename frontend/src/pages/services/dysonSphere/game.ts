@@ -5,10 +5,11 @@
 
 import {computed, ref} from 'vue'
 import {SelectDysonSphereDirectory} from '../../../../wailsjs/go/main/App'
-import {GetLatestVersion, GetStatus, Install, Uninstall} from '../../../../wailsjs/go/modDependence/BepInExService'
-import {contract, system} from '../../../../wailsjs/go/models'
+import {GetLatestVersion, GetStatus, InstallForGame, UninstallForGame} from '../../../../wailsjs/go/modDependence/BepInExService'
+import type {contract, system} from '../../../../wailsjs/go/models'
 import {GetConfig, SetConfig} from '../../../../wailsjs/go/system/ConfigurationService'
 import {CheckDysonSphereExe, LoadOrInitDysonSphereExe, OpenDysonSphereGame} from '../../../../wailsjs/go/system/EnvironmentService'
+import {refreshModResources} from '../../../services/installed-mod-repository'
 
 const GAME_CONFIG_GROUP = 'Game'
 const GAME_CONFIG_KEY = 'StartupFilePath'
@@ -31,6 +32,7 @@ const configuredGameDir = ref('')
 // 数据库中保存的原始值，目录失效时仍用于回显
 const storedGameDir = ref('')
 const isGameDirLoaded = ref(false)
+let gameDirRead = 0
 
 const assertDesktopBridge = (): void => {
   if (!(window as GameBridgeWindow).go) {
@@ -39,16 +41,43 @@ const assertDesktopBridge = (): void => {
 }
 
 // =============== 游戏目录 ===============
-// 说明：读取配置后再做一次 DSPGAME.exe 检测，区分“未配置”和“已保存但目录已失效”。
-export async function loadGameDirectory(): Promise<void> {
+// 安装前可核对已保存的路径，此读取不会变更共享状态。
+export async function readSavedGameDirectory(): Promise<string> {
   assertDesktopBridge()
+  return (await GetConfig(GAME_CONFIG_GROUP, GAME_CONFIG_KEY)).trim()
+}
+
+// 比较已保存路径与后端状态的游戏目录，兼容旧配置保存的可执行文件路径。
+export function isSameGameDirectory(left: string, right: string): boolean {
+  if (!left || !right) return false
+  const directoryKey = (path: string): string => path.replaceAll('/', '\\').replace(/\\+$/, '')
+    .toLowerCase().replace(/\\dspgame\.exe$/, '')
+  return directoryKey(left) === directoryKey(right)
+}
+
+// 读取配置后校验 DSPGAME.exe，仅发布未被更新请求取代的读取结果。
+export async function loadGameDirectory(): Promise<void> {
+  const read = ++gameDirRead
   try {
-    const stored = (await GetConfig(GAME_CONFIG_GROUP, GAME_CONFIG_KEY)).trim()
+    const stored = await readSavedGameDirectory()
+    if (read !== gameDirRead) return
+    const valid = Boolean(stored) && await CheckDysonSphereExe(stored)
+    if (read !== gameDirRead) return
     storedGameDir.value = stored
-    configuredGameDir.value = stored && await CheckDysonSphereExe(stored) ? stored : ''
+    configuredGameDir.value = valid ? stored : ''
+  } catch (error) {
+    if (read === gameDirRead) throw error
   } finally {
-    isGameDirLoaded.value = true
+    if (read === gameDirRead) isGameDirLoaded.value = true
   }
+}
+
+// 选定目录已保存，作废在途配置读取，避免旧校验完成后回写旧目录。
+const publishSelectedDirectory = (path: string): void => {
+  gameDirRead++
+  storedGameDir.value = path
+  configuredGameDir.value = path
+  isGameDirLoaded.value = true
 }
 
 // saveGameDirectory 保存手动填写的路径；后端会归一化为游戏目录，找不到 DSPGAME.exe 时拒绝保存。
@@ -69,8 +98,7 @@ export async function selectGameDirectory(): Promise<GameDirSelectResult> {
   if (!await CheckDysonSphereExe(path)) {
     return {status: 'invalid', path}
   }
-  storedGameDir.value = path
-  configuredGameDir.value = path
+  publishSelectedDirectory(path)
   return {status: 'saved', path}
 }
 
@@ -81,11 +109,11 @@ export async function detectGameDirectory(): Promise<string> {
   if (!path) {
     throw new Error('未能在 Steam 库中找到戴森球计划，请手动选择游戏目录。')
   }
-  storedGameDir.value = path
-  configuredGameDir.value = path
+  publishSelectedDirectory(path)
   return path
 }
 
+// =============== 启动游戏 ===============
 // openGame 启动已保存游戏目录中的戴森球计划游戏本体。
 // 说明：后端直接启动 DSPGAME.exe 且不等待游戏退出；调用前应确认 configuredGameDir 非空。
 export function openGame(): Promise<GameLaunchResult> {
@@ -106,16 +134,21 @@ export function getLatestBepInExPackage(): Promise<BepInExPackage> {
   return GetLatestVersion()
 }
 
-// installBepInEx 下载并安装 BepInEx；已安装时后端只确认或修复 Doorstop 配置。
-export function installBepInEx(): Promise<contract.BepInExInstallResult> {
+// installBepInEx 按已确认的绝对游戏目录安装或修复，由后端在写入前核对当前配置。
+export function installBepInEx(expectedGameDir: string): Promise<contract.BepInExInstallResult> {
   assertDesktopBridge()
-  return Install()
+  return InstallForGame(expectedGameDir)
 }
 
-// uninstallBepInEx 删除游戏目录下的 BepInEx 目录与 Doorstop 注入文件。
-export function uninstallBepInEx(): Promise<contract.BepInExUninstallResult> {
+// uninstallBepInEx 按确认时的绝对游戏目录提交，后端复核目录并决定是否只清理登记。
+export async function uninstallBepInEx(expectedGameDir: string, recordsOnly: boolean): Promise<contract.BepInExUninstallResult> {
   assertDesktopBridge()
-  return Uninstall()
+  try {
+    return await UninstallForGame(expectedGameDir, recordsOnly)
+  } finally {
+    // 提交后的暂存回收也可能报错，成功和失败都回读受影响的模组列表。
+    void refreshModResources('installer').catch(error => console.warn('刷新模组资源失败', error))
+  }
 }
 
 export const gameDirectory = configuredGameDir

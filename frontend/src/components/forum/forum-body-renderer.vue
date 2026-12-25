@@ -1,30 +1,47 @@
 <script setup lang="ts">
 import {AlertTriangle, FileArchive, FileCode2, Film, Image as ImageIcon, Package} from '@lucide/vue'
-import {computed} from 'vue'
+import {computed, nextTick, ref, watch} from 'vue'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
-import type {ForumBodyBlock, ForumDraftBindings, ForumMentionUser, ForumResource} from '../../types/forum'
+import {useForumCodex} from '../../composables/forum/useForumCodex'
+import {encyclopediaSpriteReady} from '../../pages/services/encyclopedia/catalog'
+import {buildForumMediaUrl} from '../../services/forum'
+import type {ForumBodyBlock, ForumCodexRef, ForumDraftBindings, ForumMentionUser, ForumPostEmbed, ForumPostSurvey, ForumResource} from '../../types/forum'
 import {
   buildForumPreviewSegments,
   buildForumReadingSegments,
   isImageResourceSlot,
   isNumericResourceSlot,
+  parseCodexToken,
 } from '../../utils/forum-markdown'
 import {formatFileSize} from '../../utils/format'
+import CommunityImageLightbox, {type CommunityLightboxImage} from '../common/community-image-lightbox.vue'
+import {buildCodexSpriteStyle, FORUM_CODEX_KIND_LABELS, resolveForumCodexEntrySync} from './forum-codex-meta'
+import ForumEmbedCard from './forum-embed-card.vue'
 import ForumResourceCard from './forum-resource-card.vue'
+import ForumSurveyCard from './forum-survey-card.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   body: string
   bodyFormat?: string
   bodyBlocks?: ForumBodyBlock[]
   resources?: ForumResource[]
+  embeds?: ForumPostEmbed[]
+  surveys?: ForumPostSurvey[]
   mentions?: ForumMentionUser[]
   currentUserId?: number
   busyAction?: string
   allowTextStyle?: boolean
   previewBindings?: ForumDraftBindings
-}>()
+  resolveImageUrl?: (resourceId: number) => string
+  hideReportButton?: boolean
+  collapsibleBlueprintPreview?: boolean
+}>(), {
+  hideReportButton: false,
+  collapsibleBlueprintPreview: false,
+})
 
 const emit = defineEmits<{
+  (event: 'open-codex', ref: ForumCodexRef): void
   (event: 'open-author', userId: number): void
   (event: 'copy-blueprint', resource: ForumResource): void
   (event: 'import-blueprint', resource: ForumResource): void
@@ -35,17 +52,216 @@ const emit = defineEmits<{
 }>()
 
 const isMarkdown = computed(() => props.bodyFormat === 'markdown')
+const rootRef = ref<HTMLElement | null>(null)
+const {ready: codexReady, load: loadForumCodex} = useForumCodex()
 const segments = computed(() => (
   isMarkdown.value
     ? props.previewBindings
       ? buildForumPreviewSegments(props.body, props.previewBindings, props.mentions, props.currentUserId, props.allowTextStyle)
-      : buildForumReadingSegments(props.body, props.bodyBlocks, props.resources, props.mentions, props.currentUserId, props.allowTextStyle)
+      : buildForumReadingSegments(props.body, props.bodyBlocks, props.resources, props.mentions, props.currentUserId, props.allowTextStyle, props.embeds, props.surveys, props.allowTextStyle)
     : []
 ))
 
+// =============== 行内游戏图鉴真实图标水合 ===============
+// 说明：保持 DOMPurify 禁止 style 属性的严格净化边界，在安全 HTML 挂载后以原生 DOM API 为 [data-forum-codex] 注入本地离线精灵图图标与成就徽标。
+function createAchievementSvg(size: number): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', String(size))
+  svg.setAttribute('height', String(size))
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '2')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  const paths = [
+    'M6 9H4.5a2.5 2.5 0 0 1 0-5H6',
+    'M18 9h1.5a2.5 2.5 0 0 0 0-5H18',
+    'M4 22h16',
+    'M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22',
+    'M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22',
+    'M18 2H6v7a6 6 0 0 0 12 0V2Z',
+  ]
+  for (const d of paths) {
+    const path = document.createElementNS(ns, 'path')
+    path.setAttribute('d', d)
+    svg.appendChild(path)
+  }
+  return svg
+}
+
+function hydrateCodexBadges(): void {
+  const host = rootRef.value
+  if (!host) return
+  const nodes = host.querySelectorAll<HTMLElement>('[data-forum-codex]')
+  if (!nodes.length) return
+  if (!codexReady.value) {
+    void loadForumCodex()
+  }
+  const interactive = !props.previewBindings
+  for (const el of Array.from(nodes)) {
+    const token = el.getAttribute('data-forum-codex') ?? ''
+    const refItem = parseCodexToken(token)
+    if (!refItem) continue
+    const kindLabel = FORUM_CODEX_KIND_LABELS[refItem.kind] ?? '图鉴'
+    const iconSize = refItem.mode === 'icon' ? 20 : 16
+
+    el.className = `forum-codex is-kind-${refItem.kind} is-mode-${refItem.mode}${interactive ? ' is-interactive' : ''}`
+    el.setAttribute('title', interactive ? `${kindLabel} · ${refItem.label}（点击查看详情）` : `${kindLabel} · ${refItem.label}`)
+    el.setAttribute('aria-label', `${kindLabel}：${refItem.label}`)
+
+    const iconHost = document.createElement('span')
+    iconHost.className = 'forum-codex-icon'
+    iconHost.setAttribute('aria-hidden', 'true')
+
+    if (refItem.kind === 'achievement') {
+      iconHost.classList.add('is-achievement')
+      iconHost.appendChild(createAchievementSvg(iconSize - 2))
+    } else {
+      const entry = codexReady.value ? resolveForumCodexEntrySync(refItem.kind, refItem.id) : undefined
+      const sprite = buildCodexSpriteStyle(entry, iconSize)
+      if (sprite) {
+        iconHost.classList.add('is-sprite')
+        if (sprite.monochrome) iconHost.classList.add('is-monochrome')
+        Object.assign(iconHost.style, sprite.style)
+      } else {
+        iconHost.classList.add('is-fallback')
+        iconHost.textContent = '◈'
+      }
+    }
+
+    if (refItem.mode === 'icon') {
+      el.replaceChildren(iconHost)
+    } else {
+      const labelSpan = document.createElement('span')
+      labelSpan.className = 'forum-codex-label'
+      labelSpan.textContent = refItem.label
+      el.replaceChildren(iconHost, labelSpan)
+    }
+  }
+}
+
+watch(
+  () => [segments.value, codexReady.value, encyclopediaSpriteReady.value] as const,
+  () => {
+    void nextTick(hydrateCodexBadges)
+  },
+  {immediate: true, flush: 'post'},
+)
+
+// =============== 多蓝图自动折叠防崩保护 ===============
+// 说明：同一篇主帖或单条回复中存在 >= 2 份可见蓝图时，自动开启蓝图预览折叠保护（单蓝图维持默认展开），
+//       避免同屏并行挂载多个大型工程图/三维视图引发卡顿或显存压力。
+const visibleBlueprintCount = computed(() => {
+  const seen = new Set<number>()
+  if (isMarkdown.value) {
+    if (props.previewBindings) return 0
+    for (const seg of segments.value) {
+      if (seg.kind === 'columns') {
+        for (const col of seg.columns) {
+          for (const leaf of col) {
+            if (leaf.kind === 'resource' && leaf.state === 'visible' && leaf.resource?.type === 'blueprint') {
+              seen.add(leaf.resource.id)
+            }
+          }
+        }
+      } else if (seg.kind === 'resource' && seg.state === 'visible' && seg.resource?.type === 'blueprint') {
+        seen.add(seg.resource.id)
+      }
+    }
+    return seen.size
+  }
+  for (const item of props.resources ?? []) {
+    if (item.type === 'blueprint') seen.add(item.id)
+  }
+  return seen.size
+})
+
+const effectiveCollapsibleBlueprintPreview = computed(() => (
+  props.collapsibleBlueprintPreview || visibleBlueprintCount.value >= 2
+))
+
+// =============== 正文/回复内可见图片统一放大灯箱 ===============
+// 说明：按阅读顺序汇总当前正文或单条回复中的所有可见图片（含双栏内与旧版纯文本附件），点击任意图即可放大缩放并在同组图片间切换。
+const bodyLightboxOpen = ref(false)
+const bodyLightboxIndex = ref(0)
+
+const galleryResources = computed<ForumResource[]>(() => {
+  const list: ForumResource[] = []
+  const seen = new Set<number>()
+  const pushImage = (res?: ForumResource): void => {
+    if (!res || res.type !== 'image' || seen.has(res.id)) return
+    seen.add(res.id)
+    list.push(res)
+  }
+
+  if (isMarkdown.value) {
+    if (props.previewBindings) return list
+    for (const seg of segments.value) {
+      if (seg.kind === 'columns') {
+        for (const col of seg.columns) {
+          for (const leaf of col) {
+            if (leaf.kind === 'resource' && leaf.state === 'visible') {
+              pushImage(leaf.resource)
+            }
+          }
+        }
+      } else if (seg.kind === 'resource' && seg.state === 'visible') {
+        pushImage(seg.resource)
+      }
+    }
+    return list
+  }
+
+  for (const item of props.resources ?? []) {
+    pushImage(item)
+  }
+  return list
+})
+
+const galleryLightboxImages = computed<CommunityLightboxImage[]>(() => (
+  galleryResources.value.map((res) => ({
+    id: res.id,
+    src: props.resolveImageUrl ? props.resolveImageUrl(res.id) : buildForumMediaUrl(res.id),
+    alt: res.name,
+    title: res.name,
+    size: res.size,
+    reportable: !props.hideReportButton,
+  }))
+))
+
+function openBodyImageLightbox(resource: ForumResource): void {
+  const idx = galleryResources.value.findIndex((item) => item.id === resource.id)
+  if (idx < 0) return
+  bodyLightboxIndex.value = idx
+  bodyLightboxOpen.value = true
+}
+
+function handleBodyLightboxReport(payload: {index: number}): void {
+  const target = galleryResources.value[payload.index]
+  if (target) {
+    emit('report-resource', target)
+  }
+}
+
 // 拦截正文中的 @ 提及胶囊与安全外链点击：提及跳转作者主页，外链改由桌面系统浏览器打开。
+// 从已净化的 HTML 取回图鉴短码，由阅读页决定如何打开详情。
+function openCodex(target: HTMLElement | null): boolean {
+  const token = target?.closest('[data-forum-codex]')?.getAttribute('data-forum-codex')
+  const item = token && parseCodexToken(token)
+  if (!item || props.previewBindings) return false
+  emit('open-codex', item)
+  return true
+}
+
 function handleMarkdownClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null
+  if (openCodex(target)) {
+    event.preventDefault()
+    return
+  }
   const mentionEl = target?.closest('[data-forum-mention]') as HTMLElement | null
   if (mentionEl) {
     event.preventDefault()
@@ -75,8 +291,8 @@ interface PreviewSlotCard {
 // 将源码分屏预览里的资源槽位解析为与正文阅读态同源的工坊附件条，避免裸露 [[resource:...]] 内部键名。
 function resolvePreviewSlot(slot: string, bound: boolean): PreviewSlotCard {
   const b = props.previewBindings
-  if (b && slot === 'blueprint' && b.blueprint) {
-    const bp = b.blueprint
+  if (b?.blueprints[slot]) {
+    const bp = b.blueprints[slot]
     return {
       kind: 'blueprint',
       kindLabel: '蓝图',
@@ -86,8 +302,8 @@ function resolvePreviewSlot(slot: string, bound: boolean): PreviewSlotCard {
         : [{text: '内联编码'}, {text: `${bp.blueprintCode?.length ?? 0} 字符`, mono: true}],
     }
   }
-  if (b && slot === 'mod' && b.mod) {
-    const mod = b.mod
+  if (b?.mods[slot]) {
+    const mod = b.mods[slot]
     const coord = [mod.namespace, mod.packageName].filter(Boolean).join('/')
     return {
       kind: 'mod',
@@ -98,20 +314,20 @@ function resolvePreviewSlot(slot: string, bound: boolean): PreviewSlotCard {
         : [coord ? {text: coord, mono: true} : {text: 'Thunderstore'}, mod.version ? {text: `v${mod.version}`, mono: true} : {text: '最新版'}],
     }
   }
-  if (b && slot === 'save' && b.save) {
+  if (b?.saves[slot]) {
     return {
       kind: 'save',
       kindLabel: '存档',
-      title: b.save.name,
-      parts: [{text: 'DSV 主存档'}, ...(b.save.size > 0 ? [{text: formatFileSize(b.save.size), mono: true}] : [])],
+      title: b.saves[slot].name,
+      parts: [{text: 'DSV 主存档'}, ...(b.saves[slot].size > 0 ? [{text: formatFileSize(b.saves[slot].size), mono: true}] : [])],
     }
   }
-  if (b && slot === 'video' && b.video) {
+  if (b?.videos[slot]) {
     return {
       kind: 'video',
       kindLabel: '视频',
-      title: b.video.name,
-      parts: [{text: 'MP4 视频'}, ...(b.video.size > 0 ? [{text: formatFileSize(b.video.size), mono: true}] : [])],
+      title: b.videos[slot].name,
+      parts: [{text: 'MP4 视频'}, ...(b.videos[slot].size > 0 ? [{text: formatFileSize(b.videos[slot].size), mono: true}] : [])],
     }
   }
   if (b && isImageResourceSlot(slot) && b.images[slot]) {
@@ -180,6 +396,10 @@ function columnGridStyle(leftRatio: number): Record<string, string> {
 function handleMarkdownKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' && event.key !== ' ') return
   const target = event.target as HTMLElement | null
+  if (openCodex(target)) {
+    event.preventDefault()
+    return
+  }
   const mentionEl = target?.closest('[data-forum-mention]') as HTMLElement | null
   if (!mentionEl) return
   event.preventDefault()
@@ -195,7 +415,7 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
   <!-- * 说明：Markdown 帖全文解析并按 bodyBlocks 确认位置插入资源卡；旧版纯文本帖按原文+底部附件列表渲染 -->
   <!-- * 交互：点击外链由系统浏览器打开，点击资源卡触发复制/导入/市场/举报 -->
   <!-- * 边界：HTML 片段已经 DOMPurify 净化，禁用原始 HTML 与外部图片直连 -->
-  <div class="forum-body-renderer" @click="handleMarkdownClick" @keydown="handleMarkdownKeydown">
+  <div ref="rootRef" class="forum-body-renderer" @click="handleMarkdownClick" @keydown="handleMarkdownKeydown">
     <template v-if="isMarkdown">
       <template v-for="(segment, index) in segments" :key="`${segment.kind}-${index}`">
         <!-- ~ 正文双栏排版块 -->
@@ -240,11 +460,16 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
                 </template>
               </div>
               <ForumResourceCard
-                v-else
+                v-else-if="leaf.kind === 'resource'"
                 :resource-id="leaf.resourceId"
                 :state="leaf.state"
                 :resource="leaf.resource"
                 :busy-action="busyAction"
+                :resolve-image-url="resolveImageUrl"
+                :hide-report-button="hideReportButton"
+                :collapsible-blueprint-preview="effectiveCollapsibleBlueprintPreview"
+                external-lightbox
+                @preview-image="openBodyImageLightbox"
                 @copy-blueprint="emit('copy-blueprint', $event)"
                 @import-blueprint="emit('import-blueprint', $event)"
                 @import-save="emit('import-save', $event)"
@@ -282,12 +507,33 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
             </div>
           </template>
         </div>
+        <!-- ~ 网页与收集表阅读插槽 -->
+        <!-- * 说明：阅读页通过具名插槽挂载完整交互卡片；源码分屏预览态走默认回退展示收起态安全条与题目结构 -->
+        <slot v-else-if="segment.kind === 'embed'" name="embed" :segment="segment">
+          <ForumEmbedCard
+            :state="'state' in segment ? segment.state : 'visible'"
+            :embed="segment.embed"
+            :preview-only="Boolean(previewBindings)"
+          />
+        </slot>
+        <slot v-else-if="segment.kind === 'survey'" name="survey" :segment="segment">
+          <ForumSurveyCard
+            :state="'state' in segment ? segment.state : 'visible'"
+            :survey="'surveyId' in segment ? segment.survey : undefined"
+            :preview-draft="!('surveyId' in segment) && segment.survey ? {...segment.survey, ...(('update' in segment ? segment.update : undefined) ?? {})} : undefined"
+          />
+        </slot>
         <ForumResourceCard
           v-else
           :resource-id="segment.resourceId"
           :state="segment.state"
           :resource="segment.resource"
           :busy-action="busyAction"
+          :resolve-image-url="resolveImageUrl"
+          :hide-report-button="hideReportButton"
+          :collapsible-blueprint-preview="effectiveCollapsibleBlueprintPreview"
+          external-lightbox
+          @preview-image="openBodyImageLightbox"
           @copy-blueprint="emit('copy-blueprint', $event)"
           @import-blueprint="emit('import-blueprint', $event)"
           @import-save="emit('import-save', $event)"
@@ -309,6 +555,11 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
           state="visible"
           :resource="item"
           :busy-action="busyAction"
+          :resolve-image-url="resolveImageUrl"
+          :hide-report-button="hideReportButton"
+          :collapsible-blueprint-preview="effectiveCollapsibleBlueprintPreview"
+          external-lightbox
+          @preview-image="openBodyImageLightbox"
           @copy-blueprint="emit('copy-blueprint', $event)"
           @import-blueprint="emit('import-blueprint', $event)"
           @import-save="emit('import-save', $event)"
@@ -318,6 +569,14 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
         />
       </div>
     </template>
+
+    <CommunityImageLightbox
+      v-if="galleryLightboxImages.length > 0"
+      v-model:show="bodyLightboxOpen"
+      v-model:index="bodyLightboxIndex"
+      :images="galleryLightboxImages"
+      @report="handleBodyLightboxReport"
+    />
   </div>
 </template>
 
@@ -619,6 +878,78 @@ function handleMarkdownKeydown(event: KeyboardEvent): void {
     color: var(--ds-text-muted);
     font-size: 12.5px;
     line-height: 1.45;
+  }
+
+  :deep(.forum-codex) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    vertical-align: -3px;
+    margin: 0 2px;
+    padding: 1px 6px 1px 4px;
+    border: 1px solid var(--ds-border-default);
+    border-radius: 3px;
+    background: var(--ds-bg-panel);
+    color: var(--ds-text-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+    user-select: none;
+    transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+
+    &.is-mode-icon {
+      padding: 1px 3px;
+      vertical-align: -5px;
+    }
+
+    &.is-kind-achievement {
+      border-color: var(--ds-warning-border);
+      background: var(--ds-warning-bg);
+    }
+
+    &.is-interactive {
+      cursor: pointer;
+
+      &:hover {
+        border-color: var(--ds-brand);
+        background: var(--ds-active-bg);
+      }
+
+      &:focus-visible {
+        outline: 1.5px solid var(--ds-brand);
+        outline-offset: 1px;
+      }
+    }
+  }
+
+  :deep(.forum-codex-icon) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background-repeat: no-repeat;
+    pointer-events: none;
+
+    &.is-monochrome {
+      background: var(--ds-text-primary);
+      mask-repeat: no-repeat;
+      -webkit-mask-repeat: no-repeat;
+    }
+
+    &.is-achievement {
+      color: var(--ds-warning);
+    }
+
+    &.is-fallback {
+      font-size: 12px;
+      line-height: 1;
+      color: var(--ds-text-muted);
+    }
+  }
+
+  :deep(.forum-codex-label) {
+    line-height: 1.35;
   }
 
   :deep(table) {

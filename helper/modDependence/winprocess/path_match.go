@@ -1,7 +1,7 @@
 package winprocess
 
 // 文件职责：封装 Windows 进程路径与无头启动参数的匹配规则。
-// 使用：process.go 在遍历候选进程时调用，用于确认进程属于当前游戏目录。
+// 使用：游戏占用检查和无头服务器状态查询共用同一目录匹配规则。
 // 边界：只做字符串级规范化和匹配，不解析符号链接、短路径或真实磁盘路径。
 
 import (
@@ -10,30 +10,34 @@ import (
 )
 
 // isHeadlessProcessForGameDir 判断进程是否属于指定游戏目录的无头服务器。
-// 职责：校验命令行包含无头服务器参数，并匹配可执行路径或命令行路径。
+// 职责：校验命令行包含无头服务器参数，并复用普通游戏进程的路径判断。
 // 使用：FindDysonSphereHeadlessProcess 遍历进程列表时调用。
 // 边界：命令行或可执行路径缺失时尽量保守匹配，避免误判普通游戏进程。
 func isHeadlessProcessForGameDir(process Process, gameDir string, processName string, serverArgument string) bool {
 	commandLine := strings.TrimSpace(strings.ToLower(process.CommandLine))
-	argumentFound := false
 	for _, token := range strings.Fields(commandLine) {
 		if token == strings.ToLower(serverArgument) {
-			argumentFound = true
-			break
+			return matchesGameExecutable(process, gameDir, processName)
 		}
 	}
-	if !argumentFound {
-		return false
-	}
+	return false
+}
 
-	gameDir = filepath.Clean(gameDir)
+// matchesGameExecutable 职责：判断候选进程是否来自指定游戏目录。
+// 使用：普通游戏和本地服务器共享。边界：只有可执行路径不可读时才匹配命令行开头的完整路径。
+func matchesGameExecutable(process Process, gameDir, processName string) bool {
 	expectedExe := filepath.Clean(filepath.Join(gameDir, processName))
 	if strings.TrimSpace(process.ExecutablePath) != "" {
 		return sameWindowsPath(process.ExecutablePath, expectedExe)
 	}
 	expected := normalizeWindowsPathForCompare(expectedExe)
-	commandLine = strings.ReplaceAll(commandLine, "/", `\`)
-	return strings.HasPrefix(commandLine, `"`+expected+`" `) || strings.HasPrefix(commandLine, expected+" ")
+	commandLine := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(process.CommandLine), "/", `\`))
+	for _, prefix := range []string{`"` + expected + `"`, expected} {
+		if rest, ok := strings.CutPrefix(commandLine, prefix); ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			return true
+		}
+	}
+	return false
 }
 
 // sameWindowsPath 比较两个 Windows 路径是否等价。

@@ -23,17 +23,21 @@ export const sponsorRepository = {
       await queryClient.cancelQueries({queryKey: key, exact: true})
       if (key[1] === accountSessionKey.value) queryClient.setQueryData(key, result)
     }
-    if (server === serverEffectiveAddress.value) void refreshQueries(sponsorRepository.acknowledgments.filter())
+    if (server === serverEffectiveAddress.value) {
+      await refreshQueries(sponsorRepository.acknowledgments.filter()).catch(() => undefined)
+    }
     return result
   },
   async claim(orderNumber: string): Promise<SponsorVerification> {
     const key = sponsorRepository.verification.keyOf(true)
+    const server = serverEffectiveAddress.value
     const result = await claimSponsorOrder(orderNumber)
     if (key[1] === accountSessionKey.value) {
       await queryClient.cancelQueries({queryKey: key, exact: true})
       if (key[1] === accountSessionKey.value) queryClient.setQueryData(key, result)
       if (key[1] === accountSessionKey.value) void refreshQueries(sponsorRepository.myAcknowledgment.filter())
     }
+    if (server === serverEffectiveAddress.value) void refreshQueries(sponsorRepository.acknowledgments.filter())
     return result
   },
 }

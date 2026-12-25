@@ -9,6 +9,7 @@ export type MultiplayerState = multiplayer.State
 export type MultiplayerActionResult = multiplayer.ActionResult
 export type PortDecl = multiplayer.PortDecl
 export type RoomSummary = multiplayer.RoomSummary
+export type RoomMemberSummary = multiplayer.RoomMemberSummary
 export type RoomMember = multiplayer.Member
 export type LinkView = multiplayer.LinkView
 export type ClassifiedAddr = p2p.ClassifiedAddr
@@ -100,6 +101,7 @@ const codeTexts: Record<number, string> = {
   20902: '控制链路已断开，请求未完成',
   20903: '控制链路未连接',
 }
+const temporarySessionValidationPattern = /暂时无法校验|服务暂时不可用|503/i
 
 // 说明：数据链路失败码附带可操作的提示方向（方案第 7.5 节）。
 const linkErrorTexts: Record<number, {title: string; hint: string}> = {
@@ -117,8 +119,17 @@ export const relayAdmissionTexts: Record<number, string> = {
 }
 
 export function codeText(code: number, fallback = ''): string {
-  if ([20010, 20105, 20106, 20225, 20226, 20235].includes(code) && fallback) return `${codeTexts[code]}：${fallback}`
-  return codeTexts[code] ?? (fallback || `操作失败（${code}）`)
+  const detail = fallback.trim()
+  if (code === 7 && temporarySessionValidationPattern.test(detail)) {
+    return '服务暂时不可用，无法校验账号会话，请稍后重试'
+  }
+  const base = codeTexts[code]
+  if ([20010, 20105, 20106, 20225, 20226, 20235].includes(code) && base && detail) {
+    if (base.includes(detail)) return base
+    if (detail.includes(base)) return detail
+    return `${base}：${detail}`
+  }
+  return base ?? (detail || `操作失败（${code}）`)
 }
 
 // 说明：v2 仅把 NAT 观测作为失败诊断，不能据此断言原生 DCUtR 必然失败。

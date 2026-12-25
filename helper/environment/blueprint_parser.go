@@ -458,7 +458,7 @@ func parseBlueprintMeta(metaPart string, checksum string) BlueprintMeta {
 func decodeBlueprintPayload(payloadBase64 string) ([]byte, error) {
 	compressed, err := base64.StdEncoding.DecodeString(payloadBase64)
 	if err != nil {
-		return nil, fmt.Errorf("蓝图 Base64 解码失败: %w", err)
+		return nil, fmt.Errorf("蓝图 Base64 解码失败，请核对编码是否完整")
 	}
 
 	gzipReader, err := gzip.NewReader(bytes.NewReader(compressed))

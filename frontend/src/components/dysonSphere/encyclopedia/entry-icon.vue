@@ -8,9 +8,8 @@ import type {EncyclopediaEntry} from '../../../types/encyclopedia'
 const props = withDefaults(defineProps<{entry: EncyclopediaEntry; size?: number}>(), {size: 52})
 // =============== 图标绘制 ===============
 // 说明：精灵坐标按统一单元缩放，保持原图颜色与透明轮廓；可选资源包缺失时呈现类别图标。
-// 边界：科技与研究配方的原图是纯白单色字形，改用遮罩按主题文字色着色，避免日间主题呈现白块。
-const monochrome = computed(() => props.entry.kind === 'technology'
-  || props.entry.relations.some(relation => relation.type === 'product' && relation.target.startsWith('technology:')))
+// 边界：原版科技图标以白色字形为主，按主题文字色着色，保证日间可见。
+const monochrome = computed(() => props.entry.kind === 'technology')
 const style = computed(() => {
   const ratio = props.size / encyclopediaManifest.sprite.cell
   const image = `url("${encyclopediaManifest.sprite.path}")`

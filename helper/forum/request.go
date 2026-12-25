@@ -41,11 +41,14 @@ func forumRequestFailure(desc *api.ApiDesc, err error) error {
 		return failure("requestFailed", "论坛数据已更新，请重新读取")
 	}
 	if detail := request.Details(err); detail != nil {
+		if blocked := moderation.DecodeFailure(detail.Code, detail.Data); blocked != nil {
+			return blocked
+		}
 		if muted := moderation.UserMuteFailure(detail.Code, detail.Data); muted != nil {
 			return muted
 		}
-		// 治理接口按协议区分旧路由 404 与结构化的目标不存在，保留防越权原因。
-		if desc == forumAPI.SetPostFeaturedAPI || desc == forumAPI.HideTargetAPI || desc == forumAPI.WithdrawReplyByModeratorAPI {
+		// 互动与治理接口按协议区分旧路由 404 与结构化的目标不存在，保留防越权原因。
+		if desc.Envelope.RenewOnHTTPError {
 			if detail.Code == 7 {
 				if mapped, ok := businessFailure(detail.Code, detail.Data).(*requestError); ok && mapped.Reason != "requestFailed" {
 					return mapped
@@ -85,6 +88,11 @@ func forumRequestFailure(desc *api.ApiDesc, err error) error {
 		case request.BusinessFailed:
 			return businessFailure(detail.Code, detail.Data)
 		case request.HTTPFailed:
+			if detail.Protocol && detail.Code == 7 && detail.Status == http.StatusConflict {
+				if mapped, ok := businessFailure(detail.Code, detail.Data).(*requestError); ok && mapped.Reason == "surveyLocked" {
+					return mapped
+				}
+			}
 			if detail.Status == http.StatusRequestEntityTooLarge {
 				if detail.Protocol && detail.Code == 7 {
 					mapped := businessFailure(detail.Code, detail.Data)

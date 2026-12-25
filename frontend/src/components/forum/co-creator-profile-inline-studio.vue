@@ -16,6 +16,9 @@ import {
 import {useMessage} from 'naive-ui'
 import {computed, ref, watch, type CSSProperties} from 'vue'
 import type {useCoCreatorProfileEditor} from '../../composables/forum/useCoCreatorProfileEditor'
+import {CoCreatorError} from '../../services/cocreator'
+import {parseModerationFeedback} from '../../utils/moderation-feedback'
+import ModerationGuidanceCard from '../common/moderation-guidance-card.vue'
 import {useThemeMode} from '../../composables/useThemeMode'
 import {
   COCREATOR_PROFILE_LIMITS,
@@ -72,6 +75,12 @@ const {
   pinnedPostsLoading,
   pinnedPostsError,
 } = props.editor
+
+const saveModerationFeedback = computed(() => {
+  const err = saveError.value
+  if (!err) return null
+  return (err instanceof CoCreatorError ? err.moderation : null) ?? parseModerationFeedback(err)
+})
 
 const activeTab = ref<CoCreatorStudioTab>('profile')
 const expandedProjectIdx = ref<number>(0)
@@ -854,6 +863,18 @@ async function handleSave(): Promise<void> {
       </div>
     </div>
 
+    <!-- 结构化审核拦截提示：展示原因与修正建议，避免在单行底栏中截断 -->
+    <div v-if="saveModerationFeedback" class="studio-moderation-slot">
+      <ModerationGuidanceCard
+        tone="violation"
+        title="资料内容未通过校验"
+        :reason="saveModerationFeedback.reason"
+        :suggestions="saveModerationFeedback.suggestions"
+        compact
+        role="alert"
+      />
+    </div>
+
     <!-- 底部操作栏：紧凑收口，不侵占右侧边栏 -->
     <footer class="studio-footer">
       <div class="footer-status">
@@ -868,7 +889,7 @@ async function handleSave(): Promise<void> {
         </button>
         <span v-else-if="saveError" class="footer-err-text" role="alert">
           <AlertCircle :size="13.5" aria-hidden="true" />
-          <span>{{ saveError.message }}</span>
+          <span>{{ saveModerationFeedback ? '资料内容未通过校验，请按上方提示调整' : saveError.message }}</span>
         </span>
         <span v-else class="footer-note" :class="{'is-dirty': dirty}">
           {{ dirty ? '有未保存的更改' : '更改会实时预览在上方名片' }}
@@ -1591,6 +1612,10 @@ async function handleSave(): Promise<void> {
 }
 
 // =============== 底部操作条 ===============
+.studio-moderation-slot {
+  padding: 0 20px 12px;
+}
+
 .studio-footer {
   display: flex;
   align-items: center;
@@ -1659,6 +1684,10 @@ async function handleSave(): Promise<void> {
 
   .studio-body {
     padding: 16px 14px;
+  }
+
+  .studio-moderation-slot {
+    padding: 0 14px 12px;
   }
 
   .studio-footer {

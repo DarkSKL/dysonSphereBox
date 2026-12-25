@@ -2,7 +2,7 @@ package account
 
 // 文件职责：把共享请求适配器的结果转换为账号模块的结构化提示与诊断。
 // 使用：账号、验证码和资料 helper 共用。
-// 边界：只采用已知业务原因和本地提示，服务端错误原文与请求载荷不进入诊断或 Wails。
+// 边界：只采用本地提示和协议约定的脱敏审核反馈，原始响应与请求载荷不进入诊断或 Wails。
 
 import (
 	"context"
@@ -11,8 +11,10 @@ import (
 	"net/http"
 
 	api "DysonSphereBox/apiDefinition"
+	moderationAPI "DysonSphereBox/apiDefinition/moderation"
 	systemAPI "DysonSphereBox/apiDefinition/system"
 	"DysonSphereBox/core/request"
+	"DysonSphereBox/helper/community/moderation"
 )
 
 // 职责：执行账号请求并归一化失败；使用：账号 helper 调用；边界：诊断仅记录脱敏字段。
@@ -34,6 +36,8 @@ type accountRequestError struct {
 	Message string `json:"message"`
 	// RetryAfterSeconds 职责：提供限频冷却时间；使用：前端发码倒计时；边界：非正数省略。
 	RetryAfterSeconds int64 `json:"retryAfterSeconds,omitempty"`
+	// Data 职责：携带同步审核详情；使用：昵称等表单；边界：普通请求失败时省略。
+	Data *moderationAPI.FailureDetails `json:"data,omitempty"`
 	// 职责：保留失败分类；使用：会话归类与诊断；边界：不保留远端原文和业务数据。
 	cause *request.Error
 }
@@ -120,6 +124,9 @@ func accountFailure(desc *api.ApiDesc, err error) *accountRequestError {
 		if failure.Reason == "requestFailed" && desc == systemAPI.LoginAPI {
 			failure.Message = "登录失败，请检查账号、密码和图形验证码。"
 		}
+	}
+	if blocked := moderation.DecodeFailure(detail.Code, detail.Data); blocked != nil {
+		failure.Reason, failure.Message, failure.Data = blocked.Reason, blocked.Message, &blocked.Data
 	}
 	return failure
 }

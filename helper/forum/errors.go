@@ -90,6 +90,8 @@ func businessFailure(code int, raw json.RawMessage) error {
 				return failure("tooManyStyles", fmt.Sprintf("正文文字样式标记超过上限（最多 %d 处），请精简后重试", limits.Post.MaxStyles))
 			case "mentionUserUnavailable":
 				return failure("mentionUserUnavailable", "所提及的用户不存在或当前不可用，请移除后重试")
+			case "invalidSession":
+				return failure("unauthorized", "登录已失效，请重新登录")
 			case "notFound":
 				return failure("notFound", "目标内容不存在、已隐藏或资源已下架")
 			case "categoryDisabled":
@@ -101,9 +103,22 @@ func businessFailure(code int, raw json.RawMessage) error {
 			case "requestTooLarge":
 				return failure("requestTooLarge", requestTooLargeMessage)
 			case "quotaExceeded":
-				return failure("quotaExceeded", fmt.Sprintf("当前账号托管文件已超过 %s 容量上限", FormatByteLimit(limits.Files.QuotaBytes)))
+				if q := limits.Quota; q != nil {
+					return failure("quotaExceeded", fmt.Sprintf("论坛空间不足（已用 %s / %s），请移除附件或清理旧帖", FormatByteLimit(q.UsedBytes), FormatByteLimit(q.LimitBytes)))
+				}
+				return failure("quotaExceeded", "论坛空间不足，请移除附件或清理旧帖")
 			case "alreadyHandled":
 				return failure("alreadyHandled", "该举报已处理")
+			case "muted":
+				return failure("userMuted", "当前账号处于禁言状态，暂时无法填报")
+			case "banned":
+				return failure(data.Reason, "当前账号已被封禁，暂时无法操作收集表")
+			case "surveyClosed":
+				return failure(data.Reason, "收集表已关闭或已过截止时间")
+			case "changeNotAllowed":
+				return failure(data.Reason, "此收集表不允许修改已提交的答案")
+			case "surveyLocked":
+				return failure(data.Reason, "收集表已有答案，无法修改题型、选项或选择数量")
 			case "conflict":
 				return failure("conflict", "请求标识已用于其他内容，或目标状态已变化")
 			case "unavailable":

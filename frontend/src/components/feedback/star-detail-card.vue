@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import {AlertCircle, Compass, FilePlus2, RotateCw, Trash2, X} from '@lucide/vue'
+import {AlertCircle, Compass, FilePlus2, PencilLine, RotateCw, Trash2, X} from '@lucide/vue'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch} from 'vue'
 
+import {canSupplement} from '../../composables/feedback/useFeedbackEditor'
 import {useGalaxyTheme} from '../../composables/feedback/useGalaxyTheme'
 import {accountUser} from '../../pages/services/account'
 import {
@@ -29,6 +30,7 @@ interface HeaderSnapshot {
   releaseVersion: string
   owned: boolean
   canEdit: boolean
+  canSupplement: boolean
   published: boolean
   reviewState?: ReviewState
   unavailable: boolean
@@ -60,6 +62,7 @@ const emit = defineEmits<{
   cancelMode: []
   retry: []
   locate: []
+  edit: []
   supplement: []
   withdraw: []
   cancelWithdraw: []
@@ -79,7 +82,7 @@ const snapshot = shallowRef<HeaderSnapshot | null>(null)
 
 function isAnonymousDisplay(name: string | undefined): boolean {
   const trimmed = name?.trim() ?? ''
-  return !trimmed || trimmed === '匿名' || trimmed === '匿名玩家'
+  return !trimmed || trimmed === '匿名' || trimmed === '匿名玩家' || trimmed === '楼主'
 }
 
 function buildSnapshot(): HeaderSnapshot {
@@ -89,8 +92,8 @@ function buildSnapshot(): HeaderSnapshot {
   const published = reviewState === 'approved'
   const isPrivate = props.unavailable || (detail ? !published : Boolean(point?.privateLabel))
   const rawName = detail?.original.displayName?.trim() ?? ''
-  const authorAnonymous = !detail || isAnonymousDisplay(rawName)
-  const entryAvatar = detail?.original.avatar || detail?.original.headerImg || ''
+  const entryAvatar = (detail?.original.avatar || detail?.original.headerImg || '').trim()
+  const authorAnonymous = !detail || (!entryAvatar && isAnonymousDisplay(rawName))
   // 匿名反馈强制使用默认头像；本人实名反馈在服务端未单独回传头像时复用当前账号头像，其余由默认头像兜底。
   const authorAvatar = authorAnonymous
     ? ''
@@ -107,6 +110,7 @@ function buildSnapshot(): HeaderSnapshot {
     releaseVersion: detail?.releaseVersion?.trim() ?? '',
     owned: Boolean(detail?.owned),
     canEdit: Boolean(detail?.canEdit),
+    canSupplement: canSupplement(detail),
     published,
     reviewState,
     unavailable: props.unavailable,
@@ -153,9 +157,8 @@ const minimapSelected = computed(() => {
   return source ? {x: source.x, y: source.y, z: source.z} : null
 })
 
-// =============== 焦点接管、循环陷阱与遮罩关闭守卫 ===============
-// 说明：打开或切星时聚焦卡片标题；通过 window 级 keydown 统一承接 Escape 关闭与 Tab 焦点循环，
-//       确保收起留言框、行内编辑或撤回确认条后焦点归还卡片，不再掉落到 body 导致 Escape 失效。
+// =============== 焦点接管、循环陷阱与分层 Escape 收起 ===============
+// 说明：打开或切星时聚焦卡片标题；按「灯箱 → 表情浮层 → 撤回确认 → 展开输入区 → 详情卡片」分层承接 Escape。
 // 边界：仅当按下与抬起均落在遮罩自身才关闭；页面被 KeepAlive 缓存或弹窗关闭时立即注销全局监听。
 let pointerStartedOnBackdrop = false
 let keydownBound = false
@@ -201,15 +204,33 @@ function restoreFocusToCard(preferred?: HTMLElement | null): void {
   })
 }
 
+function dismissOpenEmojiPopover(): boolean {
+  const popover = document.querySelector('.forum-emoji-popover')
+  if (!popover) return false
+  const activeTrigger = cardRef.value?.querySelector<HTMLButtonElement>('.emoji-trigger-btn.is-active')
+    ?? document.querySelector<HTMLButtonElement>('.emoji-trigger-btn.is-active')
+  if (activeTrigger) {
+    activeTrigger.click()
+    return true
+  }
+  return false
+}
+
 function handleModalKeydown(event: KeyboardEvent): void {
   const container = cardRef.value
   if (!props.open || !active.value || !container?.isConnected) return
+  // 灯箱或更高层全局弹窗/抽屉开启时，不劫持其键盘交互。
+  if (document.querySelector('.community-lightbox-overlay')) return
   const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  // 若当前聚焦在更高层级的全局弹窗或抽屉中（如通知中心、账号弹窗），不劫持其键盘交互。
   if (activeEl?.closest('.n-modal-container, .n-drawer-container')) return
 
   if (event.key === 'Escape') {
     if (event.defaultPrevented || event.isComposing) return
+    if (dismissOpenEmojiPopover()) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     event.preventDefault()
     event.stopPropagation()
     if (props.writing) return
@@ -228,6 +249,8 @@ function handleModalKeydown(event: KeyboardEvent): void {
   }
 
   if (event.key === 'Tab') {
+    // 允许焦点停留在 Teleport 挂载的社区表情浮层内检索。
+    if (activeEl?.closest('.forum-emoji-popover')) return
     const focusables = getFocusableElements(container)
     if (!focusables.length) {
       event.preventDefault()
@@ -331,8 +354,8 @@ defineExpose({
 
 <template>
   <!-- ~ 反馈星点详情弹出卡片 -->
-  <!-- * 说明：高信息密度三段式布局——单排融合顶栏（作者左置，状态与管理图标右置）、纯净正文评论区、融合点赞与输入的底部栏。 -->
-  <!-- * 交互：点击遮罩、右上关闭图标或按 Escape 收起卡片；作者管理按钮就地收在顶栏右侧，不额外占行。 -->
+  <!-- * 说明：三段式卡片布局——单排融合顶栏（作者左置，状态标签与显式编辑/追评操作右置）、正文与正序讨论区、底栏互动与多模态输入区。 -->
+  <!-- * 交互：点击遮罩、关闭图标或按 Escape 分层收起；满足条件时为楼主同时提供清晰的「编辑」与「追评」图文入口。 -->
   <!-- * 依赖：当前选中星点、详情数据、正文插槽与底部互动评论插槽。 -->
   <!-- * 边界：写入期间禁止关闭；退场动画期间冻结最后内容并禁用指针事件，不闪烁、不拦截底层星图点击。 -->
   <Transition name="star-card-modal" @after-leave="onAfterLeave">
@@ -358,7 +381,7 @@ defineExpose({
         @pointerdown="onCardPointerDown"
       >
         <!-- ~ 单排融合顶栏 -->
-        <!-- * 说明：左侧呈现作者与发布时间，右侧紧凑收拢星号、状态标签、作者管理工具图标与关闭按钮，彻底消除多层空行堆叠。 -->
+        <!-- * 说明：左侧呈现楼主真实头像（匿名用默认头像）与发布时间，右侧紧凑排布星号、进展状态与显式编辑/追评/撤回/关闭工具。 -->
         <header class="star-card-header">
           <div class="header-author">
             <span class="author-avatar" aria-hidden="true">
@@ -385,6 +408,7 @@ defineExpose({
                   </template>
                   <template v-else>{{ headingTitle }}</template>
                 </h2>
+                <span v-if="view.hasDetail" class="author-chip">楼主</span>
                 <span v-if="view.owned && view.hasDetail" class="owner-chip">我的</span>
               </div>
               <span v-if="isInitialLoading" class="header-time-skel ds-skel ds-skel-soft" aria-hidden="true" />
@@ -408,21 +432,40 @@ defineExpose({
             <span class="header-sep" aria-hidden="true" />
 
             <div class="header-tools" role="toolbar" aria-label="反馈管理与窗口操作">
-              <n-tooltip v-if="hasOwnerTools && !view.canEdit && view.published" :delay="220" placement="bottom">
+              <n-tooltip v-if="hasOwnerTools && view.canEdit" :delay="220" placement="bottom">
                 <template #trigger>
                   <button
                     type="button"
-                    class="tool-icon-btn"
+                    class="tool-label-btn"
+                    :class="{'is-active': activeMode === 'edit'}"
+                    aria-label="编辑反馈正文"
+                    :aria-pressed="activeMode === 'edit'"
+                    :disabled="writing || busy"
+                    @click="emit('edit')"
+                  >
+                    <PencilLine :size="13.5" :stroke-width="1.9" aria-hidden="true" />
+                    <span>编辑</span>
+                  </button>
+                </template>
+                编辑正文（也可双击正文进入）
+              </n-tooltip>
+
+              <n-tooltip v-if="hasOwnerTools && view.canSupplement" :delay="220" placement="bottom">
+                <template #trigger>
+                  <button
+                    type="button"
+                    class="tool-label-btn is-accent"
                     :class="{'is-active': activeMode === 'supplement'}"
-                    aria-label="追加作者补充"
+                    aria-label="追加追评"
                     :aria-pressed="activeMode === 'supplement'"
                     :disabled="writing || busy"
                     @click="emit('supplement')"
                   >
-                    <FilePlus2 :size="15" :stroke-width="1.85" aria-hidden="true" />
+                    <FilePlus2 :size="13.5" :stroke-width="1.9" aria-hidden="true" />
+                    <span>追评</span>
                   </button>
                 </template>
-                追加补充
+                追加作者追评（支持附图与表情）
               </n-tooltip>
 
               <n-tooltip v-if="hasOwnerTools" :delay="220" placement="bottom">
@@ -478,7 +521,7 @@ defineExpose({
           <button v-if="mapHint === 'offscreen'" type="button" class="strip-action" @click="emit('locate')">回到这颗星</button>
         </div>
 
-        <!-- ~ 纯净正文与简洁评论滚动区 -->
+        <!-- ~ 正文与讨论滚动区 -->
         <div class="star-card-body">
           <div v-if="isInitialLoading" role="status" aria-label="正在读取反馈详情" class="card-loading">
             <div class="skel-post-lines" aria-hidden="true">
@@ -543,9 +586,8 @@ defineExpose({
 </template>
 
 <style scoped lang="scss">
-// =============== 遮罩与商业卡片外壳 ===============
-// 说明：沿用账号弹窗（account-modal）的 8px 外框圆角、1px 细边框与实底面板体系；
-//       通过单排融合顶栏与底部互动输入条消除多余横条，让正文与评论成为视觉中心。
+// =============== 遮罩与弹窗卡片外壳 ===============
+// 说明：沿用 8px 外框圆角、1px 内描边与 ds-bracket 括角流光；适当放宽至 640×740 以从容承载多图网格与轻引用回复。
 .star-card-backdrop {
   position: absolute;
   z-index: 4;
@@ -553,13 +595,13 @@ defineExpose({
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgb(1 4 12 / 0.56);
+  background: rgb(1 4 12 / 0.58);
   backdrop-filter: blur(8px);
   // 命名容器：供右上角缩略图按遮罩宽度决定是否与居中卡片并排。
   container: star-backdrop / inline-size;
 
   &.is-light {
-    background: rgb(235 235 235 / 0.56);
+    background: rgb(232 232 234 / 0.62);
     backdrop-filter: blur(6px);
   }
 }
@@ -570,13 +612,13 @@ defineExpose({
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(560px, calc(100% - 12px));
-  max-height: min(680px, calc(100% - 12px));
+  width: min(640px, calc(100% - 20px));
+  max-height: min(740px, calc(100% - 20px));
   overflow: hidden;
   border-radius: 8px;
   background: var(--ds-bg-panel);
   color: var(--ds-text-primary);
-  box-shadow: 0 26px 76px rgb(0 0 0 / 0.44);
+  box-shadow: 0 26px 76px rgb(0 0 0 / 0.46);
   isolation: isolate;
 
   // 说明：弹窗卡片含 8px 圆角与 overflow: hidden，使用 ::before 内描边使 ::after 流光与大圆角外缘精确重合。
@@ -613,7 +655,7 @@ defineExpose({
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 12px 12px 18px;
+  padding: 13px 14px 13px 20px;
   border-bottom: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
 }
@@ -628,8 +670,8 @@ defineExpose({
 
 .author-avatar {
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   overflow: hidden;
   border: 1px solid var(--ds-border-default);
   border-radius: 50%;
@@ -652,7 +694,7 @@ defineExpose({
 
 .star-card-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 600;
   line-height: 1.35;
   color: var(--ds-text-primary);
@@ -668,15 +710,34 @@ defineExpose({
   }
 }
 
+.author-chip {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--ds-brand) 34%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ds-brand) 10%, transparent);
+  color: var(--ds-brand);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.is-light .author-chip {
+  border-color: var(--ds-border-default);
+  background: var(--ds-active-bg);
+  color: var(--ds-text-primary);
+}
+
 .owner-chip {
   flex: none;
   padding: 0 5px;
-  border: 1px solid var(--ds-border-default);
-  border-radius: 4px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 3px;
+  background: var(--ds-hover-bg);
   color: var(--ds-text-secondary);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .star-time {
@@ -793,8 +854,73 @@ defineExpose({
 .header-tools {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex: none;
+}
+
+.tool-label-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+
+  &:hover:not(:disabled) {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-brand);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  &.is-accent {
+    border-color: color-mix(in srgb, var(--ds-brand) 32%, var(--ds-border-default));
+    color: var(--ds-brand);
+
+    &:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--ds-brand) 56%, transparent);
+      background: var(--ds-active-bg);
+    }
+  }
+
+  &.is-active {
+    border-color: var(--ds-brand);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+    font-weight: 600;
+  }
+}
+
+.is-light .tool-label-btn.is-accent {
+  border-color: var(--ds-border-default);
+  color: var(--ds-text-primary);
+
+  &:hover:not(:disabled),
+  &.is-active {
+    border-color: var(--ds-brand);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+  }
 }
 
 .tool-icon-btn {
@@ -851,7 +977,7 @@ defineExpose({
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 18px;
+  padding: 8px 20px;
   border-bottom: 1px solid var(--ds-error-border);
   background: var(--ds-error-bg);
   color: var(--ds-text-primary);
@@ -883,7 +1009,7 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 18px;
+  padding: 7px 20px;
   border-bottom: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-secondary);
@@ -928,7 +1054,7 @@ defineExpose({
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: 16px 18px 16px;
+  padding: 18px 20px;
 }
 
 .star-card-footer {
@@ -1016,7 +1142,7 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 14px 9px 18px;
+  padding: 10px 16px 10px 20px;
   border-top: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel-elevated);
 }
@@ -1088,7 +1214,7 @@ defineExpose({
   }
 }
 
-@media (max-width: 540px) {
+@media (max-width: 580px) {
   .star-card-backdrop {
     padding: 10px;
   }

@@ -21,6 +21,10 @@ const (
 	// 使用：AccountService.Register 调用。
 	// 边界：注册成功不会签发 token。
 	APIURLRegister = "/base/register"
+	// APIURLDefaultAvatars 是获取官方默认头像列表的接口路径（GET，公开）。
+	// 使用：账号服务在注册和资料编辑时读取预设头像选项。
+	// 边界：接口不要求登录，只返回服务端维护的官方头像元数据。
+	APIURLDefaultAvatars = "/base/defaultAvatars"
 	// APIURLEmailCode 职责：描述匿名邮箱发码路径；使用：注册与重置密码；边界：请求须提交图形验证码，无需鉴权。
 	APIURLEmailCode = "/base/emailCode"
 	// APIURLResetPassword 职责：描述邮箱重置密码路径；使用：忘记密码；边界：无需原密码或登录 token。
@@ -29,9 +33,9 @@ const (
 	APIURLUserEmailCode = "/user/emailCode"
 	// APIURLBindEmail 职责：描述首次绑定邮箱路径；使用：提交已收到的邮箱验证码；边界：仅作用于当前账号。
 	APIURLBindEmail = "/user/bindEmail"
-	// APIURLLogin 是登录的接口路径（POST，公开）。
-	// 职责：描述 `POST /base/login` 接口的相对路径。
-	// 使用：AccountService.Login 调用。
+	// APIURLLogin 是公开的密码登录接口路径。
+	// 职责：描述用户名或盒子账号已验证邮箱共用的 `POST /base/login` 相对路径。
+	// 使用：AccountService.Login 通过 username 字段提交登录标识。
 	// 边界：成功响应包含 token，由后端保存，不返回给前端。
 	APIURLLogin = "/base/login"
 	// APIURLGetUserInfo 是获取当前用户的接口路径（GET，需 x-token）。
@@ -175,6 +179,24 @@ type AccountRegisterRequest struct {
 	EmailCode string `json:"emailCode"`
 	// NickName 职责：昵称；使用：缺省等于用户名；边界：可选。
 	NickName string `json:"nickName,omitempty"`
+	// HeaderImg 职责：指定官方默认头像；使用：注册时透传用户选中的头像 URL 或 ID；边界：空值省略并由服务端分配默认头像。
+	HeaderImg string `json:"headerImg,omitempty"`
+}
+
+// AccountDefaultAvatar 是官方默认头像的展示元数据。
+// 使用：前端注册和资料编辑的预设头像选择器。
+// 边界：只描述服务端返回的 ID、名称和相对 URL，不负责地址解析。
+type AccountDefaultAvatar struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// AccountDefaultAvatarsData 承载官方默认头像列表响应。
+// 使用：解码 GET /base/defaultAvatars 的 data 字段。
+// 边界：列表顺序由服务端维护，客户端只过滤无效空条目。
+type AccountDefaultAvatarsData struct {
+	List []AccountDefaultAvatar `json:"list"`
 }
 
 // AccountRegisterData 是注册接口返回的数据。
@@ -188,16 +210,18 @@ type AccountRegisterData struct {
 
 // AccountAvatarData 职责：承载头像提交后的当前用户；使用：解码上传响应 data.user；边界：缺少 user 视为协议错误。
 type AccountAvatarData struct {
+	// PendingAvatar 职责：交付待审记录；使用：展示异步审核状态；边界：直换头像时省略。
+	PendingAvatar *PendingAvatarReview `json:"pendingAvatar,omitempty"`
 	// User 职责：服务器已保存的用户；使用：同步全局资料；边界：不得用本地图片地址替代。
 	User AccountUser `json:"user"`
 }
 
 // AccountLoginRequest 是登录接口请求体。
-// 职责：描述登录所需用户名、密码与可选验证码。
-// 使用：前端经 AccountService.Login 传入，后端原样转发。
+// 职责：承载用户名或盒子账号已验证邮箱、密码与可选图形验证码。
+// 使用：前端经 AccountService.Login 提交，后端归一化登录标识，密码保持原样。
 // 边界：openCaptcha 为 false 时验证码字段可省略。
 type AccountLoginRequest struct {
-	// Username 职责：用户名；使用：登录名；边界：字段为全小写 username。
+	// Username 职责：承载用户名或盒子账号已验证邮箱；使用：统一以 username 提交；边界：去除首尾空白后，含 @ 的邮箱转小写，用户名保留大小写。
 	Username string `json:"username"`
 	// Password 职责：密码；使用：登录密码；边界：不记录日志。
 	Password string `json:"password"`

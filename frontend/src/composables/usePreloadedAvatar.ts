@@ -2,9 +2,10 @@ import {onBeforeUnmount, readonly, ref, watch, type Ref} from 'vue'
 import {defaultAvatarUrl} from '../pages/services/account'
 
 // =============== 离屏预解码头像状态 ===============
-// 说明：在远端头像真正下载并完成位图解码前保持当前已展示头像（初始为默认头像），避免登录、自动登录或弱网切图时出现空白灰圈闪烁。
-// 使用：供快捷栏头像（MainLayout）与账号弹窗头像（account-modal）复用，返回始终可直接绘制的 displayedUrl 与失败标记。
-// 边界：切换账号身份时先退回默认头像再加载新头像，防止残留上一账号画面；组件卸载或源地址变化时立即作废在途预加载。
+// 说明：在远端头像真正下载并完成位图解码前保持当前已展示头像并暴露 loading 态，
+//       首次加载未出图时由调用方展示圆形 loading 环避免先闪出兜底图，切换头像时平滑叠加加载提示。
+// 使用：供快捷栏头像（MainLayout）与账号弹窗头像（account-modal）复用，返回 displayedUrl、loading、hasLoadedRemote 与 failed。
+// 边界：切换账号身份时先复位远端已加载状态再预加载新头像，防止残留上一账号画面；组件卸载或源地址变化时立即作废在途预加载。
 
 export interface PreloadedAvatarOptions {
   readonly fallbackUrl?: string
@@ -17,6 +18,8 @@ export function usePreloadedAvatar(
 ) {
   const fallback = options.fallbackUrl || defaultAvatarUrl
   const displayedUrl = ref(fallback)
+  const loading = ref(false)
+  const hasLoadedRemote = ref(false)
   const failed = ref(false)
 
   let loadToken = 0
@@ -37,19 +40,25 @@ export function usePreloadedAvatar(
 
     const trimmed = rawSource.trim()
     if (!trimmed) {
+      loading.value = false
+      hasLoadedRemote.value = false
       displayedUrl.value = fallback
       return
     }
 
     if (displayedUrl.value === trimmed) {
+      loading.value = false
+      hasLoadedRemote.value = true
       return
     }
 
-    // 切换不同账号时先复位默认头像，避免在网络加载期间短暂停留上一账号头像。
+    // 切换不同账号时先复位默认头像与已加载标记，避免在网络加载期间短暂停留上一账号头像。
     if (switchedIdentity) {
       displayedUrl.value = fallback
+      hasLoadedRemote.value = false
     }
 
+    loading.value = true
     const token = loadToken
     const loader = new Image()
     loader.referrerPolicy = 'no-referrer'
@@ -62,11 +71,14 @@ export function usePreloadedAvatar(
       loader.onload = null
       loader.onerror = null
       activeLoader = null
+      loading.value = false
       if (loader.naturalWidth > 0) {
         failed.value = false
+        hasLoadedRemote.value = true
         displayedUrl.value = trimmed
       } else {
         failed.value = true
+        hasLoadedRemote.value = false
         displayedUrl.value = fallback
       }
     }
@@ -87,14 +99,16 @@ export function usePreloadedAvatar(
       loader.onload = null
       loader.onerror = null
       activeLoader = null
+      loading.value = false
       failed.value = true
+      hasLoadedRemote.value = false
       displayedUrl.value = fallback
     }
 
     loader.src = trimmed
-    // 命中浏览器缓存时立即触发解码提交，避免额外等待异步回调。
+    // 命中浏览器内存缓存时同步提交，避免出现 1 帧 loading 闪烁。
     if (loader.complete && loader.naturalWidth > 0) {
-      finishDecode()
+      commitLoaded()
     }
   }
 
@@ -109,12 +123,16 @@ export function usePreloadedAvatar(
 
   const handleRenderError = (): void => {
     if (displayedUrl.value === fallback) return
+    loading.value = false
+    hasLoadedRemote.value = false
     failed.value = true
     displayedUrl.value = fallback
   }
 
   const markFailed = (): void => {
     cancelPending()
+    loading.value = false
+    hasLoadedRemote.value = false
     failed.value = true
     displayedUrl.value = fallback
   }
@@ -125,10 +143,13 @@ export function usePreloadedAvatar(
 
   onBeforeUnmount(() => {
     cancelPending()
+    loading.value = false
   })
 
   return {
     displayedUrl: readonly(displayedUrl),
+    loading: readonly(loading),
+    hasLoadedRemote: readonly(hasLoadedRemote),
     failed: readonly(failed),
     handleRenderError,
     markFailed,

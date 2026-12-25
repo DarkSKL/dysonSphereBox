@@ -2,6 +2,8 @@
 import {Plus, Trash2, X} from '@lucide/vue'
 import {computed, reactive, ref, watch} from 'vue'
 import type {GamePortPreset, PortProto, RoomCreateForm} from '../../types/multiplayer'
+import type {ModerationFeedback} from '../../utils/moderation-feedback'
+import ModerationGuidanceCard from '../common/moderation-guidance-card.vue'
 
 // =============== 创建房间表单与端口校验 ===============
 // 说明：保持原生桌面表单结构，控制链路在线时编辑和提交，关闭或断线保留草稿。
@@ -14,11 +16,13 @@ const props = defineProps<{
   maxPorts: number
   gamePortPresets: GamePortPreset[]
   presetsLoading: boolean
+  moderationFeedback?: ModerationFeedback | null
 }>()
 
 const emit = defineEmits<{
   (event: 'create', form: RoomCreateForm): void
   (event: 'update:show', value: boolean): void
+  (event: 'clear-moderation'): void
 }>()
 
 type PortMode = PortProto | `game:${string}`
@@ -40,6 +44,10 @@ const form = reactive<{name: string; visibility: 'public' | 'private'; password:
 const ports = ref<PortDraft[]>([{id: 0, mode: 'tcp', proto: 'tcp', port: 8469, count: 1, label: '游戏'}])
 let nextPortId = 1
 const attempted = ref(false)
+
+watch(() => form.name, () => {
+  if (props.moderationFeedback) emit('clear-moderation')
+})
 
 // =============== 游戏端口自动识别选项 ===============
 type PortModeOption = {label: string; value: string; disabled?: boolean}
@@ -125,7 +133,11 @@ watch([() => props.gamePortPresets, () => props.presetsLoading], ([presets, load
   }
 })
 
+// =============== 表单隐藏开关 ===============
+// 说明：纯客户端隐藏暂不开放的高级/可见性选项；隐藏期间按默认值提交，恢复入口只需将对应开关改为 true。
+const VISIBILITY_OPTIONS_VISIBLE = false
 const PORT_OPTIONS_VISIBLE = false
+const effectiveVisibility = computed<'public' | 'private'>(() => (VISIBILITY_OPTIONS_VISIBLE ? form.visibility : 'public'))
 
 const error = computed(() => {
   const nameLength = Array.from(form.name.trim()).length
@@ -167,6 +179,7 @@ function submit(): void {
   emit('create', {
     ...form,
     name: form.name.trim(),
+    visibility: effectiveVisibility.value,
     maxMembers: form.maxMembers ?? 0,
     ports: ports.value.map(({proto, port, count, label}) => ({proto, port: port ?? 0, count: count ?? 0, label})),
   })
@@ -198,11 +211,27 @@ function close(): void {
                 v-model:value="form.name"
                 placeholder="例如：戴森球开荒联机"
                 maxlength="32"
+                :status="moderationFeedback ? 'error' : undefined"
                 :disabled="!online || loading"
               />
             </label>
 
-            <div class="field">
+            <ModerationGuidanceCard
+              v-if="moderationFeedback"
+              tone="violation"
+              title="房间名未通过校验"
+              :reason="moderationFeedback.reason"
+              :suggestions="moderationFeedback.suggestions"
+              compact
+              role="alert"
+            />
+
+            <!-- ~ 房间可见性选择 -->
+            <!-- * 说明：隐藏公开房间与私密房间切换选项，创建房间默认统一为公开房间 -->
+            <!-- * 交互：隐藏期间不渲染单选组，后续恢复只需开启 VISIBILITY_OPTIONS_VISIBLE -->
+            <!-- * 依赖：VISIBILITY_OPTIONS_VISIBLE、form.visibility、online、loading -->
+            <!-- * 边界：隐藏状态下提交固定传 visibility='public'，保持既有后端与服务端协议不变 -->
+            <div v-if="VISIBILITY_OPTIONS_VISIBLE" class="field">
               <span>可见性</span>
               <n-radio-group v-model:value="form.visibility" :disabled="!online || loading" class="vis-radio-group">
                 <n-radio value="public">公开（大厅可见）</n-radio>
@@ -310,7 +339,7 @@ function close(): void {
           </div>
 
           <p class="privacy-hint">
-            {{ form.visibility === 'public' ? '公开房间会在大厅展示，加入者可以看到你的网络地址；' : '私密房间不在大厅展示，创建后可生成邀请码分享给好友；' }}房间创建后不可修改端口。
+            {{ effectiveVisibility === 'public' ? '公开房间会在大厅展示，加入者可以看到你的网络地址；' : '私密房间不在大厅展示，创建后可生成邀请码分享给好友；' }}房间创建后不可修改端口。
           </p>
 
           <p v-if="attempted && error" class="form-error" role="alert">{{ error }}</p>

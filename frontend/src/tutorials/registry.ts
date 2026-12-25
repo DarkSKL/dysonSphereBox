@@ -1,9 +1,14 @@
-import type { TutorialDefinition, TutorialPageKey } from './types'
-import { TOUR_SELECTORS } from './selectors'
+import { TOUR_SELECTORS } from './selectors';
+import {
+  communityStudioPostTutorial,
+  communityStudioResourceTutorial,
+  communityStudioTutorial,
+} from './studio';
+import type { TutorialDefinition, TutorialPageKey } from './types';
 
 // =============== 应用教程注册表 ===============
-// 说明：占位阶段只保留应用框架教程，页面业务教程待新的 UI 方案确定后再恢复。
-// 边界：本文件只声明教程步骤，不负责读取状态或启动 Driver.js。
+// 说明：统一注册全局应用框架教程与各业务页面漫游引导定义，供 usePageTutorial 按 pageKey 检索与版本持久化。
+// 边界：本文件只汇总教程定义映射，不负责查询数据库或直接驱动 Driver.js。
 export const tutorialRegistry: Record<TutorialPageKey, TutorialDefinition> = {
   global: {
     pageKey: 'global',
@@ -34,7 +39,7 @@ export const tutorialRegistry: Record<TutorialPageKey, TutorialDefinition> = {
       {
         selector: TOUR_SELECTORS.mainTutorialLauncher,
         title: '应用教程',
-        description: '问号按钮固定在左侧导航底部，可以随时重新查看应用框架说明。',
+        description: '问号按钮固定在左侧导航底部，在创作台等支持业务引导的页面会启动对应页面教程，其余页面可随时重看应用框架说明。',
         side: 'right',
         align: 'end',
       },
@@ -54,4 +59,7 @@ export const tutorialRegistry: Record<TutorialPageKey, TutorialDefinition> = {
       },
     ],
   },
-}
+  'community-studio': communityStudioTutorial,
+  'community-studio-post': communityStudioPostTutorial,
+  'community-studio-resource': communityStudioResourceTutorial,
+};

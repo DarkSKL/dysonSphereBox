@@ -5,70 +5,45 @@ import resourceData from '../../../data/encyclopedia/resource.json'
 import {encyclopediaManifest, encyclopediaSpriteReady, loadLocalIconPack} from '../encyclopedia/catalog'
 
 // =============== 量化物品图标 ===============
-// 职责：按中文名把量化数据集物品映射到图鉴精灵坐标；使用：节点图与选择器。
-// 边界：量化与图鉴来自不同上游，按名称或明确的原版图鉴 ID 匹配；未收录名称返回 null，由调用方使用通用图标。
-type IconEntry = {id: string; name?: {zh?: string}; icon?: {x: number; y: number}}
-const iconIndex = shallowRef<Map<string, {x: number; y: number}> | null>(null)
+// 说明：先登记原版物品和建筑的正式名称、数字 ID 与稳定键，再补旧称，避免别名覆盖同名的真实条目。
+type IconEntry = {id: string; gameId?: number; name?: {zh?: string}; aliases?: string[]; icon?: {x: number; y: number}}
+const normalize = (name: string): string => name.replace(/\s+/g, ' ').trim()
 // 本地追加到图鉴精灵的格子：来源与坐标记录在 public/encyclopedia-icons/NOTICE.txt，按稳定键索引供量化界面引用。
 // 边界：重新导入图鉴素材会覆盖图集，需按 NOTICE 补回对应格子，否则该键只显示空白格。
 const appendedIcons: Record<string, {x: number; y: number}> = {
   // 禁用增产剂：增产剂 Mk.I 叠加禁用标记，表示不喷涂。
   'proliferator-disabled': {x: 896, y: 1408},
 }
-const buildIndex = (): Map<string, {x: number; y: number}> => {
-  const map = new Map<string, {x: number; y: number}>()
-  for (const list of [itemData, buildingData, resourceData] as unknown as IconEntry[][]) {
-    for (const entry of list) {
-      if (!entry.icon) continue
-      map.set(entry.id, entry.icon)
-      if (entry.name?.zh && !map.has(entry.name.zh.replace(/\s/g, ' '))) map.set(entry.name.zh.replace(/\s/g, ' '), entry.icon)
+const buildIndex = (): Map<string, IconEntry> => {
+  const map = new Map<string, IconEntry>()
+  const register = (entry: IconEntry, keys: string[]) => {
+    for (const key of keys) {
+      const normalized = normalize(key)
+      if (normalized && !map.has(normalized)) map.set(normalized, entry)
     }
   }
-  for (const [key, icon] of Object.entries(appendedIcons)) map.set(key, icon)
+  const entities: IconEntry[] = [...itemData, ...buildingData]
+  for (const entry of entities) register(entry, [entry.id, String(entry.gameId ?? ''), entry.name?.zh ?? ''])
+  for (const entry of entities) register(entry, entry.aliases ?? [])
+  for (const entry of resourceData as IconEntry[]) register(entry, [entry.id, entry.name?.zh ?? '', ...entry.aliases ?? []])
+  for (const [id, icon] of Object.entries(appendedIcons)) map.set(id, {id, icon})
   return map
 }
-
-// 原版译名差异通过别名对齐；机枪弹箱的图鉴中文名误标，按其稳定 ID 取本地铜色弹箱精灵。
-const nameAliases: Record<string, string> = {
-  '极速分拣器': '急速分拣器',
-  '极速传送带': '急速传送带',
-  '钢材': '钢',
-  '机枪弹箱': 'df-magnum-ammo-box',
-  '电弧熔炉': '电磁熔炉',
-  '蓄电器（满）': '蓄电器 (满)',
-  '全息信标': '信号塔',
-  '近程电浆塔': '近程等离子体塔',
-  // 统计目录沿用游戏原型名（低速传送带、流速器等），与图鉴译名不同的建筑在此对齐，统计页面的图标才能解析。
-  '低速传送带': '传送带',
-  '低速分拣器': '分拣器',
-  '流速器': '流速监测器',
-  '物流运输站': '行星内物流运输站',
-  '制造台 Mk.IV': '重组式制造台',
-  '熔炉 Mk.III': '负熵熔炉',
-  '化工厂 Mk.II': '量子化工厂',
-  '矩阵研究站 Mk.II': '自演化研究站',
-  '激光灯塔': '信号塔',
-}
-const normalize = (name: string): string => { const value = name.replace(/\s/g, ' '); return nameAliases[value] ?? value }
-/** 量化物品名对应的图鉴中文名或稳定 ID；图标与图鉴属性（如建筑功率）按同一规则对齐 */
-export const factoryEncyclopediaName = normalize
+const iconIndex = buildIndex()
+/** 没有匹配原版编号的建筑用名称回查稳定键，兼容旧称和译文中的不间断空格。 */
+export const factoryEncyclopediaName = (name: string): string => iconIndex.get(normalize(name))?.id ?? normalize(name)
 
 export const factoryIconsReady = computed(() => encyclopediaSpriteReady.value)
 export function ensureFactoryIcons(): void {
-  if (!iconIndex.value) iconIndex.value = buildIndex()
   void loadLocalIconPack()
 }
-/** 返回名称对应的图鉴精灵格坐标（像素，左上角为原点）；索引未建立、精灵未就绪或名称未收录时返回 null。 */
+/** 返回名称对应的精灵格坐标（像素，左上角为原点）；精灵未就绪或名称未收录时返回 null。 */
 export function factoryIconCell(name: string): {x: number; y: number} | null {
-  const icon = iconIndex.value?.get(normalize(name))
+  const icon = iconIndex.get(normalize(name))?.icon
   return icon && encyclopediaSpriteReady.value ? icon : null
 }
 /** 返回指定尺寸下的精灵背景样式；缺失时返回 null。 */
 export function factoryIconStyle(name: string, size: number): Record<string, string> | null {
-  // 图鉴精灵仍是旧版；新增透镜使用从原版安装提取的独立图标。
-  if (name === '黑雾引力透镜') {
-    return {width: `${size}px`, height: `${size}px`, backgroundImage: 'url("/quant-icons/darkfog-lens.png")', backgroundSize: 'contain'}
-  }
   const icon = factoryIconCell(name)
   if (!icon) return null
   const sprite = encyclopediaManifest.sprite
@@ -82,8 +57,6 @@ export function factoryIconStyle(name: string, size: number): Record<string, str
 let spriteImage: HTMLImageElement | null = null
 /** 精灵原图可供 Canvas 裁切时为 true；在计算属性里读取以便加载完成后重新生成图表或线路色。 */
 export const factoryIconImageReady = shallowRef(false)
-const standaloneImageRev = shallowRef(0)
-const standaloneImages = new Map<string, HTMLImageElement>()
 const iconCanvasCache = new Map<string, HTMLCanvasElement>()
 
 const ensureSpriteImage = (): HTMLImageElement => {
@@ -94,17 +67,6 @@ const ensureSpriteImage = (): HTMLImageElement => {
     spriteImage.src = encyclopediaManifest.sprite.path
   }
   return spriteImage
-}
-
-const ensureStandaloneImage = (src: string): HTMLImageElement | null => {
-  let image = standaloneImages.get(src)
-  if (!image) {
-    image = new Image()
-    image.onload = () => { standaloneImageRev.value += 1 }
-    image.src = src
-    standaloneImages.set(src, image)
-  }
-  return image.complete && image.naturalWidth > 0 ? image : null
 }
 
 export function factoryIconCanvas(name: string, size: number): HTMLCanvasElement | null {
@@ -129,7 +91,7 @@ export function factoryIconCanvas(name: string, size: number): HTMLCanvasElement
 
 // =============== 图标主色采样 ===============
 // 职责：统计图标内出现最多的有效像素颜色，并按明暗主题做可读性亮度收敛，供总线量化表等按物品原色标注流向线路。
-// 边界：同源图鉴精灵与独立图标均支持；未就绪、无有效像素或画布读取受限时返回 null，调用方回退默认主题色。
+// 边界：精灵未就绪、无有效像素或画布读取受限时返回 null，调用方回退默认主题色。
 interface SampledHsl {
   h: number
   s: number
@@ -142,9 +104,9 @@ const wireColorsByCell = new Map<string, Record<'light' | 'dark', string> | null
 let sampleCanvas: HTMLCanvasElement | null = null
 let sampleCtx: CanvasRenderingContext2D | null = null
 
-/** 图标像素采样依赖的响应式就绪信号（精灵或独立图标加载完成后自动变化）。 */
+/** 图标像素采样依赖的响应式就绪信号。 */
 export const factoryIconColorReady = computed(() =>
-  (encyclopediaSpriteReady.value ? 1 : 0) + (factoryIconImageReady.value ? 2 : 0) + standaloneImageRev.value * 4,
+  (encyclopediaSpriteReady.value ? 1 : 0) + (factoryIconImageReady.value ? 2 : 0),
 )
 
 const rgbToHsl = (r: number, g: number, b: number): SampledHsl => {
@@ -259,15 +221,6 @@ const cacheWireColors = (key: string, draw: (ctx: CanvasRenderingContext2D, size
 /** 采集物品图标占比最多的主色，并按当前明暗主题返回适合线路与标签标注的 CSS 颜色；未就绪或无图标时返回 null。 */
 export function factoryIconWireColor(name: string, theme: 'light' | 'dark'): string | null {
   if (!name) return null
-  if (name === '黑雾引力透镜') {
-    const key = 'standalone:darkfog-lens'
-    const cached = wireColorsByCell.get(key)
-    if (cached !== undefined) return cached?.[theme] ?? null
-    const image = ensureStandaloneImage('/quant-icons/darkfog-lens.png')
-    if (!image) return null
-    return cacheWireColors(key, (ctx, size) => ctx.drawImage(image, 0, 0, size, size))?.[theme] ?? null
-  }
-
   const image = spriteImage ?? ensureSpriteImage()
   const cell = factoryIconCell(name)
   if (!cell || !factoryIconImageReady.value) return null

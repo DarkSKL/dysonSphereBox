@@ -3,7 +3,7 @@ import {computed, onScopeDispose, shallowRef, watch, type Ref} from 'vue'
 import {accountSessionKey} from '../../pages/services/account'
 import {feedbackCall, FeedbackError} from '../../services/feedback'
 import {feedbackRepository} from '../../services/feedback-repository'
-import type {Coordinates, DisplayStar, MyStar, StarDetail, StarPreview} from '../../types/feedback'
+import {feedbackPreview, type Coordinates, type DisplayStar, type MyStar, type StarDetail, type StarPreview} from '../../types/feedback'
 
 interface Hover {id: string; anchor?: Coordinates}
 interface Slot {
@@ -173,7 +173,7 @@ export function useFeedbackPreview(active: Ref<boolean>, onUnavailable: (starId:
     }
     if (slot.reviewVersion && slot.reviewVersion !== detail.original.reviewVersion) return
     if (slot.personal && slot.revision !== 'mine/' + detail.original.bodyVersion + '/' + detail.original.reviewState) return
-    const line = [...detail.original.body.split('\n', 1)[0]].slice(0, 120).join('')
+    const line = feedbackPreview(detail.original.body.split('\n', 1)[0], 120)
     remember(slot, {starId: slot.id, preview: line, displayName: detail.original.displayName}, true)
   }
 
@@ -288,7 +288,7 @@ export function useFeedbackPreview(active: Ref<boolean>, onUnavailable: (starId:
     clear()
   }
   watch(accountSessionKey, reset, {flush: 'sync'})
-  watch(active, enabled => { if (!enabled) reset() }, {flush: 'sync'})
+  watch(active, enabled => { if (!enabled) clear() }, {flush: 'sync'})
   const onKey = (event: KeyboardEvent) => {
     if (event.key === 'Escape' && hover.value?.anchor) dismiss()
   }

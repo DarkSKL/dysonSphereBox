@@ -5,9 +5,10 @@ package environment
 // 边界：只处理文件系统细节，不访问数据库、不决定业务状态、不记录系统日志。
 
 import (
-	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -51,167 +52,72 @@ type ImportedFilePlan struct {
 	SHA256 string
 	// FileSize 职责：保存导入完成后的文件大小；使用：前端提示和诊断；边界：不替代 hash。
 	FileSize int64
+	// Created 职责：标明该文件由本批新建；使用：区分复用与新建；边界：不能据此接管已有文件。
+	Created bool
+}
+
+// SyncEvidence 职责：将本次复制证据按完整相对路径转换为同步记录；使用：蓝图启用和明确纳管。
+// 边界：不决定已有文件能否接管，调用方必须先核对归属。
+func (plan ImportedFilePlan) SyncEvidence(relativePath string) SyncedFilePlan {
+	return SyncedFilePlan{
+		SourcePath:   plan.SourcePath,
+		TargetPath:   plan.TargetPath,
+		RelativePath: filepath.ToSlash(filepath.Clean(relativePath)),
+		SHA256:       plan.SHA256,
+		FileSize:     plan.FileSize,
+	}
 }
 
 // ExtractZipToDirectorySafely 将 zip 文件安全解压到目标目录。
 // 职责：逐条清洗 zip 条目并防止路径穿越，供导入流程先落入临时目录。
-// 使用：ImportMod 处理 zip 包时调用。
+// 使用：ImportMod 和市场 PrepareImport 处理已选定的 zip 包时调用。
 // 边界：只负责解压字节，不判断包内内容是否是有效 Mod。
+// 逻辑流：1. 按字面路径核对来源和解压目录 => 2. 交由受限解压器写入临时区。
 func ExtractZipToDirectorySafely(zipPath string, destinationDir string) error {
-	zipPath = utils.CleanPath(zipPath)
-	destinationDir = utils.CleanPath(destinationDir)
+	zipPath = cleanResourcePath(zipPath)
+	destinationDir = cleanResourcePath(destinationDir)
 	if !utils.FileExists(zipPath) {
 		return fmt.Errorf("zip 文件不存在: %s", zipPath)
 	}
 	if destinationDir == "" {
 		return fmt.Errorf("解压目标目录为空")
 	}
-	reader, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return fmt.Errorf("打开 zip 文件失败: %w", err)
-	}
-	defer reader.Close()
-	for _, file := range reader.File {
-		entryName := strings.ReplaceAll(file.Name, "\\", "/")
-		entryName = strings.TrimLeft(entryName, "/")
-		if strings.TrimSpace(entryName) == "" {
-			continue
-		}
-		targetPath := filepath.Join(destinationDir, filepath.FromSlash(strings.TrimSuffix(entryName, "/")))
-		if !fileops.IsSubPath(destinationDir, targetPath) {
-			return fmt.Errorf("zip 条目路径越界: %s", file.Name)
-		}
-		if file.FileInfo().IsDir() || strings.HasSuffix(entryName, "/") {
-			if err := os.MkdirAll(targetPath, file.Mode()); err != nil {
-				return fmt.Errorf("创建 zip 目录失败: %w", err)
-			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-			return fmt.Errorf("创建 zip 文件父目录失败: %w", err)
-		}
-		source, err := file.Open()
-		if err != nil {
-			return fmt.Errorf("打开 zip 条目失败: %w", err)
-		}
-		target, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
-		if err != nil {
-			source.Close()
-			return fmt.Errorf("创建 zip 目标文件失败: %w", err)
-		}
-		_, copyErr := io.Copy(target, source)
-		closeErr := target.Close()
-		source.Close()
-		if copyErr != nil {
-			return fmt.Errorf("复制 zip 条目失败: %w", copyErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("关闭 zip 目标文件失败: %w", closeErr)
-		}
+	if err := fileops.ExtractZipArchiveWithContext(context.Background(), zipPath, destinationDir, nil); err != nil {
+		return fmt.Errorf("解压 zip 文件失败: %w", err)
 	}
 	return nil
 }
 
-// CopyDirectoryMirrorSafely 将源目录镜像复制到目标目录。
-// 职责：递归创建目录并复制文件，遇到未知不同内容目标文件时返回冲突错误。
-// 使用：EnableMod 和首次同步纳管目录型 Mod 时调用。
-// 边界：不会删除目标目录中多出的文件；源目录不存在或目标越界时返回错误。
-// 逻辑流：1. 校验源目录和目标根 => 2. 遍历目录创建子目录 => 3. 文件存在则校验 hash => 4. 原子复制文件并返回同步证据。
+// CopyDirectoryMirrorSafely 职责：按完整目录复制并返回最终文件证据。
+// 使用：单目录镜像；边界：仅允许新增或复用完全相同的目录，不能向旧目录补写部分文件。
 func CopyDirectoryMirrorSafely(sourceRoot string, targetRoot string) ([]SyncedFilePlan, error) {
-	sourceRoot = utils.CleanPath(sourceRoot)
-	targetRoot = utils.CleanPath(targetRoot)
-	if !dirExists(sourceRoot) {
-		return nil, fmt.Errorf("源目录不存在: %s", sourceRoot)
-	}
+	targetRoot = cleanResourcePath(targetRoot)
 	if targetRoot == "" {
 		return nil, fmt.Errorf("目标目录为空")
 	}
+	plans, _, err := CopyDirectoryAsNameSafely(sourceRoot, filepath.Dir(targetRoot), filepath.Base(targetRoot))
+	return plans, err
+}
 
-	plans := make([]SyncedFilePlan, 0)
-	err := filepath.WalkDir(sourceRoot, func(sourcePath string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
+// CopyDirectoryIntoRootSafely 职责：保持源目录基名入库；使用：单包目录导入；边界：不改名、不合并、不解压。
+func CopyDirectoryIntoRootSafely(sourceDir string, targetRoot string) ([]SyncedFilePlan, string, error) {
+	return CopyDirectoryAsNameSafely(sourceDir, targetRoot, filepath.Base(sourceDir))
+}
 
-		relativePath, err := filepath.Rel(sourceRoot, sourcePath)
-		if err != nil {
-			return err
-		}
-		if relativePath == "." {
-			return nil
-		}
-		targetPath := filepath.Join(targetRoot, relativePath)
-		if !fileops.IsSubPath(targetRoot, targetPath) {
-			return fmt.Errorf("目标路径越界: %s", targetPath)
-		}
-
-		if entry.IsDir() {
-			if err := os.MkdirAll(targetPath, 0755); err != nil {
-				return fmt.Errorf("创建目标目录失败: %w", err)
-			}
-			return nil
-		}
-
-		plan, err := CopyFileSafely(sourcePath, targetPath, relativePath)
-		if err != nil {
-			return err
-		}
-		plans = append(plans, plan)
+// CopyDirectoryAsNameSafely 职责：按选定名称导入单包，复用批处理的完整比对和暂存。
+// 使用：调用方已准备好来源与名称；边界：只接受单段目录名，冲突时保留旧目录原状。
+func CopyDirectoryAsNameSafely(sourceDir string, targetRoot string, targetName string) ([]SyncedFilePlan, string, error) {
+	targetRoot = cleanResourcePath(targetRoot)
+	sources := []ModImportSource{{Directory: cleanResourcePath(sourceDir), Name: targetName}}
+	var files []SyncedFilePlan
+	err := ImportModDirectories(sources, targetRoot, targetRoot, func(imported []ImportedModDirectory) error {
+		files = imported[0].Files
 		return nil
 	})
 	if err != nil {
-		return nil, err
-	}
-	return plans, nil
-}
-
-// CopyDirectoryIntoRootSafely 将一个目录导入目标根目录下。
-// 职责：把来源目录作为一级资源目录复制到目标根，冲突时拒绝覆盖。
-// 使用：ImportMod 导入目录型 Mod 到客户端资源库时调用。
-// 边界：不支持单文件 DLL；不解压 zip；调用方负责业务提示。
-func CopyDirectoryIntoRootSafely(sourceDir string, targetRoot string) ([]SyncedFilePlan, string, error) {
-	sourceDir = utils.CleanPath(sourceDir)
-	targetRoot = utils.CleanPath(targetRoot)
-	if !dirExists(sourceDir) {
-		return nil, "", fmt.Errorf("源目录不存在: %s", sourceDir)
-	}
-	if targetRoot == "" {
-		return nil, "", fmt.Errorf("目标根目录为空")
-	}
-	targetDir := filepath.Join(targetRoot, filepath.Base(sourceDir))
-	if !fileops.IsSubPath(targetRoot, targetDir) {
-		return nil, "", fmt.Errorf("目标目录越界: %s", targetDir)
-	}
-	plans, err := CopyDirectoryMirrorSafely(sourceDir, targetDir)
-	if err != nil {
 		return nil, "", err
 	}
-	return plans, targetDir, nil
-}
-
-// CopyDirectoryAsNameSafely 将源目录按指定名称导入目标根目录。
-// 职责：把临时解压目录或用户选择目录复制成稳定资源库目录名。
-// 使用：ImportMod 处理 zip 根目录或需要重命名导入目录时调用。
-// 边界：目录名必须由服务层校验；目标冲突时拒绝覆盖不同内容。
-func CopyDirectoryAsNameSafely(sourceDir string, targetRoot string, targetName string) ([]SyncedFilePlan, string, error) {
-	sourceDir = utils.CleanPath(sourceDir)
-	targetRoot = utils.CleanPath(targetRoot)
-	targetName = strings.TrimSpace(targetName)
-	if !dirExists(sourceDir) {
-		return nil, "", fmt.Errorf("源目录不存在: %s", sourceDir)
-	}
-	if targetRoot == "" || targetName == "" {
-		return nil, "", fmt.Errorf("目标根目录或目录名为空")
-	}
-	targetDir := filepath.Join(targetRoot, targetName)
-	if !fileops.IsSubPath(targetRoot, targetDir) {
-		return nil, "", fmt.Errorf("目标目录越界: %s", targetDir)
-	}
-	plans, err := CopyDirectoryMirrorSafely(sourceDir, targetDir)
-	if err != nil {
-		return nil, "", err
-	}
-	return plans, targetDir, nil
+	return files, filepath.Join(targetRoot, targetName), nil
 }
 
 // CopySingleFileSafely 将单个文件复制到目标路径。
@@ -219,8 +125,8 @@ func CopyDirectoryAsNameSafely(sourceDir string, targetRoot string, targetName s
 // 使用：EnableBlueprint 和首次同步蓝图纳管时调用。
 // 边界：不会覆盖不同 hash 的未知目标文件；目标目录由函数自动创建。
 func CopySingleFileSafely(sourcePath string, targetPath string, relativePath string) (SyncedFilePlan, error) {
-	sourcePath = utils.CleanPath(sourcePath)
-	targetPath = utils.CleanPath(targetPath)
+	sourcePath = cleanResourcePath(sourcePath)
+	targetPath = cleanResourcePath(targetPath)
 	if !utils.FileExists(sourcePath) {
 		return SyncedFilePlan{}, fmt.Errorf("源文件不存在: %s", sourcePath)
 	}
@@ -230,92 +136,115 @@ func CopySingleFileSafely(sourcePath string, targetPath string, relativePath str
 	return CopyFileSafely(sourcePath, targetPath, relativePath)
 }
 
-// OverwriteSingleFileWithEvidence 明确覆盖单个目标文件并返回同步证据。
-// 职责：在用户选择冲突恢复或镜像更新时，用指定源文件替换目标文件并校验写入结果。
-// 使用：环境管理冲突处理流程调用，普通启用流程仍使用 CopySingleFileSafely 拒绝未知覆盖。
-// 边界：目标被占用、临时文件提交失败或 hash 校验失败时返回错误；不会删除源文件，不写数据库。
-func OverwriteSingleFileWithEvidence(sourcePath string, targetPath string, relativePath string) (SyncedFilePlan, error) {
-	sourcePath = utils.CleanPath(sourcePath)
-	targetPath = utils.CleanPath(targetPath)
-	if !utils.FileExists(sourcePath) {
-		return SyncedFilePlan{}, fmt.Errorf("源文件不存在: %s", sourcePath)
+// OverwriteSingleFileWithEvidence 职责：按明确授权替换单个普通文件并返回证据。
+// 使用：冲突修复、生成蓝图保存；边界：校验临时文件后同卷替换，不先删除旧文件，不接管链接。
+func OverwriteSingleFileWithEvidence(sourcePath, targetPath, relativePath string) (SyncedFilePlan, error) {
+	return OverwriteFileWithCommit(sourcePath, targetPath, relativePath, nil)
+}
+
+// OverwriteFileWithCommit 职责：覆盖已确认的同名文件，登记失败时按原始内容恢复。
+// 使用：生成器明确确认覆盖后传入同步记录回调；边界：回调只提交数据库事务，文件被外部改动时保留现场和原文件备份。
+// 逻辑流：检查普通文件 => 暂存和校验 => 必要时备份旧内容 => 同卷替换 => 登记失败时核对本次文件身份后恢复。
+func OverwriteFileWithCommit(sourcePath, targetPath, relativePath string, finalize func(SyncedFilePlan) error) (SyncedFilePlan, error) {
+	sourcePath = cleanResourcePath(sourcePath)
+	targetPath = cleanResourcePath(targetPath)
+	if info, err := os.Lstat(sourcePath); err != nil || !info.Mode().IsRegular() {
+		return SyncedFilePlan{}, fmt.Errorf("源文件不存在或不是普通文件: %s", sourcePath)
+	}
+	if targetPath == "" {
+		return SyncedFilePlan{}, fmt.Errorf("目标路径为空")
 	}
 	if strings.TrimSpace(relativePath) == "" {
 		relativePath = filepath.Base(targetPath)
 	}
-	sourceHash, sourceSize, err := HashFile(sourcePath)
+	hash, size, err := HashFile(sourcePath)
 	if err != nil {
 		return SyncedFilePlan{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-		return SyncedFilePlan{}, fmt.Errorf("创建目标目录失败: %w", err)
+	old, statErr := os.Lstat(targetPath)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return SyncedFilePlan{}, statErr
 	}
-	tempPath := targetPath + ".dsbox.tmp"
-	if err := copyFileContent(sourcePath, tempPath); err != nil {
-		_ = os.Remove(tempPath)
+	if statErr == nil && !old.Mode().IsRegular() {
+		return SyncedFilePlan{}, fmt.Errorf("目标不是普通文件: %s", targetPath)
+	}
+	file := resourceBatchFile{plan: ImportedFilePlan{
+		SourcePath: sourcePath, TargetPath: targetPath, SHA256: hash, FileSize: size, Created: true,
+	}}
+	defer file.cleanup()
+	if err := file.prepare(); err != nil {
 		return SyncedFilePlan{}, err
 	}
-	tempHash, tempSize, err := HashFile(tempPath)
-	if err != nil {
-		_ = os.Remove(tempPath)
-		return SyncedFilePlan{}, err
-	}
-	if tempHash != sourceHash || tempSize != sourceSize {
-		_ = os.Remove(tempPath)
-		return SyncedFilePlan{}, fmt.Errorf("覆盖校验失败: %s", targetPath)
-	}
-	if utils.FileExists(targetPath) {
-		if err := os.Remove(targetPath); err != nil {
-			_ = os.Remove(tempPath)
-			return SyncedFilePlan{}, fmt.Errorf("删除旧目标文件失败: %w", err)
+	plan := file.plan.SyncEvidence(relativePath)
+	var backup string
+	if statErr == nil && finalize != nil {
+		// 备份使用独立名称；恢复受阻时不能被常规临时文件清理误删。
+		snapshot, err := os.CreateTemp(filepath.Dir(targetPath), ".dsbox-previous-*.bak")
+		if err != nil {
+			return SyncedFilePlan{}, err
+		}
+		backup = snapshot.Name()
+		defer func() {
+			if backup != "" {
+				_ = os.Remove(backup)
+			}
+		}()
+		if err := copyIntoTemporaryFile(targetPath, snapshot); err != nil {
+			return SyncedFilePlan{}, err
+		}
+		previous, _, err := HashFile(backup)
+		if err != nil {
+			return SyncedFilePlan{}, err
+		}
+		current, _, err := HashFile(targetPath)
+		if err != nil || current != previous {
+			return SyncedFilePlan{}, fmt.Errorf("覆盖前目标内容已变化，请重新确认: %s", targetPath)
 		}
 	}
-	if err := os.Rename(tempPath, targetPath); err != nil {
-		_ = os.Remove(tempPath)
-		return SyncedFilePlan{}, fmt.Errorf("提交覆盖文件失败: %w", err)
+	if statErr == nil {
+		current, err := os.Lstat(targetPath)
+		if err != nil || !current.Mode().IsRegular() || !os.SameFile(old, current) {
+			return SyncedFilePlan{}, fmt.Errorf("覆盖前目标已被替换: %s", targetPath)
+		}
+		if err := os.Rename(file.temp, targetPath); err != nil {
+			return SyncedFilePlan{}, fmt.Errorf("提交覆盖文件失败: %w", err)
+		}
+	} else if err := fileops.PublishNew(file.temp, targetPath); err != nil {
+		return SyncedFilePlan{}, fmt.Errorf("提交新文件失败: %w", err)
 	}
-	return SyncedFilePlan{
-		SourcePath:   sourcePath,
-		TargetPath:   targetPath,
-		RelativePath: filepath.ToSlash(filepath.Clean(relativePath)),
-		SHA256:       tempHash,
-		FileSize:     tempSize,
-	}, nil
+	file.published = true
+	if finalize != nil {
+		if err := finalize(plan); err != nil {
+			if backup == "" {
+				return SyncedFilePlan{}, errors.Join(err, file.rollback())
+			}
+			if checkErr := file.checkPublished(targetPath); checkErr == nil {
+				if restoreErr := os.Rename(backup, targetPath); restoreErr == nil {
+					return SyncedFilePlan{}, err
+				} else {
+					err = errors.Join(err, restoreErr)
+				}
+			} else {
+				err = errors.Join(err, checkErr)
+			}
+			retained := backup
+			backup = ""
+			return SyncedFilePlan{}, fmt.Errorf("无法自动恢复原文件，备份保留在 %s: %w", retained, err)
+		}
+	}
+	return plan, nil
 }
 
-// ImportFilesIntoRootSafely 将多个文件复制到目标根目录下。
-// 职责：按文件名导入普通文件，目标同名且内容不同则返回冲突错误。
-// 使用：蓝图导入、存档导入和存档导出调用。
-// 边界：不会递归目录；不会覆盖不同内容目标文件；返回已完成文件证据。
+// ImportFilesIntoRootSafely 职责：预检并批量提交普通文件；使用：合集、蓝图导出等不需要提交回调的流程。
+// 边界：不递归目录，同名同内容复用，失败不修改已有文件。
 func ImportFilesIntoRootSafely(sourcePaths []string, targetRoot string) ([]ImportedFilePlan, error) {
-	targetRoot = utils.CleanPath(targetRoot)
-	if targetRoot == "" {
-		return nil, fmt.Errorf("目标根目录为空")
-	}
-	plans := make([]ImportedFilePlan, 0, len(sourcePaths))
-	for _, sourcePath := range sourcePaths {
-		sourcePath = utils.CleanPath(sourcePath)
-		if !utils.FileExists(sourcePath) {
-			return nil, fmt.Errorf("源文件不存在: %s", sourcePath)
-		}
-		relativePath := filepath.Base(sourcePath)
-		targetPath := filepath.Join(targetRoot, relativePath)
-		if !fileops.IsSubPath(targetRoot, targetPath) {
-			return nil, fmt.Errorf("目标文件越界: %s", targetPath)
-		}
-		syncedPlan, err := CopySingleFileSafely(sourcePath, targetPath, relativePath)
-		if err != nil {
-			return nil, err
-		}
-		plans = append(plans, ImportedFilePlan{
-			SourcePath:   syncedPlan.SourcePath,
-			TargetPath:   syncedPlan.TargetPath,
-			RelativePath: syncedPlan.RelativePath,
-			SHA256:       syncedPlan.SHA256,
-			FileSize:     syncedPlan.FileSize,
-		})
-	}
-	return plans, nil
+	return ImportFilesIntoRootWithCommit(sourcePaths, targetRoot, nil)
+}
+
+// ImportFilesIntoRootWithCommit 职责：复用存档的预检、暂存和回滚流程，最后核对资源列表或登记证据。
+// 使用：蓝图导入与明确纳管；边界：回调失败只撤销本次新增，返回的证据按实际目标去重。
+func ImportFilesIntoRootWithCommit(sourcePaths []string, targetRoot string, finalize func([]ImportedFilePlan) error) ([]ImportedFilePlan, error) {
+	return commitResourceBatch(sourcePaths, []string{cleanResourcePath(targetRoot)}, finalize)
 }
 
 // WriteTextFileIntoRootSafely 将文本内容写入目标根目录下的单个文件。
@@ -323,14 +252,14 @@ func ImportFilesIntoRootSafely(sourcePaths []string, targetRoot string) ([]Impor
 // 使用：QuickImportBlueprint 调用，把蓝图编码保存为 .txt 文件。
 // 边界：overwrite 为 false 时目标已存在且内容不同会返回冲突，为 true 时原子覆盖；调用方负责校验名称。
 func WriteTextFileIntoRootSafely(targetRoot string, fileName string, content string, overwrite bool) (ImportedFilePlan, error) {
-	targetRoot = utils.CleanPath(targetRoot)
+	targetRoot = cleanResourcePath(targetRoot)
 	if targetRoot == "" {
 		return ImportedFilePlan{}, fmt.Errorf("目标根目录为空")
 	}
-	if strings.TrimSpace(fileName) == "" {
-		return ImportedFilePlan{}, fmt.Errorf("目标文件名为空")
+	if strings.TrimSpace(fileName) == "" || !filepath.IsLocal(fileName) || filepath.Base(fileName) != fileName || fileName == "." {
+		return ImportedFilePlan{}, fmt.Errorf("目标文件名无效")
 	}
-	if err := os.MkdirAll(targetRoot, 0755); err != nil {
+	if err := fileops.EnsureSafeDirectory(targetRoot, targetRoot); err != nil {
 		return ImportedFilePlan{}, fmt.Errorf("创建目标目录失败: %w", err)
 	}
 	tempDir, err := os.MkdirTemp(targetRoot, ".dsbox-write-*")
@@ -363,62 +292,45 @@ func WriteTextFileIntoRootSafely(targetRoot string, fileName string, content str
 	}, nil
 }
 
-// CopyFileSafely 原子复制单个文件并返回写入证据。
-// 职责：在目标文件不存在或内容相同时写入文件，目标内容不同则返回冲突。
-// 使用：目录镜像和单文件同步内部复用。
-// 边界：只处理单文件，不清理目标多余文件，不创建业务记录。
+// CopyFileSafely 职责：原子复制普通文件并返回写入证据；使用：单文件同步、临时 DLL 与跨卷快照复制。
+// 边界：已有同内容文件只读复用，已有不同内容、目标链接和提交前被抢占均不覆盖。
 func CopyFileSafely(sourcePath string, targetPath string, relativePath string) (SyncedFilePlan, error) {
-	sourceHash, sourceSize, err := HashFile(sourcePath)
+	if info, err := os.Lstat(sourcePath); err != nil || !info.Mode().IsRegular() {
+		return SyncedFilePlan{}, fmt.Errorf("源文件不存在或不是普通文件: %s", sourcePath)
+	}
+	if targetPath == "" {
+		return SyncedFilePlan{}, fmt.Errorf("目标路径为空")
+	}
+	hash, size, err := HashFile(sourcePath)
 	if err != nil {
 		return SyncedFilePlan{}, err
 	}
-
-	if utils.FileExists(targetPath) {
+	file := resourceBatchFile{plan: ImportedFilePlan{
+		SourcePath: sourcePath, TargetPath: targetPath, SHA256: hash, FileSize: size, Created: true,
+	}}
+	if info, err := os.Lstat(targetPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return SyncedFilePlan{}, fmt.Errorf("目标不是普通文件: %s", targetPath)
+		}
 		targetHash, _, err := HashFile(targetPath)
 		if err != nil {
 			return SyncedFilePlan{}, err
 		}
-		if targetHash != sourceHash {
+		if targetHash != hash {
 			return SyncedFilePlan{}, fmt.Errorf("目标文件已存在且内容不同: %s", targetPath)
 		}
-		return SyncedFilePlan{
-			SourcePath:   sourcePath,
-			TargetPath:   targetPath,
-			RelativePath: filepath.ToSlash(filepath.Clean(relativePath)),
-			SHA256:       targetHash,
-			FileSize:     sourceSize,
-		}, nil
-	}
-
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-		return SyncedFilePlan{}, fmt.Errorf("创建目标目录失败: %w", err)
-	}
-	tempPath := targetPath + ".dsbox.tmp"
-	if err := copyFileContent(sourcePath, tempPath); err != nil {
-		_ = os.Remove(tempPath)
+		return file.plan.SyncEvidence(relativePath), nil
+	} else if !os.IsNotExist(err) {
 		return SyncedFilePlan{}, err
 	}
-	tempHash, tempSize, err := HashFile(tempPath)
-	if err != nil {
-		_ = os.Remove(tempPath)
+	defer file.cleanup()
+	if err := file.prepare(); err != nil {
 		return SyncedFilePlan{}, err
 	}
-	if tempHash != sourceHash || tempSize != sourceSize {
-		_ = os.Remove(tempPath)
-		return SyncedFilePlan{}, fmt.Errorf("复制校验失败: %s", targetPath)
-	}
-	if err := os.Rename(tempPath, targetPath); err != nil {
-		_ = os.Remove(tempPath)
+	if err := fileops.PublishNew(file.temp, targetPath); err != nil {
 		return SyncedFilePlan{}, fmt.Errorf("提交目标文件失败: %w", err)
 	}
-
-	return SyncedFilePlan{
-		SourcePath:   sourcePath,
-		TargetPath:   targetPath,
-		RelativePath: filepath.ToSlash(filepath.Clean(relativePath)),
-		SHA256:       tempHash,
-		FileSize:     tempSize,
-	}, nil
+	return file.plan.SyncEvidence(relativePath), nil
 }
 
 // HashFileWhenVisible 在文件系统短暂延迟后读取目标文件指纹。
@@ -508,14 +420,15 @@ func MovePathWithinRootSafely(root string, sourcePath string, targetPath string)
 // RemovePathWithinRootSafely 删除根目录内的文件或目录。
 // 职责：在确认路径位于根目录内后删除客户端资源库节点。
 // 使用：DeleteMod 和 DeleteBlueprintItem 在已禁用后清理客户端镜像。
-// 边界：不会删除根目录本身；路径不存在视为成功。
+// 边界：按库源原名操作，不展开变量或删除根目录本身；路径不存在视为成功。
+// 逻辑流：1. 校验非空路径 => 2. 排除库根及越界目标 => 3. 删除指定节点。
 func RemovePathWithinRootSafely(root string, targetPath string) error {
-	root = utils.CleanPath(root)
-	targetPath = utils.CleanPath(targetPath)
+	root = cleanResourcePath(root)
+	targetPath = cleanResourcePath(targetPath)
 	if root == "" || targetPath == "" {
 		return fmt.Errorf("删除路径不能为空")
 	}
-	if targetPath == root || !fileops.IsSubPath(root, targetPath) {
+	if strings.EqualFold(targetPath, root) || !fileops.IsSubPath(root, targetPath) {
 		return fmt.Errorf("删除路径越界: %s", targetPath)
 	}
 	if err := os.RemoveAll(targetPath); err != nil {
@@ -565,10 +478,11 @@ func MoveFileToSnapshotSafely(sourcePath string, snapshotRoot string, relativePa
 // 职责：从起始目录向同步根方向删除空目录，保持根目录本身不被删除。
 // 使用：蓝图和 Mod 禁用后清理本次同步产生的空目录。
 // 边界：遇到非空目录或越界目录立即停止；清理失败返回错误。
+// 逻辑流：1. 按登记路径定位父目录 => 2. 逐级尝试移除空目录 => 3. 同步根处停止。
 func RemoveEmptyParents(root string, startDir string) error {
-	root = utils.CleanPath(root)
-	current := utils.CleanPath(startDir)
-	for current != "" && current != root && fileops.IsSubPath(root, current) {
+	root = cleanResourcePath(root)
+	current := cleanResourcePath(startDir)
+	for root != "" && current != "" && !strings.EqualFold(current, root) && fileops.IsSubPath(root, current) {
 		err := os.Remove(current)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -604,27 +518,28 @@ func HashFile(path string) (string, int64, error) {
 	return hex.EncodeToString(hash.Sum(nil)), size, nil
 }
 
-// copyFileContent 复制文件内容到指定路径。
-// 职责：以普通文件权限复制源文件内容。
-// 使用：CopyFileSafely 写入临时文件时调用。
-// 边界：不做 hash 校验，调用方负责校验和提交。
+// copyFileContent 职责：在独占暂存目录中创建普通文件；使用：准备模组目录；边界：绝不截断已存在的目标。
 func copyFileContent(sourcePath string, targetPath string) error {
+	target, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return fmt.Errorf("创建目标临时文件失败: %w", err)
+	}
+	return copyIntoTemporaryFile(sourcePath, target)
+}
+
+// copyIntoTemporaryFile 职责：通过已独占创建的文件句柄复制并检查关闭错误；使用：同卷暂存、整包复制和覆盖备份。
+// 边界：接管并关闭目标句柄，不按路径重新打开或截断文件，不接受链接和非普通来源。
+func copyIntoTemporaryFile(sourcePath string, target *os.File) (err error) {
+	defer func() { err = errors.Join(err, target.Close()) }()
+	info, err := os.Lstat(sourcePath)
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("源文件不存在或不是普通文件: %s", sourcePath)
+	}
 	source, err := os.Open(sourcePath)
 	if err != nil {
 		return fmt.Errorf("打开源文件失败: %w", err)
 	}
 	defer source.Close()
-
-	sourceInfo, err := source.Stat()
-	if err != nil {
-		return fmt.Errorf("读取源文件信息失败: %w", err)
-	}
-	target, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, sourceInfo.Mode())
-	if err != nil {
-		return fmt.Errorf("创建目标临时文件失败: %w", err)
-	}
-	defer target.Close()
-
 	if _, err := io.Copy(target, source); err != nil {
 		return fmt.Errorf("复制文件内容失败: %w", err)
 	}

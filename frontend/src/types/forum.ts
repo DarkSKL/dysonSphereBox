@@ -1,3 +1,5 @@
+import type {EncyclopediaKind} from './encyclopedia'
+import type {AuthorReviewFeedback, DEFAULT_FORUM_PRECHECK} from '../utils/moderation-feedback'
 import type {
   AuthorCoCreator, AuthorGovernanceTarget, CoCreatorPrivilege, GovernanceCapabilities, MuteStatus,
 } from './cocreator'
@@ -8,13 +10,40 @@ import type {
 
 export type ForumBodyFormat = 'plain' | 'markdown'
 
-export type ForumPostSort = 'latest' | 'hot' | 'replies'
+export type ForumMySection = 'posts' | 'favorites'
 
-export type ForumPostStatus = 'published' | 'pending' | 'rejected' | 'hidden'
+export type ForumPostSort = 'latest' | 'hot' | 'likes' | 'favorites' | 'views' | 'replies'
+
+export type ForumPostStatus = 'published' | 'pending' | 'rejected' | 'withdrawn' | 'hidden'
 
 export type ForumMyPostFilterStatus = 'all' | ForumPostStatus
 
 export type ForumCoverAction = 'keep' | 'replace' | 'remove'
+
+export type ForumCoverTheme = 'light' | 'dark'
+export type ForumCoverMode = 'manual-upload' | 'manual-preset' | 'auto-first-image' | 'auto-blueprint' | 'auto-preset'
+
+export interface ForumCoverPresetItem {
+  id: string
+  group: string
+  groupName: string
+  name: string
+  lightUrl: string
+  darkUrl: string
+}
+
+/** 编辑器展示与实际提交分开，自动选中的预设只用于预览。 */
+export interface ForumResolvedCoverState {
+  mode: ForumCoverMode
+  previewUrl: string
+  presetId: string
+  theme: ForumCoverTheme
+  generating: boolean
+  bytes: number
+  coverAction: ForumCoverAction
+  coverJpeg?: string
+  coverPreset?: string
+}
 
 export type ForumPostResourceKind = 'blueprint' | 'save' | 'mod' | 'video'
 
@@ -22,7 +51,7 @@ export type ForumResourceType = 'blueprint' | 'save' | 'mod' | 'image' | 'video'
 
 export type ForumResourceSource = 'upload' | 'inline' | 'thunderstore'
 
-export type ForumBlockState = 'visible' | 'takenDown' | 'unavailable'
+export type ForumBlockState = 'visible' | 'closed' | 'takenDown' | 'unavailable'
 
 export type ForumReportTargetType = 'post' | 'reply' | 'resource'
 
@@ -37,6 +66,11 @@ export type ForumTitleOrnamentPosition = '' | 'top-left' | 'top-right' | 'left' 
 export type ForumTitleEquipMode = 'auto' | 'manual'
 
 export interface ForumPostLimits {
+  maxEmbeds: number
+  maxSurveys: number
+  maxCodexRefs: number
+  unlimitedResources: boolean
+  maxThunderstoreMods: number
   titleMaxChars: number
   bodyMaxChars: number
   maxImages: number
@@ -46,6 +80,8 @@ export interface ForumPostLimits {
 }
 
 export interface ForumReplyLimits {
+  maxCodexRefs: number
+  unlimitedResources: boolean
   bodyMaxChars: number
   maxImages: number
   maxEmojis: number
@@ -53,6 +89,8 @@ export interface ForumReplyLimits {
 }
 
 export interface ForumFileLimits {
+  unlimitedSingleFileSize: boolean
+  inlineBlueprintCountsQuota: boolean
   maxImageBytes: number
   maxVideoBytes: number
   maxBlueprintBytes: number
@@ -64,6 +102,8 @@ export interface ForumFileLimits {
 }
 
 export interface ForumLimits {
+  precheck?: Partial<typeof DEFAULT_FORUM_PRECHECK>
+  quota?: ForumMyQuota
   post: ForumPostLimits
   reply: ForumReplyLimits
   files: ForumFileLimits
@@ -156,7 +196,7 @@ export interface ForumCategory {
   enabled: boolean
 }
 
-export interface ForumPublicationReview {
+export interface ForumPublicationReview extends AuthorReviewFeedback {
   id: number
   status: string
   postId: number
@@ -166,7 +206,15 @@ export interface ForumPublicationReview {
 }
 
 export interface ForumPostSummary {
+  viewCount: number
+  likeCount: number
+  favoriteCount: number
+  liked: boolean
+  favorited: boolean
   coverResourceId?: number
+  coverPreset?: string
+  coverSource?: string
+  coverMode?: string
   id: number
   category: ForumCategory
   title: string
@@ -183,9 +231,11 @@ export interface ForumPostSummary {
 }
 
 export interface ForumBodyBlock {
-  type: 'markdown' | 'resource' | string
+  type: 'markdown' | 'resource' | 'embed' | 'survey' | string
   text?: string
   resourceId?: number
+  embedId?: number
+  surveyId?: number
   state?: ForumBlockState | string
 }
 
@@ -243,6 +293,8 @@ export interface ForumDeleteReplyResult {
 }
 
 export interface ForumPostDetail extends ForumPostSummary {
+  embeds?: ForumPostEmbed[]
+  surveys?: ForumPostSurvey[]
   body: string
   bodyFormat: ForumBodyFormat | string
   bodyBlocks?: ForumBodyBlock[]
@@ -251,6 +303,8 @@ export interface ForumPostDetail extends ForumPostSummary {
 }
 
 export interface ForumReply {
+  likeCount: number
+  liked: boolean
   id: number
   postId: number
   rootReplyId?: number
@@ -271,6 +325,7 @@ export interface ForumReply {
 }
 
 export interface ForumAuthorStats {
+  likeCount: number
   postCount: number
   replyCount: number
   resourceCount: number
@@ -298,10 +353,14 @@ export interface ForumMyPostSummary extends ForumPostSummary {
   storageBytes: number
   updatedAt: string
   canEdit: boolean
+  canWithdraw?: boolean
+  canRestore?: boolean
   canDelete: boolean
 }
 
 export interface ForumMyPostDetail extends ForumMyPostSummary {
+  embeds?: ForumPostEmbed[]
+  surveys?: ForumPostSurvey[]
   body: string
   bodyFormat: ForumBodyFormat | string
   bodyBlocks?: ForumBodyBlock[]
@@ -319,12 +378,19 @@ export interface ForumMyPostCounts {
   published: number
   pending: number
   rejected: number
+  withdrawn?: number
   hidden: number
 }
 
 export interface ForumMyOverview {
+  favoriteCount: number
   quota: ForumMyQuota
   postCounts: ForumMyPostCounts
+}
+
+export interface ForumPublishPostResult {
+  id: number
+  review?: ForumPublicationReview
 }
 
 export interface ForumUpdatePostResult {
@@ -388,13 +454,32 @@ export interface ForumTakenDownBinding {
   state: ForumBlockState
 }
 
+export interface ForumQuotaPreflight extends ForumMyQuota {
+  pendingBytes: number
+  removedBytes: number
+  projectedBytes: number
+  exceeded: boolean
+  remainingBytes: number
+}
+
 export interface ForumDraftBindings {
-  /** key 为 image1..image32（本次新上传的本地图片） */
+  /** 本地绑定以正文中的原始槽位为键，兼容历史无编号草稿。 */
   images: Record<string, ForumSelectedLocalFile>
-  video: ForumSelectedLocalFile | null
-  blueprint: ForumBlueprintDraft | null
-  mod: ForumModDraft | null
-  save: ForumSelectedLocalFile | null
+  videos: Record<string, ForumSelectedLocalFile>
+  blueprints: Record<string, ForumBlueprintDraft>
+  mods: Record<string, ForumModDraft>
+  saves: Record<string, ForumSelectedLocalFile>
+  /** 新配置按本地槽位索引。修改网页时创建新槽位。 */
+  embeds: Record<string, ForumEmbedDraft>
+  surveys: Record<string, ForumSurveyDraft>
+  /** 已发布块以数字 ID 保留，已有答案随收集表保留。 */
+  remoteEmbeds: Record<string, ForumPostEmbed>
+  remoteSurveys: Record<string, ForumPostSurvey>
+  /** 记录版务下架且仍可保留的旧块 ID，编辑态不给这些块补全私有数据。 */
+  takenDownRichBlocks?: ForumBodyBlock[]
+  surveyUpdates: ForumUpdateSurveyInput[]
+  /** 原封面只用于替换或移除时扣减配额，不能作为正文资源。 */
+  originalCover?: ForumResource
   /** 编辑已有帖子时，key 为服务端数字资源 ID 字符串（如 "412"），保留即免重传 */
   remote?: Record<string, ForumResource>
   /** 编辑已有帖子时，已被版务下架/不可用的历史资源块占位，提交前需从正文移除 */
@@ -412,6 +497,8 @@ export interface ForumLocalDraftSummary {
 }
 
 export interface ForumLocalDraftDetail {
+  coverPreset?: string
+  autoBlueprintCoverTheme?: ForumCoverTheme
   id: number
   categoryId: number
   title: string
@@ -434,4 +521,106 @@ export interface ForumReportTarget {
   targetType: ForumReportTargetType
   targetId: number
   title: string
+}
+
+/** 收藏记录可保留已删除或下架的帖子占位。 */
+export interface ForumFavoritePostItem {
+  postId: number
+  favoritedAt: string
+  available: boolean
+  unavailableReason: '' | 'deleted' | 'unavailable'
+  post?: ForumPostSummary
+}
+
+export type ForumFavoritePostPage = ForumPage<ForumFavoritePostItem>
+
+
+export interface ForumPostLikeResult {
+  postId: number
+  liked: boolean
+  likeCount: number
+}
+
+export interface ForumPostFavoriteResult {
+  postId: number
+  favorited: boolean
+  favoriteCount: number
+}
+
+export interface ForumReplyLikeResult extends ForumPostLikeResult {
+  replyId: number
+}
+
+// =============== 论坛富交互协议 ===============
+// 网页和收集表属于主帖正文块，图鉴引用属于主帖及回复的行内标记。
+export type ForumCodexKind = EncyclopediaKind | 'achievement'
+export type ForumCodexMode = 'badge' | 'icon'
+export interface ForumCodexRef {
+  kind: ForumCodexKind
+  id: string
+  mode: ForumCodexMode
+  label: string
+}
+
+export interface ForumEmbedDraft {
+  url: string
+  title: string
+  widthMode: 'full' | 'compact' | 'ratio16x9'
+  height: number
+}
+
+export interface ForumPublishEmbedInput extends ForumEmbedDraft {
+  slot: string
+}
+
+export interface ForumPostEmbed extends ForumEmbedDraft {
+  id: number
+  state: 'visible' | 'takenDown'
+}
+
+export type ForumSurveyChart = 'pie' | 'line' | 'bar'
+export type ForumSurveyState = 'visible' | 'closed'
+export interface ForumSurveyOption {
+  key: string
+  label: string
+}
+
+export interface ForumSurveyDraft {
+  title: string
+  description: string
+  questionType: 'single' | 'multi' | 'numeric'
+  maxChoices: number
+  defaultChart: ForumSurveyChart
+  options: ForumSurveyOption[]
+  allowChange: boolean
+  resultVisibility: 'always' | 'afterSubmit'
+  deadline?: string | null
+}
+
+export interface ForumPublishSurveyInput extends ForumSurveyDraft {
+  slot: string
+}
+
+export interface ForumUpdateSurveyInput extends Partial<ForumSurveyDraft> {
+  id: number
+  state?: ForumSurveyState
+}
+
+export interface ForumSurveyStats {
+  totalResponses: number
+  totalSelections: number
+  optionCounts: {key: string; label: string; count: number; percent: number}[]
+  dailySeries: {date: string; count: number; optionCounts: Record<string, number>}[]
+}
+
+export interface ForumPostSurvey extends ForumSurveyDraft {
+  id: number
+  state: ForumSurveyState | 'takenDown'
+  isExpired: boolean
+  responseCount: number
+  hasSubmitted: boolean
+  myChoices: string[]
+  canSubmit: boolean
+  canViewResults: boolean
+  stats: ForumSurveyStats | null
 }

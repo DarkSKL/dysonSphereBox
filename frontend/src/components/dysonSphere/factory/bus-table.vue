@@ -31,6 +31,7 @@ import {factoryIconColorReady, factoryIconWireColor} from '../../../pages/servic
 import {consumptionTierMeta} from '../../../pages/services/dysonSphere/factory-oil-cycle'
 import type {FactoryNodeContext} from './factory-node.vue'
 import ItemIcon from './item-icon.vue'
+import TargetRateInput from './target-rate-input'
 
 // =============== 总线量化表组件 ===============
 // 职责：以「外部供给顶置方框 + 左侧正交总线轨 + 右侧异星工厂列对齐量化表」形式渲染完整规范物料图。
@@ -279,6 +280,7 @@ const rowDisplays = computed(() => model.value.bodyRows.map(node => {
     spray: spray && production ? sprayInfoOf(data) : undefined,
     beltCount: rate ? formatBeltCount(data.expectedRate, props.w.layout.beltLv) : '',
     rate: rate ? props.context.formatExact(data.expectedExact, data.expectedRate) : '',
+    target: rate && data.kind === 'target' ? props.context.targetFor(itemId) : undefined,
     rateTooltip: rate ? formatExactTooltip(data.expectedExact) : '',
     fullRate: rate && isProduction && capacity ? props.context.formatExact(capacity.outputPerMinuteExact, capacity.outputPerMinute) : '',
     power: load && production ? props.context.formatExact(production.powerMwExact, production.powerMw) : '',
@@ -1120,19 +1122,9 @@ defineExpose({scrollToTop, scrollToProduction})
 
           <!-- 可选列：速率 / 带数 -->
           <div v-else-if="key === 'rate'" class="bus-cell is-rate" :data-bus-column-cell="key" :style="columnPreviewStyles[key]">
-            <template v-if="row.node.data.kind === 'target' && row.node.data.hasExplicitTarget">
+            <template v-if="row.target">
               <div class="inline-rate-wrap" @click.stop>
-                <n-input-number
-                  size="tiny"
-                  class="bus-rate-input"
-                  :value="row.node.data.expectedRate"
-                  :min="0.000001"
-                  :max="1000000000"
-                  :show-button="false"
-                  :disabled="context.locked"
-                  aria-label="期望目标产量"
-                  @update:value="val => val && context.setTargetRate(row.node.data.itemId, val)"
-                />
+                <TargetRateInput class="bus-rate-input" :target="row.target" :disabled="context.locked" hide-unit @edit="context.editTargetRate" @commit="context.commitTargetRate" />
               </div>
               <span class="rate-sub type-display">/min · {{ row.beltCount }} 带</span>
             </template>

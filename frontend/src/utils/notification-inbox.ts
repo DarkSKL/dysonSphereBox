@@ -1,15 +1,34 @@
 import type {InboxEntry} from '../services/notifications'
-import {isForumPublicationReview} from './notification-inbox-compat'
+import type {ForumTitleBadge} from '../types/forum'
+import {readAuthorReviewFeedback, type ModerationRejectKind} from './moderation-feedback'
+import {isForumPublicationReview, isMarketReviewNotification} from './notification-inbox-compat'
 
 // =============== 站内信展示语义与星轨节点投影 ===============
 // 说明：集中维护模板编码、业务类型、语义色系与「节点星轨」展开态的结构化投影，
 //       确保共用 bizType 的多模板消息不串类，并兼容无结构化明细的历史纯文本消息。
 
-export type InboxEntryTone = 'rejected' | 'approved' | 'pending' | 'feedback' | 'neutral'
+export type InboxEntryTone = 'rejected' | 'revision' | 'approved' | 'pending' | 'feedback' | 'neutral'
+
+// 星与发言均为正 uint64 字符串，避免 Number 溢出或把非法复合键降级到另一颗星。
+export function parseFeedbackBizTarget(bizId: string): {starId: string; entryId?: string} | null {
+  if (typeof bizId !== 'string' || !bizId || bizId.length > 41) return null
+  const parts = bizId.split(':')
+  if (parts.length > 2 || parts.some(id => !/^[1-9]\d{0,19}$/.test(id) ||
+    (id.length === 20 && id > '18446744073709551615'))) return null
+  return parts.length === 1 ? {starId: parts[0]} : {starId: parts[0], entryId: parts[1]}
+}
+
+// 仅反馈使用这些动作名，避免论坛消息中同名 reply 误套反馈节点。
+const feedbackActions: Readonly<Record<string, {label: string; actor: string}>> = {
+  comment: {label: '反馈留言', actor: '留言人'},
+  reply: {label: '反馈回复', actor: '回复人'},
+  supplement: {label: '反馈追评', actor: '追评人'},
+}
 
 export interface InboxActorStamp {
   readonly name: string
   readonly avatarSource: string
+  readonly title?: ForumTitleBadge | null
   readonly roleCaption: string
 }
 
@@ -35,6 +54,9 @@ export interface InboxOrbitView {
   readonly reason: InboxReasonMeta | null
   readonly actor: InboxActorStamp | null
   readonly badge: InboxStatusBadge | null
+  readonly rejectKind?: ModerationRejectKind
+  readonly suggestions: readonly string[]
+  readonly issueTags: readonly string[]
   readonly hasSignoffNode: boolean
 }
 
@@ -45,6 +67,7 @@ const BRAND_ACTIONS = new Set(['update', 'handle', 'handled'])
 const REVIEW_TEMPLATES = new Set([
   'box_cocreator_application_reviewed',
   'box_feedback_review',
+  'box_profile_review',
 ])
 
 const ACTION_BADGE_LABELS: Readonly<Record<string, string>> = {
@@ -54,6 +77,7 @@ const ACTION_BADGE_LABELS: Readonly<Record<string, string>> = {
   update: '已更新',
   approve: '已通过',
   reject: '未通过',
+  revise: '待完善',
   mute: '已禁言',
   unmute: '已解禁',
   ban: '已封禁',
@@ -93,8 +117,16 @@ export function isCoCreatorEntry(entry: InboxEntry): boolean {
   return entry.bizType === 'cocreator' || Boolean(entry.templateCode?.startsWith('box_cocreator_'))
 }
 
-// 优先按模板编码映射精准的场景标签，避免共享 bizType 的不同模板误标类别。
+// 识别是否为赞助会员生效致谢站内信。
+export function isSponsorWelcomeEntry(entry: Pick<InboxEntry, 'templateCode' | 'bizType'>): boolean {
+  return entry.templateCode === 'box_sponsor_welcome' || entry.bizType === 'sponsor.membership'
+}
+
+// 优先按模板编码映射精准的场景标签，避免共享 bizType 或共享模板的不同业务误标类别。
 export function resolveInboxCategoryLabel(entry: InboxEntry): string {
+  if (entry.templateCode === 'box_profile_review' || entry.bizType === 'profile.avatar') return '资料审核'
+  if (isMarketReviewNotification(entry)) return '市场审核'
+  if (isSponsorWelcomeEntry(entry)) return '赞助致谢'
   switch (entry.templateCode) {
     case 'box_cocreator_status_changed':
     case 'box_cocreator_privileges_updated':
@@ -115,6 +147,12 @@ export function resolveInboxCategoryLabel(entry: InboxEntry): string {
       return '论坛审核'
     case 'box_feedback_review':
       return '反馈审核'
+    case 'box_feedback_interaction':
+      return feedbackActions[entry.detail?.action ?? '']?.label ?? '反馈互动'
+    case 'box_feedback_comment':
+      return '反馈留言'
+    case 'box_feedback_likes':
+      return '反馈点赞'
     case 'box_feedback_progress':
       return '反馈星系'
   }
@@ -128,27 +166,31 @@ export function resolveInboxCategoryLabel(entry: InboxEntry): string {
   if (entry.bizType === 'forum.reply.mention') return '回复提及'
   if (entry.bizType === 'forum.reply') return '论坛回复'
   if (entry.bizType === 'forum.post') return '帖子回复'
-  if (entry.bizType === 'feedback') return '反馈星系'
+  if (entry.bizType === 'feedback') return feedbackActions[entry.detail?.action ?? '']?.label ?? '反馈星系'
   return '站内信'
 }
 
 // 按审核权威状态、结构化动作枚举和业务语义确定条目色系。
 export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): InboxEntryTone {
   if (entry.recalledAt) return 'neutral'
-  if (isForumPublicationReview(entry)) {
-    if (liveReviewStatus === 'rejected') return 'rejected'
+  if (isSponsorWelcomeEntry(entry)) return 'approved'
+  const action = entry.detail?.action
+  const revision = action === 'revise' || (action !== 'approve' && entry.detail?.rejectKind === 'quality')
+  if (isForumPublicationReview(entry) || isMarketReviewNotification(entry)) {
+    if (liveReviewStatus === 'rejected') return revision ? 'revision' : 'rejected'
     if (liveReviewStatus === 'approved') return 'approved'
     if (liveReviewStatus) return 'pending'
-    const action = entry.detail?.action
-    if (action === 'reject') return 'rejected'
+    if (revision) return 'revision'
+    if (action === 'reject' || action === 'takeDown' || action === 'takedown') return 'rejected'
     if (action === 'approve') return 'approved'
     const summary = `${entry.title} ${entry.summary}`
-    if (/未通过|驳回|拒绝|失败/.test(summary)) return 'rejected'
+    if (/待完善/.test(summary)) return 'revision'
+    if (/未通过|驳回|拒绝|失败|下架/.test(summary)) return 'rejected'
     if (/通过/.test(summary)) return 'approved'
     if (/审核中|待审核/.test(summary)) return 'pending'
     return 'neutral'
   }
-  const action = entry.detail?.action
+  if (revision) return 'revision'
   if (action) {
     if (APPROVED_ACTIONS.has(action)) return 'approved'
     if (REJECTED_ACTIONS.has(action)) return 'rejected'
@@ -172,9 +214,10 @@ export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): 
   return 'neutral'
 }
 
-// 折叠与展开共用适配后的摘要。
+// 折叠态单行摘要将换行折叠为空格，避免多行正文产生多余空白；展开态由 buildInboxOrbitView 保留原始换行。
 export function resolveInboxSnippet(entry: InboxEntry): string {
-  return entry.summary || resolveInboxCategoryLabel(entry)
+  const collapsed = entry.summary?.replace(/\s*\r?\n\s*/g, ' ').trim()
+  return collapsed || resolveInboxCategoryLabel(entry)
 }
 
 // 审核卡片提供状态与说明时省略重复节点，缺失的说明沿用适配后的通知内容。
@@ -183,20 +226,26 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
   const detail = entry.detail
   const templateCode = entry.templateCode ?? ''
   const isForumReview = isForumPublicationReview(entry)
-  const isReviewTemplate = isForumReview || REVIEW_TEMPLATES.has(templateCode)
+  const isMarketReview = isMarketReviewNotification(entry)
+  const isSponsorWelcome = isSponsorWelcomeEntry(entry)
+  const isReviewTemplate = isForumReview || isMarketReview || REVIEW_TEMPLATES.has(templateCode) || entry.bizType === 'profile.avatar'
+  const isFeedback = entry.bizType === 'feedback' || templateCode.startsWith('box_feedback_')
+  const interaction = isFeedback ? feedbackActions[detail?.action ?? ''] : undefined
   const isReportTemplate = templateCode === 'box_forum_report_handled' || entry.bizType === 'forum.report'
 
   let target: InboxTargetMeta | null = null
   if (detail?.targetTitle?.trim()) {
     let label = '关联内容'
-    if (templateCode === 'box_forum_title_changed' || entry.bizType === 'forum.title') label = '头衔名称'
+    if (isSponsorWelcome) label = '解锁档位'
+    else if (isFeedback) label = '关联反馈'
+    else if (templateCode === 'box_forum_title_changed' || entry.bizType === 'forum.title') label = '头衔名称'
     else if (templateCode === 'box_forum_post_featured' || templateCode === 'box_forum_content_moderated') label = '关联帖子'
     target = {label, value: detail.targetTitle.trim()}
   }
 
   let reason: InboxReasonMeta | null = null
   const reasonText = detail?.reason?.trim()
-  if (reasonText && !review?.reason?.trim()) {
+  if (reasonText && !review?.reason?.trim() && !(templateCode === 'box_feedback_review' && detail?.action === 'approve')) {
     reason = {
       label: isReviewTemplate ? '审核说明' : isReportTemplate ? '处理说明' : '原因说明',
       value: reasonText,
@@ -205,10 +254,11 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
 
   let actor: InboxActorStamp | null = null
   if (detail?.actorName?.trim()) {
-    const roleCaption = isReviewTemplate ? '审核签署' : isReportTemplate ? '经办处理' : '执行操作'
+    const roleCaption = interaction?.actor ?? (isReviewTemplate ? '审核签署' : isReportTemplate ? '经办处理' : '执行操作')
     actor = {
       name: detail.actorName.trim(),
       avatarSource: detail.actorAvatar?.trim() ?? '',
+      title: detail.actorTitle?.name?.trim() ? detail.actorTitle : null,
       roleCaption,
     }
   }
@@ -224,15 +274,21 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
       title: formatInboxFullTime(raw) || undefined,
       emphasis: 'tabular',
     }
-  } else if (!review && detail?.action?.trim() && ACTION_BADGE_LABELS[detail.action.trim()]) {
+  } else if (interaction) {
+    badge = {label: interaction.label, emphasis: 'accent'}
+  } else if ((!review || detail?.action === 'revise') && detail?.action?.trim() && ACTION_BADGE_LABELS[detail.action.trim()]) {
     badge = {
       label: ACTION_BADGE_LABELS[detail.action.trim()],
       emphasis: 'accent',
     }
   }
 
+  const feedback = readAuthorReviewFeedback(detail?.action === 'approve' ? undefined : detail)
   return {
     leadText,
+    rejectKind: feedback.rejectKind ?? (detail?.action === 'revise' ? 'quality' : undefined),
+    suggestions: feedback.suggestions ?? [],
+    issueTags: feedback.issueTags ?? [],
     target,
     reason,
     actor,

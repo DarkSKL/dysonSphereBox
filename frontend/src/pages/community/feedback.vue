@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {Bell, MessageSquarePlus, Star, X} from '@lucide/vue'
+import {MessageSquarePlus, Star, X} from '@lucide/vue'
 import {useMessage, type DropdownOption} from 'naive-ui'
 import {computed, h, nextTick, ref, shallowRef, watch} from 'vue'
 
@@ -15,7 +15,10 @@ import VisibleStars from '../../components/feedback/visible-stars.vue'
 import type {ProjectedStar} from '../../composables/feedback/galaxy-camera'
 import {isInView, revalidateCandidates} from '../../composables/feedback/galaxy-camera'
 import {galaxyStatus, isCoveredByAggregate, isPublicFeedback, nextSnapshotOrder} from '../../composables/feedback/galaxy-status'
+import {canSupplement} from '../../composables/feedback/useFeedbackEditor'
 import {useFeedbackGalaxy} from '../../composables/feedback/useFeedbackGalaxy'
+import {accountSessionKey} from '../../pages/services/account'
+import {feedbackRepository} from '../../services/feedback-repository'
 import type {StarDetail as StarDetailData} from '../../types/feedback'
 
 definePage({meta: {layout: 'main', keepAlive: true, title: '反馈星系', fullBleed: true}})
@@ -31,10 +34,28 @@ const {
 const {camera, arrivals, ready, error: mapError, loading: mapLoading, snapshotRegion, viewRegion, snapshotBounds, snapshotSyncedOrder, updateCamera, retry: retryRequest} = map
 const {hover: hoveredStar, hovered, quote} = preview
 const {detail: selectedStar, highlightedEntry, target, busy: detailBusy, unavailable, error: detailError} = detail
-const {editor: openedEditor, draft, error: editorError, saving, length, limit, valid} = editor
-const {mine, notices} = personal
+const {
+  editor: openedEditor,
+  draft,
+  error: editorError,
+  moderationFeedback: editorModerationFeedback,
+  saving,
+  length,
+  limit,
+  valid,
+  images: draftImages,
+  imageBusy,
+  imageLimit,
+  replyTo,
+  emojiCount,
+  emojiLimit,
+} = editor
+const feedbackLimitsQuery = feedbackRepository.limits.use(() => true, () => Boolean(accountSessionKey.value))
+const feedbackPrecheckLimits = computed(() => feedbackLimitsQuery.data.value?.precheck ?? null)
+const {mine} = personal
 const mapView = ref<InstanceType<typeof GalaxyMap>>()
 const mapStatus = ref<InstanceType<typeof MapStatus>>()
+const detailView = ref<InstanceType<typeof StarDetail>>()
 
 // =============== 面板关闭后的焦点落点 ===============
 // 说明：打开面板会卸载空态卡片里的「提意见」按钮，Escape 关闭后原节点已不存在。
@@ -113,11 +134,11 @@ const galaxyState = computed(() => galaxyStatus({
     }),
 }))
 // =============== 居中弹窗卡片与右侧栏分流 ===============
-// 说明：星星详情与发布一颗星统一采用居中弹窗卡片；我的星星与作者提醒继续使用右侧工作面板。
+// 说明：星星详情与发布一颗星统一采用居中弹窗卡片；我的星星继续使用右侧工作面板。
 const isDetailOpen = computed(() => panel.value === 'detail')
 const isPublishOpen = computed(() => panel.value === 'publish' && openedEditor.value?.mode === 'publish')
 const isModalOpen = computed(() => isDetailOpen.value || isPublishOpen.value)
-const isSidePanelOpen = computed(() => panel.value === 'mine' || panel.value === 'notices')
+const isSidePanelOpen = computed(() => panel.value === 'mine')
 const selectedMapPoint = computed(() => target.value ? points.value.find(star => star.starId === target.value) ?? null : null)
 const frozenDetail = shallowRef<StarDetailData | null>(null)
 
@@ -141,13 +162,7 @@ const bodyEditable = computed(() => {
   const current = cardDetail.value
   return !!current && !unavailable.value && current.owned && current.canEdit && !writing.value && !saving.value && !detailBusy.value
 })
-const cardDiscussionCount = computed(() => {
-  const current = cardDetail.value
-  if (!current) return 0
-  const listCount = current.replies.list?.length ?? 0
-  const pinnedCount = (current.officialReplies?.length ?? 0) + (current.supplements?.length ?? 0)
-  return Math.max(current.replies.total, listCount, pinnedCount)
-})
+const cardDiscussionCount = computed(() => cardDetail.value?.replies.total ?? 0)
 const detailMapHint = computed<'offscreen' | 'grouped' | ''>(() =>
   galaxyState.value === 'selected-offscreen' ? 'offscreen' : galaxyState.value === 'selected-grouped' ? 'grouped' : '',
 )
@@ -211,7 +226,6 @@ function closeCrowd(): void {
 const menuOptions: DropdownOption[] = [
   {key: 'publish', label: '提意见', icon: () => h(MessageSquarePlus, {size: 16, 'aria-hidden': true})},
   {key: 'mine', label: '我的星星', icon: () => h(Star, {size: 16, 'aria-hidden': true})},
-  {key: 'notices', label: '作者提醒', icon: () => h(Bell, {size: 16, 'aria-hidden': true})},
 ]
 const menuProps = () => ({id: 'feedback-map-actions', role: 'menu', 'aria-label': '星图操作', style: 'min-width: 144px'})
 const menuItemProps = () => ({role: 'menuitem'})
@@ -221,14 +235,13 @@ watch(status, text => {
   if (foreground.value) message.success(text)
   status.value = ''
 })
-const panelTitle = computed(() => ({mine: '我的星星', notices: '作者提醒', publish: '', detail: '', '': ''})[panel.value])
+const panelTitle = computed(() => panel.value === 'mine' ? '我的星星' : '')
 const anchor = computed(() => {
   if (!hoveredStar.value?.anchor) return undefined
   return visibleStars.value.find(star => star.point.starId === hovered.value)
 })
 const showQuote = computed(() => !!anchor.value && !!quote.value?.preview.trim() && !browse.value && !actionMenu.value && !isDetailOpen.value && !isPublishOpen.value)
-const canTransfer = computed(() => !!selectedStar.value?.owned && !selectedStar.value.canEdit &&
-  selectedStar.value.original.reviewState === 'approved' && openedEditor.value?.mode === 'edit')
+const canTransfer = computed(() => canSupplement(selectedStar.value) && !selectedStar.value?.canEdit && openedEditor.value?.mode === 'edit')
 const editorDisabled = computed(() => {
   if (openedEditor.value?.mode === 'publish') return false
   if (!selectedStar.value || detailBusy.value) return true
@@ -246,7 +259,7 @@ function toggleBrowse(): void {
 }
 
 function selectMenuAction(key: string | number): void {
-  if (!actionMenu.value || (key !== 'publish' && key !== 'mine' && key !== 'notices')) return
+  if (!actionMenu.value || (key !== 'publish' && key !== 'mine')) return
   mapView.value?.focus()
   openPanel(key)
 }
@@ -308,11 +321,12 @@ function openFromList(starId: string): void {
         :confirm-withdraw="confirmWithdraw"
         :active-mode="cardComposerMode"
         :map-hint="detailMapHint"
+        :minimap-stars="points"
         @close="closePanel"
         @cancel-mode="editor.close()"
         @retry="detail.refresh()"
         @locate="locateSelected"
-        :minimap-stars="points"
+        @edit="cardComposerMode === 'edit' ? editor.close() : editor.open('edit', selectedStar ?? undefined)"
         @supplement="cardComposerMode === 'supplement' ? editor.close() : editor.open('supplement', selectedStar ?? undefined)"
         @withdraw="confirmWithdraw = !confirmWithdraw"
         @cancel-withdraw="confirmWithdraw = false"
@@ -321,6 +335,7 @@ function openFromList(starId: string): void {
       >
         <StarDetail
           v-if="cardDetail"
+          ref="detailView"
           :detail="cardDetail"
           :busy="detailBusy"
           :highlighted="highlightedEntry"
@@ -329,11 +344,19 @@ function openFromList(starId: string): void {
           :edit-body="draft.body"
           :edit-invalid="length > limit"
           :edit-disabled="saving"
+          :edit-limit="limit"
+          :edit-emoji-limit="emojiLimit"
+          :edit-image-count="draftImages.length"
+          :edit-image-limit="imageLimit"
           @page="detail.changePage"
           @edit="editor.open('edit', selectedStar ?? undefined)"
           @text="editor.update({...draft, body: $event})"
           @submit="editor.submit(selectedStar ?? undefined)"
           @cancel-edit="editor.close()"
+          @reply="selectedStar && editor.openReply(selectedStar, $event)"
+          @locate-entry="detail.highlight($event)"
+          @add-image-paths="editor.addImagePaths($event)"
+          @add-image-files="editor.addImageFiles($event)"
         />
 
         <template v-if="cardDetail && !unavailable" #footer>
@@ -351,20 +374,34 @@ function openFromList(starId: string): void {
             :valid="valid"
             :saving="saving"
             :error="editorError"
+            :moderation-feedback="editorModerationFeedback"
+            :precheck-limits="feedbackPrecheckLimits"
             :disabled="editorDisabled"
             :can-transfer="canTransfer"
+            :reply-to="replyTo"
+            :images="draftImages"
+            :image-busy="imageBusy"
+            :image-limit="imageLimit"
+            :emoji-count="emojiCount"
+            :emoji-limit="emojiLimit"
             @like="changeStar('like')"
             @open-comment="editor.open('comment', selectedStar ?? undefined)"
             @text="editor.update({...draft, body: $event})"
             @submit="editor.submit(selectedStar ?? undefined)"
             @close="editor.close()"
             @transfer="selectedStar && editor.transferToSupplement(selectedStar)"
+            @clear-reply-to="editor.clearReplyTo()"
+            @insert-emoji="detailView?.insertEditEmoji($event)"
+            @choose-images="editor.chooseImages()"
+            @add-image-paths="editor.addImagePaths($event)"
+            @add-image-files="editor.addImageFiles($event)"
+            @remove-image="editor.removeImage($event)"
           />
         </template>
       </StarDetailCard>
 
       <!-- ~ 发布一颗星弹窗卡片 -->
-      <!-- * 说明：与星星详情卡片同套居中弹窗框架，替代旧版右侧抽屉表单。 -->
+      <!-- * 说明：与星星详情卡片同套居中弹窗框架，支持表情插入、多图附件与匿名/实名切换。 -->
       <!-- * 交互：点击遮罩、关闭按钮或 Escape 收起并保留草稿；Ctrl/Cmd+Enter 快捷提交审核。 -->
       <StarPublishCard
         :open="isPublishOpen"
@@ -375,15 +412,26 @@ function openFromList(starId: string): void {
         :valid="valid"
         :saving="saving"
         :error="editorError"
+        :moderation-feedback="editorModerationFeedback"
+        :precheck-limits="feedbackPrecheckLimits"
         :disabled="false"
+        :images="draftImages"
+        :image-busy="imageBusy"
+        :image-limit="imageLimit"
+        :emoji-count="emojiCount"
+        :emoji-limit="emojiLimit"
         @text="editor.update({...draft, body: $event})"
         @name="editor.update({...draft, showName: $event})"
         @submit="editor.submit()"
         @close="closePanel"
+        @choose-images="editor.chooseImages()"
+        @add-image-paths="editor.addImagePaths($event)"
+        @add-image-files="editor.addImageFiles($event)"
+        @remove-image="editor.removeImage($event)"
       />
 
-      <!-- ~ 右侧功能面板（我的星星与作者提醒） -->
-      <!-- * 说明：承载个人列表和作者提醒，与居中弹窗卡片分离。 -->
+      <!-- ~ 右侧功能面板（我的星星） -->
+      <!-- * 说明：承载个人列表，与居中弹窗卡片分离。 -->
       <!-- * 交互：Escape 收起，关闭后将焦点交回原入口。 -->
       <!-- * 依赖：panel 模式与个人分页状态。 -->
       <!-- * 边界：从个人列表点选星星后自动切换为居中详情弹出卡。 -->
@@ -395,9 +443,9 @@ function openFromList(starId: string): void {
           </n-button>
         </header>
         <div class="panel-body">
-          <PersonalList v-if="panel === 'mine' || panel === 'notices'" :mode="panel"
-            :mine="mine.page" :notices="notices.page" :busy="currentCollection.busy" :error="currentCollection.error"
-            @mine="openMine" @notice="personal.openNotice" @page="changePersonalPage" @retry="changePersonalPage()" />
+          <PersonalList v-if="panel === 'mine'"
+            :mine="mine.page" :busy="currentCollection.busy" :error="currentCollection.error"
+            @mine="openMine" @page="changePersonalPage" @retry="changePersonalPage()" />
         </div>
       </aside>
     </div>

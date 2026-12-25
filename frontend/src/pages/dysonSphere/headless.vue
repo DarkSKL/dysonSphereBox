@@ -217,16 +217,14 @@ const dependencyStatus = (installed: boolean): string => installed ? '完整' : 
 </template>
 
 <style scoped lang="scss">
-// 说明：版心与模组页一致（1680px + --ds-page-* 边距），大窗口下仍铺满主要工作区。
+// 说明：与所有列表工作区统一铺满主工作区，取消超宽限宽并统一沿用 --ds-page-* 边距。
 .headless-page {
   --ds-accent: var(--ds-brand);
   // 说明：图表与终端高度随视口高度伸缩，大屏展示更多日志与采样。
   --headless-chart-min-height: clamp(210px, 26vh, 360px);
   --headless-terminal-height: clamp(220px, 34vh, 560px);
   width: 100%;
-  max-width: 1680px;
   min-height: 100%;
-  margin-inline: auto;
   padding: var(--ds-page-padding-top) var(--ds-page-padding-x) var(--ds-page-padding-bottom);
   color: var(--ds-text-primary);
   container-type: inline-size;
@@ -341,7 +339,6 @@ h2 { margin: 0; font-size: 14px; line-height: 1.4; font-weight: 600; }
   .workspace-grid { grid-template-columns: minmax(0, 2fr) minmax(360px, 1fr); gap: 32px 40px; }
 }
 @container (max-width: 620px) {
-  .headless-page { padding-top: 15px; }
   .network-stats { flex-wrap: wrap; row-gap: 10px; }
   .title-row { align-items: flex-start; flex-direction: column; }.actions { margin-left: 0; }
   h1 { font-size: 20px; }

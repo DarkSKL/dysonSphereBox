@@ -8,7 +8,6 @@ import CategoryGrid from '../../components/dysonSphere/encyclopedia/category-gri
 import EntryDetail from '../../components/dysonSphere/encyclopedia/entry-detail.vue'
 import EntrySection from '../../components/dysonSphere/encyclopedia/entry-section.vue'
 import {useEncyclopediaState} from '../../composables/dysonSphere/useEncyclopediaState'
-import {encyclopediaAchievements} from '../../data/encyclopedia/achievements'
 import {encyclopediaManifest} from '../services/encyclopedia/catalog'
 import {encyclopediaCategories} from '../services/encyclopedia/categories'
 
@@ -18,7 +17,8 @@ definePage({meta: {layout: 'main', title: '游戏图鉴'}})
 // 说明：页面负责布局，搜索、加载、关系与路由同步由 composable 统一协调。
 const router = useRouter()
 const state = useEncyclopediaState()
-const {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, pageSize, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance} = state
+const {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, pageSize, tagOptions, guides, selectedEntry, selectedLevel, selectedGuide, drawerOpen, canGoBack, animateEntrance} = state
+const source = encyclopediaManifest.sources[0]
 const sourceOpen = ref(false)
 onDeactivated(() => { sourceOpen.value = false })
 const category = computed(() => encyclopediaCategories.find(category => category.key === view.category))
@@ -37,7 +37,7 @@ function navigate(path: string): void { void router.push(path) }
   <div class="encyclopedia-page">
     <header class="encyclopedia-header">
       <div class="encyclopedia-heading"><h1>游戏图鉴</h1></div>
-      <n-input v-model:value="searchKeyword" size="small" class="encyclopedia-search encyclopedia-field" :placeholder="isAchievement ? '搜索成就名称、条件或编号…' : '搜索物品、建筑、科技…'" clearable :aria-label="isAchievement ? '搜索成就' : '搜索图鉴'" @keyup.enter="state.commitSearch">
+      <n-input v-model:value="searchKeyword" size="small" class="encyclopedia-search encyclopedia-field" :placeholder="isAchievement ? '搜索成就名称、条件或编号…' : '搜索名称、别名或原版 ID…'" clearable :aria-label="isAchievement ? '搜索成就' : '搜索图鉴'" @clear="state.clearSearch" @keyup.enter="state.commitSearch">
         <template #prefix><Search :size="15" /></template>
       </n-input>
     </header>
@@ -50,7 +50,7 @@ function navigate(path: string): void { void router.push(path) }
         <div v-if="guides.length" class="guide-list"><button v-for="guide in guides" :key="guide.id" type="button" class="guide-row" :data-guide="guide.id" @click="state.openGuide(guide.id)"><Icon v-if="category" :icon="category.icon" :width="24" :height="24" aria-hidden="true" /><div><h2>{{ guide.title }}</h2><p>{{ guide.summary }}</p></div><ChevronRight :size="15" /></button></div>
         <AchievementList v-if="isAchievement" :achievements="achievements" :total="achievements.length" @open="state.openEntry">
           <template #actions>
-            <n-input v-model:value="view.achievementSearch" class="section-search encyclopedia-field" size="small" placeholder="搜索名称、条件或编号" clearable aria-label="搜索成就" @keyup.enter="state.commitSearch">
+            <n-input v-model:value="view.achievementSearch" class="section-search encyclopedia-field" size="small" placeholder="搜索名称、条件或编号" clearable aria-label="搜索成就" @clear="state.clearSearch" @keyup.enter="state.commitSearch">
               <template #prefix><Search :size="14" /></template>
             </n-input>
             <n-select :value="view.tag" class="group-select encyclopedia-field" :options="[{label: '全部分组', value: ''}, ...tagOptions]" size="small" aria-label="筛选成就分组" @update:value="state.selectTag" />
@@ -73,7 +73,7 @@ function navigate(path: string): void { void router.push(path) }
 
     <footer class="catalog-footer"><span>图鉴数据可离线查阅</span><button type="button" @click="sourceOpen = true">数据来源与版本<ChevronRight :size="13" /></button></footer>
 
-    <EntryDetail :show="drawerOpen" :entry="selectedEntry" :guide="selectedGuide" :can-go-back="canGoBack" @close="state.closeDetail" @back="state.backDetail" @open="state.openEntry" @navigate="navigate" />
+    <EntryDetail :show="drawerOpen" :entry="selectedEntry" :level="selectedLevel" :guide="selectedGuide" :can-go-back="canGoBack" @close="state.closeDetail" @back="state.backDetail" @open="state.openEntry" @level="state.selectLevel" @navigate="navigate" />
 
     <!-- ~ 数据来源 -->
     <!-- * 说明：提供数据版本、范围、维护来源及图标包边界 -->
@@ -81,16 +81,35 @@ function navigate(path: string): void { void router.push(path) }
     <!-- * 依赖：已校验的本地 manifest -->
     <!-- * 边界：不宣称是最新游戏数据，不自动打开第三方页面 -->
     <n-modal v-model:show="sourceOpen" preset="card" title="图鉴数据来源" class="encyclopedia-source-modal" style="width: min(520px, calc(100vw - 32px))">
-      <dl class="source-properties"><dt>游戏版本</dt><dd>{{ encyclopediaManifest.gameVersion }}</dd><dt>数据集</dt><dd>{{ encyclopediaManifest.datasetVersion }}</dd><dt>数据来源</dt><dd>FactorioLab · MIT</dd><dt>收录范围</dt><dd>{{ encyclopediaManifest.counts.building }} 建筑 · {{ encyclopediaManifest.counts.item }} 物品 · {{ encyclopediaManifest.counts.recipe }} 配方 · {{ encyclopediaManifest.counts.technology }} 科技 · {{ encyclopediaManifest.counts.resource }} 资源 · {{ encyclopediaAchievements.length }} 成就</dd><dt>上游提交</dt><dd>{{ encyclopediaManifest.sources[0]?.commit }}</dd></dl>
-      <p class="source-note">数值来自固定版本的公开数据集，不包含存档加成。分类布局参考戴森球计划 BWIKI；成就编号与达成条件参考 BWIKI「成就」页；离线阅读内容由本模块编写。</p><p class="source-note">游戏图标属于可替换资源包，缺失时使用 Game Icons 类别图标。游戏素材、名称与商标归原权利人所有。</p>
+      <dl class="source-properties">
+        <dt>数据来源</dt><dd>{{ source.name }}</dd>
+        <dt>游戏版本</dt><dd class="type-mono">{{ source.gameVersion }}</dd>
+        <dt>Steam 构建</dt><dd class="type-mono">{{ source.steamBuildId }}</dd>
+        <dt>数据集</dt><dd class="type-mono">{{ encyclopediaManifest.datasetVersion }}</dd>
+        <dt>收录范围</dt><dd>{{ encyclopediaManifest.counts.building }} 建筑 · {{ encyclopediaManifest.counts.item }} 物品 · {{ encyclopediaManifest.counts.recipe }} 配方 · {{ encyclopediaManifest.counts.technology }} 科技 · {{ encyclopediaManifest.counts.resource }} 资源 · {{ encyclopediaManifest.counts.achievement }} 成就</dd>
+        <dt>资源校验值</dt><dd class="type-mono">SHA-256 {{ source.resourcesSha256 }}</dd>
+      </dl>
+      <p class="source-note">图鉴按上述版本的原版游戏数据整理。研究材料按所选等级的整级需求显示，不扣除已有进度。配方与设备展示基础数值，不含存档加成。</p>
+      <p class="source-note">成就名称和达成条件取自游戏，分组与提示由盒子整理。游戏素材、名称与商标归原权利人所有。缺少游戏图标时使用 Game Icons 类别图标。</p>
     </n-modal>
   </div>
 </template>
 
 <style scoped lang="scss">
-.encyclopedia-page { container: encyclopedia / inline-size; min-height: 100%; box-sizing: border-box; padding: 14px var(--ds-page-padding-x) var(--ds-page-padding-bottom); color: var(--ds-text-primary); }
-// 顶栏与「量化与蓝图」工作台一致：上内边距 14px、控件高度 28px、标题 19px、栏下间距 10px。
-.encyclopedia-header { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+.encyclopedia-page { container: encyclopedia / inline-size; min-height: 100%; box-sizing: border-box; padding: var(--ds-page-padding-top) var(--ds-page-padding-x) var(--ds-page-padding-bottom); color: var(--ds-text-primary); }
+// 沿用工作区的滚动容器。把页边距纳入吸顶栏的实色背景，首屏标题和分类的位置保持不变。
+.encyclopedia-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: calc(-1 * var(--ds-page-padding-top)) calc(-1 * var(--ds-page-padding-x)) 0;
+  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 10px;
+  background: var(--ds-bg-app);
+}
 .encyclopedia-heading { min-width: 0; flex: 0 0 auto; }
 h1 { margin: 0; color: var(--ds-text-primary); font-size: 19px; font-weight: 700; line-height: 1.3; }
 .encyclopedia-search { width: 280px; flex: 0 1 280px; }

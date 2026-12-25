@@ -27,16 +27,32 @@ func (service *AccountService) waitForDatabase() {
 	}
 }
 
-// UploadAvatar 职责：上传选中图片并返回服务器已保存的当前用户。
+// UploadAvatar 职责：上传图片并返回当前用户和可选的待审记录。
 // 使用：资料页选图后经 Wails 调用，helper 负责限长、内容校验与 multipart 传输。
-// 边界：token 留在后端；失败不更改本地账号资料，成功才记录头像更新日志。
-func (service *AccountService) UploadAvatar(fileName, contentBase64 string) (*systemAPI.AccountUser, error) {
+// 边界：token 留在后端；待审时保留生效头像，日志区分提交和生效。
+func (service *AccountService) UploadAvatar(fileName, contentBase64 string) (*systemAPI.AccountAvatarData, error) {
 	service.waitForDatabase()
-	user, err := accountHelper.UploadAvatar(context.Background(), fileName, contentBase64)
+	result, err := accountHelper.UploadAvatar(context.Background(), fileName, contentBase64)
 	if err == nil {
-		accountHelper.RecordStateChange("avatarUpdated", "账号头像上传并保存完成")
+		if result.PendingAvatar != nil {
+			accountHelper.RecordStateChange("avatarSubmitted", "账号头像已提交审核")
+		} else {
+			accountHelper.RecordStateChange("avatarUpdated", "账号头像上传并保存完成")
+		}
 	}
-	return user, err
+	return result, err
+}
+
+// GetAvatarReview 职责：读取本人最新头像审核；使用：资料弹窗刷新；边界：无记录返回 none。
+func (service *AccountService) GetAvatarReview() (*systemAPI.PendingAvatarReview, error) {
+	service.waitForDatabase()
+	return accountHelper.GetAvatarReview(context.Background())
+}
+
+// FetchAvatarReviewPreview 职责：交付已认证预览图；使用：资料弹窗按审核 ID 读取；边界：只返回有界图片数据串。
+func (service *AccountService) FetchAvatarReviewPreview(reviewID uint) (string, error) {
+	service.waitForDatabase()
+	return accountHelper.FetchAvatarReviewPreview(context.Background(), reviewID)
 }
 
 // GetCaptcha 获取一次性验证码。
@@ -46,6 +62,14 @@ func (service *AccountService) UploadAvatar(fileName, contentBase64 string) (*sy
 func (service *AccountService) GetCaptcha() (*systemAPI.AccountCaptcha, error) {
 	service.waitForDatabase()
 	return accountHelper.Captcha(context.Background())
+}
+
+// GetDefaultAvatars 获取官方默认头像列表。
+// 使用：前端注册和资料编辑时读取预设头像选项。
+// 边界：等待数据库初始化后调用公开接口，不改变账号会话。
+func (service *AccountService) GetDefaultAvatars() ([]systemAPI.AccountDefaultAvatar, error) {
+	service.waitForDatabase()
+	return accountHelper.DefaultAvatars(context.Background())
 }
 
 // Register 注册账号。
@@ -61,10 +85,10 @@ func (service *AccountService) Register(payload systemAPI.AccountRegisterRequest
 	return user, err
 }
 
-// Login 登录账号。
-// 职责：登录并在后端保存 token，返回用户与强制改密状态。
-// 使用：账号弹窗登录提交时调用。
-// 边界：返回值不包含 token。
+// Login 使用用户名或盒子账号已验证邮箱和密码登录。
+// 职责：委托账号 helper 校验登录标识并建立会话，返回用户与强制改密状态。
+// 使用：账号弹窗通过 username 字段提交任一登录标识。
+// 边界：登录失败返回脱敏提示，成功后 token 仅由后端保存。
 func (service *AccountService) Login(payload systemAPI.AccountLoginRequest) (*systemAPI.AccountLoginResult, error) {
 	service.waitForDatabase()
 	result, err := accountHelper.Login(context.Background(), payload)

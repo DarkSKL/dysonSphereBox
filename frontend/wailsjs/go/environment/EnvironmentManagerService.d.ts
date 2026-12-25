@@ -8,15 +8,21 @@ export function BatchDeleteMods(arg1:Array<string>):Promise<environment.Environm
 
 export function BatchDeleteSaves(arg1:Array<string>):Promise<environment.EnvironmentBatchDeleteResult>;
 
+export function CheckModDependencies(arg1:string,arg2:Array<string>):Promise<environment.ModDependencyReport>;
+
 export function ConfirmBlueprintMigration(arg1:environment.EnvironmentBlueprintMigrationRequest):Promise<environment.EnvironmentOperationResult>;
 
 export function CreateBlueprintFolder(arg1:string,arg2:string):Promise<environment.EnvironmentOperationResult>;
 
 export function DeleteBlueprintItem(arg1:string):Promise<environment.EnvironmentOperationResult>;
 
+export function DeleteMecha(arg1:string):Promise<environment.EnvironmentOperationResult>;
+
 export function DeleteMod(arg1:string):Promise<environment.EnvironmentOperationResult>;
 
 export function DeleteSave(arg1:string):Promise<environment.EnvironmentOperationResult>;
+
+export function DeleteShell(arg1:string):Promise<environment.EnvironmentOperationResult>;
 
 export function DisableBlueprint(arg1:string):Promise<environment.EnvironmentOperationResult>;
 
@@ -34,29 +40,51 @@ export function ExportSave(arg1:string,arg2:string):Promise<environment.Environm
 
 export function GetBlueprintDetail(arg1:string):Promise<environment.EnvironmentBlueprintDetail>;
 
+export function GetMechaPreview(arg1:string):Promise<environment.MechaPreviewDetail>;
+
 export function GetModDetail(arg1:string):Promise<environment.EnvironmentModDetail>;
 
 export function GetOperation(arg1:number):Promise<environment.EnvironmentOperation>;
 
 export function GetOverview():Promise<environment.EnvironmentOverview>;
 
+export function GetShellCode(arg1:string):Promise<string>;
+
+export function GetShellPreview(arg1:string):Promise<environment.ShellPreviewDetail>;
+
 export function ImportBlueprintFiles(arg1:string,arg2:Array<string>):Promise<environment.EnvironmentOperationResult>;
+
+export function ImportBlueprintPack(arg1:string,arg2:string):Promise<environment.BlueprintPackResult>;
+
+export function ImportBlueprintPackToFolder(arg1:string,arg2:string):Promise<environment.BlueprintPackResult>;
+
+export function ImportMechas(arg1:Array<string>):Promise<environment.EnvironmentOperationResult>;
 
 export function ImportMod(arg1:Array<string>):Promise<environment.EnvironmentOperationResult>;
 
 export function ImportSaves(arg1:Array<string>):Promise<environment.EnvironmentOperationResult>;
 
+export function ImportShellFiles(arg1:Array<string>):Promise<environment.EnvironmentOperationResult>;
+
+export function InspectModPackage(arg1:string):Promise<environment.ModPackageInspection>;
+
 export function ListBlueprints(arg1:string,arg2:string):Promise<environment.EnvironmentBlueprintPage>;
+
+export function ListMechas(arg1:string):Promise<Array<environment.ManagedAsset>>;
 
 export function ListMods(arg1:string):Promise<Array<environment.EnvironmentModItem>>;
 
 export function ListSaves(arg1:string):Promise<Array<environment.EnvironmentSaveItem>>;
+
+export function ListShells(arg1:string):Promise<Array<environment.ManagedAsset>>;
 
 export function MoveBlueprintItem(arg1:string,arg2:string):Promise<environment.EnvironmentOperationResult>;
 
 export function OpenBlueprintLibraryDir():Promise<void>;
 
 export function OpenBlueprintRealDir():Promise<void>;
+
+export function OpenMechaDirectory():Promise<void>;
 
 export function OpenModLibraryDir():Promise<void>;
 
@@ -68,11 +96,15 @@ export function OpenSaveLibraryDir():Promise<void>;
 
 export function OpenSaveRealDir():Promise<void>;
 
+export function OpenShellDirectory():Promise<void>;
+
 export function PreviewBlueprintMigration(arg1:string,arg2:string,arg3:string,arg4:string):Promise<environment.EnvironmentBlueprintMigrationPreview>;
 
 export function PreviewInitialSync(arg1:string):Promise<environment.EnvironmentInitialSyncPreview>;
 
 export function QuickImportBlueprint(arg1:string,arg2:string,arg3:string):Promise<environment.EnvironmentOperationResult>;
+
+export function QuickImportShell(arg1:string,arg2:string):Promise<environment.EnvironmentOperationResult>;
 
 export function RecoverInterruptedOperations():Promise<environment.EnvironmentRecoverySummary>;
 
@@ -96,6 +128,10 @@ export function SelectBlueprintRootDirectory():Promise<environment.EnvironmentPa
 
 export function SelectEnvironmentExportDirectory():Promise<environment.EnvironmentPathSelection>;
 
+export function SelectMechaImportFiles():Promise<environment.EnvironmentPathSelection>;
+
+export function SelectMechaRootDirectory():Promise<environment.EnvironmentPathSelection>;
+
 export function SelectModImportDirectory():Promise<environment.EnvironmentPathSelection>;
 
 export function SelectModImportPaths():Promise<environment.EnvironmentPathSelection>;
@@ -103,6 +139,8 @@ export function SelectModImportPaths():Promise<environment.EnvironmentPathSelect
 export function SelectSaveImportFiles():Promise<environment.EnvironmentPathSelection>;
 
 export function SelectSaveRootDirectory():Promise<environment.EnvironmentPathSelection>;
+
+export function SelectShellImportFiles():Promise<environment.EnvironmentPathSelection>;
 
 export function SetEnvironmentRootDirectory(arg1:string,arg2:string):Promise<environment.EnvironmentRootDirectoryResult>;
 

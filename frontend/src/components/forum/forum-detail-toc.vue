@@ -3,7 +3,10 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  FileArchive,
+  FileCode2,
   FileText,
+  Film,
   ListTree,
   MessageSquare,
   Package,
@@ -24,6 +27,13 @@ export interface DetailResourceSummaryItem {
   readonly count: number
 }
 
+export interface DetailResourceNavItem {
+  readonly id: number
+  readonly type: string
+  readonly label: string
+  readonly kindLabel: string
+}
+
 export type DetailSectionAnchor = 'top' | 'resources' | 'replies' | 'composer'
 export type DetailTocVariant = 'sidebar' | 'inline' | 'drawer'
 
@@ -37,9 +47,11 @@ const props = withDefaults(
     readonly isScrollable: boolean
     readonly repliesTotal: number
     readonly resourceSummary: DetailResourceSummaryItem[]
+    readonly resourceItems?: readonly DetailResourceNavItem[]
     readonly variant?: DetailTocVariant
   }>(),
   {
+    resourceItems: () => [],
     variant: 'sidebar',
   },
 )
@@ -47,6 +59,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (event: 'jump-heading', heading: DocOutlineHeading): void
   (event: 'jump-section', section: DetailSectionAnchor): void
+  (event: 'jump-resource', resourceId: number): void
   (event: 'close'): void
 }>()
 
@@ -54,12 +67,15 @@ const emit = defineEmits<{
 const collapsedIndexes = ref<Set<number>>(new Set())
 // sidebar 模式默认展开，inline 窄屏条默认收起以免挤占首屏正文。
 const expanded = ref(props.variant !== 'inline')
+// 附带多资源分项清单默认展开，便于一键精准跳转到指定蓝图/视频/模组/存档。
+const resourcesExpanded = ref(true)
 
 watch(
   () => [props.postId, props.variant] as const,
   ([, variant]) => {
     collapsedIndexes.value = new Set()
     expanded.value = variant !== 'inline'
+    resourcesExpanded.value = true
   },
 )
 
@@ -132,6 +148,25 @@ function handleJumpSection(section: DetailSectionAnchor): void {
   if (props.variant === 'inline') {
     expanded.value = false
   }
+}
+
+function handleJumpResource(resourceId: number): void {
+  emit('jump-resource', resourceId)
+  if (props.variant === 'inline') {
+    expanded.value = false
+  }
+}
+
+function handleResourcesHeaderClick(): void {
+  if (props.resourceItems.length > 1) {
+    resourcesExpanded.value = !resourcesExpanded.value
+    return
+  }
+  if (props.resourceItems.length === 1) {
+    handleJumpResource(props.resourceItems[0].id)
+    return
+  }
+  handleJumpSection('resources')
 }
 </script>
 
@@ -258,8 +293,46 @@ function handleJumpSection(section: DetailSectionAnchor): void {
             <span class="anchor-label">回到篇首</span>
           </button>
 
+          <div v-if="resourceItems.length > 0" class="toc-resources-group">
+            <button
+              type="button"
+              class="toc-anchor-item"
+              :class="{'is-active': activeAnchorId === 'article-resources'}"
+              :aria-expanded="resourceItems.length > 1 ? resourcesExpanded : undefined"
+              @click="handleResourcesHeaderClick"
+            >
+              <Package :size="12.5" class="anchor-icon" aria-hidden="true" />
+              <span class="anchor-label">附带资源</span>
+              <span class="anchor-badge type-mono">{{ resourceItems.length }}</span>
+              <ChevronDown
+                v-if="resourceItems.length > 1"
+                :size="12"
+                class="resource-group-chevron"
+                :class="{'is-open': resourcesExpanded}"
+                aria-hidden="true"
+              />
+            </button>
+            <div v-if="resourceItems.length > 1 && resourcesExpanded" class="toc-resource-list" aria-label="附带资源快捷导航">
+              <button
+                v-for="item in resourceItems"
+                :key="item.id"
+                type="button"
+                class="toc-resource-row"
+                :class="{'is-active': activeAnchorId === `resource-${item.id}`}"
+                :title="`${item.kindLabel} · ${item.label}`"
+                @click="handleJumpResource(item.id)"
+              >
+                <FileCode2 v-if="item.type === 'blueprint'" :size="11.5" class="res-row-icon" aria-hidden="true" />
+                <Film v-else-if="item.type === 'video'" :size="11.5" class="res-row-icon" aria-hidden="true" />
+                <FileArchive v-else-if="item.type === 'save'" :size="11.5" class="res-row-icon" aria-hidden="true" />
+                <Package v-else :size="11.5" class="res-row-icon" aria-hidden="true" />
+                <span class="res-row-kind">{{ item.kindLabel }}</span>
+                <span class="res-row-name">{{ item.label }}</span>
+              </button>
+            </div>
+          </div>
           <button
-            v-if="totalResourceCount > 0"
+            v-else-if="totalResourceCount > 0"
             type="button"
             class="toc-anchor-item"
             :class="{'is-active': activeAnchorId === 'article-resources'}"
@@ -307,8 +380,47 @@ function handleJumpSection(section: DetailSectionAnchor): void {
             <span class="anchor-label">帖子正文</span>
           </button>
 
+          <div v-if="resourceItems.length > 0" class="toc-resources-group">
+            <button
+              type="button"
+              class="toc-anchor-item"
+              :class="{'is-active': activeAnchorId === 'article-resources'}"
+              :title="resourceSummaryText"
+              :aria-expanded="resourceItems.length > 1 ? resourcesExpanded : undefined"
+              @click="handleResourcesHeaderClick"
+            >
+              <Package :size="13" class="anchor-icon" aria-hidden="true" />
+              <span class="anchor-label">附带资源</span>
+              <span class="anchor-badge type-mono">{{ resourceItems.length }}</span>
+              <ChevronDown
+                v-if="resourceItems.length > 1"
+                :size="12"
+                class="resource-group-chevron"
+                :class="{'is-open': resourcesExpanded}"
+                aria-hidden="true"
+              />
+            </button>
+            <div v-if="resourceItems.length > 1 && resourcesExpanded" class="toc-resource-list" aria-label="附带资源快捷导航">
+              <button
+                v-for="item in resourceItems"
+                :key="item.id"
+                type="button"
+                class="toc-resource-row"
+                :class="{'is-active': activeAnchorId === `resource-${item.id}`}"
+                :title="`${item.kindLabel} · ${item.label}`"
+                @click="handleJumpResource(item.id)"
+              >
+                <FileCode2 v-if="item.type === 'blueprint'" :size="11.5" class="res-row-icon" aria-hidden="true" />
+                <Film v-else-if="item.type === 'video'" :size="11.5" class="res-row-icon" aria-hidden="true" />
+                <FileArchive v-else-if="item.type === 'save'" :size="11.5" class="res-row-icon" aria-hidden="true" />
+                <Package v-else :size="11.5" class="res-row-icon" aria-hidden="true" />
+                <span class="res-row-kind">{{ item.kindLabel }}</span>
+                <span class="res-row-name">{{ item.label }}</span>
+              </button>
+            </div>
+          </div>
           <button
-            v-if="totalResourceCount > 0"
+            v-else-if="totalResourceCount > 0"
             type="button"
             class="toc-anchor-item"
             :class="{'is-active': activeAnchorId === 'article-resources'}"
@@ -362,7 +474,7 @@ function handleJumpSection(section: DetailSectionAnchor): void {
     background: var(--ds-bg-panel-elevated);
 
     .toc-body {
-      max-height: 248px;
+      max-height: 360px;
     }
   }
 
@@ -763,6 +875,84 @@ function handleJumpSection(section: DetailSectionAnchor): void {
   color: var(--ds-text-muted);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+}
+
+.toc-resources-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.resource-group-chevron {
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+  transition: transform 150ms ease;
+
+  &.is-open {
+    transform: rotate(180deg);
+  }
+}
+
+.toc-resource-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: 12px;
+  padding-left: 8px;
+  border-left: 1px solid var(--ds-border-subtle);
+}
+
+.toc-resource-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &.is-active {
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+    font-weight: 600;
+
+    .res-row-icon,
+    .res-row-kind {
+      color: var(--ds-brand);
+    }
+  }
+}
+
+.res-row-icon {
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+}
+
+.res-row-kind {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--ds-text-muted);
+}
+
+.res-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import {MessageSquare} from '@lucide/vue'
+import {Bookmark, Eye, MessageSquare, ThumbsUp} from '@lucide/vue'
 import {computed, nextTick, onActivated, onMounted, ref, watch} from 'vue'
 import ForumFeaturedBadge from './forum-featured-badge.vue'
 import ForumShareCopyButton from './forum-share-copy-button.vue'
+import {formatForumCount, formatForumExactCount} from './forum-interaction-meta'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {resolveForumCoverPresetUrl} from '../../composables/forum/useForumCoverPresets'
+import {useThemeMode} from '../../composables/useThemeMode'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumPostSummary} from '../../types/forum'
 import {
@@ -35,8 +38,10 @@ const coverAttempt = ref(0)
 const coverImgRef = ref<HTMLImageElement | null>(null)
 const avatarFailed = ref(false)
 
+const {themeMode} = useThemeMode()
 const rawCoverUrl = computed(() => (
-  props.post.coverResourceId ? buildForumMediaUrl(props.post.coverResourceId) : ''
+  props.post.coverResourceId ? buildForumMediaUrl(props.post.coverResourceId)
+    : props.post.coverPreset ? resolveForumCoverPresetUrl(props.post.coverPreset, themeMode.value, props.serverAddress, props.serverAddressReady) : ''
 ))
 
 function syncCachedCoverState(): void {
@@ -92,6 +97,8 @@ const coverRenderKey = computed(() => (
 
 const isCoverLoading = computed(() => Boolean(coverUrl.value && !coverLoaded.value))
 const hasVisibleCover = computed(() => Boolean(coverUrl.value && coverLoaded.value))
+// 官方微浮雕预选封面与默认压印底图共用浅灰/午夜蓝哑光表面，沿用柔和底栏避免在浅色预设上叠加过重暗遮罩。
+const isPresetCover = computed(() => !props.post.coverResourceId && Boolean(props.post.coverPreset))
 
 const avatarUrl = computed(() => (
   !avatarFailed.value
@@ -123,6 +130,7 @@ const resourceHintLabel = computed(() => {
   const labels: string[] = []
   for (const kind of props.post.resourceTypes ?? []) {
     if (kind === 'blueprint' && !labels.includes('蓝图')) labels.push('蓝图')
+    else if (kind === 'video' && !labels.includes('视频')) labels.push('视频')
     else if (kind === 'save' && !labels.includes('存档')) labels.push('存档')
     else if (kind === 'mod' && !labels.includes('模组')) labels.push('模组')
   }
@@ -158,14 +166,14 @@ function handleOpenAuthor(): void {
     :class="{'is-featured': Boolean(post.isFeatured)}"
     role="button"
     tabindex="0"
-    :aria-label="`${post.isFeatured ? '精华帖，' : ''}${post.title}，${categoryName}，${post.replyCount} 条回复`"
+    :aria-label="`${post.isFeatured ? '精华帖，' : ''}${post.title}，${categoryName}，${formatForumExactCount(post.viewCount)} 次浏览，${formatForumExactCount(post.likeCount)} 次点赞，${formatForumExactCount(post.favoriteCount)} 次收藏，${formatForumExactCount(post.replyCount)} 条回复`"
     @click="handleOpenPost"
     @keydown.enter.prevent="handleOpenPost"
     @keydown.space.prevent="handleOpenPost"
   >
     <div
       class="card-cover ds-bracket-hover"
-      :class="{'is-soft-surface': !hasVisibleCover}"
+      :class="{'is-soft-surface': !hasVisibleCover || isPresetCover}"
     >
       <div
         class="cover-base"
@@ -196,13 +204,13 @@ function handleOpenAuthor(): void {
         </span>
 
         <span
-          class="cover-reply-stat"
-          :class="{'is-zero': !post.replyCount}"
-          :aria-label="`${post.replyCount} 条回复`"
-          :title="`${post.replyCount} 条回复`"
+          class="cover-view-stat"
+          :class="{'is-zero': !post.viewCount}"
+          :aria-label="`${formatForumExactCount(post.viewCount)} 次浏览`"
+          :title="`浏览 ${formatForumExactCount(post.viewCount)}`"
         >
-          <MessageSquare :size="11" :stroke-width="1.9" aria-hidden="true" />
-          <span class="type-display">{{ post.replyCount }}</span>
+          <Eye :size="11.5" :stroke-width="1.9" aria-hidden="true" />
+          <span class="type-display">{{ formatForumCount(post.viewCount) }}</span>
         </span>
       </div>
     </div>
@@ -218,30 +226,64 @@ function handleOpenAuthor(): void {
         <span>{{ post.title }}</span>
       </h2>
 
-      <div class="card-foot">
-        <button
-          type="button"
-          class="card-author"
-          :title="authorTooltip"
-          @click.stop="handleOpenAuthor"
-          @keydown.enter.stop
-          @keydown.space.stop
-        >
-          <img
-            class="card-author-avatar"
-            :src="avatarUrl"
-            alt=""
-            loading="lazy"
-            @error="avatarFailed = true"
-          />
-          <span class="card-author-name">{{ post.authorName }}</span>
-        </button>
+      <div class="card-footer-stack">
+        <div class="card-foot">
+          <button
+            type="button"
+            class="card-author"
+            :title="authorTooltip"
+            @click.stop="handleOpenAuthor"
+            @keydown.enter.stop
+            @keydown.space.stop
+          >
+            <img
+              class="card-author-avatar"
+              :src="avatarUrl"
+              alt=""
+              loading="lazy"
+              @error="avatarFailed = true"
+            />
+            <span class="card-author-name">{{ post.authorName }}</span>
+          </button>
 
-        <time class="card-time type-mono" :datetime="post.createdAt" :title="fullDateTime">
-          {{ compactTime }}
-        </time>
-        <!-- ~ 广场公开帖一键复制分享 -->
-        <ForumShareCopyButton :key="post.id" :post-id="post.id" />
+          <time class="card-time type-mono" :datetime="post.createdAt" :title="fullDateTime">
+            {{ compactTime }}
+          </time>
+        </div>
+
+        <!-- ~ 卡片底部互动指标与快捷分享行 -->
+        <!-- * 说明：将点赞、收藏、回复计数落于卡片底部信息行，避免封面底部堆叠臃肿胶囊；已赞/已藏以克制强调色区分 -->
+        <div class="card-metrics">
+          <div class="card-metric-group" aria-label="互动数据">
+            <span
+              class="card-metric"
+              :class="{'is-liked': Boolean(post.liked), 'is-zero': !post.likeCount}"
+              :title="`${post.liked ? '已赞 · ' : ''}点赞 ${formatForumExactCount(post.likeCount)}`"
+            >
+              <ThumbsUp :size="11.5" :stroke-width="1.9" :fill="post.liked ? 'currentColor' : 'none'" aria-hidden="true" />
+              <span class="type-display">{{ formatForumCount(post.likeCount) }}</span>
+            </span>
+            <span
+              class="card-metric"
+              :class="{'is-favorited': Boolean(post.favorited), 'is-zero': !post.favoriteCount}"
+              :title="`${post.favorited ? '已收藏 · ' : ''}收藏 ${formatForumExactCount(post.favoriteCount)}`"
+            >
+              <Bookmark :size="11.5" :stroke-width="1.9" :fill="post.favorited ? 'currentColor' : 'none'" aria-hidden="true" />
+              <span class="type-display">{{ formatForumCount(post.favoriteCount) }}</span>
+            </span>
+            <span
+              class="card-metric"
+              :class="{'is-zero': !post.replyCount}"
+              :title="`回复 ${formatForumExactCount(post.replyCount)}`"
+            >
+              <MessageSquare :size="11.5" :stroke-width="1.9" aria-hidden="true" />
+              <span class="type-display">{{ formatForumCount(post.replyCount) }}</span>
+            </span>
+          </div>
+
+          <!-- ~ 广场公开帖一键复制分享 -->
+          <ForumShareCopyButton :key="post.id" :post-id="post.id" />
+        </div>
       </div>
     </div>
   </article>
@@ -290,11 +332,11 @@ function handleOpenAuthor(): void {
       }
     }
 
-    .card-cover:not(.is-soft-surface) .cover-reply-stat:not(.is-zero) {
+    .card-cover:not(.is-soft-surface) .cover-view-stat:not(.is-zero) {
       color: #ffe3a6;
     }
 
-    .card-cover.is-soft-surface .cover-reply-stat:not(.is-zero) {
+    .card-cover.is-soft-surface .cover-view-stat:not(.is-zero) {
       color: var(--ds-featured-text);
     }
 
@@ -497,14 +539,15 @@ function handleOpenAuthor(): void {
   background: var(--ds-brand);
 }
 
-.cover-reply-stat {
+.cover-view-stat {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 
   &.is-zero {
     opacity: 0.68;
@@ -541,12 +584,64 @@ function handleOpenAuthor(): void {
   transform: translateY(-1px);
 }
 
+.card-footer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
 .card-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+}
+
+.card-metrics {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.card-metric-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.card-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--ds-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: color 140ms ease;
+
+  &.is-zero {
+    opacity: 0.72;
+  }
+
+  &.is-liked {
+    color: var(--ds-brand);
+    font-weight: 600;
+    opacity: 1;
+  }
+
+  &.is-favorited {
+    color: var(--ds-warning);
+    font-weight: 600;
+    opacity: 1;
+  }
 }
 
 .card-author {

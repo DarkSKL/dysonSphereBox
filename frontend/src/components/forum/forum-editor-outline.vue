@@ -21,7 +21,7 @@ import ForumMediaImage from './forum-media-image.vue'
 // 交互：点击章节平滑定位正文，支持父级章节折叠；附件列表采用扁平分割线行，支持定位、插入与移除。
 // 边界：所有一级文案统一对齐 16px 左轴线，叶子标题不预留空白折叠占位；底部保留 52px 安全间距避让左下角收起按钮。
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   readonly headings: DocOutlineHeading[]
   readonly activeHeadingId: string
   readonly attachments: DocAttachmentItem[]
@@ -30,7 +30,12 @@ const props = defineProps<{
   readonly disabled: boolean
   readonly imageCount: number
   readonly maxImages: number
-}>()
+  readonly attachmentsTabLabel?: string
+  readonly emptyAttachmentsHint?: string
+}>(), {
+  attachmentsTabLabel: '附件',
+  emptyAttachmentsHint: '可直接拖入或粘贴图片，或通过工具栏添加视频、蓝图、模组与存档。',
+})
 
 const emit = defineEmits<{
   (event: 'update:activeTab', tab: DocOutlineTab): void
@@ -114,7 +119,7 @@ const warningAttachmentCount = computed(() => (
           :aria-selected="activeTab === 'attachments'"
           @click="emit('update:activeTab', 'attachments')"
         >
-          <span>附件</span>
+          <span>{{ attachmentsTabLabel }}</span>
           <span v-if="attachments.length > 0" class="tab-count type-mono">{{ attachments.length }}</span>
           <i v-if="warningAttachmentCount > 0" class="tab-warn-dot" aria-label="存在待处理附件" />
         </button>
@@ -131,126 +136,131 @@ const warningAttachmentCount = computed(() => (
       </button>
     </header>
 
-    <!-- 目录视图 -->
-    <div v-if="activeTab === 'outline'" class="pane-scroll">
-      <div v-if="isPlainMode" class="pane-empty">
-        <p class="empty-primary">纯文本帖子不含章节大纲</p>
-        <p class="empty-secondary">可直接编辑正文，或切换至附件页管理资源。</p>
-      </div>
+    <!-- 目录 / 附件双视图平滑切换（仅入场淡入上浮，离场即时隐藏避免高度抖动） -->
+    <Transition name="outline-pane">
+      <!-- 目录视图 -->
+      <div v-if="activeTab === 'outline'" key="outline" class="pane-scroll">
+        <div v-if="isPlainMode" class="pane-empty">
+          <p class="empty-primary">纯文本帖子不含章节大纲</p>
+          <p class="empty-secondary">可直接编辑正文，或切换至附件页管理资源。</p>
+        </div>
 
-      <div v-else-if="headings.length === 0" class="pane-empty">
-        <p class="empty-primary">正文添加标题后自动生成目录</p>
-        <p class="empty-secondary">键入 # 加空格，或从工具栏选择标题层级</p>
-        <button
-          type="button"
-          class="empty-inline-link"
-          :disabled="disabled"
-          @click="emit('insert-heading')"
-        >
-          <Plus :size="13" :stroke-width="2" />
-          <span>插入小节标题</span>
-        </button>
-      </div>
-
-      <nav v-else class="outline-list" aria-label="正文标题目录">
-        <div
-          v-for="item in visibleHeadings"
-          :key="item.id"
-          class="outline-row"
-          :class="[`depth-${item.depth}`, {'is-active': activeHeadingId === item.id, 'has-fold': item.hasChildren}]"
-        >
-          <button
-            v-if="item.hasChildren"
-            type="button"
-            class="fold-toggle"
-            :class="{'is-expanded': !collapsedIndexes.has(item.index)}"
-            :aria-label="collapsedIndexes.has(item.index) ? '展开子章节' : '收起子章节'"
-            @click.stop="toggleHeadingFold(item.index)"
-          >
-            <ChevronRight :size="12" :stroke-width="2" />
-          </button>
-
+        <div v-else-if="headings.length === 0" class="pane-empty">
+          <p class="empty-primary">正文添加标题后自动生成目录</p>
+          <p class="empty-secondary">键入 # 加空格，或从工具栏选择标题层级</p>
           <button
             type="button"
-            class="outline-anchor"
-            :title="item.text"
-            @click="emit('jump-heading', item)"
+            class="empty-inline-link"
+            :disabled="disabled"
+            @click="emit('insert-heading')"
           >
-            <span class="outline-label">{{ item.text }}</span>
-            <span class="outline-level type-mono" aria-hidden="true">H{{ item.level }}</span>
+            <Plus :size="13" :stroke-width="2" />
+            <span>插入小节标题</span>
           </button>
         </div>
-      </nav>
-    </div>
 
-    <!-- 附件清单视图 -->
-    <div v-else class="pane-scroll is-attachments">
-      <div class="att-summary-bar">
-        <span>图片 <strong class="type-mono">{{ imageCount }}/{{ maxImages }}</strong></span>
-        <span>共 <strong class="type-mono">{{ attachments.length }}</strong> 项</span>
-      </div>
+        <nav v-else class="outline-list" aria-label="正文标题目录">
+          <div
+            v-for="item in visibleHeadings"
+            :key="item.id"
+            class="outline-row"
+            :class="[`depth-${item.depth}`, {'is-active': activeHeadingId === item.id, 'has-fold': item.hasChildren}]"
+          >
+            <button
+              v-if="item.hasChildren"
+              type="button"
+              class="fold-toggle"
+              :class="{'is-expanded': !collapsedIndexes.has(item.index)}"
+              :aria-label="collapsedIndexes.has(item.index) ? '展开子章节' : '收起子章节'"
+              @click.stop="toggleHeadingFold(item.index)"
+            >
+              <ChevronRight :size="12" :stroke-width="2" />
+            </button>
 
-      <div v-if="attachments.length === 0" class="pane-empty">
-        <p class="empty-primary">当前尚未附带资源</p>
-        <p class="empty-secondary">可直接拖入或粘贴图片，或通过工具栏添加视频、蓝图、模组与存档。</p>
-      </div>
-
-      <ul v-else class="att-list">
-        <li
-          v-for="item in attachments"
-          :key="item.slot"
-          class="att-row"
-          :class="{'is-warning': item.isTakenDown}"
-        >
-          <div class="att-thumb">
-            <ForumMediaImage
-              v-if="item.kind === 'image' && item.previewUrl"
-              :src="item.previewUrl"
-              :alt="item.label"
-              mode="cover"
-              keep-placeholder-on-error
-            />
-            <AlertTriangle v-else-if="item.isTakenDown" :size="14" />
-            <ImageIcon v-else-if="item.kind === 'image'" :size="14" />
-            <Film v-else-if="item.kind === 'video'" :size="14" />
-            <FileCode2 v-else-if="item.kind === 'blueprint'" :size="14" />
-            <Package v-else-if="item.kind === 'mod'" :size="14" />
-            <FileArchive v-else :size="14" />
+            <button
+              type="button"
+              class="outline-anchor"
+              :title="item.text"
+              @click="emit('jump-heading', item)"
+            >
+              <span class="outline-label">{{ item.text }}</span>
+              <span class="outline-level type-mono" aria-hidden="true">H{{ item.level }}</span>
+            </button>
           </div>
+        </nav>
+      </div>
 
-          <div class="att-meta-col">
-            <div class="att-name" :title="item.label">{{ item.label }}</div>
-            <div class="att-sub">
-              <span v-if="item.isTakenDown" class="att-flag is-danger">已下架</span>
-              <span v-else>{{ item.detail }}</span>
+      <!-- 附件清单视图 -->
+      <div v-else key="attachments" class="pane-scroll is-attachments">
+        <div class="att-summary-bar">
+          <span>
+            图片 <strong class="type-mono">{{ Number.isFinite(maxImages) ? `${imageCount}/${maxImages}` : imageCount }}</strong>
+          </span>
+          <span>共 <strong class="type-mono">{{ attachments.length }}</strong> 项</span>
+        </div>
+
+        <div v-if="attachments.length === 0" class="pane-empty">
+          <p class="empty-primary">当前尚未插入图片或附件</p>
+          <p class="empty-secondary">{{ emptyAttachmentsHint }}</p>
+        </div>
+
+        <ul v-else class="att-list">
+          <li
+            v-for="item in attachments"
+            :key="item.slot"
+            class="att-row"
+            :class="{'is-warning': item.isTakenDown}"
+          >
+            <div class="att-thumb">
+              <ForumMediaImage
+                v-if="item.kind === 'image' && item.previewUrl"
+                :src="item.previewUrl"
+                :alt="item.label"
+                mode="cover"
+                keep-placeholder-on-error
+              />
+              <AlertTriangle v-else-if="item.isTakenDown" :size="14" />
+              <ImageIcon v-else-if="item.kind === 'image'" :size="14" />
+              <Film v-else-if="item.kind === 'video'" :size="14" />
+              <FileCode2 v-else-if="item.kind === 'blueprint'" :size="14" />
+              <Package v-else-if="item.kind === 'mod'" :size="14" />
+              <FileArchive v-else :size="14" />
             </div>
-          </div>
 
-          <div class="att-ops">
-            <button
-              v-if="item.referenced"
-              type="button"
-              class="att-op-btn"
-              title="定位到正文位置"
-              aria-label="定位到正文位置"
-              @click="emit('locate-attachment', item.slot)"
-            >
-              <LocateFixed :size="13" />
-            </button>
-            <button
-              type="button"
-              class="att-op-btn is-danger"
-              title="移除此资源"
-              aria-label="移除此资源"
-              :disabled="disabled"
-              @click="emit('remove-attachment', item)"
-            >
-              <Trash2 :size="13" />
-            </button>
-          </div>
-        </li>
-      </ul>
-    </div>
+            <div class="att-meta-col">
+              <div class="att-name" :title="item.label">{{ item.label }}</div>
+              <div class="att-sub">
+                <span v-if="item.isTakenDown" class="att-flag is-danger">已下架</span>
+                <span v-else>{{ item.detail }}</span>
+              </div>
+            </div>
+
+            <div class="att-ops">
+              <button
+                v-if="item.referenced"
+                type="button"
+                class="att-op-btn"
+                title="定位到正文位置"
+                aria-label="定位到正文位置"
+                @click="emit('locate-attachment', item.slot)"
+              >
+                <LocateFixed :size="13" />
+              </button>
+              <button
+                type="button"
+                class="att-op-btn is-danger"
+                title="移除此资源"
+                aria-label="移除此资源"
+                :disabled="disabled"
+                @click="emit('remove-attachment', item)"
+              >
+                <Trash2 :size="13" />
+              </button>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </Transition>
   </aside>
 </template>
 
@@ -258,7 +268,8 @@ const warningAttachmentCount = computed(() => (
 .doc-outline-rail {
   display: flex;
   flex-direction: column;
-  width: 236px;
+  width: 336px;
+  max-width: min(336px, 90vw);
   height: 100%;
   min-height: 0;
   border-right: 1px solid var(--ds-border-subtle);
@@ -301,6 +312,20 @@ const warningAttachmentCount = computed(() => (
   cursor: pointer;
   transition: color 140ms ease;
 
+  &::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 1.5px;
+    background: var(--ds-text-primary);
+    opacity: 0;
+    transform: scaleX(0.45);
+    transform-origin: center;
+    transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1), transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
   &:hover {
     color: var(--ds-text-primary);
   }
@@ -310,13 +335,8 @@ const warningAttachmentCount = computed(() => (
     font-weight: 600;
 
     &::after {
-      content: '';
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      height: 1.5px;
-      background: var(--ds-text-primary);
+      opacity: 1;
+      transform: scaleX(1);
     }
   }
 }
@@ -728,5 +748,35 @@ const warningAttachmentCount = computed(() => (
     opacity: 0.4;
     cursor: not-allowed;
   }
+}
+
+.outline-pane-enter-active {
+  transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1), transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.outline-pane-leave-active {
+  display: none;
+}
+
+.outline-pane-enter-from {
+  opacity: 0;
+  transform: translateY(5px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane-tab::after,
+  .outline-pane-enter-active {
+    transition: opacity 110ms ease;
+  }
+
+  .pane-tab::after,
+  .outline-pane-enter-from {
+    transform: none;
+  }
+}
+
+:global(.ds-page-animations-off) .pane-tab::after,
+:global(.ds-page-animations-off) .outline-pane-enter-active {
+  transition: none;
 }
 </style>

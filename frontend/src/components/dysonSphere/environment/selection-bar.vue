@@ -31,7 +31,7 @@ const isIndeterminate = computed(() => props.selectedCount > 0 && props.selected
 
 <template>
   <!-- ~ 批量多选操作条 -->
-  <!-- * 说明：紧贴工具栏下方的全宽扁平上下文条，与界面安静扁平的视觉语言保持一致，不遮挡卡片区 -->
+  <!-- * 说明：紧贴工具栏下方的内缩扁平卡片上下文条，与界面安静扁平的视觉语言保持一致，不遮挡卡片区 -->
   <!-- * 交互：支持全选当前、反选、退出多选以及触发带二次确认的批量删除 -->
   <!-- * 依赖：依赖父页面传入选中计数与动作回调，状态展示使用等宽数字字体 -->
   <!-- * 边界：删除进行中禁用勾选与退出，避免并发改变本次目标集合 -->
@@ -94,9 +94,10 @@ const isIndeterminate = computed(() => props.selectedCount > 0 && props.selected
   align-items: center;
   justify-content: space-between;
   gap: 8px 14px;
-  padding: 6px var(--ds-page-padding-x);
-  border-top: 1px solid var(--ds-border-subtle);
-  border-bottom: 1px solid var(--ds-border-subtle);
+  margin-bottom: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
   background: var(--ds-bg-panel-elevated);
 }
 

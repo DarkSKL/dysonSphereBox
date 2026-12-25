@@ -2,7 +2,8 @@ import {computed, effectScope, onScopeDispose, shallowRef, watch} from 'vue'
 import {accountSessionKey} from '../../pages/services/account'
 import {onCommunityCacheUpdate} from '../../services/community-cache-updates'
 import {forumRepository} from '../../services/forum-repository'
-import type {ForumLimits} from '../../types/forum'
+import type {ForumLimits, ForumMyQuota} from '../../types/forum'
+import {DEFAULT_FORUM_PRECHECK, resolveModerationThresholds} from '../../utils/moderation-feedback'
 
 // =============== 社区论坛动态限制配置控制器 ===============
 // 说明：按当前已验证账号会话向客户端 Go 层拉取服务端 config.yaml 生效的发帖、回复与文件体积限制，
@@ -10,29 +11,39 @@ import type {ForumLimits} from '../../types/forum'
 // 边界：连接旧版服务端或尚未拉取完成时平稳回退内置默认值；切号或切服后自动同步目标服务器配置。
 
 export const DEFAULT_FORUM_LIMITS: ForumLimits = {
+  precheck: DEFAULT_FORUM_PRECHECK,
   post: {
+    unlimitedResources: false,
+    maxThunderstoreMods: 100,
     titleMaxChars: 120,
     bodyMaxChars: 10000,
     maxImages: 32,
     maxEmojis: 32,
     maxMentions: 10,
     maxStyles: 120,
+    maxEmbeds: 0,
+    maxSurveys: 0,
+    maxCodexRefs: 0,
   },
   reply: {
+    unlimitedResources: false,
     bodyMaxChars: 2000,
     maxImages: 4,
     maxEmojis: 16,
     maxMentions: 5,
+    maxCodexRefs: 0,
   },
   files: {
-    maxImageBytes: 10 * 1024 * 1024,
-    maxVideoBytes: 128 * 1024 * 1024,
-    maxBlueprintBytes: 512 * 1024,
-    maxModBytes: 256 * 1024 * 1024,
-    maxSaveBytes: 512 * 1024 * 1024,
-    maxCoverBytes: 1024 * 1024,
-    maxAuthorBannerBytes: 2 * 1024 * 1024,
-    quotaBytes: 2 * 1024 * 1024 * 1024,
+    unlimitedSingleFileSize: false,
+    inlineBlueprintCountsQuota: false,
+    maxImageBytes: 20 * 1024 * 1024,
+    maxVideoBytes: 256 * 1024 * 1024,
+    maxBlueprintBytes: 4096 * 1024,
+    maxModBytes: 512 * 1024 * 1024,
+    maxSaveBytes: 1024 * 1024 * 1024,
+    maxCoverBytes: 5 * 1024 * 1024,
+    maxAuthorBannerBytes: 5 * 1024 * 1024,
+    quotaBytes: 512 * 1024 * 1024,
   },
 }
 
@@ -49,9 +60,9 @@ const HARD_MAX = {
   replyMentions: 20,
   imageBytes: 50 * 1024 * 1024,
   videoBytes: 1024 * 1024 * 1024,
-  blueprintBytes: 4096 * 1024,
-  modBytes: 1024 * 1024 * 1024,
-  saveBytes: 2048 * 1024 * 1024,
+  blueprintBytes: 16384 * 1024,
+  modBytes: 2048 * 1024 * 1024,
+  saveBytes: 4096 * 1024 * 1024,
   coverBytes: 10 * 1024 * 1024,
   authorBannerBytes: 10 * 1024 * 1024,
   quotaBytes: 1048576 * 1024 * 1024,
@@ -62,27 +73,44 @@ function clampPositive(value: unknown, fallback: number, minVal: number, maxVal:
   return Math.max(minVal, Math.min(maxVal, Math.floor(value)))
 }
 
+// 缺省与零同为旧服能力关闭，保留新服的正整数上限。
+function normalizeRichLimit(value?: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0
+}
+
 /** 归一化服务端返回的论坛限制配置，缺省或非法字段回退默认值并应用安全上限。 */
 export function normalizeForumLimits(raw?: Partial<ForumLimits> | null): ForumLimits {
   const post = raw?.post
   const reply = raw?.reply
   const files = raw?.files
   return {
+    ...raw,
+    precheck: resolveModerationThresholds(DEFAULT_FORUM_PRECHECK, raw?.precheck),
+    quota: raw?.quota && raw.quota.limitBytes > 0 && raw.quota.usedBytes >= 0 ? raw.quota : undefined,
     post: {
+      unlimitedResources: post?.unlimitedResources === true,
+      maxThunderstoreMods: clampPositive(post?.maxThunderstoreMods, 100, 1, 100),
       titleMaxChars: clampPositive(post?.titleMaxChars, DEFAULT_FORUM_LIMITS.post.titleMaxChars, 1, HARD_MAX.postTitleChars),
       bodyMaxChars: clampPositive(post?.bodyMaxChars, DEFAULT_FORUM_LIMITS.post.bodyMaxChars, 1, HARD_MAX.postBodyChars),
       maxImages: clampPositive(post?.maxImages, DEFAULT_FORUM_LIMITS.post.maxImages, 1, HARD_MAX.postImages),
       maxEmojis: clampPositive(post?.maxEmojis, DEFAULT_FORUM_LIMITS.post.maxEmojis, 1, HARD_MAX.postEmojis),
       maxMentions: clampPositive(post?.maxMentions, DEFAULT_FORUM_LIMITS.post.maxMentions, 1, HARD_MAX.postMentions),
+      maxEmbeds: normalizeRichLimit(post?.maxEmbeds),
+      maxSurveys: normalizeRichLimit(post?.maxSurveys),
+      maxCodexRefs: normalizeRichLimit(post?.maxCodexRefs),
       maxStyles: clampPositive(post?.maxStyles, DEFAULT_FORUM_LIMITS.post.maxStyles, 1, HARD_MAX.postStyles),
     },
     reply: {
+      unlimitedResources: reply?.unlimitedResources === true,
       bodyMaxChars: clampPositive(reply?.bodyMaxChars, DEFAULT_FORUM_LIMITS.reply.bodyMaxChars, 1, HARD_MAX.replyBodyChars),
       maxImages: clampPositive(reply?.maxImages, DEFAULT_FORUM_LIMITS.reply.maxImages, 1, HARD_MAX.replyImages),
       maxEmojis: clampPositive(reply?.maxEmojis, DEFAULT_FORUM_LIMITS.reply.maxEmojis, 1, HARD_MAX.replyEmojis),
+      maxCodexRefs: normalizeRichLimit(reply?.maxCodexRefs),
       maxMentions: clampPositive(reply?.maxMentions, DEFAULT_FORUM_LIMITS.reply.maxMentions, 1, HARD_MAX.replyMentions),
     },
     files: {
+      unlimitedSingleFileSize: files?.unlimitedSingleFileSize === true,
+      inlineBlueprintCountsQuota: files?.inlineBlueprintCountsQuota === true,
       maxImageBytes: clampPositive(files?.maxImageBytes, DEFAULT_FORUM_LIMITS.files.maxImageBytes, 1024 * 1024, HARD_MAX.imageBytes),
       maxVideoBytes: clampPositive(files?.maxVideoBytes, DEFAULT_FORUM_LIMITS.files.maxVideoBytes, 1024 * 1024, HARD_MAX.videoBytes),
       maxBlueprintBytes: clampPositive(files?.maxBlueprintBytes, DEFAULT_FORUM_LIMITS.files.maxBlueprintBytes, 1024, HARD_MAX.blueprintBytes),
@@ -114,14 +142,24 @@ const activeLimits = shallowRef<ForumLimits>(DEFAULT_FORUM_LIMITS)
 /** 当前生效的论坛限制只读引用（未拉取或旧服务端时自动回退默认值）。 */
 export const forumLimits = computed(() => activeLimits.value)
 
+// 新服务端优先采用含扩容的有效配额，旧服务端从个人总览读取。
+const overviewQuota = shallowRef<ForumMyQuota>()
+export const forumQuota = computed(() => forumLimits.value.quota ?? overviewQuota.value)
+
+export async function refreshForumQuota(): Promise<void> {
+  const next = await syncForumLimits(true)
+  if (!next.quota && accountSessionKey.value) await forumRepository.overview.load(true, true).catch(() => undefined)
+}
+
 const limitsScope = effectScope(true)
 let installed = false
 
 export async function syncForumLimits(force = false): Promise<ForumLimits> {
-  if (!accountSessionKey.value) return activeLimits.value
+  const key = accountSessionKey.value
+  if (!key) return activeLimits.value
   try {
     const next = await forumRepository.limits.load(true, force)
-    activeLimits.value = normalizeForumLimits(next)
+    if (accountSessionKey.value === key) activeLimits.value = normalizeForumLimits(next)
   } catch {
     // 异常时保留当前生效限制，避免编辑器闪烁。
   }
@@ -137,15 +175,18 @@ export function useForumLimits() {
         if (api === 'forum.limits') void forumRepository.limits.sync(true, {snapshotOnly: true}).catch(() => undefined)
       }))
       const query = forumRepository.limits.use(() => true)
-      watch(accountSessionKey, (key) => {
-        if (!key) activeLimits.value = DEFAULT_FORUM_LIMITS
+      const overview = forumRepository.overview.use(() => true, () => Boolean(accountSessionKey.value && query.data.value && !query.data.value.quota))
+      watch(overview.data, (data) => { overviewQuota.value = data?.quota }, {immediate: true})
+      watch(accountSessionKey, () => {
+        activeLimits.value = DEFAULT_FORUM_LIMITS
+        overviewQuota.value = undefined
       }, {flush: 'sync'})
       watch(query.data, (data) => {
         if (data) activeLimits.value = normalizeForumLimits(data)
       }, {immediate: true})
     })
   }
-  return {forumLimits, syncForumLimits}
+  return {forumLimits, syncForumLimits, forumQuota, refreshForumQuota}
 }
 
 if (import.meta.hot) import.meta.hot.dispose(() => {

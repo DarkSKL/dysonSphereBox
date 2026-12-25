@@ -7,6 +7,8 @@ export type AppEventPhase = 'before' | 'after'
 export type AppEventPattern = `${string}:${string}:${AppEventPhase}`
 
 export type AppEvents = {
+  /** 模组写入成功后通知缓存页面回读，发起方已同步的列表不重复扫描。 */
+  'mod:resources:after': 'library' | 'market' | 'installer'
   /** 单栋建筑开始新增或替换；排队但尚未应用的操作不触发。 */
   'algorithm:building:before': AlgoVizBuildingEvent
   /** 单栋建筑姿态落定；撤销、重置、被替换打断或候选淘汰的操作不触发。 */

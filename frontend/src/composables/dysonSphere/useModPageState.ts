@@ -1,17 +1,20 @@
-import { HelpCircle } from '@lucide/vue'
-import { NButton, NTooltip, useDialog, useMessage } from 'naive-ui'
-import { computed, h, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NButton, useDialog, useMessage } from 'naive-ui'
+import { computed, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { CancelRemotePackageInstall, ContinueRemotePackageInstall, InstallRemotePackage, ListInstallProgressSnapshots, UninstallRemotePackage } from '../../../wailsjs/go/modDependence/InstallerService'
 import { GetRemotePackageList, RefreshRemotePackageList, ResolveThunderstorePackage } from '../../../wailsjs/go/modDependence/MarketplaceService'
-import { contract, modDependence } from '../../../wailsjs/go/models'
-import { EventsOn } from '../../../wailsjs/runtime/runtime'
-import { gameDirectory, getBepInExStatus, installBepInEx, loadGameDirectory } from '../../pages/services/dysonSphere/game'
-import { installedMods } from '../../services/installed-mod-repository'
+import type { contract, modDependence } from '../../../wailsjs/go/models'
+import { gameDirectory, getBepInExStatus, installBepInEx, isSameGameDirectory, loadGameDirectory } from '../../pages/services/dysonSphere/game'
+import { installedMods, isBackedUpPackage, modOperations } from '../../services/installed-mod-repository'
 import { consumePendingForumModTarget, pendingForumModTarget } from '../../services/forum'
-import type { InstallConflictAction, InstallProgressPayload } from '../../types/mod'
-import { formatDownloadSpeed, formatErrorMessage } from '../../utils/format'
+import type { InstallConflictAction } from '../../types/mod'
+import { formatErrorMessage } from '../../utils/format'
 import { useModDescriptionTranslation } from './useModDescriptionTranslation'
+import { classifyMod, marketActions, marketError, marketRepository, modKey } from '../../services/market'
+import type { MarketTab, ModMetaItem, ModPack, ModSort } from '../../types/market'
+import { modConflictActions, modConflictKey, modPackageKeyTitle, showsModFailure } from '../../services/mod-operation-progress'
+import { modConflictPresentation } from '../../components/dysonSphere/mod/mod-conflict-details'
+import { useModOperations } from './useModOperations'
+import { useResourceMarket } from './useResourceMarket'
 
 // =============== 模组页面状态组合 ===============
 // 说明：集中维护模组市场页的远端列表、安装进度、冲突处理与前置框架状态。
@@ -45,24 +48,114 @@ export const useModPageState = () => {
   const loadMoreTarget = ref<HTMLElement | null>(null)
   const installedQuery = installedMods.use(() => true)
   const installedPackageKeys = computed<Record<string, boolean>>(() =>
-    Object.fromEntries((installedQuery.data.value ?? []).map((pack) => [pack.packageKey, true])),
+    Object.fromEntries((installedQuery.data.value ?? []).map(pack => [pack.packageKey, !isBackedUpPackage(pack)])),
   )
-  const installingPackageKeys = ref<Record<string, boolean>>({})
-  const cancellingPackageKeys = ref<Record<string, boolean>>({})
-  const failedPackageKeys = ref<Record<string, boolean>>({})
-  const packageProgress = ref<Record<string, number>>({})
-  const packageProgressStatus = ref<Record<string, string>>({})
-  const packageDownloadSpeeds = ref<Record<string, string>>({})
-  const packageFailureMessages = ref<Record<string, string>>({})
-  const packageConflicts = ref<Record<string, contract.InstallConflictDTO | undefined>>({})
-  const packageOperationVersions = ref<Record<string, number>>({})
-  const activeConflictDialogKeys = ref<Record<string, string>>({})
-  const lastHandledConflictDialogKeys = ref<Record<string, string>>({})
+  const backedUpPackageKeys = computed(() =>
+    new Set((installedQuery.data.value ?? []).filter(isBackedUpPackage).map(pack => pack.packageKey)),
+  )
+  // =============== 市场任务投影 ===============
+  // 说明：按安装器目标 key 展示两页共用的操作，详情和卡片读取同一份进度。
+  const tasks = modOperations.operations
+  const installingPackageKeys = computed(() => Object.fromEntries(tasks.value.map(task =>
+    [task.key, task.progress.state === 'running' || (task.kind === 'uninstall' && task.requesting)],
+  )))
+  const cancellablePackageKeys = computed(() => new Set(tasks.value
+    .filter(task => task.kind !== 'uninstall' && task.progress.state === 'running' && !task.cancelling)
+    .map(task => task.key)))
+  const failedPackageKeys = computed(() => Object.fromEntries(tasks.value.map(({key, progress}) =>
+    [key, showsModFailure(progress, Boolean(installedPackageKeys.value[key]))],
+  )))
+  const packageProgress = computed(() => Object.fromEntries(tasks.value.map(({key, progress}) =>
+    [key, progress.percent],
+  )))
+  const packageProgressStatus = computed(() => Object.fromEntries(tasks.value.map((task) => {
+    const {progress} = task
+    const status = progress.state === 'conflict' ? '等待处理冲突'
+      : task.cancelling && progress.stage !== 'cleanup' ? '正在取消安装'
+      : progress.status || (progress.state === 'running' ? '处理中' : '')
+    return [task.key, status]
+  })))
+  const packageDownloadSpeeds = computed(() => Object.fromEntries(tasks.value.map(({key, progress}) =>
+    [key, progress.speed],
+  )))
+  const packageFailureMessages = computed(() => Object.fromEntries(tasks.value.map(({key, progress}) =>
+    [key, progress.state === 'conflict' ? progress.conflict?.message || progress.failure
+      : progress.failure],
+  )))
+  const packageConflicts = computed(() => Object.fromEntries(tasks.value.map(({key, progress}) =>
+    [key, progress.state === 'conflict' ? progress.conflict : undefined],
+  )))
+  const conflictDialogs = new Map<string, {conflict: contract.InstallConflictDTO; close: () => void}>()
+  const {active} = useModOperations(closeConflictDialogs)
+
   const dialog = useDialog()
   const message = useMessage()
 
+  // =============== 模组分类、跨版本互动和社区模组 ===============
+  // 说明：两页签共享搜索与中文分类。服务器不可用时保留原生 Thunderstore 检索与安装。
+  const activeMarketTab = ref<MarketTab>('thunderstore')
+  // 搜索、分页及来源切换可能把某个待决任务移出卡片列表。
+  const hiddenPackageConflicts = computed(() => {
+    const visible = new Set(activeMarketTab.value === 'thunderstore' ? packageList.value.map(pack => pack.key) : [])
+    return tasks.value.filter(task => task.progress.state === 'conflict' && task.progress.conflict && !visible.has(task.key))
+      .map(({key}) => {
+        const pack = installedQuery.data.value?.find(item => item.packageKey === key)
+        return {key, title: pack?.displayName || pack?.name || modPackageKeyTitle(key)}
+      })
+  })
+  const community = useResourceMarket({
+    mode: 'community',
+    enabled: () => activeMarketTab.value === 'community',
+    onOpen: () => { activeMarketTab.value = 'community'; dialogVisible.value = false },
+  })
+  const selectedModCategoryId = community.modCategoryId
+  const sortBy = ref<ModSort>('latest')
+  const modCategories = community.modCategories
+  const meta = marketRepository.modMeta.use(() => true, () => active.value)
+  const marketUnsupported = computed(() => community.marketUnsupported.value ||
+    (meta.error.value != null && marketError(meta.error.value).reason === 'marketUnsupported'))
+  const modMetaMap = computed<Record<string, ModMetaItem>>(() =>
+    Object.fromEntries((meta.data.value?.items ?? []).map(item => [item.modKey, item])))
+  const modVoteThreshold = computed(() => meta.data.value?.voteThreshold || community.modVoteThreshold.value || 3)
+  const modActionKeys = ref(new Set<string>())
+  const resolveModCategories = (pack: ModPack) =>
+    classifyMod(pack, modCategories.value, modMetaMap.value[modKey(pack)], modVoteThreshold.value)
+  const performModAction = async (pack: ModPack, action: () => Promise<unknown>): Promise<void> => {
+    const key = modKey(pack)
+    if (marketUnsupported.value) { message.info('当前服务器暂未开启资源市场服务'); return }
+    if (modActionKeys.value.has(key) || !community.requireLogin()) return
+    modActionKeys.value.add(key)
+    try { await action() }
+    catch (error) { message.error(marketError(error).message) }
+    finally { modActionKeys.value.delete(key) }
+  }
+  const toggleModLike = (pack: ModPack) => performModAction(pack, () =>
+    marketActions.setModLike(pack, !modMetaMap.value[modKey(pack)]?.likedByMe))
+  const voteModCategories = (pack: ModPack, categoryIds: number[]) => performModAction(pack, async () => {
+    if (categoryIds.length > 2 || new Set(categoryIds).size !== categoryIds.length ||
+      categoryIds.some(id => !modCategories.value.some(c => c.id === id))) {
+      message.warning('请选择最多两个已启用的不同分类')
+      return
+    }
+    await marketActions.voteModCategories(pack, categoryIds)
+    message.success(categoryIds.length ? '已提交分类建议' : '已撤回分类建议')
+  })
+
+  // 只有全局排序或筛选需要完整索引，默认最新排序继续使用原始分页。
+  const needsCatalog = computed(() => sortBy.value !== 'latest' || selectedModCategoryId.value > 0)
+  const rankedPage = async (keyword: string, page: number, force: boolean) => {
+    const all = await marketRepository.thunderstore.load(keyword, force)
+    const items = (all ?? []).filter(pack => !selectedModCategoryId.value ||
+      resolveModCategories(pack).some(c => c.id === selectedModCategoryId.value))
+    if (sortBy.value === 'downloads') items.sort((a, b) => b.downloadCount - a.downloadCount)
+    if (sortBy.value === 'likes') {
+      const counts = modMetaMap.value
+      items.sort((a, b) => (counts[modKey(b)]?.likeCount ?? 0) - (counts[modKey(a)]?.likeCount ?? 0))
+    }
+    return {page, total: items.length, list: items.slice((page - 1) * pageSize, page * pageSize)}
+  }
+
   let loadMoreObserver: IntersectionObserver | null = null
-  let disposeInstallProgressListener: (() => void) | null = null
   let searchRefreshTimer: number | undefined
   let packageQuerySeq = 0
 
@@ -82,9 +175,8 @@ export const useModPageState = () => {
     packageList.value.length >= totalPackages.value
   )
 })
-  const isManualSource = computed(() => selectedSource.value === 'manual')
   const canLoadMorePackages = computed(() => {
-  return canOpenModPage.value && !isManualSource.value && !isLoadingPackages.value && !hasLoadedAllPackages.value
+  return activeMarketTab.value === 'thunderstore' && !isLoadingPackages.value && !hasLoadedAllPackages.value
 })
   const canInstallPackages = computed(() => {
   return canOpenModPage.value && isBepInExInstalled.value
@@ -121,27 +213,16 @@ export const useModPageState = () => {
     return
   }
   const requestSeq = ++packageQuerySeq
-  if (isManualSource.value) {
-    isLoadingPackages.value = false
-    packageLoadError.value = ''
-    packageList.value = []
-    currentPage.value = 1
-    totalPackages.value = 0
-    reachedPackageEnd.value = true
-    if (showFeedback) {
-      message.info('暂时不支持手动导入')
-    }
-    return
-  }
-
   const source = selectedSource.value
   const keyword = searchKeyword.value.trim()
   isLoadingPackages.value = true
   packageLoadError.value = ''
   try {
-    const result = showFeedback && replace
-      ? await RefreshRemotePackageList(source, page, pageSize, keyword)
-      : await GetRemotePackageList(source, page, pageSize, keyword)
+    const result = needsCatalog.value
+      ? await rankedPage(keyword, page, showFeedback && replace)
+      : showFeedback && replace
+        ? await RefreshRemotePackageList(source, page, pageSize, keyword)
+        : await GetRemotePackageList(source, page, pageSize, keyword)
     if (requestSeq !== packageQuerySeq) {
       return
     }
@@ -182,117 +263,27 @@ export const useModPageState = () => {
   }
 }
 
-  // =============== 安装状态标记 ===============
-// 说明：按 packageKey 维护卡片安装中、失败、进度与文案状态。
-// 边界：失败状态会保留在卡片上，直到用户重新安装、卸载或刷新来源列表。
-  const resetPackageOperationState = (key: string): void => {
-  packageProgress.value[key] = 0
-  packageProgressStatus.value[key] = ''
-  packageDownloadSpeeds.value[key] = ''
-  failedPackageKeys.value[key] = false
-  packageFailureMessages.value[key] = ''
-  packageConflicts.value[key] = undefined
-}
-
-  const markPackageFailure = (key: string, error: unknown): void => {
-  const errorMessage = formatErrorMessage(error)
-  installingPackageKeys.value[key] = false
-  failedPackageKeys.value[key] = true
-  packageProgress.value[key] = 100
-  packageProgressStatus.value[key] = '安装失败'
-  packageDownloadSpeeds.value[key] = ''
-  packageFailureMessages.value[key] = errorMessage
-}
-
-  const nextPackageOperationVersion = (key: string): number => {
-  const nextVersion = (packageOperationVersions.value[key] || 0) + 1
-  packageOperationVersions.value[key] = nextVersion
-  return nextVersion
-}
-
-  const isCurrentPackageOperation = (key: string, version: number): boolean => {
-  return packageOperationVersions.value[key] === version
-}
-
-  const applyProgressPayload = (payload: InstallProgressPayload): void => {
-  if (!payload?.packageKey) {
-    return
-  }
-
-  const key = payload.packageKey
-  const state = payload.state || 'running'
-  packageProgress.value[key] = Math.max(0, Math.min(100, payload.percent || 0))
-  packageProgressStatus.value[key] = payload.status || payload.message || '处理中'
-  packageDownloadSpeeds.value[key] = payload.stage === 'download' ? formatDownloadSpeed(payload.bytesPerSecond || 0) : ''
-
-  if (state === 'failed') {
-    installingPackageKeys.value[key] = false
-    failedPackageKeys.value[key] = true
-    packageDownloadSpeeds.value[key] = ''
-    packageConflicts.value[key] = undefined
-    packageFailureMessages.value[key] = payload.errorMessage || payload.message || payload.status || '操作失败'
-    return
-  }
-
-  if (state === 'conflict') {
-    installingPackageKeys.value[key] = false
-    failedPackageKeys.value[key] = true
-    packageDownloadSpeeds.value[key] = ''
-    packageConflicts.value[key] = payload.conflict
-    packageFailureMessages.value[key] = payload.conflict?.message || payload.errorMessage || payload.message || payload.status || '等待处理安装冲突'
-    packageProgressStatus.value[key] = '等待处理冲突'
-    return
-  }
-
-  if (state === 'done' || state === 'installed') {
-    installingPackageKeys.value[key] = false
-    failedPackageKeys.value[key] = false
-    packageDownloadSpeeds.value[key] = ''
-    packageFailureMessages.value[key] = ''
-    packageConflicts.value[key] = undefined
-    return
-  }
-
-  if (state === 'uninstalled') {
-    installingPackageKeys.value[key] = false
-    failedPackageKeys.value[key] = false
-    packageDownloadSpeeds.value[key] = ''
-    packageFailureMessages.value[key] = ''
-    packageConflicts.value[key] = undefined
-    return
-  }
-
-  installingPackageKeys.value[key] = true
-  failedPackageKeys.value[key] = false
-  packageConflicts.value[key] = undefined
-  packageFailureMessages.value[key] = ''
-}
-
+  // 说明：快照由共享仓库合并，只有前台市场页提示恢复失败。
   const restoreInstallProgressSnapshots = async (): Promise<void> => {
-  try {
-    const snapshots = await ListInstallProgressSnapshots()
-    snapshots.forEach((snapshot) => applyProgressPayload(snapshot as InstallProgressPayload))
-  } catch (error) {
-    message.warning(`安装进度恢复失败：${formatErrorMessage(error)}`)
+    try {
+      await modOperations.restore()
+    } catch (error) {
+      if (active.value) message.warning(`安装进度恢复失败：${formatErrorMessage(error)}`)
+    }
   }
-}
-
-  const applyInstallConflict = (key: string, conflict?: contract.InstallConflictDTO): void => {
-  if (!conflict) {
-    return
-  }
-  installingPackageKeys.value[key] = false
-  failedPackageKeys.value[key] = true
-  packageConflicts.value[key] = conflict
-  packageProgress.value[key] = 100
-  packageProgressStatus.value[key] = '等待处理冲突'
-  packageFailureMessages.value[key] = conflict.message || '存在文件版本冲突，需要选择处理方式。'
-}
 
   const refreshPackages = async (showFeedback = true): Promise<void> => {
   if (searchRefreshTimer !== undefined) {
     window.clearTimeout(searchRefreshTimer)
     searchRefreshTimer = undefined
+  }
+  if (activeMarketTab.value === 'community') {
+    await community.refresh()
+    return
+  }
+  if (showFeedback) {
+    void marketRepository.dictionary.refresh(true)
+    void marketRepository.modMeta.refresh(true)
   }
   await loadPackagePage(1, true, showFeedback)
   await nextTick()
@@ -301,14 +292,13 @@ export const useModPageState = () => {
 
   // =============== 模组搜索 ===============
 // 说明：搜索框只改变远端列表查询条件，实际匹配由后端按名称、作者、命名空间和描述过滤。
-// 边界：手动导入来源暂不支持数据源，输入变化仍只刷新为空态，不触发导入流程。
   const scheduleSearchRefresh = (): void => {
   if (searchRefreshTimer !== undefined) {
     window.clearTimeout(searchRefreshTimer)
   }
   searchRefreshTimer = window.setTimeout(() => {
     searchRefreshTimer = undefined
-    if (!canOpenModPage.value) {
+    if (activeMarketTab.value !== 'thunderstore' || !active.value) {
       return
     }
     void refreshPackages(false)
@@ -363,31 +353,18 @@ export const useModPageState = () => {
 }
 
   const executeUninstall = async (key: string): Promise<void> => {
-  installingPackageKeys.value[key] = true
-  resetPackageOperationState(key)
-  packageProgress.value[key] = 1
-  packageProgressStatus.value[key] = '准备卸载'
-  try {
-    const result = await UninstallRemotePackage(key)
-    failedPackageKeys.value[key] = false
-    packageProgress.value[key] = 100
-    packageProgressStatus.value[key] = result.message || '卸载完成'
-    message.success(result.message || '模组已卸载')
-    await syncInstalledPackageKeys(true)
-  } catch (error) {
-    failedPackageKeys.value[key] = true
-    packageFailureMessages.value[key] = formatErrorMessage(error)
-    packageProgressStatus.value[key] = '卸载失败'
-    packageDownloadSpeeds.value[key] = ''
-    packageProgress.value[key] = 100
-    message.error(`模组卸载失败：${formatErrorMessage(error)}`)
-  } finally {
-    installingPackageKeys.value[key] = false
+    if (!active.value || !installedPackageKeys.value[key]) return
+    const outcome = await modOperations.uninstall(key)
+    if (!active.value) return
+    if (outcome.type === 'success') message.success(outcome.result.message || '模组已卸载')
+    if (outcome.type === 'failed' || outcome.type === 'conflict') message.error(`模组卸载失败：${outcome.error}`)
+    if (outcome.type === 'blocked') message.warning('请等待当前模组操作完成。')
   }
-}
 
   const handleUninstall = (key: string): void => {
-  if (installingPackageKeys.value[key]) {
+  if (!active.value || !installedPackageKeys.value[key]) return
+  if (modOperations.busy.value) {
+    message.warning('请等待当前模组操作完成。')
     return
   }
 
@@ -397,7 +374,7 @@ export const useModPageState = () => {
 
   dialog.warning({
     title: '卸载模组',
-    content: '将移除该模组中不再被其它模组引用的插件目录，并删除本地安装记录。',
+    content: '将移除该模组独占的插件文件与安装记录。如有切换前的备份，会恢复原版本。已有配置始终保留。',
     positiveText: '卸载',
     negativeText: '取消',
     onPositiveClick: () => {
@@ -406,243 +383,157 @@ export const useModPageState = () => {
   })
 }
 
-  // 说明：仅在后端确认接受取消后才推进操作版本号；取消失败时恢复安装态并重新对齐后端快照，避免卡片永久卡死。
+  // 说明：保持取消、已完成和清理失败各自原有的反馈。
   const cancelInstall = async (key: string): Promise<void> => {
-  if (!installingPackageKeys.value[key] || cancellingPackageKeys.value[key]) {
-    return
-  }
-
-  cancellingPackageKeys.value[key] = true
-  const previousStatus = packageProgressStatus.value[key]
-  packageProgressStatus.value[key] = '正在取消安装'
-  try {
-    await CancelRemotePackageInstall(key)
-    nextPackageOperationVersion(key)
-    await restoreInstallProgressSnapshots()
-    await syncInstalledPackageKeys(true)
-    if (!packageFailureMessages.value[key]?.includes('清理失败')) {
-      markPackageFailure(key, new Error('安装已取消'))
-      message.warning('已取消安装。')
-    } else {
-      message.error(`安装取消清理未完成：${packageFailureMessages.value[key]}`)
-    }
-  } catch (error) {
-    const errorText = formatErrorMessage(error)
-    const noActiveInstall = errorText.includes('当前没有正在安装的整合包')
-    packageProgressStatus.value[key] = previousStatus
-    installingPackageKeys.value[key] = false
-    await restoreInstallProgressSnapshots()
-    await syncInstalledPackageKeys(true)
-    if (noActiveInstall && !installingPackageKeys.value[key]) {
-      if (installedPackageKeys.value[key]) {
+    if (!active.value) return
+    const outcome = await modOperations.cancel(key)
+    if (!active.value) return
+    switch (outcome.type) {
+      case 'cancelled':
+        message.warning('已取消安装。')
+        break
+      case 'finished':
         message.info('该模组安装已完成。')
-      } else if (packageConflicts.value[key]) {
-        message.warning('安装存在文件冲突，请点击修复处理。')
-      } else {
-        message.info('未检测到正在运行的安装任务，已刷新最新状态。')
-      }
-    } else {
-      message.error(`取消安装失败：${errorText}`)
+        break
+      case 'missing':
+        await syncInstalledPackageKeys(true)
+        if (!active.value) return
+        if (installedPackageKeys.value[key]) message.info('该模组安装已完成。')
+        else if (packageConflicts.value[key]) message.warning('安装存在文件冲突，请点击修复处理。')
+        else message.info('未检测到正在运行的安装任务，已刷新最新状态。')
+        break
+      case 'cleanup-failed':
+        message.error(`安装取消清理未完成：${outcome.error}`)
+        break
+      case 'failed':
+        message.error(`取消安装失败：${outcome.error}`)
+        break
     }
-  } finally {
-    cancellingPackageKeys.value[key] = false
   }
-}
 
-  const resolveConflictAction = async (key: string, action: InstallConflictAction): Promise<void> => {
-  const operationVersion = nextPackageOperationVersion(key)
-  installingPackageKeys.value[key] = true
-  packageProgress.value[key] = 1
-  packageProgressStatus.value[key] = action === 'skip' ? '跳过冲突并继续安装' : '处理冲突并继续安装'
-  try {
-    const result = await ContinueRemotePackageInstall(key, action)
-    if (!isCurrentPackageOperation(key, operationVersion)) {
-      return
+  const resolveConflictAction = async (
+    key: string, action: InstallConflictAction, conflict: contract.InstallConflictDTO,
+  ): Promise<void> => {
+    if (!active.value) return
+    const outcome = await modOperations.continueInstall(key, action, conflict)
+    if (!active.value) return
+    if (outcome.type === 'success') message.success(outcome.result.message || '模组安装完成')
+    if (outcome.type === 'source-cancelled') message.info('已保留原来的模组来源')
+    if (outcome.type === 'cancelled') message.warning('已取消安装。')
+    if (outcome.type === 'abandoned') message.info('已终止本次安装。')
+    if (outcome.type === 'blocked' && modOperations.busy.value) {
+      message.warning('请等待当前模组操作完成，再处理冲突。')
     }
-    failedPackageKeys.value[key] = false
-    packageConflicts.value[key] = undefined
-    packageProgress.value[key] = 100
-    packageProgressStatus.value[key] = result.message || '安装完成'
-    message.success(result.message || '模组安装完成')
-    await syncInstalledPackageKeys(true)
-  } catch (error) {
-    if (!isCurrentPackageOperation(key, operationVersion)) {
-      return
-    }
-    await restoreInstallProgressSnapshots()
-    const currentConflict = packageConflicts.value[key]
-    if (action !== 'fail' && currentConflict) {
-      applyInstallConflict(key, currentConflict)
+    const next = outcome.type === 'conflict' ? packageConflicts.value[key] : undefined
+    if (next && action !== 'fail' && modConflictKey(next) !== modConflictKey(conflict)) {
       openConflictDialog(key)
       message.warning('发现新的版本冲突，请继续选择处理方式。')
-    } else {
-      markPackageFailure(key, error)
     }
-    message.error(`模组安装未完成：${formatErrorMessage(error)}`)
-  } finally {
-    if (isCurrentPackageOperation(key, operationVersion)) {
-      installingPackageKeys.value[key] = false
+    if (outcome.type === 'failed' || outcome.type === 'conflict') {
+      message.error(`模组安装未完成：${outcome.error}`)
     }
   }
-}
+
+  // 对话框只属于当前页面，失活时销毁，过期按钮不会提交到新的任务。
+  function closeConflictDialogs(): void {
+    for (const {close} of conflictDialogs.values()) close()
+  }
 
   const openConflictDialog = (key: string, force = false): void => {
+  if (!active.value) return
+  if (modOperations.busy.value) {
+    if (force) message.warning('请等待当前模组操作完成，再处理冲突。')
+    return
+  }
   const conflict = packageConflicts.value[key]
   if (!conflict) {
-    message.warning('未找到需要处理的安装冲突。')
+    if (force) message.warning('未找到需要处理的安装冲突。')
     return
   }
-  const dialogKey = buildConflictDialogKey(conflict)
-  if (force) {
-    activeConflictDialogKeys.value[key] = ''
-  }
-  if (activeConflictDialogKeys.value[key] === dialogKey) {
-    return
-  }
-  if (!force && lastHandledConflictDialogKeys.value[key] === dialogKey) {
-    return
-  }
-  activeConflictDialogKeys.value[key] = dialogKey
+  if (conflictDialogs.get(key)?.conflict === conflict) return
+  conflictDialogs.get(key)?.close()
+  const actions = modConflictActions(conflict)
+  const actionLabels: Record<InstallConflictAction, string> = {overwrite: '覆盖', skip: '跳过', fail: '终止安装'}
 
-  const renderConflictHelp = (content: string) => h(NTooltip, {
-    trigger: 'hover',
-  }, {
-    trigger: () => h(HelpCircle, {
-      class: 'ml-1 inline-block align-[-2px] mod-conflict-help',
-      size: 14,
-      strokeWidth: 1.8,
-    }),
-    default: () => content,
-  })
-  const renderConflictRow = (label: string, value: string, help: string) => h('p', {}, [
-    h('span', {class: 'font-medium mod-conflict-label'}, `${label}：`),
-    h('span', {}, value),
-    renderConflictHelp(help),
-  ])
   const clearActiveConflictDialog = (): void => {
-    if (activeConflictDialogKeys.value[key] === dialogKey) {
-      activeConflictDialogKeys.value[key] = ''
-    }
+    if (conflictDialogs.get(key)?.close === close) conflictDialogs.delete(key)
   }
-  let closeConflictDialog: (() => void) | undefined
   const handleConflictDecision = (action: InstallConflictAction): void => {
-    lastHandledConflictDialogKeys.value[key] = dialogKey
-    closeConflictDialog?.()
-    clearActiveConflictDialog()
-    void resolveConflictAction(key, action)
+    if (!active.value || conflictDialogs.get(key)?.close !== close) return
+    close()
+    void resolveConflictAction(key, action, conflict)
   }
   const conflictDialog = dialog.warning({
     title: '处理模组版本冲突',
-    content: () => h('div', {class: 'space-y-2 text-sm leading-6'}, [
-      renderConflictRow('组件', conflict.componentName || conflict.componentKey, '发生冲突的模组组件。'),
-      renderConflictRow(
-        '当前已存在版本',
-        `${conflict.existingComponentName || conflict.existingPackageName || conflict.existingPackageKey || '本地文件'} ${conflict.existingComponentVersion || '未知版本'}`,
-        '游戏目录里已经存在的文件版本，可能来自其它模组、之前安装的模组，或手动放入的本地文件。',
-      ),
-      renderConflictRow(
-        '本次将安装版本',
-        `${conflict.componentName || conflict.componentKey} ${conflict.componentVersion || '未知版本'}`,
-        '当前模组准备写入游戏目录的版本。选择覆盖会用这个版本替换当前已存在文件。',
-      ),
-      h('p', {class: 'break-all text-xs mod-conflict-path'}, `路径：${conflict.targetPath}`),
-    ]),
+    ...modConflictPresentation(conflict),
+    // 普通文件冲突先聚焦关闭按钮。用户需要主动移到覆盖按钮才能执行写入。
+    closeFocusable: actions.includes('overwrite'),
     onClose: clearActiveConflictDialog,
     onAfterLeave: clearActiveConflictDialog,
-    action: () => [
-      h(NButton, {
-        size: 'small',
-        type: 'primary',
-        onClick: () => handleConflictDecision('overwrite'),
-      }, {default: () => '覆盖'}),
-      h(NButton, {
-        size: 'small',
-        secondary: true,
-        onClick: () => handleConflictDecision('skip'),
-      }, {default: () => '跳过'}),
-      h(NButton, {
-        size: 'small',
-        type: 'error',
-        secondary: true,
-        onClick: () => handleConflictDecision('fail'),
-      }, {default: () => '失败'}),
-    ],
+    action: () => actions.map(action => h(NButton, {
+      size: 'small',
+      type: action === 'fail' ? 'error' : action === 'skip' ? 'primary' : 'default',
+      secondary: action !== 'skip',
+      onClick: () => handleConflictDecision(action),
+    }, {default: () => actionLabels[action]})),
   })
-  closeConflictDialog = () => {
+  function close(): void {
     clearActiveConflictDialog()
     conflictDialog.destroy()
   }
+  conflictDialogs.set(key, {conflict, close})
 }
 
-  const buildConflictDialogKey = (conflict: contract.InstallConflictDTO): string => {
-  return [
-    conflict.componentKey || '',
-    conflict.targetPath || '',
-    conflict.incomingSha256 || '',
-    conflict.existingSha256 || '',
-  ].join('|')
-}
+  watch(packageConflicts, (current) => {
+    for (const [key, {conflict, close}] of conflictDialogs) {
+      if (current[key] !== conflict) close()
+    }
+  })
 
   const handleInstall = async (key: string): Promise<void> => {
-  if (installingPackageKeys.value[key]) {
-    return
-  }
-  if (!canInstallPackages.value) {
-    message.warning('需要优先安装 BepInEx 后才能安装模组。')
-    return
-  }
-
-  const pack = packageList.value.find((item) => item.key === key)
-    || (resolvedForumPack.value?.key === key ? resolvedForumPack.value : undefined)
-  if (!pack) {
-    message.error('未找到要安装的模组。')
-    return
-  }
-
-  installingPackageKeys.value[key] = true
-  const operationVersion = nextPackageOperationVersion(key)
-  resetPackageOperationState(key)
-  packageProgress.value[key] = 1
-  packageProgressStatus.value[key] = '准备安装'
-  try {
-    const result = await InstallRemotePackage(pack)
-    if (!isCurrentPackageOperation(key, operationVersion)) {
+    if (!active.value) return
+    if (packageConflicts.value[key]) return openConflictDialog(key, true)
+    if (backedUpPackageKeys.value.has(key)) {
+      message.warning('请先禁用接替它的本机模组。')
       return
     }
-    packageProgress.value[key] = 100
-    packageProgressStatus.value[key] = result.message || '安装完成'
-    isBepInExInstalled.value = result.bepInExStatus.installed
-    bepInExVersion.value = result.bepInExStatus.installedVersion
-    message.success(result.message || '模组安装完成')
-    await syncInstalledPackageKeys(true)
-  } catch (error) {
-    if (!isCurrentPackageOperation(key, operationVersion) || cancellingPackageKeys.value[key]) {
+    if (modOperations.busy.value) {
+      message.warning('请等待当前模组操作完成。')
       return
     }
-    await restoreInstallProgressSnapshots()
-    if (packageConflicts.value[key]) {
-      openConflictDialog(key)
-      message.warning('发现版本冲突，请选择处理方式。')
-    } else {
-      markPackageFailure(key, error)
-      message.error(`模组安装失败：${formatErrorMessage(error)}`)
+    if (!canInstallPackages.value) {
+      message.warning(canOpenModPage.value ? '需要优先安装 BepInEx 后才能安装模组。' : '请先在游戏设置中配置游戏目录。')
+      return
     }
-  } finally {
-    if (isCurrentPackageOperation(key, operationVersion)) {
-      installingPackageKeys.value[key] = false
+    const pack = packageList.value.find((item) => item.key === key)
+      || (resolvedForumPack.value?.key === key ? resolvedForumPack.value : undefined)
+    if (!pack) {
+      message.error('未找到要安装的模组。')
+      return
+    }
+    const outcome = await modOperations.install(pack)
+    if (!active.value) return
+    switch (outcome.type) {
+      case 'success':
+        isBepInExInstalled.value = outcome.result.bepInExStatus.installed
+        bepInExVersion.value = outcome.result.bepInExStatus.installedVersion
+        message.success(outcome.result.message || '模组安装完成')
+        break
+      case 'source-cancelled':
+        message.info('已保留原来的模组来源')
+        break
+      case 'cancelled':
+        message.warning('已取消安装。')
+        break
+      case 'conflict':
+        openConflictDialog(key)
+        message.warning('发现版本冲突，请选择处理方式。')
+        break
+      case 'failed':
+        message.error(`模组安装失败：${outcome.error}`)
+        break
     }
   }
-}
-
-  // =============== 安装进度事件 ===============
-// 说明：后端安装器通过 Wails runtime 事件推送下载、解压、复制与记录阶段进度。
-// 边界：事件只更新正在操作的包；安装器最终结果仍以后端方法返回为准。
-  const bindInstallProgressListener = (): void => {
-  disposeInstallProgressListener?.()
-  disposeInstallProgressListener = EventsOn('modDependence:installProgress', (payload: InstallProgressPayload) => {
-    applyProgressPayload(payload)
-  })
-}
 
   // =============== 来源切换 ===============
 // 说明：切换来源时重置分页与选中状态，统一使用包 key 映射安装状态。
@@ -654,16 +545,7 @@ export const useModPageState = () => {
   selectedPackKey.value = ''
   dialogVisible.value = false
   packageList.value = []
-  cancellingPackageKeys.value = {}
-  failedPackageKeys.value = {}
-  packageFailureMessages.value = {}
-  packageConflicts.value = {}
-  activeConflictDialogKeys.value = {}
-  lastHandledConflictDialogKeys.value = {}
-  packageOperationVersions.value = {}
-  packageProgress.value = {}
-  packageProgressStatus.value = {}
-  packageDownloadSpeeds.value = {}
+  closeConflictDialogs()
   currentPage.value = 0
   totalPackages.value = 0
   reachedPackageEnd.value = false
@@ -674,28 +556,35 @@ export const useModPageState = () => {
   // =============== BepInEx 前置安装 ===============
 // 说明：在模组页直接触发前置框架安装，成功后刷新页面安装许可状态。
 // 边界：安装失败时保留市场浏览能力，但继续阻止模组安装。
+  let checkedBepInExGameDir = ''
   const installBepInExFromModPage = async (): Promise<void> => {
-  if (isInstallingBepInEx.value || isCheckingBepInEx.value) {
-    return
-  }
-
-  isInstallingBepInEx.value = true
-  try {
-    const result = await installBepInEx()
-    isBepInExInstalled.value = result.status.installed
-    bepInExVersion.value = result.status.installedVersion
-
-    if (result.status.installed) {
-      message.success(result.message || 'BepInEx 已安装')
-    } else {
-      message.warning('BepInEx 安装未完成，请稍后重试。')
+    if (!active.value || !canOpenModPage.value || isCheckingGamePath.value || isCheckingBepInEx.value
+      || isInstallingBepInEx.value || isBepInExInstalled.value) return
+    const targetDir = checkedBepInExGameDir
+    const isCurrent = (): boolean => active.value && isSameGameDirectory(targetDir, gameDirectory.value)
+    if (!isCurrent()) {
+      message.warning('游戏目录或 BepInEx 状态未确认，请在游戏设置点击「检查」后重试。')
+      return
     }
-  } catch (error) {
-    message.error(`BepInEx 安装失败：${formatErrorMessage(error)}`)
-  } finally {
-    isInstallingBepInEx.value = false
+
+    isInstallingBepInEx.value = true
+    try {
+      const result = await installBepInEx(targetDir)
+      if (!isCurrent()) return
+      isBepInExInstalled.value = result.status.installed
+      bepInExVersion.value = result.status.installedVersion
+
+      if (result.status.installed) {
+        message.success(result.message || 'BepInEx 已安装')
+      } else {
+        message.warning('BepInEx 安装未完成，请稍后重试。')
+      }
+    } catch (error) {
+      if (isCurrent()) message.error(`BepInEx 安装失败：${formatErrorMessage(error)}`)
+    } finally {
+      isInstallingBepInEx.value = false
+    }
   }
-}
 
   // =============== 封面地址 ===============
 // 说明：返回 Thunderstore API 提供的绝对封面地址。
@@ -723,9 +612,6 @@ export const useModPageState = () => {
     if (canOpenModPage.value) {
       await refreshBepInExAvailability()
       await syncInstalledPackageKeys()
-      if (packageList.value.length === 0 && !isLoadingPackages.value) {
-        await refreshPackages(false)
-      }
     } else {
       isBepInExInstalled.value = false
       bepInExVersion.value = ''
@@ -736,13 +622,22 @@ export const useModPageState = () => {
     bepInExVersion.value = ''
   } finally {
     isCheckingGamePath.value = false
+    if (activeMarketTab.value === 'thunderstore' && packageList.value.length === 0 && !isLoadingPackages.value) {
+      await refreshPackages(false)
+    }
   }
 }
 
   const refreshBepInExAvailability = async (): Promise<void> => {
+  const dir = gameDirectory.value
+  checkedBepInExGameDir = ''
   isCheckingBepInEx.value = true
   try {
     const status = await getBepInExStatus()
+    if (!isSameGameDirectory(dir, gameDirectory.value) || !isSameGameDirectory(dir, status.gameDir)) {
+      throw new Error('游戏目录已变化')
+    }
+    checkedBepInExGameDir = status.gameDir
     isBepInExInstalled.value = status.installed
     bepInExVersion.value = status.installedVersion
   } catch {
@@ -760,6 +655,7 @@ export const useModPageState = () => {
   if (!target || !canOpenModPage.value) {
     return
   }
+  activeMarketTab.value = 'thunderstore'
   if (selectedSource.value !== 'thunderstore') {
     selectedSource.value = 'thunderstore'
   }
@@ -782,21 +678,21 @@ export const useModPageState = () => {
   await refreshPackages(false)
 }
 
-  onMounted(async () => {
-  bindInstallProgressListener()
-  await restoreInstallProgressSnapshots()
-  await refreshGamePathAvailability()
-  await applyPendingForumModTarget()
-  await nextTick()
-  observeLoadMoreTarget()
-})
-  onActivated(async () => {
-  await restoreInstallProgressSnapshots()
-  await refreshGamePathAvailability()
-  await applyPendingForumModTarget()
-  await nextTick()
-  observeLoadMoreTarget()
-})
+  // 首次挂载可能同时触发 KeepAlive 激活，两者复用正在执行的恢复。
+  let activation: Promise<void> | undefined
+  const refreshActiveMarket = (): Promise<void> => {
+    return activation ??= (async () => {
+      await restoreInstallProgressSnapshots()
+      if (!active.value) return
+      await refreshGamePathAvailability()
+      if (!active.value) return
+      await applyPendingForumModTarget()
+      await nextTick()
+      if (active.value) observeLoadMoreTarget()
+    })().finally(() => { activation = undefined })
+  }
+  onMounted(refreshActiveMarket)
+  onActivated(refreshActiveMarket)
   watch(pendingForumModTarget, (target) => {
   if (target && canOpenModPage.value) {
     void applyPendingForumModTarget()
@@ -805,17 +701,37 @@ export const useModPageState = () => {
   onBeforeUnmount(() => {
   packageQuerySeq += 1
   loadMoreObserver?.disconnect()
-  disposeInstallProgressListener?.()
-  disposeInstallProgressListener = null
   if (searchRefreshTimer !== undefined) {
     window.clearTimeout(searchRefreshTimer)
     searchRefreshTimer = undefined
   }
 })
 
-  watch(searchKeyword, scheduleSearchRefresh)
+  onDeactivated(() => { loadMoreObserver?.disconnect() })
+  watch(searchKeyword, value => { community.keyword.value = value; scheduleSearchRefresh() })
+  watch(sortBy, value => { community.sortBy.value = value })
+  watch([selectedModCategoryId, sortBy, activeMarketTab], () => {
+    if (activeMarketTab.value === 'thunderstore') void refreshPackages(false)
+  })
+  watch([modMetaMap, modCategories], () => {
+    if (active.value && activeMarketTab.value === 'thunderstore' &&
+      (sortBy.value === 'likes' || selectedModCategoryId.value)) void refreshPackages(false)
+  })
+  watch(marketUnsupported, unavailable => {
+    if (!unavailable) return
+    selectedModCategoryId.value = 0
+    if (sortBy.value === 'likes') sortBy.value = 'latest'
+  })
 
   return {
+    activeMarketTab, modCategories, selectedModCategoryId, sortBy, modMetaMap, modKey,
+    modVoteThreshold, modActionKeys, resolveModCategories, toggleModLike, voteModCategories,
+    marketUnsupported, modMetaLoading: meta.isFetching, modMetaError: meta.error,
+    community, communityMods: community.resources, communityPage: community.page,
+    communityPageSize: community.pageSize, communityTotal: community.total, communityLoading: community.loading,
+    refreshCommunityMods: community.refresh, importCommunityMod: community.importResource,
+    importingCommunityModIds: computed(() => Array.from(community.busy.value)
+      .filter(name => name.startsWith('import:')).map(name => Number(name.slice(7)))),
     ...descriptionTranslation,
     router,
     sourceOptions,
@@ -830,16 +746,19 @@ export const useModPageState = () => {
     packageList,
     loadMoreTarget,
     installedPackageKeys,
+    backedUpPackageKeys,
     installingPackageKeys,
+    cancellablePackageKeys,
+    hasActiveModOperation: modOperations.busy,
     failedPackageKeys,
     packageProgress,
     packageProgressStatus,
     packageDownloadSpeeds,
     packageFailureMessages,
     packageConflicts,
+    hiddenPackageConflicts,
     selectedPack,
     hasLoadedAllPackages,
-    isManualSource,
     canInstallPackages,
     selectedSourceLabel,
     bepinExStatusTitle,
@@ -858,5 +777,3 @@ export const useModPageState = () => {
     resolveCoverUrl,
   }
 }
-
-

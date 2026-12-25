@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed, nextTick, onActivated, onMounted, ref, watch} from 'vue'
+import {useForumPresetUrl} from '../../composables/forum/useForumCoverPresets'
 import {buildForumMediaUrl} from '../../services/forum'
 
 // =============== 论坛列表封面缩略图（同底图无缝三态） ===============
@@ -10,6 +11,7 @@ import {buildForumMediaUrl} from '../../services/forum'
 
 const props = defineProps<{
   readonly resourceId?: number
+  readonly coverPreset?: string
 }>()
 
 const coverFailed = ref(false)
@@ -17,8 +19,9 @@ const coverLoaded = ref(false)
 const coverAttempt = ref(0)
 const imgRef = ref<HTMLImageElement | null>(null)
 
+const presetUrl = useForumPresetUrl()
 const rawCoverUrl = computed(() => (
-  props.resourceId ? buildForumMediaUrl(props.resourceId) : ''
+  props.resourceId ? buildForumMediaUrl(props.resourceId) : props.coverPreset ? presetUrl(props.coverPreset) : ''
 ))
 
 function syncCachedState(): void {

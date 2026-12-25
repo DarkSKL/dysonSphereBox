@@ -36,7 +36,8 @@ const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 1.8;
 const MIN_DISTANCE = 6.2;
 const WHEEL_SPEED = 0.0012;
-// 中键拖拽旋转：每像素旋转弧度、俯仰角上限、松开后复位速度
+// 拖拽旋转：左键移动超过阈值后才接管点击，中键保留原有即时响应。
+const PRIMARY_DRAG_THRESHOLD = 3;
 const DRAG_SPEED = 0.006;
 const ELEVATION_LIMIT = 1.3;
 const DRAG_RETURN = 3.5;
@@ -101,8 +102,11 @@ export class DysonSphereScene implements DysonSphereController {
   private blueprintElevation = BASE_ELEVATION;
   private zoom = 1;
   private zoomTarget = 1;
-  // 中键拖拽：orbitDrag 记录拖拽中的指针；dragAz / dragEl 为叠加在自动视角上的旋转偏移
-  private orbitDrag: { id: number; x: number; y: number } | null = null;
+  // 起点用于判定点击，上一帧坐标用于累积旋转偏移。
+  private orbitDrag: {
+    id: number; primary: boolean; moved: boolean; startX: number; startY: number; x: number; y: number;
+  } | null = null;
+  private suppressPrimaryClick = false;
   private dragAz = 0;
   private dragEl = 0;
   private readonly raycaster = new THREE.Raycaster();
@@ -125,6 +129,7 @@ export class DysonSphereScene implements DysonSphereController {
   private reducedMotion!: MediaQueryList;
   private resizeObserver!: ResizeObserver;
   private intersectionObserver!: IntersectionObserver;
+  private eventsBound = false;
 
   constructor(container: HTMLElement, options: DysonSphereOptions = {}) {
     if (!container) throw new Error('[dyson-sphere] 需要传入容器元素');
@@ -153,7 +158,12 @@ export class DysonSphereScene implements DysonSphereController {
     }
     this.supported = true;
     this.renderer = renderer;
-    this.initRenderer();
+    try {
+      this.initRenderer();
+    } catch (error) {
+      this.rollbackConstruction();
+      throw error;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -184,16 +194,19 @@ export class DysonSphereScene implements DysonSphereController {
       if (model) throw new Error('当前环境不支持 WebGL，无法预览蓝图');
       return;
     }
-    const next = model ? new BlueprintDisplay(model) : null;
-    if (next) {
-      try {
+    let next: BlueprintDisplay | null = null;
+    try {
+      next = model ? new BlueprintDisplay(model) : null;
+      if (next) {
         next.setAppearance(this.blueprintAppearance);
         next.daylight.value = this.palette.over;
         this.verifyBlueprint(next);
-      } catch (error) {
-        next.dispose();
-        throw error;
       }
+    } catch (error) {
+      next?.dispose();
+      throw error;
+    }
+    if (next) {
       this.scene.add(next.group);
     }
     this.blueprint?.dispose();
@@ -203,8 +216,9 @@ export class DysonSphereScene implements DysonSphereController {
     this.azimuth = -0.5;
     this.blueprintElevation = BASE_ELEVATION;
     // 单层图案可能只画在一侧。根据节点方向选择起始机位，保留原始节点与层坐标。
-    if (model?.type === 1 && model.layers[0]?.nodes.length) {
-      const nodes = model.layers[0].nodes;
+    const firstLayer = Array.isArray(model?.layers) ? model.layers[0] : undefined;
+    if (model?.type === 1 && Array.isArray(firstLayer?.nodes) && firstLayer.nodes.length) {
+      const nodes = firstLayer.nodes;
       const facing = new THREE.Vector3();
       for (const { pos } of nodes) facing.add(this._v.set(pos[0], pos[1], -pos[2]).normalize());
       if (facing.length() > nodes.length * 0.15) {
@@ -274,7 +288,9 @@ export class DysonSphereScene implements DysonSphereController {
   setInteraction(patch: Partial<DysonInteraction>): void {
     if (this.disposed) return;
     this.interaction = mergeInteraction(this.interaction, patch);
-    if (!this.interaction.orbitDrag && this.orbitDrag) this.endOrbitDrag();
+    if (this.orbitDrag && (!this.interaction.orbitDrag || (this.orbitDrag.primary && !this.interaction.primaryOrbitDrag))) {
+      this.endOrbitDrag();
+    }
   }
 
   getInteraction(): DysonInteraction {
@@ -398,6 +414,27 @@ export class DysonSphereScene implements DysonSphereController {
     this.updateRunning();
   }
 
+  private rollbackConstruction(): void {
+    if (this.eventsBound) this.unbindEvents();
+    this.overlay?.dispose();
+    this.background?.dispose();
+    this.star?.dispose();
+    this.blueprint?.dispose();
+    this.shell?.dispose();
+    this.swarm?.dispose();
+    this.achievements?.dispose();
+    this.post?.dispose();
+    this.renderer?.dispose();
+    this.renderer?.domElement.remove();
+    this.fallback?.remove();
+    this.container.classList.remove('dyson-root');
+    delete this.container.dataset.theme;
+    if (this.stylesAcquired) {
+      this.stylesAcquired = false;
+      releaseStyles();
+    }
+  }
+
   private showFallback(): void {
     const div = document.createElement('div');
     div.className = 'dyson-fallback';
@@ -503,6 +540,10 @@ export class DysonSphereScene implements DysonSphereController {
     this.pointerInside = e.target === this.renderer.domElement;
     const drag = this.orbitDrag;
     if (drag && e.pointerId === drag.id) {
+      if (!drag.moved) {
+        drag.moved = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > PRIMARY_DRAG_THRESHOLD;
+        if (drag.primary && !drag.moved) return;
+      }
       // 抓取式旋转：向右拖，戴森球表面向右转；向下拖，从更高处俯视
       this.dragAz -= (e.clientX - drag.x) * DRAG_SPEED;
       this.dragEl = THREE.MathUtils.clamp(
@@ -521,14 +562,20 @@ export class DysonSphereScene implements DysonSphereController {
   };
 
   private readonly onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 1 || !this.interaction.orbitDrag || e.target !== this.renderer.domElement) return;
+    this.suppressPrimaryClick = false;
+    const primary = e.button === 0 && this.interaction.primaryOrbitDrag === true;
+    if (this.orbitDrag || !this.interaction.orbitDrag || (!primary && e.button !== 1) || e.target !== this.renderer.domElement) return;
     e.preventDefault();
     this.renderer.domElement.setPointerCapture(e.pointerId);
-    this.orbitDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    this.orbitDrag = { id: e.pointerId, primary, moved: false, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY };
   };
 
   private readonly onPointerUp = (e: PointerEvent): void => {
-    if (this.orbitDrag && e.pointerId === this.orbitDrag.id) this.endOrbitDrag();
+    const drag = this.orbitDrag;
+    if (!drag || e.pointerId !== drag.id) return;
+    this.suppressPrimaryClick = e.type === 'pointerup' && drag.primary &&
+      (drag.moved || Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > PRIMARY_DRAG_THRESHOLD);
+    this.endOrbitDrag();
   };
 
   // 阻止中键按下时浏览器的自动滚动
@@ -547,6 +594,11 @@ export class DysonSphereScene implements DysonSphereController {
   private readonly onClick = (e: MouseEvent): void => {
     // 只处理画布上的点击；卡片、隐藏按钮的点击自行处理
     if (e.target !== this.renderer.domElement) return;
+    // 浏览器可能在释放捕获之后派发 click，只过滤这次左键拖动产生的事件。
+    if (this.suppressPrimaryClick && e.button === 0) {
+      this.suppressPrimaryClick = false;
+      return;
+    }
     // 点击空白处：关闭卡片，同时在点击位置把聚拢的粒子炸开
     this.clientPointer.set(e.clientX, e.clientY);
     this.pointerMoved = true;
@@ -568,6 +620,7 @@ export class DysonSphereScene implements DysonSphereController {
   private readonly onVisibility = (): void => this.updateRunning();
 
   private bindEvents(): void {
+    this.eventsBound = true;
     const root = this.container;
     const canvas = this.renderer.domElement;
     root.addEventListener('pointermove', this.onPointerMove);
@@ -605,11 +658,12 @@ export class DysonSphereScene implements DysonSphereController {
     canvas.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
     document.removeEventListener('visibilitychange', this.onVisibility);
-    this.resizeObserver.disconnect();
-    this.intersectionObserver.disconnect();
+    this.resizeObserver?.disconnect();
+    this.intersectionObserver?.disconnect();
+    this.eventsBound = false;
   }
 
-  /** 结束中键拖拽：旋转偏移归一到 [-π, π]，沿最短路径复位 */
+  /** 结束拖拽，将旋转偏移归一到 [-π, π] */
   private endOrbitDrag(): void {
     this.orbitDrag = null;
     this.dragAz = Math.atan2(Math.sin(this.dragAz), Math.cos(this.dragAz));
@@ -622,7 +676,7 @@ export class DysonSphereScene implements DysonSphereController {
     return this.raycaster.ray.intersectPlane(this.plane, this.hitPoint);
   }
 
-  /** 相机视差与拾取共用本帧指针坐标，中键拖动直接使用事件位移。 */
+  /** 相机视差与拾取共用本帧指针坐标，旋转拖动直接使用事件位移。 */
   private readPointerPosition(): void {
     if (!this.pointerMoved || this.orbitDrag) return;
     const rect = this.container.getBoundingClientRect();
@@ -634,7 +688,7 @@ export class DysonSphereScene implements DysonSphereController {
 
   /** 每帧更新鼠标拾取与引力点 */
   private updatePointer(): void {
-    // 中键旋转视角时不拾取、不吸引，避免旋转过程中粒子和提示框跟着鼠标乱动
+    // 旋转视角时不拾取、不吸引，避免粒子和提示框跟着鼠标乱动
     if (!this.pointerInside || this.orbitDrag) {
       this.pointerHover = -1;
       this.swarm?.setAttractor(null, false);
@@ -647,7 +701,8 @@ export class DysonSphereScene implements DysonSphereController {
         this.swarm.setAttractor(hit, hit !== null);
       }
     }
-    const cursor = this.orbitDrag ? 'grabbing' : this.pointerHover >= 0 ? 'pointer' : '';
+    const canGrab = this.interaction.orbitDrag && this.interaction.primaryOrbitDrag && this.pointerInside;
+    const cursor = this.orbitDrag ? 'grabbing' : this.pointerHover >= 0 ? 'pointer' : canGrab ? 'grab' : '';
     if (this.container.style.cursor !== cursor) this.container.style.cursor = cursor;
 
     const hovered = this.pointerHover >= 0 ? this.pointerHover : this.focusHover;

@@ -2,36 +2,35 @@ package environment
 
 // 文件职责：提供环境管理页目录解析、资源扫描和核心文件同步 Wails 服务。
 // 使用：前端环境页通过生成绑定获取概览、列表，并执行首次纳管、启用、禁用和安全重命名。
-// 边界：服务方法必须等真实文件操作和数据库提交完成后才返回成功，不执行远端市场查询。
+// 边界：服务方法必须等文件操作和数据库提交完成后才返回成功，删除库项时保留已改动的游戏文件。
 
 import (
 	"DysonSphereBox/core"
+	environmentHelper "DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/modDependence/fileops"
+	"DysonSphereBox/helper/sphereblueprint"
 	environmentModel "DysonSphereBox/model/environment"
 	"DysonSphereBox/utils"
 	"crypto/sha1"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
+	"gorm.io/gorm"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
-
-	environmentHelper "DysonSphereBox/helper/environment"
-	"DysonSphereBox/helper/modDependence/fileops"
-	"DysonSphereBox/helper/modDependence/installer/v2/operationguard"
-	"DysonSphereBox/helper/sphereblueprint"
-
-	"gorm.io/gorm"
 )
 
 // EnvironmentManagerService 提供环境管理页的 Wails 绑定能力。
 // 职责：编排目录解析、资源库扫描、首次纳管、启用禁用同步和存档安全操作。
 // 使用：环境页进入、切换标签、点击刷新或执行资源操作时调用。
 // 边界：不负责远端 Mod 市场安装；冲突时返回错误并保留原文件状态。
-type EnvironmentManagerService struct{}
+type EnvironmentManagerService struct {
+	// modImportLocked 职责：标明当前值已持有模组写入锁；使用：环境恢复只在现有许可范围内置位；边界：默认绑定实例始终为 false。
+	modImportLocked bool
+}
 
 // blueprintMigrationCommitEntry 描述确认迁移阶段单个已启用蓝图的提交计划。
 // 职责：保存预览条目、旧同步证据、新文件证据和迁移后的资源身份。
@@ -97,6 +96,10 @@ func (service *EnvironmentManagerService) getOverviewWithoutRecovery() (Environm
 	modRoot := resolver.ResolveModRoot()
 	blueprintRoot := resolver.ResolveBlueprintRoot()
 	saveRoot := resolver.ResolveSaveRoot()
+	mechaRoot := resolver.ResolveMechaRoot()
+	// 扫描异常由各自的列表入口报告，不影响已有模组、蓝图和存档页面。
+	mechas, _ := service.ListMechas("")
+	shells, _ := service.ListShells("")
 	counts, err := service.libraryCounts(resolver, saveRoot)
 	if err != nil {
 		return EnvironmentOverview{}, err
@@ -108,85 +111,12 @@ func (service *EnvironmentManagerService) getOverviewWithoutRecovery() (Environm
 		ModRoot:       modRoot,
 		BlueprintRoot: blueprintRoot,
 		SaveRoot:      saveRoot,
+		MechaRoot:     mechaRoot,
+		MechaCount:    len(mechas),
+		ShellCount:    len(shells),
 		LibraryCounts: counts,
 		InitialSync:   preview,
 	}, nil
-}
-
-// ListMods 返回客户端 Mod 资源库列表。
-// 职责：扫描 AppData/plugins 一级资源并按关键词过滤。
-// 使用：环境页模组标签初始化、搜索和刷新时调用。
-// 边界：不会扫描游戏侧 plugins；首次纳管通过 PreviewInitialSync 展示。
-// @MCP:tool
-// @MCP:name list_environment_mods
-// @MCP:description 查询本地资源库 Mod 条目及其 itemId 与启用状态
-// @MCP:domain read
-// @MCP:access read
-// @MCP:handler toolListEnvironmentMods
-// @MCP:param query {"maxLength":100,"type":"string"}
-func (service *EnvironmentManagerService) ListMods(query string) ([]EnvironmentModItem, error) {
-	resolver := environmentHelper.Resolver{}
-	libraryRoot, err := resolver.LibraryRoot("plugins")
-	if err != nil {
-		return nil, err
-	}
-	resources, err := environmentHelper.ScanMods(libraryRoot)
-	if err != nil {
-		return nil, err
-	}
-	states, err := service.loadItemStates("mod")
-	if err != nil {
-		return nil, err
-	}
-	managedDirs, err := service.installerManagedModDirs()
-	if err != nil {
-		return nil, err
-	}
-
-	query = strings.ToLower(strings.TrimSpace(query))
-	items := make([]EnvironmentModItem, 0, len(resources))
-	for _, resource := range resources {
-		if query != "" && !strings.Contains(strings.ToLower(resource.Name), query) {
-			continue
-		}
-		if state := states[resource.ID]; state != "" {
-			resource.State = state
-		}
-		item := modResourceToListItem(resource)
-		item.InstallerManaged = environmentHelper.IsInstallerManagedDir(managedDirs, environmentHelper.ModLibraryDirName(resource.LibraryPath))
-		items = append(items, item)
-	}
-	return items, nil
-}
-
-// GetModDetail 返回客户端 Mod 资源库详情。
-// 职责：按 Mod ID 读取当前资源库扫描结果，并返回 manifest 依赖、官网和原始 JSON。
-// 使用：环境页 Mod 右键“查看详情”弹窗调用。
-// 边界：只读 AppData/plugins 镜像，不读取远端市场，不修改数据库或文件状态。
-// @MCP:tool
-// @MCP:name get_mod_detail
-// @MCP:description 查询本地资源库指定 Mod 的详情，包括版本、作者、依赖、支持状态与说明摘要
-// @MCP:domain read
-// @MCP:access read
-// @MCP:handler toolGetModDetail
-// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
-// @MCP:required itemId
-func (service *EnvironmentManagerService) GetModDetail(itemId string) (EnvironmentModDetail, error) {
-	resolver := environmentHelper.Resolver{}
-	libraryRoot, err := resolver.LibraryRoot("plugins")
-	if err != nil {
-		return EnvironmentModDetail{}, err
-	}
-	resources, err := environmentHelper.ScanMods(libraryRoot)
-	if err != nil {
-		return EnvironmentModDetail{}, err
-	}
-	for _, resource := range resources {
-		if resource.ID == itemId {
-			return modResourceToDetail(resource)
-		}
-	}
-	return EnvironmentModDetail{}, fmt.Errorf("未找到 Mod 资源")
 }
 
 // ListBlueprints 返回客户端蓝图目录页。
@@ -313,11 +243,11 @@ func (service *EnvironmentManagerService) GetBlueprintDetail(itemId string) (Env
 	if !fileops.IsSubPath(libraryRoot, blueprintPath) {
 		return EnvironmentBlueprintDetail{}, fmt.Errorf("蓝图路径越界")
 	}
-	content, err := os.ReadFile(blueprintPath)
+	content, err := environmentHelper.ReadBlueprintTextFile(blueprintPath)
 	if err != nil {
 		return EnvironmentBlueprintDetail{}, fmt.Errorf("读取蓝图文件失败: %w", err)
 	}
-	blueprintCode := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(content)), "\uFEFF"))
+	blueprintCode := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "\uFEFF"))
 	header := environmentHelper.ParseBlueprintIconHeader(blueprintCode)
 	libraryPath := filepath.ToSlash(filepath.Join("blueprints", filepath.FromSlash(resource.RelativePath)))
 	item := EnvironmentBlueprintItem{
@@ -448,7 +378,7 @@ func (service *EnvironmentManagerService) RunInitialSync(request EnvironmentInit
 	resolver := environmentHelper.Resolver{}
 
 	if kind == "all" || kind == "mod" {
-		release, guardErr := operationguard.Acquire()
+		release, guardErr := service.acquireModWrite()
 		if guardErr != nil {
 			_ = service.finishEnvironmentOperation(operationID, envOperationStatusFailed, guardErr.Error(), operationDetailPayload{
 				Plan:    map[string]interface{}{"kind": kind},
@@ -489,6 +419,10 @@ func (service *EnvironmentManagerService) RunInitialSync(request EnvironmentInit
 	message := "首次同步已完成"
 	if len(result.Failures) > 0 {
 		message = "首次同步完成，部分资源失败"
+		if kind == "mod" && result.SyncedMods == 0 {
+			status = envOperationStatusFailed
+			message = "没有模组纳管成功"
+		}
 	}
 	if err := service.finishEnvironmentOperation(operationID, status, message, operationDetailPayload{
 		Plan: map[string]interface{}{"kind": kind},
@@ -500,112 +434,13 @@ func (service *EnvironmentManagerService) RunInitialSync(request EnvironmentInit
 			"failures":         result.Failures,
 		},
 	}); err != nil {
+		if kind == "mod" && result.SyncedMods > 0 {
+			result.Failures = append(result.Failures, service.reportAppliedModFinishFailure(operationID, "initial_sync", "", "", err))
+			return result, nil
+		}
 		return EnvironmentInitialSyncResult{}, err
 	}
 	return result, nil
-}
-
-// EnableMod 启用客户端资源库中的目录型 Mod。
-// 职责：创建环境操作记录，并把 AppData/plugins 下的 Mod 镜像同步到游戏 BepInEx/plugins。
-// 使用：环境页 Mod 卡片左键启用时调用。
-// 边界：目标文件存在且 hash 不同时返回冲突错误，不静默覆盖未知文件。
-// @MCP:tool
-// @MCP:name enable_mod
-// @MCP:description 启用本地资源库中的 Mod 并同步到游戏目录
-// @MCP:domain mod
-// @MCP:access write
-// @MCP:destructive false
-// @MCP:handler toolEnableMod
-// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
-// @MCP:required itemId
-func (service *EnvironmentManagerService) EnableMod(itemId string) (EnvironmentOperationResult, error) {
-	return service.runRecordedEnvironmentOperation("enable", "mod", itemId, map[string]interface{}{
-		"itemId": itemId,
-	}, func() (EnvironmentOperationResult, error) {
-		return service.withModTargetGuard(func() (EnvironmentOperationResult, error) {
-			return service.enableModWithoutOperation(itemId)
-		})
-	})
-}
-
-// enableModWithoutOperation 执行 Mod 启用的真实同步逻辑。
-// 职责：复制目录、校验目标文件并保存同步记录。
-// 使用：EnableMod 的 operation wrapper 调用。
-// 边界：不创建 operation 记录，不发 Wails 事件。
-func (service *EnvironmentManagerService) enableModWithoutOperation(itemId string) (EnvironmentOperationResult, error) {
-	resolver := environmentHelper.Resolver{}
-	modRoot := resolver.ResolveModRoot()
-	if modRoot.Path == "" {
-		return EnvironmentOperationResult{}, fmt.Errorf("未配置有效的 Mod 目标目录")
-	}
-	libraryRoot, err := resolver.LibraryRoot("plugins")
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	mods, err := environmentHelper.ScanMods(libraryRoot)
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	var selected *environmentHelper.ModResource
-	for index := range mods {
-		if mods[index].ID == itemId {
-			selected = &mods[index]
-			break
-		}
-	}
-	if selected == nil {
-		return EnvironmentOperationResult{}, fmt.Errorf("未找到 Mod 资源")
-	}
-	if !selected.Supported {
-		return EnvironmentOperationResult{}, fmt.Errorf("%s", selected.Warning)
-	}
-	if err := service.rejectInstallerManagedMod(selected.LibraryPath); err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-
-	sourcePath := filepath.Join(filepath.Dir(libraryRoot), filepath.FromSlash(selected.LibraryPath))
-	targetPath := filepath.Join(modRoot.Path, filepath.Base(sourcePath))
-	plans, err := environmentHelper.CopyDirectoryMirrorSafely(sourcePath, targetPath)
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	if err := service.saveEnabledItemAndFiles(modResourceToEnvItem(*selected, environmentHelper.EnvironmentStateEnabled, "library"), "mod", modRoot.Path, plans); err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-
-	items, err := service.ListMods("")
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	for index := range items {
-		if items[index].ID == itemId {
-			return EnvironmentOperationResult{Message: "Mod 已启用", Mod: &items[index]}, nil
-		}
-	}
-	return EnvironmentOperationResult{Message: "Mod 已启用"}, nil
-}
-
-// DisableMod 禁用客户端资源库中的目录型 Mod。
-// 职责：创建环境操作记录，只删除本系统登记且 hash 未变化的目标文件。
-// 使用：环境页 Mod 卡片左键禁用时调用。
-// 边界：目标文件被外部修改时拒绝删除并返回错误，避免误删用户文件。
-// @MCP:tool
-// @MCP:name disable_mod
-// @MCP:description 禁用本地资源库中的 Mod
-// @MCP:domain mod
-// @MCP:access write
-// @MCP:destructive false
-// @MCP:handler toolDisableMod
-// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
-// @MCP:required itemId
-func (service *EnvironmentManagerService) DisableMod(itemId string) (EnvironmentOperationResult, error) {
-	return service.runRecordedEnvironmentOperation("disable", "mod", itemId, map[string]interface{}{
-		"itemId": itemId,
-	}, func() (EnvironmentOperationResult, error) {
-		return service.withModTargetGuard(func() (EnvironmentOperationResult, error) {
-			return service.disableModWithoutOperation(itemId)
-		})
-	})
 }
 
 // UpdateClientMirrorFromGame 用游戏侧文件更新客户端镜像。
@@ -617,10 +452,15 @@ func (service *EnvironmentManagerService) UpdateClientMirrorFromGame(itemId stri
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	return service.runRecordedEnvironmentOperation("update_client_mirror", normalizedKind, itemId, map[string]interface{}{
+	return service.runRecordedLocalResourceOperation("update_client_mirror", normalizedKind, itemId, map[string]interface{}{
 		"itemId": itemId,
 		"kind":   normalizedKind,
 	}, func() (EnvironmentOperationResult, error) {
+		if normalizedKind == "mod" {
+			return service.withModTargetGuard(func() (EnvironmentOperationResult, error) {
+				return service.repairMod(itemId, false)
+			})
+		}
 		return service.updateClientMirrorFromGameWithoutOperation(itemId, normalizedKind)
 	})
 }
@@ -634,7 +474,7 @@ func (service *EnvironmentManagerService) RestoreGameFromClientMirror(itemId str
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	return service.runRecordedEnvironmentOperation("restore_game_target", normalizedKind, itemId, map[string]interface{}{
+	return service.runRecordedLocalResourceOperation("restore_game_target", normalizedKind, itemId, map[string]interface{}{
 		"itemId": itemId,
 		"kind":   normalizedKind,
 	}, func() (EnvironmentOperationResult, error) {
@@ -642,14 +482,7 @@ func (service *EnvironmentManagerService) RestoreGameFromClientMirror(itemId str
 			return service.restoreGameFromClientMirrorWithoutOperation(itemId, normalizedKind)
 		}
 		return service.withModTargetGuard(func() (EnvironmentOperationResult, error) {
-			libraryPath, err := service.modLibraryPathByID(itemId)
-			if err != nil {
-				return EnvironmentOperationResult{}, err
-			}
-			if err := service.rejectInstallerManagedMod(libraryPath); err != nil {
-				return EnvironmentOperationResult{}, err
-			}
-			return service.restoreGameFromClientMirrorWithoutOperation(itemId, normalizedKind)
+			return service.repairMod(itemId, true)
 		})
 	})
 }
@@ -663,177 +496,20 @@ func (service *EnvironmentManagerService) UnlinkEnvironmentSyncRecord(itemId str
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	return service.runRecordedEnvironmentOperation("unlink_sync_record", normalizedKind, itemId, map[string]interface{}{
+	return service.runRecordedLocalResourceOperation("unlink_sync_record", normalizedKind, itemId, map[string]interface{}{
 		"itemId": itemId,
 		"kind":   normalizedKind,
 	}, func() (EnvironmentOperationResult, error) {
+		if normalizedKind == "mod" {
+			return service.withModTargetGuard(func() (EnvironmentOperationResult, error) {
+				if err := service.protectModEvidence(itemId); err != nil {
+					return EnvironmentOperationResult{}, err
+				}
+				return service.unlinkEnvironmentSyncRecordWithoutOperation(itemId, normalizedKind)
+			})
+		}
 		return service.unlinkEnvironmentSyncRecordWithoutOperation(itemId, normalizedKind)
 	})
-}
-
-// disableModWithoutOperation 执行 Mod 禁用的真实文件删除逻辑。
-// 职责：按同步记录安全删除目标文件并刷新列表。
-// 使用：DisableMod 的 operation wrapper 调用。
-// 边界：不创建 operation 记录，不发 Wails 事件。
-func (service *EnvironmentManagerService) disableModWithoutOperation(itemId string) (EnvironmentOperationResult, error) {
-	libraryPath, err := service.modLibraryPathByID(itemId)
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	if err := service.rejectInstallerManagedMod(libraryPath); err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	if err := service.disableSyncedItem(itemId, "mod"); err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	items, err := service.ListMods("")
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	for index := range items {
-		if items[index].ID == itemId {
-			return EnvironmentOperationResult{Message: "Mod 已禁用", Mod: &items[index]}, nil
-		}
-	}
-	return EnvironmentOperationResult{Message: "Mod 已禁用"}, nil
-}
-
-// ImportMod 导入目录型 Mod 或 zip 包到客户端资源库。
-// 职责：创建环境操作记录，并把用户选择的目录或 zip 包复制到 AppData/plugins。
-// 使用：环境页 Mod 工具栏导入本地资源时调用。
-// 边界：裸 DLL 返回不支持；zip 只识别目录型 Mod，不写入游戏目录。
-func (service *EnvironmentManagerService) ImportMod(paths []string) (EnvironmentOperationResult, error) {
-	return service.runRecordedEnvironmentOperation("import", "mod", "", map[string]interface{}{
-		"paths": paths,
-	}, func() (EnvironmentOperationResult, error) {
-		return service.importModWithoutOperation(paths)
-	})
-}
-
-// importModWithoutOperation 执行 Mod 导入的真实复制逻辑。
-// 职责：识别目录或 zip 包并导入客户端资源库。
-// 使用：ImportMod 的 operation wrapper 调用。
-// 边界：不创建 operation 记录，不写入游戏目录。
-func (service *EnvironmentManagerService) importModWithoutOperation(paths []string) (EnvironmentOperationResult, error) {
-	resolver := environmentHelper.Resolver{}
-	libraryRoot, err := resolver.LibraryRoot("plugins")
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	importTmpRoot, err := resolver.LibraryRoot("environment", "import-tmp", fmt.Sprintf("mod-%d", time.Now().UnixNano()))
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	defer os.RemoveAll(importTmpRoot)
-
-	imported := 0
-	for _, sourcePath := range paths {
-		sourcePath = strings.TrimSpace(sourcePath)
-		if sourcePath == "" {
-			continue
-		}
-		importSource, targetName, cleanup, err := service.prepareModImportSource(sourcePath, importTmpRoot)
-		if cleanup != nil {
-			defer cleanup()
-		}
-		if err != nil {
-			return EnvironmentOperationResult{}, err
-		}
-		if _, _, err := environmentHelper.CopyDirectoryAsNameSafely(importSource, libraryRoot, targetName); err != nil {
-			return EnvironmentOperationResult{}, err
-		}
-		imported++
-	}
-	if imported == 0 {
-		return EnvironmentOperationResult{}, fmt.Errorf("没有可导入的 Mod 资源")
-	}
-	if err := service.upsertScannedModItems(libraryRoot, environmentHelper.EnvironmentStateDefault, "import_dir"); err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	items, err := service.ListMods("")
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	return EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个 Mod", imported), Mods: items}, nil
-}
-
-// DeleteMod 删除客户端 Mod 资源库项目。
-// 职责：创建环境操作记录，已启用时先完整禁用，再删除客户端镜像和数据库记录。
-// 使用：环境页 Mod 删除操作调用。
-// 边界：禁用失败时停止删除，避免同时丢失游戏侧和客户端侧文件。
-// @MCP:tool
-// @MCP:name delete_mod
-// @MCP:description 删除本地资源库中的指定 Mod；已启用时先安全禁用并移除同步文件，删除后不可恢复
-// @MCP:domain mod
-// @MCP:access write
-// @MCP:destructive true
-// @MCP:handler toolDeleteMod
-// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
-// @MCP:required itemId
-func (service *EnvironmentManagerService) DeleteMod(itemId string) (EnvironmentOperationResult, error) {
-	return service.runRecordedEnvironmentOperation("delete", "mod", itemId, map[string]interface{}{
-		"itemId": itemId,
-	}, func() (EnvironmentOperationResult, error) {
-		return service.withModTargetGuard(func() (EnvironmentOperationResult, error) {
-			return service.deleteModWithoutOperation(itemId)
-		})
-	})
-}
-
-// deleteModWithoutOperation 执行 Mod 删除的真实资源库清理逻辑。
-// 职责：必要时先禁用，再删除客户端镜像和数据库记录。
-// 使用：DeleteMod 的 operation wrapper 调用。
-// 边界：不创建 operation 记录；禁用失败直接返回。
-func (service *EnvironmentManagerService) deleteModWithoutOperation(itemId string) (EnvironmentOperationResult, error) {
-	resolver := environmentHelper.Resolver{}
-	libraryRoot, err := resolver.LibraryRoot("plugins")
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	mods, err := environmentHelper.ScanMods(libraryRoot)
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	var selected *environmentHelper.ModResource
-	for index := range mods {
-		if mods[index].ID == itemId {
-			selected = &mods[index]
-			break
-		}
-	}
-	if selected == nil {
-		return EnvironmentOperationResult{}, fmt.Errorf("未找到 Mod 资源")
-	}
-	states, err := service.loadItemStates("mod")
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	managedDirs, err := service.installerManagedModDirs()
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	if environmentHelper.IsInstallerManagedDir(managedDirs, environmentHelper.ModLibraryDirName(selected.LibraryPath)) {
-		// 游戏侧目录已由模组市场安装器接管：只清理环境同步证据，游戏侧文件交给安装器卸载。
-		if err := service.deleteEnvSyncedFiles(itemId, "mod"); err != nil {
-			return EnvironmentOperationResult{}, err
-		}
-	} else if states[itemId] == environmentHelper.EnvironmentStateEnabled {
-		if err := service.disableSyncedItem(itemId, "mod"); err != nil {
-			return EnvironmentOperationResult{}, err
-		}
-	}
-	targetPath := filepath.Join(filepath.Dir(libraryRoot), filepath.FromSlash(selected.LibraryPath))
-	if err := environmentHelper.RemovePathWithinRootSafely(libraryRoot, targetPath); err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	if err := service.deleteEnvItemAndSyncedFiles(itemId, "mod"); err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	items, err := service.ListMods("")
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	return EnvironmentOperationResult{Message: "Mod 资源已删除", Mods: items}, nil
 }
 
 // CreateBlueprintFolder 创建客户端蓝图镜像文件夹。
@@ -902,9 +578,8 @@ func (service *EnvironmentManagerService) ImportBlueprintFiles(parentId string, 
 }
 
 // importBlueprintFilesWithoutOperation 执行蓝图文件导入逻辑。
-// 职责：过滤扩展名并复制文件到客户端镜像目录。
-// 使用：ImportBlueprintFiles 的 operation wrapper 调用。
-// 边界：不创建 operation 记录，不写入游戏蓝图目录。
+// 职责：预检所有蓝图和说明文件，区分可解析蓝图与可保存文本。
+// 使用：ImportBlueprintFiles 的操作回调；边界：按实际提交的摘要复核和计数，失败时仅撤销本批新增文件。
 func (service *EnvironmentManagerService) importBlueprintFilesWithoutOperation(parentId string, paths []string) (EnvironmentOperationResult, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("blueprints")
@@ -917,24 +592,53 @@ func (service *EnvironmentManagerService) importBlueprintFilesWithoutOperation(p
 	}
 	targetRoot := filepath.Join(libraryRoot, filepath.FromSlash(parentPath))
 	filteredPaths := make([]string, 0, len(paths))
+	kinds := make(map[string]string, len(paths))
 	for _, sourcePath := range paths {
 		ext := strings.ToLower(filepath.Ext(sourcePath))
 		if ext != ".txt" && ext != ".bp" && ext != ".json" {
 			return EnvironmentOperationResult{}, fmt.Errorf("不支持的蓝图文件类型: %s", sourcePath)
 		}
+		kind, digest, err := environmentHelper.ValidateBlueprintFile(sourcePath)
+		if err != nil {
+			return EnvironmentOperationResult{}, fmt.Errorf("蓝图文件 %s 无效：%w", filepath.Base(sourcePath), err)
+		}
+		kinds[digest] = kind
 		filteredPaths = append(filteredPaths, sourcePath)
 	}
 	if len(filteredPaths) == 0 {
 		return EnvironmentOperationResult{}, fmt.Errorf("没有可导入的蓝图文件")
 	}
-	if _, err := environmentHelper.ImportFilesIntoRootSafely(filteredPaths, targetRoot); err != nil {
+	if err := fileops.EnsureSafeDirectory(libraryRoot, targetRoot); err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	page, err := service.ListBlueprints(parentId, "")
+	var page EnvironmentBlueprintPage
+	blueprints, notes := 0, 0
+	_, err = environmentHelper.ImportFilesIntoRootWithCommit(filteredPaths, targetRoot, func(plans []environmentHelper.ImportedFilePlan) error {
+		for _, plan := range plans {
+			kind, ok := kinds[plan.SHA256]
+			if !ok {
+				return fmt.Errorf("蓝图文件 %s 已变化，请重新选择", plan.RelativePath)
+			}
+			if kind == "" {
+				notes++
+			} else {
+				blueprints++
+			}
+		}
+		var refreshErr error
+		page, refreshErr = service.ListBlueprints(parentId, "")
+		return refreshErr
+	})
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	return EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个蓝图文件", len(filteredPaths)), BlueprintPage: &page}, nil
+	message := fmt.Sprintf("已导入 %d 个蓝图文件", blueprints)
+	if blueprints == 0 {
+		message = fmt.Sprintf("已保存 %d 个文本说明", notes)
+	} else if notes > 0 {
+		message += fmt.Sprintf("，另保存 %d 个文本说明", notes)
+	}
+	return EnvironmentOperationResult{Message: message, BlueprintPage: &page}, nil
 }
 
 // QuickImportBlueprint 通过蓝图编码创建客户端蓝图文件。
@@ -976,12 +680,16 @@ func (service *EnvironmentManagerService) SaveGeneratedBlueprint(parentId string
 }
 
 // quickImportBlueprintWithoutOperation 执行蓝图编码快速导入逻辑。
-// 职责：校验名称与编码并写入客户端镜像文件。
+// 职责：校验名称与编码并写入客户端镜像文件，普通说明明确提示为文本。
 // 使用：QuickImportBlueprint 的 operation wrapper 调用。
 // 边界：不创建 operation 记录，不保存完整蓝图编码到 operation。
 func (service *EnvironmentManagerService) quickImportBlueprintWithoutOperation(parentId string, name string, code string, overwrite bool) (EnvironmentOperationResult, error) {
-	if strings.TrimSpace(code) == "" {
-		return EnvironmentOperationResult{}, fmt.Errorf("蓝图编码不能为空")
+	kind, err := environmentHelper.ValidateBlueprintText(code)
+	if err != nil {
+		return EnvironmentOperationResult{}, err
+	}
+	if overwrite && kind == "" {
+		return EnvironmentOperationResult{}, fmt.Errorf("生成结果没有可解析的蓝图编码")
 	}
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("blueprints")
@@ -997,6 +705,9 @@ func (service *EnvironmentManagerService) quickImportBlueprintWithoutOperation(p
 		return EnvironmentOperationResult{}, err
 	}
 	targetRoot := filepath.Join(libraryRoot, filepath.FromSlash(parentPath))
+	if err := fileops.EnsureSafeDirectory(libraryRoot, targetRoot); err != nil {
+		return EnvironmentOperationResult{}, err
+	}
 	if _, err := environmentHelper.WriteTextFileIntoRootSafely(targetRoot, safeName+".txt", code, overwrite); err != nil {
 		return EnvironmentOperationResult{}, err
 	}
@@ -1005,7 +716,9 @@ func (service *EnvironmentManagerService) quickImportBlueprintWithoutOperation(p
 		return EnvironmentOperationResult{}, err
 	}
 	message := "蓝图已快速导入"
-	if overwrite {
+	if kind == "" {
+		message = "已保存文本说明"
+	} else if overwrite {
 		message = fmt.Sprintf("蓝图「%s」已存入蓝图库", safeName)
 	}
 	relativePath := filepath.ToSlash(filepath.Join(parentPath, safeName+".txt"))
@@ -1055,7 +768,8 @@ func (service *EnvironmentManagerService) EnableGeneratedBlueprint(itemId string
 // enableBlueprintWithoutOperation 执行蓝图启用的真实同步逻辑。
 // 职责：复制单个蓝图文件并保存同步记录。
 // 使用：普通启用与生成蓝图启用的 operation wrapper 调用。
-// 边界：不创建 operation 记录，不处理文件夹批量启用。
+// 边界：普通启用只复用已登记目标；生成器明确确认覆盖后允许更新未纳管的同名普通文件。
+// 逻辑流：核对根目录和同步记录 => 保护未纳管目标 => 排他创建新文件或按明确授权更新自有目标 => 登记同步证据。
 func (service *EnvironmentManagerService) enableBlueprintWithoutOperation(itemId string, overwrite bool) (EnvironmentOperationResult, error) {
 	resolver := environmentHelper.Resolver{}
 	blueprintRoot := resolver.ResolveBlueprintRoot()
@@ -1084,15 +798,53 @@ func (service *EnvironmentManagerService) enableBlueprintWithoutOperation(itemId
 	relativePath := filepath.FromSlash(selected.RelativePath)
 	sourcePath := filepath.Join(libraryRoot, relativePath)
 	targetPath := filepath.Join(blueprintRoot.Path, relativePath)
-	copyFile := environmentHelper.CopySingleFileSafely
-	if overwrite {
-		copyFile = environmentHelper.OverwriteSingleFileWithEvidence
-	}
-	plan, err := copyFile(sourcePath, targetPath, relativePath)
+	records, err := service.loadSyncedFilesByItem(itemId, "blueprint")
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	if err := service.saveEnabledItemAndFiles(blueprintResourceToEnvItem(*selected, environmentHelper.EnvironmentStateEnabled, "library"), "blueprint", blueprintRoot.Path, []environmentHelper.SyncedFilePlan{plan}); err != nil {
+	owned := len(records) == 1 && sameCleanPath(records[0].TargetPath, targetPath) &&
+		sameCleanPath(records[0].TargetRootPath, blueprintRoot.Path) && sameCleanPath(records[0].SourcePath, sourcePath)
+	if len(records) > 0 && !owned {
+		return EnvironmentOperationResult{}, fmt.Errorf("蓝图同步位置已变化，请先核对原同步记录")
+	}
+	if fileops.IsSubPath(blueprintRoot.Path, libraryRoot) || fileops.IsSubPath(libraryRoot, blueprintRoot.Path) {
+		return EnvironmentOperationResult{}, fmt.Errorf("游戏蓝图目录与客户端蓝图库重叠，无法启用")
+	}
+	if err := fileops.EnsureSafeDirectory(libraryRoot, filepath.Dir(sourcePath)); err != nil {
+		return EnvironmentOperationResult{}, err
+	}
+	if err := fileops.EnsureSafeDirectory(blueprintRoot.Path, filepath.Dir(targetPath)); err != nil {
+		return EnvironmentOperationResult{}, err
+	}
+	info, statErr := os.Lstat(targetPath)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return EnvironmentOperationResult{}, statErr
+	}
+	if statErr == nil && !info.Mode().IsRegular() {
+		return EnvironmentOperationResult{}, fmt.Errorf("蓝图目标不是普通文件: %s", targetPath)
+	}
+	unmanaged := fmt.Errorf("游戏中已有同名蓝图，尚未由本蓝图托管。请先执行“同步本机内容”纳管原文件，或为蓝图改名")
+	if selected.Extension == ".json" {
+		unmanaged = fmt.Errorf("游戏中已有同名 JSON 文件，不会自动接管，请为蓝图改名")
+	}
+	if statErr == nil && !owned && !overwrite {
+		return EnvironmentOperationResult{}, unmanaged
+	}
+	save := func(plan environmentHelper.SyncedFilePlan) error {
+		item := blueprintResourceToEnvItem(*selected, environmentHelper.EnvironmentStateEnabled, "library")
+		return service.saveEnabledItemAndFiles(item, "blueprint", blueprintRoot.Path, []environmentHelper.SyncedFilePlan{plan})
+	}
+	if overwrite {
+		_, err = environmentHelper.OverwriteFileWithCommit(sourcePath, targetPath, relativePath, save)
+	} else {
+		_, err = environmentHelper.ImportFilesIntoRootWithCommit([]string{sourcePath}, filepath.Dir(targetPath), func(plans []environmentHelper.ImportedFilePlan) error {
+			if !plans[0].Created && !owned {
+				return unmanaged
+			}
+			return save(plans[0].SyncEvidence(relativePath))
+		})
+	}
+	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
 	page, err := service.ListBlueprints(selected.ParentID, "")
@@ -1510,9 +1262,9 @@ func (service *EnvironmentManagerService) ImportSaves(paths []string) (Environme
 }
 
 // importSavesWithoutOperation 执行存档导入的真实复制逻辑。
-// 职责：把外部存档文件复制到当前 SaveRoot 并刷新索引。
+// 职责：将文件复制到当前 SaveRoot，刷新索引后报告新增、复用和补齐的数量。
 // 使用：ImportSaves 的 operation wrapper 调用。
-// 边界：不创建 operation 记录，不覆盖不同内容同名文件。
+// 边界：索引失败时只撤回本批新增文件；无法安全撤回时提示重扫。
 func (service *EnvironmentManagerService) importSavesWithoutOperation(paths []string) (EnvironmentOperationResult, error) {
 	resolver := environmentHelper.Resolver{}
 	saveRoot := resolver.ResolveSaveRoot()
@@ -1522,15 +1274,18 @@ func (service *EnvironmentManagerService) importSavesWithoutOperation(paths []st
 	if len(paths) == 0 {
 		return EnvironmentOperationResult{}, fmt.Errorf("没有可导入的存档文件")
 	}
-	count, err := environmentHelper.CopySaveBundlesSafely(paths, saveRoot.Path)
+	var items []EnvironmentSaveItem
+	counts, err := environmentHelper.CopySaveBundlesWithFinalize(paths, saveRoot.Path, func() error {
+		refreshed, err := service.RefreshSaves()
+		items = refreshed
+		return err
+	})
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	items, err := service.RefreshSaves()
-	if err != nil {
-		return EnvironmentOperationResult{}, err
-	}
-	return EnvironmentOperationResult{Message: fmt.Sprintf("已导入 %d 个存档", count), Saves: items}, nil
+	message := fmt.Sprintf("新增 %d 个存档，复用 %d 个已有存档，随新存档复制 %d 个联机附档，补齐 %d 个联机附档",
+		counts.Added, counts.Reused, counts.AddedCompanions, counts.CompletedCompanions)
+	return EnvironmentOperationResult{Message: message, Saves: items}, nil
 }
 
 // ExportSave 导出真实存档文件到指定目录。
@@ -1685,8 +1440,6 @@ func (service *EnvironmentManagerService) restoreGameFromClientMirrorWithoutOper
 func (service *EnvironmentManagerService) resolveTargetRootForKind(kind string) (environmentHelper.RootResolution, error) {
 	resolver := environmentHelper.Resolver{}
 	switch kind {
-	case "mod":
-		return resolver.ResolveModRoot(), nil
 	case "blueprint":
 		return resolver.ResolveBlueprintRoot(), nil
 	default:
@@ -1710,7 +1463,11 @@ func (service *EnvironmentManagerService) validateConflictResolutionTargetRoot(k
 		return fmt.Errorf("当前 Mod 根目录尚未配置或未确认，请先确认目录后再处理冲突")
 	}
 	for _, record := range records {
-		if !sameCleanPath(record.TargetRootPath, targetRoot.Path) || !service.syncedRecordTargetMatchesCurrentRoot(record, targetRoot.Path) {
+		rootMatches := sameCleanPath(record.TargetRootPath, targetRoot.Path)
+		if kind == "mod" {
+			rootMatches = modTargetRootMatches(record.TargetRootPath, targetRoot.Path)
+		}
+		if !rootMatches || !service.syncedRecordTargetMatchesCurrentRoot(record, targetRoot.Path) {
 			return fmt.Errorf("同步记录对应的目标根目录已变更或路径不匹配，请先确认当前目录或解除同步记录后重新同步: %s", record.TargetPath)
 		}
 	}
@@ -1722,6 +1479,9 @@ func (service *EnvironmentManagerService) validateConflictResolutionTargetRoot(k
 // 使用：UnlinkEnvironmentSyncRecord 的 operation wrapper 调用。
 // 边界：不删除任何真实文件；数据库失败时不应被前端视为成功。
 func (service *EnvironmentManagerService) unlinkEnvironmentSyncRecordWithoutOperation(itemId string, kind string) (EnvironmentOperationResult, error) {
+	if kind == "mod" {
+		return service.unlinkModSyncRecord(itemId)
+	}
 	if err := service.deleteEnvSyncedFiles(itemId, kind); err != nil {
 		return EnvironmentOperationResult{}, err
 	}
@@ -1805,19 +1565,6 @@ func (service *EnvironmentManagerService) loadConflictOperationResult(itemId str
 	}
 }
 
-// OpenModLibraryDir 打开客户端 Mod 资源库目录。
-// 职责：在系统文件管理器中打开 AppData/plugins。
-// 使用：环境页模组工具栏“打开目录”调用。
-// 边界：只打开目录；目录不存在时创建空目录以便用户导入资源。
-func (service *EnvironmentManagerService) OpenModLibraryDir() error {
-	resolver := environmentHelper.Resolver{}
-	path, err := resolver.LibraryRoot("plugins")
-	if err != nil {
-		return err
-	}
-	return openDirectory(path)
-}
-
 // OpenBlueprintLibraryDir 打开客户端蓝图资源库目录。
 // 职责：在系统文件管理器中打开 AppData/blueprints。
 // 使用：环境页蓝图工具栏“打开目录”调用。
@@ -1842,19 +1589,6 @@ func (service *EnvironmentManagerService) OpenSaveLibraryDir() error {
 		return err
 	}
 	return openDirectory(path)
-}
-
-// OpenModRealDir 打开游戏真实 Mod 目录。
-// 职责：在系统文件管理器中打开当前游戏目录下的 BepInEx/plugins。
-// 使用：环境页模组右键“打开真实资源目录”调用，用于查看实际被游戏加载的 Mod 文件。
-// 边界：目录不存在时返回错误，不创建 BepInEx 或 plugins 目录，避免误导用户已安装前置框架。
-func (service *EnvironmentManagerService) OpenModRealDir() error {
-	resolver := environmentHelper.Resolver{}
-	modRoot := resolver.ResolveModRoot()
-	if modRoot.Path == "" || !modRoot.Exists {
-		return fmt.Errorf("未找到真实 Mod 目录")
-	}
-	return openExistingDirectory(modRoot.Path)
 }
 
 // OpenBlueprintRealDir 打开游戏真实蓝图目录。
@@ -1948,53 +1682,6 @@ func (service *EnvironmentManagerService) loadItemStates(kind string) (map[strin
 		states[item.ID] = item.State
 	}
 	return states, nil
-}
-
-// upsertScannedModItems 写入已扫描 Mod 的默认资源记录。
-// 职责：导入 Mod 后把资源库扫描结果保存到 EnvItem，便于关闭应用后恢复状态。
-// 使用：ImportMod 调用。
-// 边界：只保存支持的目录型 Mod；已有资源只刷新元数据不覆盖启用状态，不创建同步文件记录，不写入游戏目录。
-func (service *EnvironmentManagerService) upsertScannedModItems(libraryRoot string, state string, sourceType string) error {
-	if core.GLOBAL.DB == nil {
-		return nil
-	}
-	mods, err := environmentHelper.ScanMods(libraryRoot)
-	if err != nil {
-		return err
-	}
-	now := time.Now()
-	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
-		for _, mod := range mods {
-			if !mod.Supported {
-				continue
-			}
-			item := modResourceToEnvItem(mod, state, sourceType)
-			existing := environmentModel.EnvItem{}
-			err := tx.Where("id = ? AND kind = ?", item.ID, item.Kind).First(&existing).Error
-			if err == nil {
-				if err := tx.Model(&existing).Updates(map[string]interface{}{
-					"name":          item.Name,
-					"source_type":   item.SourceType,
-					"library_path":  item.LibraryPath,
-					"size_bytes":    item.SizeBytes,
-					"metadata_json": item.MetadataJSON,
-					"updated_at":    now,
-				}).Error; err != nil {
-					return err
-				}
-				continue
-			}
-			if err != nil && err != gorm.ErrRecordNotFound {
-				return err
-			}
-			item.CreatedAt = now
-			item.UpdatedAt = now
-			if err := tx.Create(&item).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 // deleteEnvItemAndSyncedFiles 删除资源状态和同步记录。
@@ -2103,7 +1790,8 @@ func (service *EnvironmentManagerService) disableSyncedItem(itemId string, kind 
 // 边界：只读文件系统并在冲突时标记 EnvItem.State；不删除文件、不清理同步记录、不提交禁用状态。
 func (service *EnvironmentManagerService) validateSyncedItemDisablePlan(itemId string, kind string, currentRoot string, records []environmentModel.EnvSyncedFile) error {
 	for _, record := range records {
-		if currentRoot == "" || !sameCleanPath(record.TargetRootPath, currentRoot) || !fileops.IsSubPath(currentRoot, record.TargetPath) {
+		rootMatches := sameCleanPath(record.TargetRootPath, currentRoot)
+		if currentRoot == "" || !rootMatches || !fileops.IsSubPath(currentRoot, record.TargetPath) {
 			_ = service.markEnvItemState(itemId, kind, environmentHelper.EnvironmentStateConflict)
 			return fmt.Errorf("目标根目录已变化，拒绝按旧路径删除: %s", record.TargetPath)
 		}
@@ -2127,109 +1815,9 @@ func (service *EnvironmentManagerService) validateSyncedItemDisablePlan(itemId s
 	return nil
 }
 
-// prepareModImportSource 准备 Mod 导入源目录。
-// 职责：识别目录、zip 包和不支持文件，并返回可复制的目录和资源库目录名。
-// 使用：ImportMod 遍历用户路径时调用。
-// 边界：裸 DLL 或无法识别 zip 内容时返回错误；清理函数由调用方执行。
-func (service *EnvironmentManagerService) prepareModImportSource(sourcePath string, importTmpRoot string) (string, string, func(), error) {
-	sourcePath = strings.TrimSpace(sourcePath)
-	info, err := os.Stat(sourcePath)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("读取导入路径失败: %w", err)
-	}
-	if info.IsDir() {
-		return sourcePath, filepath.Base(sourcePath), nil, nil
-	}
-	ext := strings.ToLower(filepath.Ext(sourcePath))
-	if ext == ".dll" {
-		return "", "", nil, fmt.Errorf("第一版暂不支持裸 DLL Mod，请导入目录或 zip 包")
-	}
-	if ext != ".zip" {
-		return "", "", nil, fmt.Errorf("不支持的 Mod 导入类型: %s", sourcePath)
-	}
-	extractRoot := filepath.Join(importTmpRoot, strings.TrimSuffix(filepath.Base(sourcePath), filepath.Ext(sourcePath)))
-	if err := os.RemoveAll(extractRoot); err != nil {
-		return "", "", nil, err
-	}
-	if err := os.MkdirAll(extractRoot, 0755); err != nil {
-		return "", "", nil, fmt.Errorf("创建导入临时目录失败: %w", err)
-	}
-	if err := environmentHelper.ExtractZipToDirectorySafely(sourcePath, extractRoot); err != nil {
-		return "", "", nil, err
-	}
-	modRoot, targetName, err := environmentHelper.DiscoverModRootFromExtractedZip(extractRoot, sourcePath)
-	cleanup := func() {
-		_ = os.RemoveAll(extractRoot)
-	}
-	return modRoot, targetName, cleanup, err
-}
-
-// syncExistingMods 纳管游戏侧已有 Mod。
-// 职责：把游戏 BepInEx/plugins 中的一级目录复制进客户端资源库并登记为 enabled。
-// 使用：RunInitialSync 处理 mod/all 范围时调用。
-// 边界：只处理目录型 Mod；单个目录失败会记录失败并继续其它目录。
-func (service *EnvironmentManagerService) syncExistingMods(resolver environmentHelper.Resolver) (int, []string) {
-	modRoot := resolver.ResolveModRoot()
-	if modRoot.Path == "" || !modRoot.Exists {
-		return 0, []string{}
-	}
-	libraryRoot, err := resolver.LibraryRoot("plugins")
-	if err != nil {
-		return 0, []string{err.Error()}
-	}
-	entries, err := os.ReadDir(modRoot.Path)
-	if err != nil {
-		return 0, []string{fmt.Sprintf("扫描 Mod 目录失败: %v", err)}
-	}
-	managedDirs, err := service.installerManagedModDirs()
-	if err != nil {
-		return 0, []string{fmt.Sprintf("读取模组安装记录失败: %v", err)}
-	}
-	synced := 0
-	failures := []string{}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		// 模组市场安装器托管的目录由安装记录负责，环境管理不重复纳管，避免两套记录争夺同一批文件。
-		if environmentHelper.IsInstallerManagedDir(managedDirs, entry.Name()) {
-			continue
-		}
-		sourcePath := filepath.Join(modRoot.Path, entry.Name())
-		targetPath := filepath.Join(libraryRoot, entry.Name())
-		wasManaged := pathExists(targetPath)
-		plans, err := environmentHelper.CopyDirectoryMirrorSafely(sourcePath, targetPath)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", entry.Name(), err))
-			continue
-		}
-		mods, err := environmentHelper.ScanMods(libraryRoot)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", entry.Name(), err))
-			continue
-		}
-		for _, mod := range mods {
-			if filepath.Base(filepath.FromSlash(mod.LibraryPath)) != entry.Name() {
-				continue
-			}
-			item := modResourceToEnvItem(mod, environmentHelper.EnvironmentStateEnabled, "detected")
-			if err := service.saveEnabledItemAndFiles(item, "mod", modRoot.Path, retargetPlans(plans, targetPath, sourcePath)); err != nil {
-				failures = append(failures, fmt.Sprintf("%s: %v", entry.Name(), err))
-				continue
-			}
-			if !wasManaged {
-				synced++
-			}
-			break
-		}
-	}
-	return synced, failures
-}
-
-// syncExistingBlueprints 纳管真实蓝图目录中的蓝图文件。
-// 职责：把真实 BlueprintRoot 中的 .txt/.bp 文件复制进客户端镜像目录并登记为 enabled。
-// 使用：RunInitialSync 处理 blueprint/all 范围时调用。
-// 边界：未知扩展不自动纳管；单个文件失败会记录失败并继续其它文件。
+// syncExistingBlueprints 职责：按用户明确选择纳管游戏中的 .txt/.bp 蓝图，包括已有同内容库副本的蓝图。
+// 使用：仅由 RunInitialSync 的 blueprint/all 分支调用；边界：不接管异内容目标，不覆盖其它位置的同步证据。
+// 逻辑流：一次扫描真实蓝图 => 逐项核对已有归属 => 复制或复用同内容副本 => 登记成功后才计算新增数。
 func (service *EnvironmentManagerService) syncExistingBlueprints(resolver environmentHelper.Resolver) (int, []string) {
 	blueprintRoot := resolver.ResolveBlueprintRoot()
 	if blueprintRoot.Path == "" || !blueprintRoot.Exists || blueprintRoot.NeedConfirm {
@@ -2239,50 +1827,50 @@ func (service *EnvironmentManagerService) syncExistingBlueprints(resolver enviro
 	if err != nil {
 		return 0, []string{err.Error()}
 	}
+	if fileops.IsSubPath(blueprintRoot.Path, libraryRoot) || fileops.IsSubPath(libraryRoot, blueprintRoot.Path) {
+		return 0, []string{"游戏蓝图目录与客户端蓝图库重叠，无法纳管"}
+	}
+	blueprints, err := environmentHelper.ScanBlueprints(blueprintRoot.Path)
+	if err != nil {
+		return 0, []string{err.Error()}
+	}
 	synced := 0
 	failures := []string{}
-	_ = filepath.WalkDir(blueprintRoot.Path, func(sourcePath string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() {
-			return nil
+	for _, blueprint := range blueprints {
+		if blueprint.Type != "blueprint" || (blueprint.Extension != ".txt" && blueprint.Extension != ".bp") {
+			continue
 		}
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext != ".txt" && ext != ".bp" {
-			return nil
-		}
-		relativePath, err := filepath.Rel(blueprintRoot.Path, sourcePath)
+		relative := filepath.FromSlash(blueprint.RelativePath)
+		sourcePath := filepath.Join(blueprintRoot.Path, relative)
+		targetPath := filepath.Join(libraryRoot, relative)
+		records, err := service.loadSyncedFilesByItem(blueprint.ID, "blueprint")
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", entry.Name(), err))
-			return nil
+			failures = append(failures, fmt.Sprintf("%s: %v", relative, err))
+			continue
 		}
-		targetPath := filepath.Join(libraryRoot, relativePath)
-		wasManaged := pathExists(targetPath)
-		plan, err := environmentHelper.CopySingleFileSafely(sourcePath, targetPath, relativePath)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", entry.Name(), err))
-			return nil
-		}
-		blueprints, err := environmentHelper.ScanBlueprints(libraryRoot)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", entry.Name(), err))
-			return nil
-		}
-		relativeSlash := filepath.ToSlash(filepath.Clean(relativePath))
-		for _, blueprint := range blueprints {
-			if blueprint.RelativePath != relativeSlash {
-				continue
+		if len(records) != 0 {
+			if len(records) != 1 || !sameCleanPath(records[0].TargetPath, sourcePath) ||
+				!sameCleanPath(records[0].TargetRootPath, blueprintRoot.Path) || !sameCleanPath(records[0].SourcePath, targetPath) {
+				failures = append(failures, fmt.Sprintf("%s: 请先核对原蓝图同步记录", relative))
 			}
+			continue
+		}
+		if err := fileops.EnsureSafeDirectory(libraryRoot, filepath.Dir(targetPath)); err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", relative, err))
+			continue
+		}
+		_, err = environmentHelper.ImportFilesIntoRootWithCommit([]string{sourcePath}, filepath.Dir(targetPath), func(plans []environmentHelper.ImportedFilePlan) error {
 			item := blueprintResourceToEnvItem(blueprint, environmentHelper.EnvironmentStateEnabled, "detected")
-			if err := service.saveEnabledItemAndFiles(item, "blueprint", blueprintRoot.Path, []environmentHelper.SyncedFilePlan{retargetPlan(plan, targetPath, sourcePath)}); err != nil {
-				failures = append(failures, fmt.Sprintf("%s: %v", entry.Name(), err))
-				return nil
-			}
-			if !wasManaged {
-				synced++
-			}
-			break
+			item.SizeBytes = plans[0].FileSize
+			plan := retargetPlan(plans[0].SyncEvidence(relative), targetPath, sourcePath)
+			return service.saveEnabledItemAndFiles(item, "blueprint", blueprintRoot.Path, []environmentHelper.SyncedFilePlan{plan})
+		})
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", relative, err))
+			continue
 		}
-		return nil
-	})
+		synced++
+	}
 	return synced, failures
 }
 
@@ -2295,14 +1883,18 @@ func (service *EnvironmentManagerService) indexSaves(items []EnvironmentSaveItem
 		return nil
 	}
 	resolver := environmentHelper.Resolver{}
-	saveRoot := resolver.ResolveSaveRoot()
+	return service.indexSavesInRoot(items, resolver.ResolveSaveRoot().Path, nil)
+}
+
+// indexSavesInRoot 职责：将存档索引写入指定根并择机提交市场记录；使用：全量扫描或单次市场导入；边界：根在事务外确定，发布回调不读库。
+func (service *EnvironmentManagerService) indexSavesInRoot(items []EnvironmentSaveItem, root string, publish func() error) error {
 	now := time.Now()
 	records := make([]environmentModel.EnvSaveIndex, 0, len(items))
 	for _, item := range items {
 		records = append(records, environmentModel.EnvSaveIndex{
 			ID:             item.ID,
 			Name:           item.Name,
-			FilePath:       filepath.Join(saveRoot.Path, filepath.FromSlash(item.RelativePath)),
+			FilePath:       filepath.Join(root, filepath.FromSlash(item.RelativePath)),
 			RelativePath:   item.RelativePath,
 			FileSize:       item.SizeBytes,
 			LastModifiedAt: item.LastModifiedAt,
@@ -2310,14 +1902,14 @@ func (service *EnvironmentManagerService) indexSaves(items []EnvironmentSaveItem
 			Status:         item.Status,
 		})
 	}
-	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
+	return writeEnvironmentIndex(core.GLOBAL.DB, func(tx *gorm.DB) error {
 		for _, record := range records {
 			if err := tx.Save(&record).Error; err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}, publish)
 }
 
 // blueprintRelativePathByID 根据蓝图文件夹 ID 解析相对路径。
@@ -2928,10 +2520,12 @@ func (service *EnvironmentManagerService) findSaveResource(saveRoot string, save
 // 边界：不执行纳管；目录缺失时对应数量为 0。
 func (service *EnvironmentManagerService) buildInitialSyncPreview(kind string, modRoot environmentHelper.RootResolution, blueprintRoot environmentHelper.RootResolution, saveRoot environmentHelper.RootResolution) EnvironmentInitialSyncPreview {
 	preview := EnvironmentInitialSyncPreview{Kind: kind}
-	if kind == "all" || kind == "mod" {
-		// 读取安装记录失败时按空集合统计，预览只用于提示，真实纳管会再次读取并报告失败。
-		managedDirs, _ := service.installerManagedModDirs()
-		preview.Mods = environmentHelper.CountUnmanagedFirstLevelDirs(modRoot.Path, managedDirs)
+	if (kind == "all" || kind == "mod") && modRoot.Exists {
+		// 预览和实际纳管按同样条件筛选，实际执行仍会重新检查归属并报告失败。
+		if libraryRoot, err := (environmentHelper.Resolver{}).LibraryRoot("plugins"); err == nil {
+			sources, _ := service.newModSyncSources(modRoot.Path, libraryRoot)
+			preview.Mods = len(sources)
+		}
 	}
 	if kind == "all" || kind == "blueprint" {
 		preview.Blueprints = environmentHelper.CountBlueprintFiles(blueprintRoot.Path)
@@ -3177,157 +2771,6 @@ func openDirectoryInFileManager(path string) error {
 	return nil
 }
 
-// modResourceToEnvItem 将 Mod 扫描结果转换为持久化资源。
-// 职责：统一 Mod 资源 ID、状态、来源和资源库相对路径。
-// 使用：EnableMod 和首次纳管流程保存 EnvItem 前调用。
-// 边界：不写数据库、不读取同步文件。
-func modResourceToEnvItem(resource environmentHelper.ModResource, state string, sourceType string) environmentModel.EnvItem {
-	return environmentModel.EnvItem{
-		ID:          resource.ID,
-		Kind:        "mod",
-		Name:        resource.Name,
-		State:       state,
-		SourceType:  sourceType,
-		LibraryPath: resource.LibraryPath,
-		SizeBytes:   resource.SizeBytes,
-	}
-}
-
-// modResourceToListItem 将 Mod 扫描结果转换为列表 DTO。
-// 职责：只暴露卡片需要的摘要字段，避免把完整 manifest 带入列表。
-// 使用：ListMods 遍历扫描结果时调用。
-// 边界：详情字段通过 GetModDetail 单独读取，列表 DTO 不携带原始 JSON。
-func modResourceToListItem(resource environmentHelper.ModResource) EnvironmentModItem {
-	return EnvironmentModItem{
-		ID:          resource.ID,
-		Name:        resource.Name,
-		Version:     resource.Version,
-		Author:      resource.Author,
-		Description: resource.Description,
-		State:       resource.State,
-		SizeBytes:   resource.SizeBytes,
-		UpdatedAt:   resource.UpdatedAt,
-		LibraryPath: resource.LibraryPath,
-		Supported:   resource.Supported,
-		Warning:     resource.Warning,
-	}
-}
-
-// modResourceToDetail 将 Mod 扫描结果转换为详情 DTO。
-// 职责：归一化 manifest 原始字段、依赖和官网链接，供前端详情弹窗展示。
-// 使用：GetModDetail 找到资源后调用。
-// 边界：不访问远端市场，不判断依赖安装状态；manifest 为空时返回空对象文本。
-func modResourceToDetail(resource environmentHelper.ModResource) (EnvironmentModDetail, error) {
-	rawManifest, err := marshalModManifest(resource.Manifest)
-	if err != nil {
-		return EnvironmentModDetail{}, err
-	}
-	return EnvironmentModDetail{
-		ID:           resource.ID,
-		Name:         resource.Name,
-		Version:      resource.Version,
-		Author:       resource.Author,
-		Description:  resource.Description,
-		WebsiteURL:   stringFromGenericManifest(resource.Manifest, "website_url"),
-		Dependencies: normalizeModDependencies(resource.Manifest["dependencies"]),
-		LibraryPath:  resource.LibraryPath,
-		Supported:    resource.Supported,
-		Warning:      resource.Warning,
-		RawManifest:  rawManifest,
-	}, nil
-}
-
-// marshalModManifest 序列化 Mod manifest 原始解析信息。
-// 职责：生成可读 JSON 文本，用于前端展示和诊断。
-// 使用：modResourceToDetail 调用。
-// 边界：manifest 为空时返回 "{}"；序列化失败返回错误而不是吞掉证据异常。
-func marshalModManifest(manifest map[string]interface{}) (string, error) {
-	if len(manifest) == 0 {
-		return "{}", nil
-	}
-	content, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("序列化 Mod manifest 失败: %w", err)
-	}
-	return string(content), nil
-}
-
-// normalizeModDependencies 归一化 manifest 依赖字段。
-// 职责：兼容字符串数组和对象数组两种常见依赖描述。
-// 使用：modResourceToDetail 生成前端依赖列表时调用。
-// 边界：无法解析的结构保留为 fmt.Sprint 文本，不丢弃用户诊断信息。
-func normalizeModDependencies(value interface{}) []EnvironmentModDependency {
-	if value == nil {
-		return []EnvironmentModDependency{}
-	}
-	dependencies := []EnvironmentModDependency{}
-	switch typedValue := value.(type) {
-	case []interface{}:
-		for _, entry := range typedValue {
-			dependencies = append(dependencies, normalizeSingleModDependency(entry))
-		}
-	case []string:
-		for _, entry := range typedValue {
-			dependencies = append(dependencies, EnvironmentModDependency{Name: entry})
-		}
-	default:
-		dependencies = append(dependencies, EnvironmentModDependency{Name: fmt.Sprint(typedValue)})
-	}
-	return dependencies
-}
-
-// normalizeSingleModDependency 归一化单条 Mod 依赖。
-// 职责：从字符串或对象字段中提取依赖名称和版本。
-// 使用：normalizeModDependencies 遍历依赖数组时调用。
-// 边界：不假设固定市场格式，缺失字段时保留原始对象文本。
-func normalizeSingleModDependency(value interface{}) EnvironmentModDependency {
-	switch typedValue := value.(type) {
-	case string:
-		return EnvironmentModDependency{Name: typedValue}
-	case map[string]interface{}:
-		name := firstGenericManifestString(typedValue, []string{"name", "id", "package", "dependency"})
-		version := firstGenericManifestString(typedValue, []string{"version", "version_number", "versionNumber"})
-		if name == "" {
-			name = fmt.Sprint(typedValue)
-		}
-		return EnvironmentModDependency{Name: name, Version: version}
-	default:
-		return EnvironmentModDependency{Name: fmt.Sprint(typedValue)}
-	}
-}
-
-// firstGenericManifestString 从多个候选键读取首个字符串字段。
-// 职责：兼容不同 manifest 字段命名。
-// 使用：normalizeSingleModDependency 提取依赖名称和版本时调用。
-// 边界：只接受字符串值，非字符串返回空。
-func firstGenericManifestString(manifest map[string]interface{}, keys []string) string {
-	for _, key := range keys {
-		if value := stringFromGenericManifest(manifest, key); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-// stringFromGenericManifest 从泛型 manifest 中读取字符串字段。
-// 职责：避免服务层直接做重复类型断言。
-// 使用：Mod 详情转换函数读取 website_url 和依赖字段时调用。
-// 边界：缺失或非字符串字段返回空字符串。
-func stringFromGenericManifest(manifest map[string]interface{}, key string) string {
-	if len(manifest) == 0 {
-		return ""
-	}
-	value, ok := manifest[key]
-	if !ok {
-		return ""
-	}
-	text, ok := value.(string)
-	if !ok {
-		return ""
-	}
-	return text
-}
-
 // blueprintResourceToEnvItem 将蓝图扫描结果转换为持久化资源。
 // 职责：统一蓝图资源 ID、父节点、状态和相对目录。
 // 使用：EnableBlueprint 和首次纳管流程保存 EnvItem 前调用。
@@ -3353,7 +2796,7 @@ func blueprintResourceToEnvItem(resource environmentHelper.BlueprintResource, st
 // retargetPlans 重新定位首次纳管后的同步证据。
 // 职责：首次纳管复制方向是游戏到资源库，需要把同步记录改回资源库源文件到游戏目标文件。
 // 使用：syncExistingMods 保存同步记录前调用。
-// 边界：只替换路径字段，不重新计算 hash。
+// 边界：gameRoot 是 plugins 下的一级 Mod 目录；相对路径从 BepInEx 开始，不重新计算 hash。
 func retargetPlans(plans []environmentHelper.SyncedFilePlan, libraryRoot string, gameRoot string) []environmentHelper.SyncedFilePlan {
 	retargeted := make([]environmentHelper.SyncedFilePlan, 0, len(plans))
 	for _, plan := range plans {
@@ -3361,7 +2804,7 @@ func retargetPlans(plans []environmentHelper.SyncedFilePlan, libraryRoot string,
 		retargeted = append(retargeted, environmentHelper.SyncedFilePlan{
 			SourcePath:   filepath.Join(libraryRoot, relativePath),
 			TargetPath:   filepath.Join(gameRoot, relativePath),
-			RelativePath: plan.RelativePath,
+			RelativePath: filepath.ToSlash(filepath.Join("plugins", filepath.Base(gameRoot), relativePath)),
 			SHA256:       plan.SHA256,
 			FileSize:     plan.FileSize,
 		})

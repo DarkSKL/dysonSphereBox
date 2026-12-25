@@ -14,6 +14,11 @@ type Configure struct {
 	// 使用：前端启动和主题切换时通过配置服务读写该配置。
 	// 边界：只保存 light/dark 文本，不在后端参与界面渲染或样式校验。
 	AppTheme *ConfigUnit
+	// DisplayScale 访问界面缩放偏好配置。
+	// 职责：保存面向高分辨率屏幕的自动或固定界面缩放档位。
+	// 使用：应用启动、全局设置页与快捷键通过 DisplayService 读写该配置。
+	// 边界：只保存 auto 或预设百分比文本（如 100/115/125/150/175/200），不缓存屏幕探测结果。
+	DisplayScale *ConfigUnit
 	// ServerAddress 访问应用服务器连接地址配置。
 	// 职责：为全局 HTTP 客户端提供可配置的服务器基础地址。
 	// 使用：ServerClient 初始化时读取；全局设置页通过配置服务读写，保存时同步替换 GLOBAL.ServerClient。
@@ -47,11 +52,12 @@ type Configure struct {
 // 边界：不读取数据库，不创建默认配置记录。
 func InitConfigure() *Configure {
 	return &Configure{
-		AppTheme:          InitConfigUnit("System", "AppTheme"),
-		ServerAddress:     InitConfigUnit("System", "ServerAddress"),
-		AccountToken:      InitConfigUnit("Account", "Token"),
-		GameStartFilePath: InitConfigUnit("Game", "StartupFilePath"),
-		GameServerArchive: InitConfigUnit("Game", "ServerArchive"),
+		AppTheme:              InitConfigUnit("System", "AppTheme"),
+		DisplayScale:          InitConfigUnit("System", "DisplayScale"),
+		ServerAddress:         InitConfigUnit("System", "ServerAddress"),
+		AccountToken:          InitConfigUnit("Account", "Token"),
+		GameStartFilePath:     InitConfigUnit("Game", "StartupFilePath"),
+		GameServerArchive:     InitConfigUnit("Game", "ServerArchive"),
 		MultiplayerListenPort: InitConfigUnit("Multiplayer", "ListenPort"),
 	}
 }

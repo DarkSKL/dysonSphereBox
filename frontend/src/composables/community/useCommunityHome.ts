@@ -10,12 +10,11 @@ import {activityRepository} from '../../services/activity-repository'
 import {activityTarget} from '../../router'
 import {CommunityError} from '../../services/community'
 import {
-  ForumError,
   forumReviewTarget,
 } from '../../services/forum'
 import type {CommunityBannerItem} from '../../types/community'
 import {isValidActivitySlug} from '../../types/activity'
-import {forumRepository, matchesForumPage, useForumAttribution} from '../../services/forum-repository'
+import {useForumAttribution} from '../../services/forum-repository'
 import {queryClient} from '../../services/query'
 import {communityRepository} from '../../services/community-repository'
 import {onCommunityCacheUpdate} from '../../services/community-cache-updates'
@@ -27,7 +26,7 @@ import {useAnnouncements} from '../useAnnouncements'
 
 // =============== 社区首页组合状态 ===============
 // 说明：编排社区首页两层视图（顶部 3D 景深轮播 + 下方「大家正在聊」双行横滑讨论墙）的数据加载、排期刷新与点击跳转。
-// 边界：轮播与帖子各自独立请求和容错；所有快照仅在当前已验证账号作用域内生效，切号或登出立即清空状态与定时器。
+// 边界：轮播与首屏帖子共用聚合请求；所有快照仅在当前已验证账号作用域内生效，切号或登出立即清空状态与定时器。
 
 const discussionPageSize = 12
 // 首页「大家正在聊」定位为热门讨论精选横滑预览，最多加载 5 页（60 篇），超出后引导进入论坛查看全量分页列表。
@@ -43,8 +42,8 @@ export function useCommunityHome() {
   const active = ref(false)
 
   // =============== 轮播状态与排期边界 ===============
-  const bannerRepo = communityRepository.banners
-  const bannerQuery = bannerRepo.use(() => true, () => false)
+  const bannerRepo = communityRepository.home
+  const bannerQuery = bannerRepo.use(() => 1, () => false)
   const bannersLoading = bannerQuery.isFetching
   const bannersUnsupported = computed(() => bannerQuery.error.value instanceof CommunityError
     && bannerQuery.error.value.reason === 'unsupported')
@@ -96,13 +95,12 @@ export function useCommunityHome() {
   const visiblePageHint = ref(1)
   const loadingMorePosts = ref(false)
   const stalePagesAfterRefresh = new Set<number>()
-  const discussionKey = (page: number) => [0, 0, '', false, 'hot', page, discussionPageSize] as const
   const discussionQueries = useQueries({queries: computed(() => Array.from({length: postsPage.value}, (_, index) =>
-    forumRepository.posts.options(discussionKey(index + 1), false),
+    bannerRepo.options(index + 1, false),
   ))}, queryClient)
   const posts = useForumAttribution(() => {
     const seen = new Set<number>()
-    return discussionQueries.value.flatMap(({data}) => (data?.list ?? []).filter((post) => {
+    return discussionQueries.value.flatMap(({data}) => (data?.hotPosts.list ?? []).filter((post) => {
       if (seen.has(post.id)) return false
       seen.add(post.id)
       return true
@@ -116,7 +114,7 @@ export function useCommunityHome() {
     }
     return maxLoaded
   })
-  const postsTotal = computed(() => discussionQueries.value[0]?.data?.total ?? 0)
+  const postsTotal = computed(() => discussionQueries.value[0]?.data?.hotPosts.total ?? 0)
   const postsLoading = computed(() => Boolean(discussionQueries.value[0]?.isFetching))
   const postsLoadingMore = computed(() => loadingMorePosts.value)
   const postsError = computed(() => {
@@ -127,7 +125,7 @@ export function useCommunityHome() {
     const loaded = loadedMaxPage.value
     if (loaded === 0) return false
     const last = discussionQueries.value[loaded - 1]?.data
-    return !!last && (last.list?.length ?? 0) >= discussionPageSize
+    return !!last && (last.hotPosts.list?.length ?? 0) >= discussionPageSize
       && loaded * discussionPageSize < postsTotal.value
   })
   const postsHasMore = computed(() => loadedMaxPage.value < discussionMaxPages && hasMoreOnServer.value)
@@ -176,7 +174,7 @@ export function useCommunityHome() {
     scheduleTimer = undefined
     syncVisibleBanners()
     const sessionKey = accountSessionKey.value
-    void bannerRepo.sync(true, {force: true})
+    void bannerRepo.sync(1, {force: true})
       .catch(() => undefined)
       .finally(() => {
         if (sessionKey !== accountSessionKey.value) return
@@ -188,7 +186,7 @@ export function useCommunityHome() {
   async function loadBanners(force = false): Promise<void> {
     if (!isAuthenticated.value) return
     try {
-      await bannerRepo.load(true, force)
+      await bannerRepo.load(1, force)
       syncVisibleBanners()
       armBannerTimers()
     } catch (error) {
@@ -210,7 +208,7 @@ export function useCommunityHome() {
     loadingMorePosts.value = !reset
 
     try {
-      await forumRepository.posts.load(discussionKey(targetPage), shouldForce)
+      await bannerRepo.load(targetPage, shouldForce)
       if (!isCurrent()) return
       if (reset && force) {
         stalePagesAfterRefresh.clear()
@@ -247,10 +245,7 @@ export function useCommunityHome() {
   }
 
   async function refreshAll(): Promise<void> {
-    await Promise.all([
-      loadBanners(true),
-      loadPosts(true, true),
-    ])
+    await loadPosts(true, true)
   }
 
   async function openPost(postId: number): Promise<void> {
@@ -288,8 +283,6 @@ export function useCommunityHome() {
       const sessionKey = accountSessionKey.value
       busyBannerId.value = banner.id
       try {
-        await forumRepository.detail.load(postId, true)
-        if (sessionKey !== accountSessionKey.value) return
         forumReviewTarget.value = {
           sessionKey,
           postId,
@@ -298,12 +291,7 @@ export function useCommunityHome() {
         await router.push('/community/forum')
       } catch (error) {
         if (sessionKey !== accountSessionKey.value) return
-        if (error instanceof ForumError && error.reason === 'notFound') {
-          message.warning('该轮播关联的帖子不存在或已下架')
-          void loadBanners(true)
-        } else {
-          message.error(formatErrorMessage(error))
-        }
+        message.error(formatErrorMessage(error))
       } finally {
         if (busyBannerId.value === banner.id) busyBannerId.value = 0
       }
@@ -376,34 +364,23 @@ export function useCommunityHome() {
         if (!bannersLoading.value) refreshBannerSchedule()
       } else {
         armBannerTimers()
-        void bannerRepo.sync(true).catch(() => undefined)
+        void bannerRepo.sync(1).catch(() => undefined)
       }
     }
-    if (!discussionQueries.value[0]?.data) {
-      if (!postsLoading.value) void loadPosts()
-    } else {
+    if (discussionQueries.value[0]?.data) {
       // 切回前台或重新激活时仅校准首页第 1 页与当前停留页（最多 2 页），避免翻越多页后产生并发刷新风暴。
-      const pagesToSync = new Set<number>([1])
       const currentVisible = Math.min(postsPage.value, Math.max(1, visiblePageHint.value))
-      pagesToSync.add(currentVisible)
-      for (const page of pagesToSync) {
-        if (discussionQueries.value[page - 1]?.data) {
-          void forumRepository.posts.sync(discussionKey(page)).catch(() => undefined)
-        }
+      if (currentVisible !== 1 && discussionQueries.value[currentVisible - 1]?.data) {
+        void bannerRepo.sync(currentVisible).catch(() => undefined)
       }
     }
-    void forumRepository.titleStyles.sync(true).catch(() => undefined)
   }
 
   const stopUpdates = onCommunityCacheUpdate(({api, target, removed}) => {
     if (!canRefresh() || removed) return
-    if (api === 'community.banners') {
-      void bannerRepo.sync(true, {snapshotOnly: true}).catch(() => undefined)
-    } else if (api === 'forum.posts') {
-      for (let page = 1; page <= postsPage.value; page++) {
-        const key = discussionKey(page)
-        if (matchesForumPage(target, key)) void forumRepository.posts.sync(key, {snapshotOnly: true}).catch(() => undefined)
-      }
+    if (api === 'community.home') {
+      const page = Number(new URLSearchParams(target.slice(1)).get('page'))
+      if (page >= 1 && page <= postsPage.value) void bannerRepo.sync(page, {snapshotOnly: true}).catch(() => undefined)
     }
   })
   onScopeDispose(stopUpdates)

@@ -9,7 +9,7 @@ import {enableGeneratedEnvironmentBlueprint, getEnvironmentBlueprintDetail, save
 import {requestBlueprintLibrary} from '../../pages/services/dysonSphere/blueprint-navigation'
 import {createFrameCoalescer} from '../../utils/frame-coalescer'
 import {buildFactoryLayoutRequest} from '../../pages/services/dysonSphere/factory-layout'
-import {addRat, compareRat, divRat, downstreamRecipesFor, estimateDownstreamUnit, exactToInputText, formatExactDecimalDisplay, isPositiveExactValue, makeRat, mulRat, ONE_RAT, parseExactNumber, parseExactOrNumber, parseExactText, ratToExactInputText, ratToExactNumberLike, ratToNumber, subRat, toExactInputText, type DownstreamRecipeOption, type DownstreamUnitRates} from '../../pages/services/dysonSphere/factory-exact'
+import {addRat, compareRat, divRat, downstreamRecipesFor, estimateDownstreamUnit, exactToInputText, formatExactDecimalDisplay, isPositiveExactValue, makeRat, MAX_RATE_EXACT_TEXT_LENGTH, mulRat, ONE_RAT, parseExactNumber, parseExactOrNumber, parseExactText, parseTargetRateText, ratToExactInputText, ratToExactNumberLike, ratToNumber, restoreTargetRateInputText, subRat, toExactInputText, type DownstreamRecipeOption, type DownstreamUnitRates} from '../../pages/services/dysonSphere/factory-exact'
 import {analyzeOilHydrogenCycle, computeActiveLocalDeliverableItems, extractCascadeChecks, normalizeDeliverItemIds, OIL_CYCLE_ITEMS, OIL_CYCLE_RECIPES, resolveRateInput, supportsOilHydrogenCycle, type OilCycleApplyParams} from '../../pages/services/dysonSphere/factory-oil-cycle'
 import type {FlowNodeOverlay} from '../../pages/services/dysonSphere/factory-graph'
 import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../pages/services/dysonSphere/blueprint-preview-host'
@@ -60,8 +60,18 @@ export const useQuantWorkspace = () => {
   const datasetKey = ref('Vanilla')
   // 桥接返回的数据集和结果按快照整体替换，避免大型只读数组及精确数值被逐层代理。
   const detail = shallowRef<factorycontract.DatasetDetail | null>(null)
-  const targets = ref<WorkspaceTarget[]>([{key: 1, itemId: 6001, ratePerMinute: 60}])
-  let targetCounter = 1
+  const targets = ref<WorkspaceTarget[]>([])
+  let targetCounter = 0
+  // 实时求解读取当前输入，离焦或回车才把整段编辑记为一次撤销。
+  const targetRateDraft = shallowRef<{key: number; text: string}>()
+  const targetRateFields = (text: string): Pick<WorkspaceTarget, 'rateExact' | 'ratePerMinute'> => {
+    const rate = parseTargetRateText(text)
+    return {rateExact: text, ratePerMinute: typeof rate === 'string' ? null : ratToNumber(rate)}
+  }
+  const editableTargets = computed(() => {
+    const draft = targetRateDraft.value
+    return draft ? targets.value.map(target => target.key === draft.key ? {...target, ...targetRateFields(draft.text)} : target) : targets.value
+  })
   // =============== 混合驱动与向后扩展状态 ===============
   // 说明：支持定量原输入（吃满正推/配额补产）、锁定产线台数/速率、显式多配方/循环扩展，以及尚未接出下游的草稿原输入起点卡片。
   const fixedSupplies = ref<WorkspaceFixedSupply[]>([])
@@ -105,6 +115,7 @@ export const useQuantWorkspace = () => {
     mineralized: [...mineralized.value],
   })
   const applyRequestSnapshot = (snap: QuantRequestSnapshot): void => {
+    targetRateDraft.value = undefined
     targets.value = snap.targets.map(item => ({...item}))
     fixedSupplies.value = snap.fixedSupplies.map(item => ({...item}))
     pinnedRecipes.value = snap.pinnedRecipes.map(item => ({...item}))
@@ -125,6 +136,7 @@ export const useQuantWorkspace = () => {
     }
   }
   const clearHistory = (): void => {
+    targetRateDraft.value = undefined
     undoStack.value = []
     redoStack.value = []
   }
@@ -229,10 +241,10 @@ export const useQuantWorkspace = () => {
   const sourceName = ref('导入的蓝图')
   const autoRun = ref(true)
   // =============== 蓝图联动开关（求解器 / 蓝图生成解耦） ===============
-  // 说明：关闭时仅运行量化求解器，不调度后台蓝图生成也不占下层预览区；开启时自动与蓝图生成和预览联动。
+  // 说明：默认进入纯求解模式，仅运行量化求解器，不调度后台蓝图生成也不占下层预览区；切换为联动蓝图后自动与蓝图生成和预览联动。
   const blueprintEnabledKey = 'dsbox.quant.blueprintEnabled'
   const readBlueprintEnabled = (): boolean => {
-    try { return localStorage.getItem(blueprintEnabledKey) !== '0' } catch { return true }
+    try { return localStorage.getItem(blueprintEnabledKey) === '1' } catch { return false }
   }
   const blueprintEnabled = ref<boolean>(readBlueprintEnabled())
   const solvedSignature = ref('')
@@ -271,18 +283,30 @@ export const useQuantWorkspace = () => {
   const effectiveFixedNum = computed(() => automaticSurface.value ? 2 : fixedNum.value ?? 2)
   const requestSettings = computed(() => ({fixedNum: effectiveFixedNum.value, stackResearchLab: layout.maxLays || 3, proliferateItself: sprayItself.value, mineralizeList: Object.fromEntries(mineralized.value.map(value => [value, true]))}))
   const requestScheme = computed(() => ({itemRecipeChoices: {...itemRecipeChoices}, schemeForRecipe: (detail.value?.recipes ?? []).map((_recipe, index) => recipeOverrides[index] ?? {building: 0, productionMode: 0, increasePoints: 0}), costWeight: automaticSurface.value ? {space: 1, power: 0} : {space: spaceCost.value ?? 1, power: powerCost.value ?? 0}}))
+  const finiteRatToNumber = (rat: ReturnType<typeof parseExactText>, fallback = 0): number => {
+    if (!rat) return Number.isFinite(fallback) ? fallback : 0
+    const value = ratToNumber(rat)
+    return Number.isFinite(value) ? value : (Number.isFinite(fallback) ? fallback : 0)
+  }
+  const finiteNumber = (value: number, fallback = 0): number => Number.isFinite(value) ? value : (Number.isFinite(fallback) ? fallback : 0)
+
   const serializeExactRate = (rateExact: string | undefined, ratePerMinute: number | null | undefined) => {
-    const rat = parseExactOrNumber(rateExact, ratePerMinute)
-    const exactText = rateExact?.trim() || (rat ? ratToExactInputText(rat) : toExactInputText(ratePerMinute))
-    const numeric = ratePerMinute ?? (rat ? ratToNumber(rat) : 0)
-    if (rat && exactText.length > 256) {
+    const text = rateExact?.trim()
+    const rat = text ? parseExactText(text) : parseExactOrNumber(undefined, ratePerMinute)
+    // 保留普通小数与分数的输入文本。科学计数法转成规范分数，兼容 Go 更窄的指数范围。
+    const exactText = rat && (!text || /[eE]/.test(text)) ? ratToExactInputText(rat) : (text || toExactInputText(ratePerMinute))
+    const numeric = ratePerMinute !== null && ratePerMinute !== undefined && Number.isFinite(ratePerMinute)
+      ? ratePerMinute : finiteRatToNumber(rat)
+    // 长分数走明确的分子、分母，避免落入 Go 的普通文本长度限制。
+    if (rat && exactText.length > MAX_RATE_EXACT_TEXT_LENGTH) {
       return {
-        ratePerMinute: ratToNumber(rat),
+        ratePerMinute: finiteRatToNumber(rat),
         exact: {numerator: rat.num.toString(), denominator: rat.den.toString(), decimal: ''},
       }
     }
     return {ratePerMinute: numeric, rateExact: exactText}
   }
+  const requestTargets = computed(() => editableTargets.value.map(target => ({itemId: target.itemId as number, ...serializeExactRate(target.rateExact, target.ratePerMinute)})))
   const requestFixedSupplies = computed(() => fixedSupplies.value.map(item => ({itemId: item.itemId, ...serializeExactRate(item.rateExact, item.ratePerMinute), mode: item.mode})))
   const requestPinnedRecipes = computed(() => pinnedRecipes.value.map(item => {
     const hasRate = Boolean(item.rateExact?.trim() || (item.ratePerMinute !== undefined && item.ratePerMinute > 0))
@@ -313,7 +337,7 @@ export const useQuantWorkspace = () => {
   const requestSurfaceLayout = computed(() => density.value === 'dense'
     ? {mode: 'explicitTropic', gridSegment: 200, latitudeGridIndex: 0, expandAdjacent: true, latitudeZone: denseLatitudeZone.value}
     : {...surfaceLayout, mode: surfaceLayout.mode === 'explicitTropic' ? 'autoTropic' : surfaceLayout.mode})
-  const querySignature = computed(() => JSON.stringify([datasetKey.value, targets.value.map(({itemId, ratePerMinute, rateExact}) => ({itemId, ratePerMinute, rateExact})), requestFixedSupplies.value, requestPinnedRecipes.value, requestExtensions.value, requestDeliverItemIds.value, requestSettings.value, requestScheme.value]))
+  const querySignature = computed(() => JSON.stringify([datasetKey.value, requestTargets.value, requestFixedSupplies.value, requestPinnedRecipes.value, requestExtensions.value, requestDeliverItemIds.value, requestSettings.value, requestScheme.value]))
   const generationSignature = computed(() => JSON.stringify([querySignature.value, mode.value, density.value, detail.value?.densityProfileVersion, requestLayout.value, requestSurfaceLayout.value]))
   const quantStale = computed(() => Boolean(plan.value && solvedSignature.value !== querySignature.value))
   const previewStale = computed(() => Boolean(code.value && !replay.value && (generatedSignature.value !== generationSignature.value || generating.value || generationFailed.value)))
@@ -393,7 +417,7 @@ export const useQuantWorkspace = () => {
   // 自动名称：按目标物品与每分钟产量生成，无显式目标时按正算交付或定量原输入命名；多目标用「+」连接。
   // 去掉 Windows 文件名不允许的字符并限制 60 字，末尾不留空格或点号（与 Go safeWindowsName 规则一致）。
   const autoName = computed(() => {
-    let parts = targets.value
+    let parts = editableTargets.value
       .filter(target => target.itemId && isPositiveExactValue(target.rateExact, target.ratePerMinute))
       .map(target => {
         const rat = parseExactOrNumber(target.rateExact, target.ratePerMinute)
@@ -547,16 +571,23 @@ export const useQuantWorkspace = () => {
     const rat = parseExactOrNumber(rateExact, ratePerMinute)
     return rat !== null && (allowZero ? rat.num >= 0n : rat.num > 0n)
   }
+  const targetRateError = computed(() => {
+    for (const target of editableTargets.value) {
+      const rate = parseTargetRateText(toExactInputText(target.rateExact ?? target.ratePerMinute))
+      if (typeof rate === 'string') return target.itemId ? `${itemName(target.itemId)}：${rate}` : rate
+    }
+    return ''
+  })
   const targetsReady = computed(() => {
-    if (!hasAnyDriver.value) return false
-    const targetsOk = targets.value.every(target => Boolean(target.itemId) && isValidInputRate(target.rateExact, target.ratePerMinute))
+    if (!hasAnyDriver.value || targetRateError.value) return false
+    const targetsOk = targets.value.every(target => Boolean(target.itemId))
     const suppliesOk = fixedSupplies.value.every(item => item.itemId > 0 && isValidInputRate(item.rateExact, item.ratePerMinute, item.mode === 'cap'))
     const pinsOk = pinnedRecipes.value.every(item => item.recipeId > 0 && item.mainItemId > 0 && ((item.machineCount && item.machineCount > 0) || isValidInputRate(item.rateExact, item.ratePerMinute)))
     return targetsOk && suppliesOk && pinsOk
   })
   const buildSolveRequest = (): quant.Request => new quant.Request({
     dataset: datasetKey.value,
-    targets: targets.value.map(target => ({itemId: target.itemId as number, ...serializeExactRate(target.rateExact, target.ratePerMinute)})),
+    targets: requestTargets.value,
     fixedSupplies: requestFixedSupplies.value.length ? requestFixedSupplies.value : undefined,
     pinnedRecipes: requestPinnedRecipes.value.length ? requestPinnedRecipes.value : undefined,
     extensions: requestExtensions.value.length ? requestExtensions.value : undefined,
@@ -566,6 +597,7 @@ export const useQuantWorkspace = () => {
   })
   const calculate = async (): Promise<void> => {
     error.value = null
+    if (targetRateError.value) return
     if (!targetsReady.value) {
       if (!hasAnyDriver.value) { plan.value = null; solvedSignature.value = ''; return }
       error.value = {code: 'Q_E_BAD_REQUEST', message: '请为每个目标、定量原输入或锁定产线设置有效数值'}
@@ -585,7 +617,7 @@ export const useQuantWorkspace = () => {
       inspection.value = null
       selectedBuildings.value = []
       selectedProductions.value = []
-    } catch (caught) { if (version === solveVersion) report(caught) } finally { if (version === solveVersion) solving.value = false }
+    } catch (caught) { if (version === solveVersion && signature === querySignature.value) report(caught) } finally { if (version === solveVersion) solving.value = false }
   }
   const toFailure = (caught: unknown): FactoryFailure =>
     caught instanceof FactoryError
@@ -617,7 +649,7 @@ export const useQuantWorkspace = () => {
       return null
     }
     if (!targetsReady.value) {
-      planCodeError.value = {code: 'Q_E_BAD_REQUEST', message: '请先为目标、定量原输入或锁定产线设置有效数值'}
+      planCodeError.value = {code: 'Q_E_BAD_REQUEST', message: targetRateError.value || '请先为目标、定量原输入或锁定产线设置有效数值'}
       return null
     }
     if (denseLatitudeError.value) {
@@ -736,7 +768,7 @@ export const useQuantWorkspace = () => {
         key: ++targetCounter,
         itemId: target.itemId,
         ratePerMinute: target.ratePerMinute,
-        rateExact: restoreRateExact(target.exact, target.rateExact),
+        rateExact: restoreTargetRateInputText(target.exact, target.rateExact),
       }))
       fixedSupplies.value = (req.fixedSupplies ?? []).map(supply => ({
         key: ++targetCounter,
@@ -1148,17 +1180,57 @@ export const useQuantWorkspace = () => {
     if (focus) requestFocus(selectedBuildings.value[0])
   }
   const targetFor = (id: number): WorkspaceTarget | undefined => targets.value.find(target => target.itemId === id)
-  const setTargetRate = (id: number, rate: number): void => withUndo(() => {
-    const target = targetFor(id)
-    if (target) { target.ratePerMinute = rate; target.rateExact = undefined }
-  })
-  const canRemoveTarget = computed(() => targets.value.length > 1 || fixedSupplies.value.length > 0 || pinnedRecipes.value.length > 0)
+  const editableTargetFor = (id: number): WorkspaceTarget | undefined => editableTargets.value.find(target => target.itemId === id)
+  // 以行标识提交整段编辑。无效文本保留，禁止回退到之前的浮点产量。
+  const commitTargetRate = (targetKey: number): void => {
+    const draft = targetRateDraft.value
+    if (draft?.key !== targetKey) return
+    targetRateDraft.value = undefined
+    const target = targets.value.find(entry => entry.key === targetKey)
+    const text = draft.text.trim()
+    if (!target || text === toExactInputText(target.rateExact ?? target.ratePerMinute)) return
+    withUndo(() => Object.assign(target, targetRateFields(text)))
+  }
+  const editTargetRate = (targetKey: number, text: string): void => {
+    const previous = targetRateDraft.value
+    if (previous && previous.key !== targetKey) commitTargetRate(previous.key)
+    targetRateDraft.value = {key: targetKey, text}
+  }
+  const canRemoveTarget = computed(() => targets.value.length > 0)
+  const clearEmptyDriversState = (): void => {
+    extensions.value = []
+    deliverItemIds.value = []
+    plan.value = null
+    solvedSignature.value = ''
+    error.value = null
+  }
   const removeTarget = (id: number): void => withUndo(() => {
-    if (canRemoveTarget.value) {
-      targets.value = targets.value.filter(target => target.itemId !== id)
-      deliverItemIds.value = deliverItemIds.value.filter(item => item !== id)
-      pruneDeliverItemIds()
+    if (!canRemoveTarget.value) return
+    const draft = targetRateDraft.value
+    if (draft && targets.value.some(target => target.key === draft.key && target.itemId === id)) {
+      targetRateDraft.value = undefined
     }
+    targets.value = targets.value.filter(target => target.itemId !== id)
+    deliverItemIds.value = deliverItemIds.value.filter(item => item !== id)
+    if (!hasAnyDriver.value) {
+      clearEmptyDriversState()
+      return
+    }
+    pruneDeliverItemIds()
+  })
+  const removeTargetByKey = (targetKey: number): void => withUndo(() => {
+    if (targetRateDraft.value?.key === targetKey) targetRateDraft.value = undefined
+    const target = targets.value.find(entry => entry.key === targetKey)
+    if (!target) return
+    targets.value = targets.value.filter(entry => entry.key !== targetKey)
+    if (target.itemId) {
+      deliverItemIds.value = deliverItemIds.value.filter(item => item !== target.itemId)
+    }
+    if (!hasAnyDriver.value) {
+      clearEmptyDriversState()
+      return
+    }
+    pruneDeliverItemIds()
   })
   const setTargetItem = (targetKey: number, itemId: number | null): void => withUndo(() => {
     const target = targets.value.find(entry => entry.key === targetKey)
@@ -1167,27 +1239,30 @@ export const useQuantWorkspace = () => {
     pruneDeliverItemIds()
   })
   const addTargetItem = (id: number, rate = 60, rateExact?: string): void => withUndo(() => {
+    const existing = targetFor(id)
+    if (existing?.ratePerMinute === null) return
     // 若该物品曾被设为定量吃满原输入，转为显式交付目标前先移除冲突的 exact 原输入。
     if (fixedSupplies.value.some(item => item.itemId === id && item.mode === 'exact')) {
       fixedSupplies.value = fixedSupplies.value.filter(item => item.itemId !== id)
     }
     const deltaRat = parseExactOrNumber(rateExact, rate)
-    const existing = targetFor(id)
     if (existing) {
       const prevRat = parseExactOrNumber(existing.rateExact, existing.ratePerMinute ?? 0)
       if (prevRat && deltaRat) {
         const total = addRat(prevRat, deltaRat)
         existing.rateExact = ratToExactInputText(total)
-        existing.ratePerMinute = ratToNumber(total)
+        const nextRate = finiteRatToNumber(total, existing.ratePerMinute ?? 0)
+        if (!Number.isFinite(nextRate)) return
+        existing.ratePerMinute = nextRate
       } else {
-        existing.ratePerMinute = (existing.ratePerMinute ?? 0) + rate
+        existing.ratePerMinute = finiteNumber((existing.ratePerMinute ?? 0) + rate, existing.ratePerMinute ?? 0)
         existing.rateExact = undefined
       }
       return
     }
     if (targets.value.length < 100) {
       const exactText = rateExact?.trim() ? (deltaRat ? ratToExactInputText(deltaRat) : rateExact.trim()) : undefined
-      const numericRate = deltaRat ? ratToNumber(deltaRat) : rate
+      const numericRate = deltaRat ? finiteRatToNumber(deltaRat, Number.isFinite(rate) ? rate : 0) : (Number.isFinite(rate) ? rate : 0)
       targets.value.push({key: ++targetCounter, itemId: id, ratePerMinute: numericRate, rateExact: exactText})
     }
   })
@@ -1278,7 +1353,7 @@ export const useQuantWorkspace = () => {
     if (sourceRat && mainRat && consumeRat && consumeRat.num > 0n) {
       const scaled = divRat(mulRat(sourceRat, mainRat), consumeRat)
       if (scaled && scaled.num > 0n) {
-        return {rate: ratToNumber(scaled), rateExact: ratToExactInputText(scaled)}
+        return {rate: finiteRatToNumber(scaled), rateExact: ratToExactInputText(scaled)}
       }
     }
     return {rate: Math.max(0.01, (sourceRate * option.mainNetCount) / option.consumeNetCount)}
@@ -1299,9 +1374,11 @@ export const useQuantWorkspace = () => {
       if (prevRat && deltaRat) {
         const total = addRat(prevRat, deltaRat)
         entry.rateExact = ratToExactInputText(total)
-        entry.ratePerMinute = ratToNumber(total)
+        const nextRate = finiteRatToNumber(total, entry.ratePerMinute)
+        if (!Number.isFinite(nextRate)) return
+        entry.ratePerMinute = nextRate
       } else {
-        entry.ratePerMinute = entry.ratePerMinute + rate
+        entry.ratePerMinute = finiteNumber(entry.ratePerMinute + rate, entry.ratePerMinute)
         entry.rateExact = undefined
       }
     }
@@ -1311,7 +1388,7 @@ export const useQuantWorkspace = () => {
     if (existingSeed) { addToSupply(existingSeed); return }
     // 若该物品已经是当前方案的外部原料/输入，直接转为定量供给；否则作为待扩展的草稿原输入卡片放在画布上。
     const exactText = rateExact?.trim() ? (deltaRat ? ratToExactInputText(deltaRat) : rateExact.trim()) : undefined
-    const numericRate = deltaRat ? ratToNumber(deltaRat) : rate
+    const numericRate = deltaRat ? finiteRatToNumber(deltaRat, Number.isFinite(rate) ? rate : 0) : (Number.isFinite(rate) ? rate : 0)
     const usedAsRaw = plan.value?.rawInputs?.some(item => item.itemId === itemId)
     if (usedAsRaw && mode === 'cap') {
       fixedSupplies.value.push({key: ++targetCounter, itemId, ratePerMinute: numericRate, rateExact: exactText, mode})
@@ -1323,7 +1400,7 @@ export const useQuantWorkspace = () => {
   const updateSeedInput = (itemId: number, patch: Partial<Pick<WorkspaceFixedSupply, 'ratePerMinute' | 'mode'>>): void => withUndo(() => {
     const seed = seedInputOf(itemId)
     if (!seed) return
-    if (patch.ratePerMinute !== undefined) { seed.ratePerMinute = patch.ratePerMinute; seed.rateExact = undefined }
+    if (patch.ratePerMinute !== undefined) { seed.ratePerMinute = finiteNumber(patch.ratePerMinute, seed.ratePerMinute); seed.rateExact = undefined }
     if (patch.mode !== undefined) seed.mode = patch.mode
   })
 
@@ -1340,7 +1417,7 @@ export const useQuantWorkspace = () => {
     seedInputs.value = seedInputs.value.filter(item => item.itemId !== itemId)
     const exactRat = parseExactOrNumber(rateExact, rate)
     const exactText = rateExact?.trim() ? (exactRat ? ratToExactInputText(exactRat) : rateExact.trim()) : undefined
-    const numericRate = exactRat ? ratToNumber(exactRat) : rate
+    const numericRate = exactRat ? finiteRatToNumber(exactRat, Number.isFinite(rate) ? rate : 0) : (Number.isFinite(rate) ? rate : 0)
     const existing = fixedSupplyOf(itemId)
     if (existing) {
       existing.ratePerMinute = numericRate
@@ -1541,7 +1618,7 @@ export const useQuantWorkspace = () => {
     const derived = plan.value?.derivedTargets?.find(item => item.itemId === itemId)
     const exactRat = parseExactNumber(derived?.exact)
     const exactText = exactRat ? ratToExactInputText(exactRat) : currentItemExact(itemId)
-    const rate = exactRat ? ratToNumber(exactRat) : (derived?.ratePerMinute ?? currentItemRate(itemId))
+    const rate = exactRat ? finiteRatToNumber(exactRat, currentItemRate(itemId)) : (derived?.ratePerMinute ?? currentItemRate(itemId))
     for (const ext of extensions.value) {
       if (ext.mainItemId === itemId) ext.deliverProduct = false
     }
@@ -1622,7 +1699,7 @@ export const useQuantWorkspace = () => {
             : parseExactOrNumber(existingPin.rateExact, existingPin.ratePerMinute)
           const totalMain = prevRat ? addRat(prevRat, addedMainRat) : addedMainRat
           existingPin.machineCount = undefined
-          existingPin.ratePerMinute = ratToNumber(totalMain)
+          existingPin.ratePerMinute = finiteRatToNumber(totalMain, existingPin.ratePerMinute ?? 0)
           existingPin.rateExact = ratToExactInputText(totalMain)
         }
         if (existingPin.deliverProduct === undefined) existingPin.deliverProduct = shouldDeliverMain
@@ -1640,7 +1717,7 @@ export const useQuantWorkspace = () => {
             key: ++targetCounter,
             recipeId: option.recipeId,
             mainItemId: option.mainItemId,
-            ratePerMinute: ratToNumber(addedMainRat),
+            ratePerMinute: finiteRatToNumber(addedMainRat),
             rateExact: ratToExactInputText(addedMainRat),
             deliverProduct: shouldDeliverMain,
           })
@@ -1672,7 +1749,7 @@ export const useQuantWorkspace = () => {
         if (curRat && compareRat(curRat, consumeRat) > 0) {
           const remRat = subRat(curRat, consumeRat)
           explicitTarget.rateExact = ratToExactInputText(remRat)
-          explicitTarget.ratePerMinute = ratToNumber(remRat)
+          explicitTarget.ratePerMinute = finiteRatToNumber(remRat, explicitTarget.ratePerMinute ?? 0)
         } else if (curRat) {
           message.info(`消耗量不低于当前「${itemName(sourceItemId)}」目标，已保留原出口并自动向上游扩容`)
         }
@@ -1742,11 +1819,11 @@ export const useQuantWorkspace = () => {
     const upsertTarget = (itemId: number, rate: number, rateExact?: string): void => {
       const existing = targetFor(itemId)
       if (existing) {
-        existing.ratePerMinute = rate
+        existing.ratePerMinute = finiteNumber(rate, existing.ratePerMinute ?? 0)
         existing.rateExact = rateExact
         return
       }
-      if (targets.value.length < 100) targets.value.push({key: ++targetCounter, itemId, ratePerMinute: rate, rateExact})
+      if (targets.value.length < 100) targets.value.push({key: ++targetCounter, itemId, ratePerMinute: finiteNumber(rate), rateExact})
     }
 
     setMineral(OIL_CYCLE_ITEMS.graphite, false)
@@ -1917,7 +1994,7 @@ export const useQuantWorkspace = () => {
   onActivated(() => { active.value = true; if (initialized && typeof routeLibraryItemId.value === 'string') void loadLibraryItem(routeLibraryItemId.value) })
   onDeactivated(() => { active.value = false; closeActivationPrompt() })
   onBeforeUnmount(() => { window.clearTimeout(solveTimer); window.clearTimeout(generateTimer); disposed = true; progressWriter.cancel(); stopGenerationObservations(); discardActivePreview(); closeActivationPrompt(); datasetVersion++; importVersion++; encodeVersion++; solveVersion++; media?.removeEventListener('change', updateWidth) })
-  return {generationTaskId, blueprintEnabled, canUndo, canRedo, undo, redo, estimateDownstream, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, formatExact, autoRun, targetsReady, hasAnyDriver, canRemoveTarget, setTargetRate, setTargetItem, removeTarget, addTargetItem, isExternal, toggleExternal, fixedSupplies, pinnedRecipes, extensions, deliverItemIds, activeDeliverableItems, isDeliverItem, toggleDeliverItem, extendPartialConsume, supportsOilCycle, oilCycle, applyOilCyclePreset, cascadeLogisticsChecks, seedInputs, inputItemOptions, recipeById, recipeNameById, overrideForRecipe, updateOverrideByRecipe, buildingOptionsForRecipe, sprayModesForRecipe, fixedSupplyOf, seedInputOf, pinnedRecipeOf, isExtensionRecipe, downstreamRecipes, addSeedInput, updateSeedInput, removeSeedInput, setFixedSupply, removeFixedSupply, pinRecipe, updatePinnedRecipe, unpinRecipe, removeExtension, extendTargetContinue, extendTargetAsInput, convertTargetToSeedInput, extendBranchTarget, extendForwardConsume, promoteDerivedTarget, flowOverlay, planCodeVisible, planCodeTab, planCodeText, planCodeImportText, planCodeEncoding, planCodeDecoding, planCodeError, openPlanCodeModal, encodePlanCode, copyPlanCode, importPlanCode, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
+  return {generationTaskId, blueprintEnabled, canUndo, canRedo, undo, redo, estimateDownstream, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, formatExact, autoRun, targetsReady, targetRateError, hasAnyDriver, canRemoveTarget, editableTargets, editableTargetFor, editTargetRate, commitTargetRate, setTargetItem, removeTarget, removeTargetByKey, addTargetItem, isExternal, toggleExternal, fixedSupplies, pinnedRecipes, extensions, deliverItemIds, activeDeliverableItems, isDeliverItem, toggleDeliverItem, extendPartialConsume, supportsOilCycle, oilCycle, applyOilCyclePreset, cascadeLogisticsChecks, seedInputs, inputItemOptions, recipeById, recipeNameById, overrideForRecipe, updateOverrideByRecipe, buildingOptionsForRecipe, sprayModesForRecipe, fixedSupplyOf, seedInputOf, pinnedRecipeOf, isExtensionRecipe, downstreamRecipes, addSeedInput, updateSeedInput, removeSeedInput, setFixedSupply, removeFixedSupply, pinRecipe, updatePinnedRecipe, unpinRecipe, removeExtension, extendTargetContinue, extendTargetAsInput, convertTargetToSeedInput, extendBranchTarget, extendForwardConsume, promoteDerivedTarget, flowOverlay, planCodeVisible, planCodeTab, planCodeText, planCodeImportText, planCodeEncoding, planCodeDecoding, planCodeError, openPlanCodeModal, encodePlanCode, copyPlanCode, importPlanCode, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
 }
 
 // planZoneFallback 职责：生成前按量化归属预估分区；使用：节点图着色；边界：与 Go planZones 规则一致，生成后以 Go 结果为准。

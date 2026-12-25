@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -133,6 +134,7 @@ func Search(keyword, kind, tag string, limit int) (SearchResult, error) {
 		items = append(items, EntrySummary{
 			Key:     entryKey(*entry),
 			ID:      entry.ID,
+			GameID:  entry.GameID,
 			Kind:    entry.Kind,
 			NameZh:  entry.Name.Zh,
 			NameEn:  entry.Name.En,
@@ -150,10 +152,13 @@ func Search(keyword, kind, tag string, limit int) (SearchResult, error) {
 	}, nil
 }
 
-// scoreEntry 职责：按名称、ID、别名与标签计算关键词权重；使用：Search 排序；边界：返回 0 表示未命中。
+// scoreEntry 职责：按原版 ID、名称、ID、别名与标签计算关键词权重；使用：Search 排序；边界：返回 0 表示未命中。
 func scoreEntry(entry *Entry, query string) int {
 	if query == "" {
 		return 1
+	}
+	if entry.GameID > 0 && strconv.Itoa(entry.GameID) == query {
+		return 1200
 	}
 	id := normalizeKeyword(entry.ID)
 	names := make([]string, 0, 2)
@@ -226,7 +231,7 @@ func Get(key string) (EntryDetail, error) {
 	entry := &data.entries[index]
 	relations := make([]ResolvedRelation, 0, len(entry.Relations))
 	for _, relation := range entry.Relations {
-		resolved := ResolvedRelation{Type: relation.Type, Target: relation.Target, Quantity: relation.Quantity, Unit: relation.Unit}
+		resolved := ResolvedRelation{Type: relation.Type, Target: relation.Target, Level: relation.Level, Quantity: relation.Quantity, Unit: relation.Unit}
 		if targetIndex, ok := data.byKey[relation.Target]; ok {
 			resolved.TargetName = data.entries[targetIndex].Name.Zh
 		}
@@ -243,21 +248,20 @@ func Get(key string) (EntryDetail, error) {
 	detail := EntryDetail{
 		Key:         key,
 		ID:          entry.ID,
+		GameID:      entry.GameID,
 		Kind:        entry.Kind,
 		Name:        entry.Name,
 		Aliases:     append([]string(nil), entry.Aliases...),
 		Description: entry.Description,
+		Effect:      entry.Effect,
+		Research:    entry.Research,
+		Probability: entry.Probability,
 		Tags:        append([]string(nil), tags...),
 		Group:       entry.Group,
 		Properties:  properties,
 		GameVersion: entry.GameVersion,
 		Source:      entry.Source,
 		Relations:   relations,
-	}
-	if entry.Kind == "technology" {
-		if note, ok := data.technologyNote(entry.ID); ok {
-			detail.TechnologyNote = &note
-		}
 	}
 	return detail, nil
 }
@@ -279,8 +283,8 @@ func SearchAchievements(keyword, group string, limit int) (AchievementSearchResu
 		return AchievementSearchResult{}, err
 	}
 	query := normalizeKeyword(keyword)
-	matched := make([]Achievement, 0, len(data.achievements.Items))
-	for _, achievement := range data.achievements.Items {
+	matched := make([]Achievement, 0, len(data.achievements))
+	for _, achievement := range data.achievements {
 		if group != "" && achievement.Group != group {
 			continue
 		}
@@ -320,6 +324,6 @@ func SearchAchievements(keyword, group string, limit int) (AchievementSearchResu
 			Related:    related,
 		})
 	}
-	groups := append([]AchievementGroup(nil), data.achievements.Groups...)
+	groups := append([]AchievementGroup(nil), achievementGroups...)
 	return AchievementSearchResult{Groups: groups, Items: items, Total: total, Truncated: total > count}, nil
 }

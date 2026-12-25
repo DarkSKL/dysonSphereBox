@@ -2,8 +2,12 @@ package forum
 
 // 职责：定义论坛发布审核详情契约；使用：桌面站内信跳转；边界：审核结果以服务端当前记录为准。
 
+import moderationAPI "DysonSphereBox/apiDefinition/moderation"
+
 // PublicationReview 职责：承载发布审核结果及目标；使用：通过时定位帖子或回复，未通过时展示审核理由；边界：理由可能缺省。
 type PublicationReview struct {
+	// ReviewFeedback 职责：承载作者审核反馈；使用：展示审核结果；边界：历史记录可缺省。
+	moderationAPI.ReviewFeedback
 	// ID 职责：审核记录 ID；使用：校验响应对应点击的通知；边界：与帖子及回复 ID 独立。
 	ID uint `json:"id"`
 	// Status 职责：审核状态；使用：决定跳转或显示审核信息；边界：仅 approved 可跳转。

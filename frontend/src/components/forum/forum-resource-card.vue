@@ -1,13 +1,18 @@
 <script setup lang="ts">
+import {useForumMediaPlayback} from '../../composables/forum/useForumMediaPlayback'
 import {
   AlertCircle,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileArchive,
   FileCode2,
   Film,
   Flag,
+  Layers,
   Loader2,
   Package,
   Store,
@@ -19,6 +24,7 @@ import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumBlockState, ForumResource} from '../../types/forum'
 import {defineResilientAsyncComponent} from '../../utils/async-component'
 import {formatFileSize} from '../../utils/format'
+import CommunityImageLightbox, {type CommunityLightboxImage} from '../common/community-image-lightbox.vue'
 import ForumMediaImage from './forum-media-image.vue'
 
 // =============== 蓝图多视图预览按需加载 ===============
@@ -26,12 +32,21 @@ import ForumMediaImage from './forum-media-image.vue'
 //       避免纯文本/图文帖提前引入图表与三维渲染资源。
 const ForumBlueprintPreview = defineResilientAsyncComponent(() => import('./forum-blueprint-preview.vue'))
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   resourceId: number
   state: ForumBlockState
   resource?: ForumResource
   busyAction?: string
-}>()
+  resolveImageUrl?: (resourceId: number) => string
+  hideReportButton?: boolean
+  collapsibleBlueprintPreview?: boolean
+  /** 由外层容器统一接管同篇/同条回复的多图灯箱轮播，开启后仅派发 preview-image 事件 */
+  externalLightbox?: boolean
+}>(), {
+  hideReportButton: false,
+  collapsibleBlueprintPreview: false,
+  externalLightbox: false,
+})
 
 const emit = defineEmits<{
   (event: 'copy-blueprint', resource: ForumResource): void
@@ -40,6 +55,7 @@ const emit = defineEmits<{
   (event: 'import-mod', resource: ForumResource): void
   (event: 'open-thunderstore', resource: ForumResource): void
   (event: 'report-resource', resource: ForumResource): void
+  (event: 'preview-image', resource: ForumResource): void
 }>()
 
 interface ResourceMetaPart {
@@ -50,15 +66,57 @@ interface ResourceMetaPart {
 const mediaLoadFailed = ref(false)
 const imageLoading = ref(true)
 const lightboxOpen = ref(false)
-const lightboxImageLoading = ref(false)
+// 评论区蓝图预览按需展开状态：默认收起不挂载预览组件，切换资源 ID 时自动重置。
+const previewExpanded = ref(false)
+
+watch(() => props.resource?.id, () => {
+  previewExpanded.value = false
+})
+
+const showBlueprintPreview = computed(() => Boolean(
+  props.resource?.type === 'blueprint'
+  && (!props.collapsibleBlueprintPreview || previewExpanded.value),
+))
+
+function toggleBlueprintPreview(): void {
+  if (!props.collapsibleBlueprintPreview || props.resource?.type !== 'blueprint') return
+  previewExpanded.value = !previewExpanded.value
+}
 
 const isTakenDown = computed(() => props.state !== 'visible' || !props.resource)
 const takenDownText = computed(() => (props.state === 'unavailable' ? '资源暂不可用' : '资源已下架'))
-const mediaUrl = computed(() => (props.resource ? buildForumMediaUrl(props.resource.id) : ''))
+const mediaUrl = computed(() => (
+  props.resource
+    ? (props.resolveImageUrl ? props.resolveImageUrl(props.resource.id) : buildForumMediaUrl(props.resource.id))
+    : ''
+))
 watch(mediaUrl, () => {
   mediaLoadFailed.value = false
   imageLoading.value = Boolean(mediaUrl.value)
 })
+
+const standaloneLightboxImages = computed<CommunityLightboxImage[]>(() => {
+  if (props.externalLightbox || !props.resource || props.resource.type !== 'image' || !mediaUrl.value) {
+    return []
+  }
+  return [{
+    id: props.resource.id,
+    src: mediaUrl.value,
+    alt: props.resource.name,
+    title: props.resource.name,
+    size: props.resource.size,
+    reportable: !props.hideReportButton,
+  }]
+})
+
+function openImageLightbox(): void {
+  if (imageLoading.value || mediaLoadFailed.value || !props.resource || props.resource.type !== 'image') return
+  if (props.externalLightbox) {
+    emit('preview-image', props.resource)
+    return
+  }
+  lightboxOpen.value = true
+}
 const isBusy = computed(() => Boolean(props.busyAction && props.resource && props.busyAction.startsWith(`${props.resource.id}:`)))
 const isActionBusy = (action: string): boolean => Boolean(props.resource && props.busyAction === `${props.resource.id}:${action}`)
 
@@ -112,6 +170,8 @@ function openExternalUrl(url?: string): void {
     BrowserOpenURL(url)
   }
 }
+
+const {playForumVideo} = useForumMediaPlayback()
 </script>
 
 <template>
@@ -119,7 +179,7 @@ function openExternalUrl(url?: string): void {
   <!-- * 说明：按接口确认的位置渲染图片、MP4 播放器、统一工坊附件条（蓝图/模组/存档）或原位下架占位 -->
   <!-- * 交互：蓝图支持复制编码/导入库与下方多视图预览（工程图 / 平面预览 / 立体预览），存档支持校验导入，模组支持打开市场或导入本地库，所有可见资源均可举报 -->
   <!-- * 边界：下架或不可用块保留原位置并阻断下载与预览；三类游戏附件严格共享同一头部结构、字阶与右侧主按钮对齐轴 -->
-  <div v-if="isTakenDown" class="forum-resource-takedown" role="status">
+  <div v-if="isTakenDown" class="forum-resource-takedown" :data-resource-id="resourceId" role="status">
     <AlertCircle :size="15" />
     <span>{{ takenDownText }}</span>
   </div>
@@ -128,7 +188,12 @@ function openExternalUrl(url?: string): void {
   <!-- * 说明：去除占满整栏的灰框与底部常驻文件栏，由图片自身尺寸撑开紧凑画框，仅保留 1px 内发丝边与轻阴影辅助区分浅色/深色背景 -->
   <!-- * 交互：点击图片打开原图灯箱；悬停或键盘聚焦时在图片右下角轻盈浮现「查看大图 / 举报」磨砂胶囊，文件名与大小收纳入灯箱底栏 -->
   <!-- * 边界：保留 .forum-media-block 类名供文章目录/资源快捷跳转定位；裂图时原位退化为统一下架/失败提示条 -->
-  <figure v-else-if="resource && resource.type === 'image'" class="forum-media-block is-image">
+  <figure
+    v-else-if="resource && resource.type === 'image'"
+    class="forum-media-block is-image"
+    :data-resource-id="resource.id"
+    data-resource-type="image"
+  >
     <div v-if="mediaLoadFailed" class="forum-resource-takedown">
       <AlertCircle :size="15" />
       <span>图片加载失败或已下架</span>
@@ -140,7 +205,7 @@ function openExternalUrl(url?: string): void {
         'ds-bracket-hover': !imageLoading,
         'is-loading': imageLoading,
       }"
-      @click="!imageLoading && (lightboxOpen = true)"
+      @click="openImageLightbox"
     >
       <ForumMediaImage
         :src="mediaUrl"
@@ -154,75 +219,56 @@ function openExternalUrl(url?: string): void {
           type="button"
           class="image-float-btn is-zoom"
           aria-label="查看大图"
-          @click="lightboxOpen = true"
+          @click="openImageLightbox"
         >
           <ZoomIn :size="12.5" :stroke-width="2" />
           <span>查看大图</span>
         </button>
-        <span class="image-float-sep" aria-hidden="true" />
-        <n-tooltip placement="top">
-          <template #trigger>
-            <button
-              type="button"
-              class="image-float-btn is-report"
-              aria-label="举报资源"
-              @click="emit('report-resource', resource)"
-            >
-              <Flag :size="12" :stroke-width="1.9" />
-            </button>
-          </template>
-          举报此图片
-        </n-tooltip>
+        <template v-if="!hideReportButton">
+          <span class="image-float-sep" aria-hidden="true" />
+          <n-tooltip placement="top">
+            <template #trigger>
+              <button
+                type="button"
+                class="image-float-btn is-report"
+                aria-label="举报资源"
+                @click="emit('report-resource', resource)"
+              >
+                <Flag :size="12" :stroke-width="1.9" />
+              </button>
+            </template>
+            举报此图片
+          </n-tooltip>
+        </template>
       </div>
     </div>
 
-    <n-modal v-model:show="lightboxOpen" preset="card" :title="resource.name" class="forum-lightbox-modal" style="width: min(92vw, 960px);">
-      <div class="forum-lightbox-body">
-        <div class="lightbox-image-frame" :class="{'is-loading': lightboxImageLoading}">
-          <ForumMediaImage
-            :src="mediaUrl"
-            :alt="resource.name"
-            mode="intrinsic"
-            loading="eager"
-            @state-change="lightboxImageLoading = $event === 'loading'"
-          />
-        </div>
-      </div>
-      <template #footer>
-        <div class="forum-lightbox-footer">
-          <div class="lightbox-meta type-mono">
-            <span class="lightbox-meta-name" :title="resource.name">{{ resource.name }}</span>
-            <template v-if="resource.size">
-              <span class="lightbox-meta-sep" aria-hidden="true">·</span>
-              <span>{{ formatFileSize(resource.size) }}</span>
-            </template>
-          </div>
-          <button
-            type="button"
-            class="lightbox-report-btn"
-            @click="lightboxOpen = false; emit('report-resource', resource)"
-          >
-            <Flag :size="12.5" />
-            <span>举报资源</span>
-          </button>
-        </div>
-      </template>
-    </n-modal>
+    <CommunityImageLightbox
+      v-if="!externalLightbox"
+      v-model:show="lightboxOpen"
+      :images="standaloneLightboxImages"
+      @report="resource && emit('report-resource', resource)"
+    />
   </figure>
 
-  <figure v-else-if="resource && resource.type === 'video'" class="forum-media-block is-video">
+  <figure
+    v-else-if="resource && resource.type === 'video'"
+    class="forum-media-block is-video"
+    :data-resource-id="resource.id"
+    data-resource-type="video"
+  >
     <div v-if="mediaLoadFailed" class="forum-resource-takedown">
       <AlertCircle :size="15" />
       <span>视频加载失败或已下架</span>
     </div>
     <template v-else>
       <div class="forum-video-stage">
-        <video :src="mediaUrl" controls preload="metadata" @error="mediaLoadFailed = true" />
+        <video @play="playForumVideo" :src="mediaUrl" controls preload="metadata" @error="mediaLoadFailed = true" />
       </div>
       <figcaption class="forum-media-caption">
         <span class="caption-name" :title="resource.name"><Film :size="13" />{{ resource.name }}</span>
         <span v-if="resource.size" class="caption-size">{{ formatFileSize(resource.size) }}</span>
-        <button type="button" class="caption-report" @click="emit('report-resource', resource)">
+        <button v-if="!hideReportButton" type="button" class="caption-report" @click="emit('report-resource', resource)">
           <Flag :size="12" />举报资源
         </button>
       </figcaption>
@@ -231,8 +277,19 @@ function openExternalUrl(url?: string): void {
 
   <!-- ~ 统一工坊附件条（蓝图 / 模组 / 存档） -->
   <!-- * 说明：去除彩色图标底盒与高饱和实心主按钮，以裸线性图标 + 统一三段式规格信息 + 克制右对齐操作栏统一三类资源语言 -->
-  <!-- * 边界：保留根类名 .forum-game-card 供文章正文定位与高亮联动；蓝图卡下方无缝衔接平面预览视口 -->
-  <div v-else-if="resource" class="forum-game-card" :class="{'is-blueprint-card': resource.type === 'blueprint'}">
+  <!-- * 交互：帖子正文蓝图默认展开预览；评论区启用 collapsibleBlueprintPreview 时默认收起，点击「展开预览」后按需挂载 -->
+  <!-- * 边界：保留根类名 .forum-game-card 供文章正文定位与高亮联动；窄容器下头部优雅换行且标题省略不溢出 -->
+  <div
+    v-else-if="resource"
+    class="forum-game-card"
+    :data-resource-id="resource.id"
+    :data-resource-type="resource.type"
+    :class="{
+      'is-blueprint-card': resource.type === 'blueprint',
+      'is-collapsible-blueprint': resource.type === 'blueprint' && collapsibleBlueprintPreview,
+      'is-preview-expanded': showBlueprintPreview,
+    }"
+  >
     <div class="card-header">
       <span class="card-glyph" aria-hidden="true">
         <FileCode2 v-if="resource.type === 'blueprint'" :size="18" :stroke-width="1.65" />
@@ -255,24 +312,40 @@ function openExternalUrl(url?: string): void {
         <!-- 次级操作统一放在主操作左侧，保证所有卡片的主操作右边缘对齐同一条竖轴 -->
         <template v-if="resource.type === 'blueprint'">
           <button
+            v-if="collapsibleBlueprintPreview"
+            type="button"
+            class="res-btn is-ghost is-preview-toggle"
+            :class="{'is-active': previewExpanded}"
+            :aria-expanded="previewExpanded"
+            @click="toggleBlueprintPreview"
+          >
+            <EyeOff v-if="previewExpanded" :size="13" :stroke-width="1.85" />
+            <Eye v-else :size="13" :stroke-width="1.85" />
+            <span>{{ previewExpanded ? '收起预览' : '展开预览' }}</span>
+          </button>
+          <button
             type="button"
             class="res-btn is-ghost"
+            :class="{'is-loading': isActionBusy('copy-blueprint')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('copy-blueprint')"
             @click="emit('copy-blueprint', resource)"
           >
             <Loader2 v-if="isActionBusy('copy-blueprint')" :size="13" class="res-spin" />
             <Copy v-else :size="13" :stroke-width="1.85" />
-            <span>复制编码</span>
+            <span>{{ isActionBusy('copy-blueprint') ? '复制中…' : '复制编码' }}</span>
           </button>
           <button
             type="button"
             class="res-btn is-primary"
+            :class="{'is-loading': isActionBusy('import-blueprint')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('import-blueprint')"
             @click="emit('import-blueprint', resource)"
           >
             <Loader2 v-if="isActionBusy('import-blueprint')" :size="13" class="res-spin" />
             <Download v-else :size="13" :stroke-width="1.9" />
-            <span>导入蓝图库</span>
+            <span>{{ isActionBusy('import-blueprint') ? '导入中…' : '导入蓝图库' }}</span>
           </button>
         </template>
 
@@ -280,12 +353,14 @@ function openExternalUrl(url?: string): void {
           <button
             type="button"
             class="res-btn is-primary"
+            :class="{'is-loading': isActionBusy('import-save')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('import-save')"
             @click="emit('import-save', resource)"
           >
             <Loader2 v-if="isActionBusy('import-save')" :size="13" class="res-spin" />
             <Download v-else :size="13" :stroke-width="1.9" />
-            <span>导入存档库</span>
+            <span>{{ isActionBusy('import-save') ? '导入中…' : '导入存档库' }}</span>
           </button>
         </template>
 
@@ -306,12 +381,14 @@ function openExternalUrl(url?: string): void {
           <button
             type="button"
             class="res-btn is-primary"
+            :class="{'is-loading': isActionBusy('open-thunderstore')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('open-thunderstore')"
             @click="emit('open-thunderstore', resource)"
           >
             <Loader2 v-if="isActionBusy('open-thunderstore')" :size="13" class="res-spin" />
             <Store v-else :size="13" :stroke-width="1.85" />
-            <span>{{ resource.version ? `查看 v${resource.version}` : '模组市场查看' }}</span>
+            <span>{{ isActionBusy('open-thunderstore') ? '打开中…' : (resource.version ? `查看 v${resource.version}` : '模组市场查看') }}</span>
           </button>
         </template>
 
@@ -319,37 +396,61 @@ function openExternalUrl(url?: string): void {
           <button
             type="button"
             class="res-btn is-primary"
+            :class="{'is-loading': isActionBusy('import-mod')}"
             :disabled="isBusy"
+            :aria-busy="isActionBusy('import-mod')"
             @click="emit('import-mod', resource)"
           >
             <Loader2 v-if="isActionBusy('import-mod')" :size="13" class="res-spin" />
             <Download v-else :size="13" :stroke-width="1.9" />
-            <span>导入模组库</span>
+            <span>{{ isActionBusy('import-mod') ? '导入中…' : '导入模组库' }}</span>
           </button>
         </template>
 
-        <span class="action-sep" aria-hidden="true" />
+        <template v-if="!hideReportButton">
+          <span class="action-sep" aria-hidden="true" />
 
-        <n-tooltip>
-          <template #trigger>
-            <button
-              type="button"
-              class="res-btn is-icon is-report"
-              :disabled="isBusy"
-              aria-label="举报资源"
-              @click="emit('report-resource', resource)"
-            >
-              <Flag :size="13" :stroke-width="1.85" />
-            </button>
-          </template>
-          举报此资源
-        </n-tooltip>
+          <n-tooltip>
+            <template #trigger>
+              <button
+                type="button"
+                class="res-btn is-icon is-report"
+                :disabled="isBusy"
+                aria-label="举报资源"
+                @click="emit('report-resource', resource)"
+              >
+                <Flag :size="13" :stroke-width="1.85" />
+              </button>
+            </template>
+            举报此资源
+          </n-tooltip>
+        </template>
       </div>
     </div>
 
-    <div v-if="resource.type === 'blueprint'" class="card-preview-shell">
-      <ForumBlueprintPreview :resource="resource" />
-    </div>
+    <!-- ~ 多蓝图防崩折叠提示条 -->
+    <!-- * 说明：当开启折叠保护且预览收起时，提供整条可点击的清晰展开提示，避免读者忽略蓝图预览能力 -->
+    <button
+      v-if="resource.type === 'blueprint' && collapsibleBlueprintPreview && !previewExpanded"
+      type="button"
+      class="blueprint-collapsed-bar"
+      @click="toggleBlueprintPreview"
+    >
+      <span class="collapsed-bar-left">
+        <Layers :size="13" :stroke-width="1.8" class="collapsed-bar-icon" aria-hidden="true" />
+        <span class="collapsed-bar-text">多蓝图防卡顿折叠中 · 点击按需展开工程图 / 立体预览</span>
+      </span>
+      <span class="collapsed-bar-cta">
+        <span>展开预览</span>
+        <ChevronDown :size="13" :stroke-width="2" aria-hidden="true" />
+      </span>
+    </button>
+
+    <Transition name="bp-preview-reveal">
+      <div v-if="showBlueprintPreview" class="card-preview-shell">
+        <ForumBlueprintPreview :resource="resource" />
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -636,7 +737,7 @@ function openExternalUrl(url?: string): void {
 }
 
 .card-info {
-  flex: 1 1 200px;
+  flex: 1 1 160px;
   min-width: 0;
 }
 
@@ -682,7 +783,10 @@ function openExternalUrl(url?: string): void {
 .card-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
+  max-width: 100%;
   flex-shrink: 0;
   margin-left: auto;
 }
@@ -723,10 +827,31 @@ function openExternalUrl(url?: string): void {
     cursor: not-allowed;
   }
 
+  &.is-loading:disabled {
+    opacity: 0.92;
+    cursor: progress;
+    border-color: var(--ds-brand);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+  }
+
   &.is-ghost:hover:not(:disabled) {
     background: var(--ds-hover-bg);
     border-color: var(--ds-border-subtle);
     color: var(--ds-text-primary);
+  }
+
+  &.is-ghost.is-active {
+    border-color: var(--ds-border-default);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+    font-weight: 600;
+
+    &:hover:not(:disabled) {
+      border-color: var(--ds-border-strong);
+      background: var(--ds-pressed-bg);
+      color: var(--ds-brand);
+    }
   }
 
   &.is-primary {
@@ -771,6 +896,18 @@ function openExternalUrl(url?: string): void {
   }
 }
 
+:root[data-theme='dark'] .res-btn.is-ghost.is-active {
+  border-color: rgb(76 194 255 / 0.24);
+  background: rgb(76 194 255 / 0.07);
+  color: var(--ds-brand);
+
+  &:hover:not(:disabled) {
+    border-color: rgb(76 194 255 / 0.44);
+    background: rgb(76 194 255 / 0.14);
+    color: #9be0ff;
+  }
+}
+
 .res-spin {
   animation: res-btn-spin 800ms linear infinite;
 }
@@ -784,6 +921,68 @@ function openExternalUrl(url?: string): void {
   }
 }
 
+.blueprint-collapsed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 14px;
+  border: none;
+  border-top: 1px dashed var(--ds-border-subtle);
+  background: color-mix(in srgb, var(--ds-bg-app) 68%, var(--ds-bg-panel));
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+
+    .collapsed-bar-cta {
+      color: var(--ds-brand);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-brand);
+    outline-offset: -2px;
+  }
+}
+
+.collapsed-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.collapsed-bar-icon {
+  color: var(--ds-brand);
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.collapsed-bar-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collapsed-bar-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--ds-text-secondary);
+  transition: color 140ms ease;
+}
+
 .card-preview-shell {
   min-height: clamp(356px, 46vh, 456px);
   border-top: 1px solid var(--ds-border-subtle);
@@ -791,75 +990,33 @@ function openExternalUrl(url?: string): void {
   overflow: hidden;
 }
 
-.forum-lightbox-body {
-  display: flex;
-  justify-content: center;
-  max-height: 76vh;
-  overflow: auto;
+.bp-preview-reveal-enter-active,
+.bp-preview-reveal-leave-active {
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.lightbox-image-frame {
-  --forum-image-max-height: 74vh;
-  position: relative;
-  display: inline-block;
-  max-width: 100%;
-  line-height: 0;
-  border-radius: 4px;
-  overflow: hidden;
+.bp-preview-reveal-enter-from,
+.bp-preview-reveal-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
 
-  &.is-loading {
-    display: block;
-    width: 560px;
-    max-width: 100%;
+@media (prefers-reduced-motion: reduce) {
+  .bp-preview-reveal-enter-active,
+  .bp-preview-reveal-leave-active {
+    transition: none;
+  }
+
+  .bp-preview-reveal-enter-from,
+  .bp-preview-reveal-leave-to {
+    transform: none;
   }
 }
 
-.forum-lightbox-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.lightbox-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--ds-text-muted);
-}
-
-.lightbox-meta-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lightbox-meta-sep {
-  opacity: 0.45;
-  flex-shrink: 0;
-}
-
-.lightbox-report-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
-
-  &:hover {
-    background: var(--ds-error-bg);
-    color: var(--ds-error);
-  }
+.ds-page-animations-off .bp-preview-reveal-enter-active,
+.ds-page-animations-off .bp-preview-reveal-leave-active {
+  transition: none;
 }
 </style>

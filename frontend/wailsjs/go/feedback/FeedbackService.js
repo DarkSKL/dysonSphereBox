@@ -14,6 +14,10 @@ export function Like(arg1) {
   return window['go']['feedback']['FeedbackService']['Like'](arg1);
 }
 
+export function Limits(arg1) {
+  return window['go']['feedback']['FeedbackService']['Limits'](arg1);
+}
+
 export function Map(arg1) {
   return window['go']['feedback']['FeedbackService']['Map'](arg1);
 }
@@ -22,8 +26,8 @@ export function Mine(arg1) {
   return window['go']['feedback']['FeedbackService']['Mine'](arg1);
 }
 
-export function Notices(arg1) {
-  return window['go']['feedback']['FeedbackService']['Notices'](arg1);
+export function PrepareImages(arg1, arg2) {
+  return window['go']['feedback']['FeedbackService']['PrepareImages'](arg1, arg2);
 }
 
 export function Preview(arg1) {
@@ -38,8 +42,8 @@ export function Publish(arg1) {
   return window['go']['feedback']['FeedbackService']['Publish'](arg1);
 }
 
-export function ReadNotice(arg1) {
-  return window['go']['feedback']['FeedbackService']['ReadNotice'](arg1);
+export function ReleaseLocalPreviews(arg1) {
+  return window['go']['feedback']['FeedbackService']['ReleaseLocalPreviews'](arg1);
 }
 
 export function Reply(arg1) {
@@ -48,6 +52,14 @@ export function Reply(arg1) {
 
 export function Seen(arg1) {
   return window['go']['feedback']['FeedbackService']['Seen'](arg1);
+}
+
+export function SelectImages(arg1) {
+  return window['go']['feedback']['FeedbackService']['SelectImages'](arg1);
+}
+
+export function StageDroppedImages(arg1, arg2) {
+  return window['go']['feedback']['FeedbackService']['StageDroppedImages'](arg1, arg2);
 }
 
 export function Withdraw(arg1) {

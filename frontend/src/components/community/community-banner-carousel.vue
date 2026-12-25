@@ -289,6 +289,7 @@ onBeforeUnmount(() => {
             v-if="imageSrc && imageStates.get(imageKey) !== 'failed'"
             :key="imageKey"
             :src="imageSrc"
+            :loading="isPrimarySlide(index) ? 'eager' : 'lazy'"
             :class="{'is-loaded': imageStates.get(imageKey) === 'loaded'}"
             alt=""
             draggable="false"

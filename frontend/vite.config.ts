@@ -1,5 +1,5 @@
 import {defineConfig} from 'vite'
-import {existsSync, readFileSync} from 'node:fs'
+import {existsSync, mkdirSync, readFileSync} from 'node:fs'
 import {fileURLToPath, URL} from 'node:url'
 import VueRouter from 'unplugin-vue-router/vite'
 import vue from '@vitejs/plugin-vue'
@@ -13,8 +13,25 @@ import {barrelImportOptimizerPlugin} from './tools/vite-barrel-optimizer/plugin.
 const frontendDir = fileURLToPath(new URL('.', import.meta.url))
 const resourcesDir = fileURLToPath(new URL('../resources', import.meta.url))
 
+// 发布构建使用独立声明文件，避免与开发服务器同时写入 src 下的声明。
+function vuePlugins(command: 'build' | 'serve') {
+  const declarations = command === 'build' ? '.cache/build' : 'src'
+  if (command === 'build') {
+    mkdirSync(new URL(`./${declarations}/`, import.meta.url), {recursive: true})
+  }
+  return [
+    VueRouter({routesFolder: 'src/pages', dts: `${declarations}/typed-router.d.ts`}),
+    vue(),
+    Components({
+      dts: `${declarations}/components.d.ts`,
+      directoryAsNamespace: true,
+      resolvers: [NaiveUiResolver()],
+    }),
+  ]
+}
+
 // https://vitejs.dev/config/
-export default defineConfig({
+export default defineConfig(({command}) => ({
   build: {
     // 关闭仅用于终端展示的逐文件 gzip 统计，减少数百个产物文件的压缩开销。
     reportCompressedSize: false,
@@ -24,8 +41,12 @@ export default defineConfig({
     // 触发临时依赖重打包，进而引发 504 Outdated Optimize Dep 导致异步面板加载失败或整页重载。
     include: [
       'unplugin-vue-router/runtime',
+      '@lucide/vue',
+      '@tabler/icons-vue',
+      '@tanstack/vue-query',
       'mitt',
       'three',
+      'three/examples/jsm/libs/meshopt_simplifier.module.js',
       'three/examples/jsm/loaders/GLTFLoader.js',
       'three/examples/jsm/loaders/KTX2Loader.js',
       'three/examples/jsm/postprocessing/EffectComposer.js',
@@ -102,16 +123,7 @@ export default defineConfig({
       },
     },
     modelCompressionPlugin(),
-    VueRouter({
-      routesFolder: 'src/pages',
-      dts: 'src/typed-router.d.ts',
-    }),
-    vue(),
-    Components({
-      dts: 'src/components.d.ts',
-      directoryAsNamespace: true,
-      resolvers: [NaiveUiResolver()],
-    }),
+    ...vuePlugins(command),
     barrelImportOptimizerPlugin(),
   ]
-})
+}))

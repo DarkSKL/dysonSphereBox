@@ -1,4 +1,4 @@
-import { contract } from '../../wailsjs/go/models'
+import type { contract } from '../../wailsjs/go/models'
 
 // =============== Mod 安装类型 ===============
 // 说明：集中声明 Mod 页与安装器事件共享的前端类型，避免页面和组合式函数重复维护事件结构。
@@ -15,5 +15,6 @@ export interface InstallProgressPayload {
   message: string
   state: string
   errorMessage: string
+  updatedAt?: string
   conflict?: contract.InstallConflictDTO
 }

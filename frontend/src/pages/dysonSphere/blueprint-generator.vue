@@ -104,6 +104,25 @@ const previewStatus = computed(() => {
   if (w.code && !w.showPreview) return {state: 'idle', text: '预览已折叠'}
   return {state: w.previewState, text: previewLabels[w.previewState]}
 })
+// =============== 预览操作提示 ===============
+// 说明：按钮与手动提示共用生成条件；量化过期时先引导重新计算。
+const canGeneratePreview = computed(() => Boolean(w.plan && !w.quantStale && !w.solving && !w.importing && !w.generating))
+const autoPreviewRefreshing = computed(() => w.autoRun && w.targetsReady && w.detail && !w.loadingDataset && !w.importing && !w.error && !w.generationFailed)
+const previewActionHint = computed(() => {
+  if (w.targetRateError) return '请先修正目标产量，再计算并生成蓝图'
+  if (w.importing) return '正在导入方案，请稍候'
+  if (w.loadingDataset || !w.detail) return '等待量化数据集加载'
+  if (w.solving) return '正在计算产线，请稍候'
+  if (!w.targetsReady) return '请先补全量化参数，再计算并生成蓝图'
+  if (w.autoRun) {
+    if (w.generationFailed) return w.code ? '最近一次生成未成功，当前显示上次成功结果' : '蓝图生成失败，请查看错误详情'
+    if (w.error) return '请处理量化错误后再刷新预览'
+    return '产线计算完成后将自动生成蓝图'
+  }
+  if (!canGeneratePreview.value) return w.code ? '参数已改变，请先点击「计算」，再生成蓝图' : '请先点击「计算」，再生成蓝图'
+  if (w.generationFailed && w.code) return '最近一次生成未成功，点击「生成」重试'
+  return w.code ? '参数已改变，点击「生成」刷新预览' : '量化已完成，点击「生成」预览蓝图'
+})
 const onFile = async (event: Event): Promise<void> => {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -224,7 +243,8 @@ const resizeByKey = (event: KeyboardEvent): void => {
         <n-button v-if="showBlueprintRegion || w.code" size="small" quaternary aria-label="导出报告" :title="w.code ? '预览并导出蓝图俯视图与工程分析 PNG 报告' : '等待蓝图生成或导入后即可导出工程报告'" :disabled="!w.code || w.loadingDataset" @click="openReportModal"><template #icon><FileImage :size="14" /></template>导出报告</n-button>
       </div>
     </header>
-    <n-alert v-if="w.error" type="error" closable class="bench-alert" @close="w.error = null"><GenerationError :failure="w.error" /></n-alert>
+    <n-alert v-if="w.targetRateError" type="error" class="bench-alert">{{ w.targetRateError }}</n-alert>
+    <n-alert v-else-if="w.error" type="error" closable class="bench-alert" @close="w.error = null"><GenerationError :failure="w.error" /></n-alert>
 
     <!-- ~ 上层：量化求解工作区（节点流图 / 总线量化表 + 参数检查器） -->
     <div class="bench-graph">
@@ -250,7 +270,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
         <!-- 蓝图名称：留空即按目标自动命名，输入后改为手动名称 -->
         <n-input v-if="previewTab === 'preview'" v-model:value="w.customName" size="tiny" class="name-input" :placeholder="w.autoName" maxlength="60" clearable aria-label="蓝图名称（留空自动命名）" :title="w.nameIsAuto ? `自动命名：${w.autoName}` : '手动名称，清空恢复自动命名'" />
         <div v-if="previewTab === 'preview'" class="preview-actions">
-          <n-button v-if="!w.autoRun" size="tiny" type="primary" :loading="w.generating" :disabled="!w.plan || w.quantStale || w.solving || w.importing" @click="w.generate"><template #icon><Sparkles :size="13" /></template>生成</n-button>
+          <n-button v-if="!w.autoRun" size="tiny" type="primary" :loading="w.generating" :disabled="!canGeneratePreview" @click="w.generate"><template #icon><Sparkles :size="13" /></template>生成</n-button>
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" aria-label="复制蓝图" @click="w.copy"><template #icon><Copy :size="14" /></template></n-button></template>复制蓝图编码</n-tooltip>
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" aria-label="导出文本" @click="w.download"><template #icon><Download :size="14" /></template></n-button></template>导出文本</n-tooltip>
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" :loading="w.saving" aria-label="存入蓝图库" @click="w.save"><template #icon><Save :size="14" /></template></n-button></template>存入蓝图库</n-tooltip>
@@ -266,12 +286,12 @@ const resizeByKey = (event: KeyboardEvent): void => {
             <Sparkles v-else :size="22" />
             <p v-if="w.code && !w.showPreview">{{ w.previewNotice || '预览已折叠' }}</p>
             <p v-else-if="w.generating">{{ w.generationProgress || '正在准备生成' }}…</p>
-            <p v-else>产线计算完成后会自动生成蓝图，并在这里实时预览。</p>
+            <p v-else>{{ previewActionHint }}</p>
             <n-button v-if="w.code && !w.showPreview" size="tiny" @click="w.showPreview = true">仍然打开预览</n-button>
           </div>
           <div v-if="w.previewStale && w.code" class="preview-overlay">
-            <OrbitalLoader v-if="!w.generationFailed && (w.generating || w.autoRun)" size="xs" inline :label="w.generating ? '正在生成，当前显示上次成功结果' : '参数已改变，正在刷新预览…'" />
-            <template v-else>{{ w.generationFailed ? '最近一次生成未成功，当前显示上次成功结果' : '参数已改变，点击「生成」刷新预览' }}</template>
+            <OrbitalLoader v-if="w.generating || autoPreviewRefreshing" size="xs" inline :label="w.generating ? '正在生成，当前显示上次成功结果' : '参数已改变，正在刷新预览…'" />
+            <template v-else>{{ previewActionHint }}</template>
           </div>
         </div>
         <!-- 平面预览：首次切换到该标签时才创建场景，之后保持挂载以保留舞台与播放进度 -->
@@ -288,7 +308,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
     <!-- ~ 最右侧：生成事件时间流（调试） -->
     <!-- * 说明：纵跨网格与预览两层，实时列出蓝图生成事件卡片，点击查看原始消息 -->
     <!-- * 边界：只旁路观察事件，不影响生成、预览与任务过滤；仅在检查面板开启调试模式时挂载，关闭后记录随之清空 -->
-    <div v-if="generationDebugOptions.debugMode && showBlueprintRegion" class="bench-timeline"><EventTimeline :feed="previewFeed" :can-generate="Boolean(w.plan && !w.quantStale && !w.solving && !w.importing)" :generating="w.generating" @generate="w.generate" /></div>
+    <div v-if="generationDebugOptions.debugMode && showBlueprintRegion" class="bench-timeline"><EventTimeline :feed="previewFeed" :can-generate="canGeneratePreview" :generating="w.generating" @generate="w.generate" /></div>
 
     <n-modal v-model:show="w.importVisible" preset="card" title="导入蓝图反算 / 方案编码" class="import-modal" style="width: min(680px, 92vw)">
       <p class="muted">支持粘贴 <code>BLUEPRINT:</code> 蓝图串进行只读反算，或粘贴 <code>DSBPLAN:1:</code> 方案编码直接还原全部量化配置并重新求解。</p>
@@ -309,7 +329,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
 
 <style scoped lang="scss">
 // 命名区域：提示条按需出现时不会挤占其它行；网格与预览按分隔比例分配剩余高度。
-.quant-workbench { display: grid; height: 100%; min-height: 600px; box-sizing: border-box; overflow: hidden; grid-template-areas: 'bar bar' 'alert alert' 'graph timeline' 'split timeline' 'preview timeline'; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; grid-template-rows: auto auto minmax(240px, calc((100% - 120px) * var(--split-ratio))) 10px minmax(200px, 1fr); padding: 14px var(--ds-page-padding-x) 14px; color: var(--ds-text-primary); }
+.quant-workbench { display: grid; height: 100%; min-height: 600px; box-sizing: border-box; overflow: hidden; grid-template-areas: 'bar bar' 'alert alert' 'graph timeline' 'split timeline' 'preview timeline'; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; grid-template-rows: auto auto minmax(240px, calc((100% - 120px) * var(--split-ratio))) 10px minmax(200px, 1fr); padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 14px; color: var(--ds-text-primary); }
 .bench-bar { position: relative; z-index: 2; grid-area: bar; }
 .bench-alert { grid-area: alert; }
 .bench-graph { grid-area: graph; }

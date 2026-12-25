@@ -14,6 +14,10 @@ export function BatchDeleteSaves(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['BatchDeleteSaves'](arg1);
 }
 
+export function CheckModDependencies(arg1, arg2) {
+  return window['go']['environment']['EnvironmentManagerService']['CheckModDependencies'](arg1, arg2);
+}
+
 export function ConfirmBlueprintMigration(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['ConfirmBlueprintMigration'](arg1);
 }
@@ -26,12 +30,20 @@ export function DeleteBlueprintItem(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['DeleteBlueprintItem'](arg1);
 }
 
+export function DeleteMecha(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['DeleteMecha'](arg1);
+}
+
 export function DeleteMod(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['DeleteMod'](arg1);
 }
 
 export function DeleteSave(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['DeleteSave'](arg1);
+}
+
+export function DeleteShell(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['DeleteShell'](arg1);
 }
 
 export function DisableBlueprint(arg1) {
@@ -66,6 +78,10 @@ export function GetBlueprintDetail(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['GetBlueprintDetail'](arg1);
 }
 
+export function GetMechaPreview(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['GetMechaPreview'](arg1);
+}
+
 export function GetModDetail(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['GetModDetail'](arg1);
 }
@@ -78,8 +94,28 @@ export function GetOverview() {
   return window['go']['environment']['EnvironmentManagerService']['GetOverview']();
 }
 
+export function GetShellCode(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['GetShellCode'](arg1);
+}
+
+export function GetShellPreview(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['GetShellPreview'](arg1);
+}
+
 export function ImportBlueprintFiles(arg1, arg2) {
   return window['go']['environment']['EnvironmentManagerService']['ImportBlueprintFiles'](arg1, arg2);
+}
+
+export function ImportBlueprintPack(arg1, arg2) {
+  return window['go']['environment']['EnvironmentManagerService']['ImportBlueprintPack'](arg1, arg2);
+}
+
+export function ImportBlueprintPackToFolder(arg1, arg2) {
+  return window['go']['environment']['EnvironmentManagerService']['ImportBlueprintPackToFolder'](arg1, arg2);
+}
+
+export function ImportMechas(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['ImportMechas'](arg1);
 }
 
 export function ImportMod(arg1) {
@@ -90,8 +126,20 @@ export function ImportSaves(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['ImportSaves'](arg1);
 }
 
+export function ImportShellFiles(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['ImportShellFiles'](arg1);
+}
+
+export function InspectModPackage(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['InspectModPackage'](arg1);
+}
+
 export function ListBlueprints(arg1, arg2) {
   return window['go']['environment']['EnvironmentManagerService']['ListBlueprints'](arg1, arg2);
+}
+
+export function ListMechas(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['ListMechas'](arg1);
 }
 
 export function ListMods(arg1) {
@@ -100,6 +148,10 @@ export function ListMods(arg1) {
 
 export function ListSaves(arg1) {
   return window['go']['environment']['EnvironmentManagerService']['ListSaves'](arg1);
+}
+
+export function ListShells(arg1) {
+  return window['go']['environment']['EnvironmentManagerService']['ListShells'](arg1);
 }
 
 export function MoveBlueprintItem(arg1, arg2) {
@@ -112,6 +164,10 @@ export function OpenBlueprintLibraryDir() {
 
 export function OpenBlueprintRealDir() {
   return window['go']['environment']['EnvironmentManagerService']['OpenBlueprintRealDir']();
+}
+
+export function OpenMechaDirectory() {
+  return window['go']['environment']['EnvironmentManagerService']['OpenMechaDirectory']();
 }
 
 export function OpenModLibraryDir() {
@@ -134,6 +190,10 @@ export function OpenSaveRealDir() {
   return window['go']['environment']['EnvironmentManagerService']['OpenSaveRealDir']();
 }
 
+export function OpenShellDirectory() {
+  return window['go']['environment']['EnvironmentManagerService']['OpenShellDirectory']();
+}
+
 export function PreviewBlueprintMigration(arg1, arg2, arg3, arg4) {
   return window['go']['environment']['EnvironmentManagerService']['PreviewBlueprintMigration'](arg1, arg2, arg3, arg4);
 }
@@ -144,6 +204,10 @@ export function PreviewInitialSync(arg1) {
 
 export function QuickImportBlueprint(arg1, arg2, arg3) {
   return window['go']['environment']['EnvironmentManagerService']['QuickImportBlueprint'](arg1, arg2, arg3);
+}
+
+export function QuickImportShell(arg1, arg2) {
+  return window['go']['environment']['EnvironmentManagerService']['QuickImportShell'](arg1, arg2);
 }
 
 export function RecoverInterruptedOperations() {
@@ -190,6 +254,14 @@ export function SelectEnvironmentExportDirectory() {
   return window['go']['environment']['EnvironmentManagerService']['SelectEnvironmentExportDirectory']();
 }
 
+export function SelectMechaImportFiles() {
+  return window['go']['environment']['EnvironmentManagerService']['SelectMechaImportFiles']();
+}
+
+export function SelectMechaRootDirectory() {
+  return window['go']['environment']['EnvironmentManagerService']['SelectMechaRootDirectory']();
+}
+
 export function SelectModImportDirectory() {
   return window['go']['environment']['EnvironmentManagerService']['SelectModImportDirectory']();
 }
@@ -204,6 +276,10 @@ export function SelectSaveImportFiles() {
 
 export function SelectSaveRootDirectory() {
   return window['go']['environment']['EnvironmentManagerService']['SelectSaveRootDirectory']();
+}
+
+export function SelectShellImportFiles() {
+  return window['go']['environment']['EnvironmentManagerService']['SelectShellImportFiles']();
 }
 
 export function SetEnvironmentRootDirectory(arg1, arg2) {

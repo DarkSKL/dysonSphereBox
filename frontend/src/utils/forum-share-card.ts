@@ -1,5 +1,11 @@
 import appIconUrl from '../assets/images/appicon.png'
 import {defaultAvatarUrl} from '../pages/services/account'
+import {
+  drawCanvasEmojiLines,
+  layoutCanvasEmojiText,
+  preloadCanvasEmojiImages,
+} from './canvas-emoji-text'
+import {FORUM_EMOJI_KEY_PATTERN} from './forum-emojis'
 import {createQrCodeMatrix} from './qrcode'
 
 // =============== 论坛帖子分享卡片（编辑刊物风海报）渲染器 ===============
@@ -219,16 +225,27 @@ export function clearShareCardAssetCache(): void {
 }
 
 // =============== 正文摘录清洗 ===============
-// 说明：剥离 Markdown 标记、资源槽位与表情短码，保留纯净可读的摘录句子。
-// 边界：若正文仅重复标题或仅有附件无文字，返回空串，由版式优雅省略摘录段。
+// 说明：剥离 Markdown 标记、样式/分栏标签与资源槽位，完整保留 [[emoji:<pack>:<id>]] 供 Canvas 渲染真实表情图片。
+// 边界：先以私有区占位符保护表情键（避免 _ 等字符被 Markdown 去修饰规则误删），若正文仅重复标题或无有效内容则返回空串。
+const SHARE_EMOJI_TOKEN_PATTERN = new RegExp(
+  `\\[\\[emoji:(?:${FORUM_EMOJI_KEY_PATTERN.source.slice(1, -1)})\\]\\]`,
+  'g',
+)
+
 export function extractShareCardExcerpt(body: string, fallbackExcerpt = '', title = ''): string {
   const source = (body || fallbackExcerpt || '').trim()
   if (!source) return ''
-  const cleaned = source
+  const preservedEmojis: string[] = []
+  const tokenized = source.replace(SHARE_EMOJI_TOKEN_PATTERN, (token) => {
+    const idx = preservedEmojis.push(token) - 1
+    return `\uE000${idx}\uE001`
+  })
+  const cleaned = tokenized
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[\[resource:[^\]]+\]\]/g, ' ')
     .replace(/\[\[mention:\d+\|([^\]]+)\]\]/g, '@$1')
-    .replace(/\[\[emoji:[a-z][a-z0-9_-]{0,23}:[a-z][a-z0-9_-]{0,31}\]\]/g, '[表情]')
+    .replace(/\[\[\/?style(?::[^\]]*)?\]\]/g, '')
+    .replace(/\[\[\/?(?:columns(?::[^\]]*)?|col)\]\]/g, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
@@ -239,6 +256,7 @@ export function extractShareCardExcerpt(body: string, fallbackExcerpt = '', titl
     .replace(/\r?\n+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
+    .replace(/\uE000(\d+)\uE001/g, (_, idxStr: string) => preservedEmojis[Number(idxStr)] ?? '')
 
   if (!cleaned) return ''
   const normalizedTitle = title.trim()
@@ -322,14 +340,21 @@ export function warmShareCardStaticAssets(): void {
   void loadSafeImage(defaultAvatarUrl, COVER_TIMEOUT_MS)
 }
 
-/** 打开分享弹窗时与短链请求并行预加载封面和作者头像，消除串行等待。 */
-export function preloadShareCardAssets(coverUrl?: string, authorAvatarUrl?: string): void {
+/** 打开分享弹窗时与短链请求并行预加载封面、作者头像与摘录内联表情，消除串行等待。 */
+export function preloadShareCardAssets(
+  coverUrl?: string,
+  authorAvatarUrl?: string,
+  excerpt?: string,
+): void {
   warmShareCardStaticAssets()
   if (coverUrl) {
     void loadSafeImage(coverUrl, COVER_TIMEOUT_MS)
   }
   if (authorAvatarUrl && authorAvatarUrl !== defaultAvatarUrl) {
     void loadSafeImage(authorAvatarUrl, AVATAR_TIMEOUT_MS)
+  }
+  if (excerpt) {
+    void preloadCanvasEmojiImages(excerpt)
   }
 }
 
@@ -653,11 +678,12 @@ export async function renderForumShareCard(
   theme: ShareCardTheme,
   options: RenderShareCardOptions = {},
 ): Promise<RenderedShareCard> {
-  const [, coverImg, avatarImg, appIconImg] = await Promise.all([
+  const [, coverImg, avatarImg, appIconImg, emojiImages] = await Promise.all([
     ensureFontsReady(),
     input.coverUrl ? loadSafeImage(input.coverUrl, COVER_TIMEOUT_MS) : Promise.resolve(null),
     resolveAvatarForFirstPaint(input.authorAvatarUrl, options.onAvatarReady),
     loadSafeImage(appIconUrl, COVER_TIMEOUT_MS),
+    preloadCanvasEmojiImages(input.excerpt),
   ])
 
   const palette = PALETTES[theme]
@@ -676,9 +702,19 @@ export async function renderForumShareCard(
   const excerptFont = `400 14px ${FONT_UI}`
   const excerptLineHeight = 24
   measureCtx.font = excerptFont
-  const excerptLines = input.excerpt
-    ? wrapLines(measureCtx, input.excerpt, CONTENT_W, hasCover ? 4 : 5)
-    : []
+  const excerptLayout = input.excerpt
+    ? layoutCanvasEmojiText(measureCtx, input.excerpt, emojiImages, {
+      maxWidth: CONTENT_W,
+      maxLines: hasCover ? 4 : 5,
+      lineHeight: excerptLineHeight,
+      emojiSize: 20,
+      emojiPadX: 2,
+      allowLarge: true,
+      largeEmojiSize: 32,
+      largeEmojiGap: 6,
+      largeLineHeight: 36,
+    })
+    : {lines: [], lineHeight: excerptLineHeight, isLarge: false}
 
   // 动态纵高：无封面时保持充裕呼吸留白，拒绝局促堆叠。
   const bodyTopStart = hasCover ? COVER_H : 0
@@ -687,9 +723,11 @@ export async function renderForumShareCard(
   const ruleGap = hasCover ? 14 : 16
   const titleTopGap = hasCover ? 18 : 24
   const titleBlockH = Math.max(1, titleLines.length) * titleLineHeight
-  const excerptGap = excerptLines.length > 0 ? 16 : 0
-  const excerptBlockH = excerptLines.length > 0 ? excerptLines.length * excerptLineHeight : 0
-  const authorTopGap = excerptLines.length > 0 ? 24 : 26
+  const excerptGap = excerptLayout.lines.length > 0 ? 16 : 0
+  const excerptBlockH = excerptLayout.lines.length > 0
+    ? excerptLayout.lines.length * excerptLayout.lineHeight
+    : 0
+  const authorTopGap = excerptLayout.lines.length > 0 ? 24 : 26
   const authorRowH = 26
   const bodyBottomPad = 28
 
@@ -790,15 +828,12 @@ export async function renderForumShareCard(
   })
   y += titleBlockH
 
-  // 6. 正文摘录（干净无框、舒展行距）
-  if (excerptLines.length > 0) {
+  // 6. 正文摘录（干净无框、舒展行距，支持社区内联表情图混排）
+  if (excerptLayout.lines.length > 0) {
     y += excerptGap
     ctx.font = excerptFont
     ctx.fillStyle = palette.textBody
-    ctx.textBaseline = 'top'
-    excerptLines.forEach((line, idx) => {
-      ctx.fillText(line, PAD_X, y + idx * excerptLineHeight)
-    })
+    drawCanvasEmojiLines(ctx, excerptLayout, PAD_X, y)
     y += excerptBlockH
   }
 

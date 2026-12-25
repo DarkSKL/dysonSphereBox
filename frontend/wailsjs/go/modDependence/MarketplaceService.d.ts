@@ -5,6 +5,8 @@ import {modTranslation} from '../models';
 
 export function GetRemotePackageList(arg1:string,arg2:number,arg3:number,arg4:string):Promise<modDependence.RemotePackageListData>;
 
+export function GetThunderstoreCatalog(arg1:string,arg2:boolean):Promise<Array<modDependence.RemoteModPackageDTO>>;
+
 export function RefreshRemotePackageList(arg1:string,arg2:number,arg3:number,arg4:string):Promise<modDependence.RemotePackageListData>;
 
 export function ResolveThunderstorePackage(arg1:string,arg2:string,arg3:string):Promise<modDependence.RemoteModPackageDTO>;

@@ -6,6 +6,7 @@ package main
 
 import (
 	boxAPI "DysonSphereBox/apiDefinition/boxServer"
+	marketAPI "DysonSphereBox/apiDefinition/market"
 	"DysonSphereBox/constant/logging"
 	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core/diagnostics"
@@ -23,8 +24,8 @@ import (
 
 	"DysonSphereBox/core"
 	communityHelper "DysonSphereBox/helper/community"
-	legacyMigration "DysonSphereBox/helper/modDependence/installer/migration/legacy"
-	v2Installer "DysonSphereBox/helper/modDependence/installer/v2"
+	marketHelper "DysonSphereBox/helper/market"
+	"DysonSphereBox/helper/modDependence/engine/task"
 	systemHelper "DysonSphereBox/helper/system"
 	accountHelper "DysonSphereBox/helper/system/account"
 	"DysonSphereBox/helper/system/deeplink"
@@ -50,6 +51,7 @@ var databaseTemplate []byte
 type App struct {
 	// stopCommunityWarmup 职责：回收社区观察者；使用：shutdown；边界：初始化失败时为空。
 	stopCommunityWarmup func()
+	resourceSyncDone    chan struct{}
 	// databaseReady 在本次进程的 SQLite 迁移结束后关闭，让首屏配置读取同步于初始化。
 	databaseReady chan struct{}
 	// 职责：保存 Wails runtime 上下文，供目录选择器等窗口级 API 使用。
@@ -77,7 +79,7 @@ func NewApp() *App {
 // startup 在 Wails 启动时初始化全局基础设施。
 // 职责：保存 runtime context、初始化数据库，并执行启动恢复任务。
 // 使用：Wails 框架在应用启动后自动调用一次。
-// 边界：启动恢复只调用 installer 子包的遗留文件修复和中断安装恢复；具体业务流程仍放在服务层。
+// 边界：按恢复依赖调度启动任务，安装及环境业务仍由相应模块实现。
 func (a *App) startup(ctx context.Context) {
 	defer diagnostics.CapturePanic("backend.startup")
 	target := a.parseDeepLink(os.Args[1:], "startup")
@@ -95,7 +97,7 @@ func (a *App) startup(ctx context.Context) {
 	if target != nil {
 		diagnostics.Default.Record(logging.Entry{
 			Action: "接收桌面分享深链", Level: logging.Info, Source: "backend.deeplink",
-			Reason: "冷启动参数包含合法论坛分享协议", Namespace: "system.deeplink.received",
+			Reason: "冷启动参数包含合法分享协议", Namespace: "system.deeplink.received",
 			Handler: logging.System, Data: map[string]interface{}{"source": "startup"},
 		})
 		runtime.EventsEmit(ctx, systemConstant.DeepLinkRuntimeEvent, target)
@@ -108,9 +110,12 @@ func (a *App) startup(ctx context.Context) {
 	accountHelper.ConfigureCacheUpdates(func(update requestcache.Update) {
 		runtime.EventsEmit(ctx, systemConstant.CacheUpdatedRuntimeEvent, update)
 	})
-	err := accountHelper.ServerRequests().Loader.LoadAll(boxAPI.Endpoints()...)
+	err := accountHelper.ServerRequests().Loader.LoadAll(append(boxAPI.Endpoints(), marketAPI.Endpoints()...)...)
 	if err == nil {
 		err = core.InitDatabase(databaseTemplate)
+	}
+	if err == nil {
+		service.ServiceGroupApp.SystemServiceGroup.ApplyStartupDisplayScale(ctx)
 	}
 	close(a.databaseReady)
 	if err == nil {
@@ -129,19 +134,54 @@ func (a *App) startup(ctx context.Context) {
 	if err := logStore.Start(core.GLOBAL.DB); err != nil {
 		diagnostics.Default.Record(logging.Entry{Action: "重建日志索引失败", Level: logging.Error, Source: "backend.logging", Reason: "文件回放返回错误，仍可读取文件证据", Namespace: "system.logging.indexFailed", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})
 	}
-	if err := legacyMigration.RepairScopedBepInExFiles(); err != nil {
-		systemHelper.RecordFailure("system", "recovery", "legacyRepair", "修复历史 Mod 文件失败", err, nil)
-	}
-	if err := v2Installer.RecoverInterruptedRemotePackageInstalls(); err != nil {
-		systemHelper.RecordFailure("system", "recovery", "modInstall", "恢复中断的 Mod 安装失败", err, nil)
-	}
+	a.resourceSyncDone = make(chan struct{})
 	environmentManagerService := environmentService.EnvironmentManagerService{}
 	if _, err := environmentManagerService.RecoverInterruptedOperations(); err != nil {
 		systemHelper.RecordFailure("system", "recovery", "environment", "恢复环境操作失败", err, nil)
+		close(a.resourceSyncDone)
+		return
+	}
+	go a.syncLocalResources(ctx, func() {
+		runtime.EventsEmit(ctx, systemConstant.ResourceSilentSyncedEvent)
+	})
+}
+
+// syncLocalResources 职责：在启动恢复后独立核验市场导入记录和本地资源状态。
+// 使用：startup 在后台调用，完成后通过 notify 通知资源页刷新。
+// 边界：失败只记诊断，取消或两步均失败时不通知；退出时始终释放关闭流程的等待。
+// 逻辑流：1. 等待启动窗口 => 2. 核验市场索引 => 3. 即使市场失败也复核环境 => 4. 至少一步成功则通知。
+func (a *App) syncLocalResources(ctx context.Context, notify func()) {
+	defer close(a.resourceSyncDone)
+	timer := time.NewTimer(400 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	marketErr := marketHelper.SyncAllImportRecords()
+	if ctx.Err() != nil {
+		return
+	}
+	if marketErr != nil {
+		systemHelper.RecordFailure("system", "resourceSync", "market", "静默核验市场导入记录失败", marketErr, nil)
+	}
+	envErr := environmentService.ReconcileLocalResourceStates(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if envErr != nil {
+		systemHelper.RecordFailure("system", "resourceSync", "environment", "静默复核本地资源状态失败", envErr, nil)
+	}
+	if ctx.Err() == nil && (marketErr == nil || envErr == nil) {
+		notify()
 	}
 }
 
-// ConsumePendingDeepLink 取出一个尚未交付的论坛分享深链。
+// ConsumePendingDeepLink 职责：取出一个尚未交付的论坛或资源市场分享深链。
 // 使用：前端安装事件监听后拉取；边界：槽位为空返回 nil，已取出的目标只交付一次。
 func (a *App) ConsumePendingDeepLink() *deeplink.Target {
 	a.deepLinkMu.Lock()
@@ -175,7 +215,7 @@ func (a *App) onSecondInstanceLaunch(data options.SecondInstanceData) {
 	if target != nil {
 		diagnostics.Default.Record(logging.Entry{
 			Action: "接收桌面分享深链", Level: logging.Info, Source: "backend.deeplink",
-			Reason: "单实例回调收到合法论坛分享协议", Namespace: "system.deeplink.received",
+			Reason: "单实例回调收到合法分享协议", Namespace: "system.deeplink.received",
 			Handler: logging.System, Data: map[string]interface{}{"source": "secondInstance"},
 		})
 		runtime.EventsEmit(ctx, systemConstant.DeepLinkRuntimeEvent, target)
@@ -187,7 +227,7 @@ func (a *App) parseDeepLink(args []string, source string) *deeplink.Target {
 	return deeplink.FirstTarget(args, func(position int) {
 		diagnostics.Default.Record(logging.Entry{
 			Action: "忽略无效深链", Level: logging.Warn, Source: "backend.deeplink",
-			Reason: "启动参数不符合论坛分享协议", Namespace: "system.deeplink.invalidURI",
+			Reason: "启动参数不符合分享协议", Namespace: "system.deeplink.invalidURI",
 			Handler: logging.System, Data: map[string]interface{}{"source": source, "position": position},
 		})
 	})
@@ -253,11 +293,22 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.stopCommunityWarmup != nil {
 		a.stopCommunityWarmup()
 	}
+	if a.resourceSyncDone != nil {
+		select {
+		case <-a.resourceSyncDone:
+		case <-time.After(time.Second):
+		}
+	}
 	cleanupContext, cancelCleanup := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := service.ServiceGroupApp.FactoryServiceGroup.ReleaseResources(cleanupContext); err != nil {
 		diagnostics.Default.Record(logging.Entry{Action: "等待工厂生成退出超时", Level: logging.Error, Source: "backend.shutdown", Reason: "候选计算未在关闭期限内退出", Namespace: "factory.generation.shutdown", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})
 	}
 	cancelCleanup()
+	drainContext, cancelDrain := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := task.Drain(drainContext); err != nil {
+		systemHelper.RecordFailure("system", "recovery", "modInstallDrain", "等待模组任务退出超时", err, nil)
+	}
+	cancelDrain()
 	logStore.Stop()
 	if err := core.CloseDatabase(); err != nil {
 		diagnostics.Default.Record(logging.Entry{Action: "关闭数据库失败", Level: logging.Error, Source: "backend.shutdown", Reason: "数据库关闭返回错误", Namespace: "system.database.closeFailed", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})

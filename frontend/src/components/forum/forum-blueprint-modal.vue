@@ -18,7 +18,7 @@ import {
 } from '../../../wailsjs/go/environment/EnvironmentManagerService'
 import type {environment} from '../../../wailsjs/go/models'
 import {forumLimits} from '../../composables/forum/useForumLimits'
-import {selectForumResourceFile} from '../../services/forum'
+import {releaseForumLocalPreviews, selectForumResourceFiles} from '../../services/forum'
 import type {ForumBlueprintDraft, ForumSelectedLocalFile} from '../../types/forum'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import {
@@ -48,10 +48,14 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
-  (event: 'confirm', draft: ForumBlueprintDraft): void
+  (event: 'confirm', draft: ForumBlueprintDraft | ForumBlueprintDraft[]): void
 }>()
 
-const maxBlueprintBytes = computed(() => forumLimits.value.files.maxBlueprintBytes)
+const unlimitedResources = computed(() => (
+  forumLimits.value.post.unlimitedResources || forumLimits.value.reply.unlimitedResources
+))
+const unlimitedSingleFileSize = computed(() => forumLimits.value.files.unlimitedSingleFileSize)
+const maxBlueprintBytes = computed(() => unlimitedSingleFileSize.value ? Infinity : forumLimits.value.files.maxBlueprintBytes)
 const message = useMessage()
 
 const skeletonRows = [
@@ -74,7 +78,8 @@ const totalFolders = ref(0)
 const keyword = ref('')
 const loading = ref(false)
 const loadError = ref('')
-const selectedId = ref('')
+const selectedOrder = ref<string[]>([])
+const selectedBlueprintsMap = ref<Record<string, environment.EnvironmentBlueprintItem>>({})
 const highlightedId = ref('')
 const confirming = ref(false)
 const pickingLocal = ref(false)
@@ -159,9 +164,24 @@ const navigableItems = computed(() => filteredItems.value.filter((item) => (
   item.type === 'folder' || !resolveBlueprintDisabledReason(item)
 )))
 
-const selectedItem = computed<environment.EnvironmentBlueprintItem | null>(() => (
-  items.value.find((item) => item.id === selectedId.value && item.type === 'blueprint') ?? null
+const selectedIdSet = computed(() => new Set(selectedOrder.value))
+
+const selectedItems = computed<environment.EnvironmentBlueprintItem[]>(() => (
+  selectedOrder.value
+    .map((id) => selectedBlueprintsMap.value[id])
+    .filter((item): item is environment.EnvironmentBlueprintItem => Boolean(item && !resolveBlueprintDisabledReason(item)))
 ))
+
+const selectedTotalBytes = computed(() => (
+  selectedItems.value.reduce((sum, item) => sum + Math.max(0, item.sizeBytes || 0), 0)
+))
+
+const selectedItem = computed<environment.EnvironmentBlueprintItem | null>(() => {
+  if (highlightedId.value && selectedBlueprintsMap.value[highlightedId.value]) {
+    return selectedBlueprintsMap.value[highlightedId.value]
+  }
+  return selectedItems.value[selectedItems.value.length - 1] ?? null
+})
 
 const highlightedItem = computed<environment.EnvironmentBlueprintItem | null>(() => (
   filteredItems.value.find((item) => item.id === highlightedId.value) ?? null
@@ -189,7 +209,7 @@ const selectedMetaMetrics = computed(() => {
   }
 })
 
-const inlineCodeBytes = computed(() => new TextEncoder().encode(inlineCode.value.trim()).length)
+const inlineCodeBytes = computed(() => new TextEncoder().encode(inlineCode.value).length)
 const isInlineTooLarge = computed(() => inlineCodeBytes.value > maxBlueprintBytes.value)
 
 const canConfirm = computed(() => {
@@ -197,13 +217,40 @@ const canConfirm = computed(() => {
   if (activeTab.value === 'inline') {
     return inlineName.value.trim().length > 0 && inlineCode.value.trim().length > 0 && !isInlineTooLarge.value
   }
-  const item = selectedItem.value
-  if (!item) return false
-  if (resolveBlueprintDisabledReason(item)) return false
-  const ext = (item.extension || '').toLowerCase()
-  if (ext === '.txt' && !resolveBlueprintLibraryPath(item)) return false
-  return true
+  if (!selectedItems.value.length) return false
+  return selectedItems.value.every((item) => {
+    if (resolveBlueprintDisabledReason(item)) return false
+    const ext = (item.extension || '').toLowerCase()
+    if (ext === '.txt' && !resolveBlueprintLibraryPath(item)) return false
+    return true
+  })
 })
+
+function clearBlueprintSelection(): void {
+  selectedOrder.value = []
+  selectedBlueprintsMap.value = {}
+}
+
+function selectSingleBlueprint(item: environment.EnvironmentBlueprintItem): void {
+  selectedOrder.value = [item.id]
+  selectedBlueprintsMap.value = {[item.id]: item}
+}
+
+function toggleBlueprintSelection(item: environment.EnvironmentBlueprintItem): void {
+  if (!unlimitedResources.value) {
+    selectSingleBlueprint(item)
+    return
+  }
+  if (selectedIdSet.value.has(item.id)) {
+    selectedOrder.value = selectedOrder.value.filter((id) => id !== item.id)
+    const nextMap = {...selectedBlueprintsMap.value}
+    delete nextMap[item.id]
+    selectedBlueprintsMap.value = nextMap
+  } else {
+    selectedOrder.value = [...selectedOrder.value, item.id]
+    selectedBlueprintsMap.value = {...selectedBlueprintsMap.value, [item.id]: item}
+  }
+}
 
 // =============== 托管目录加载与异步蓝图结构解析 ===============
 async function loadBlueprintDirectory(parentId: string, refreshOverview = false): Promise<void> {
@@ -227,8 +274,8 @@ async function loadBlueprintDirectory(parentId: string, refreshOverview = false)
     totalBlueprints.value = page.totalBlueprints ?? 0
     totalFolders.value = page.totalFolders ?? 0
 
-    // 若当前目录存在与 initial 路径匹配的蓝图，自动回显选中态
-    if (props.initial?.mode === 'file' && props.initial.file?.path) {
+    // 若当前目录存在与 initial 路径匹配的蓝图且尚未选择，自动回显选中态
+    if (props.initial?.mode === 'file' && props.initial.file?.path && !selectedOrder.value.length) {
       const targetKey = normalizePathForCompare(props.initial.file.path)
       const matched = items.value.find((item) => (
         item.type === 'blueprint'
@@ -236,15 +283,11 @@ async function loadBlueprintDirectory(parentId: string, refreshOverview = false)
         && normalizePathForCompare(resolveBlueprintLibraryPath(item)) === targetKey
       ))
       if (matched) {
-        selectedId.value = matched.id
+        selectSingleBlueprint(matched)
         highlightedId.value = matched.id
         void ensureBlueprintDetail(matched)
-      } else if (!items.value.some((item) => item.id === selectedId.value)) {
-        selectedId.value = ''
-        highlightedId.value = ''
       }
-    } else if (!items.value.some((item) => item.id === selectedId.value)) {
-      selectedId.value = ''
+    } else if (!items.value.some((item) => item.id === highlightedId.value)) {
       highlightedId.value = ''
     }
   } catch (error) {
@@ -293,6 +336,8 @@ watch(() => props.show, (open) => {
   keyword.value = ''
   loadError.value = ''
   detailCache.value = {}
+  clearBlueprintSelection()
+  highlightedId.value = ''
   if (props.initial?.mode === 'inline') {
     activeTab.value = 'inline'
     inlineName.value = props.initial.name
@@ -339,7 +384,9 @@ function moveHighlight(delta: 1 | -1): void {
   if (!nextItem) return
   highlightedId.value = nextItem.id
   if (nextItem.type === 'blueprint') {
-    selectedId.value = nextItem.id
+    if (!unlimitedResources.value || selectedOrder.value.length <= 1) {
+      selectSingleBlueprint(nextItem)
+    }
     void ensureBlueprintDetail(nextItem)
   }
   scrollRowIntoView(nextItem.id)
@@ -365,7 +412,13 @@ function handleCommandKeydown(event: KeyboardEvent): void {
       return
     }
     if (!resolveBlueprintDisabledReason(current)) {
-      selectedId.value = current.id
+      if (!selectedIdSet.value.has(current.id)) {
+        if (unlimitedResources.value) {
+          toggleBlueprintSelection(current)
+        } else {
+          selectSingleBlueprint(current)
+        }
+      }
       void confirmSelection()
     }
     return
@@ -386,28 +439,32 @@ function handleCommandKeydown(event: KeyboardEvent): void {
 function handleRowClick(item: environment.EnvironmentBlueprintItem): void {
   if (item.type === 'folder') {
     keyword.value = ''
-    selectedId.value = ''
     highlightedId.value = ''
     void loadBlueprintDirectory(item.id)
     return
   }
   if (resolveBlueprintDisabledReason(item)) return
-  selectedId.value = item.id
   highlightedId.value = item.id
+  toggleBlueprintSelection(item)
   void ensureBlueprintDetail(item)
 }
 
 function handleRowDoubleClick(item: environment.EnvironmentBlueprintItem): void {
   if (item.type !== 'blueprint' || resolveBlueprintDisabledReason(item)) return
-  selectedId.value = item.id
   highlightedId.value = item.id
+  if (!selectedIdSet.value.has(item.id)) {
+    if (unlimitedResources.value) {
+      toggleBlueprintSelection(item)
+    } else {
+      selectSingleBlueprint(item)
+    }
+  }
   void confirmSelection()
 }
 
 function navigateToFolder(parentId: string): void {
   if (parentId === currentParentId.value && !keyword.value) return
   keyword.value = ''
-  selectedId.value = ''
   highlightedId.value = ''
   void loadBlueprintDirectory(parentId)
 }
@@ -417,15 +474,13 @@ async function handlePickLocalFile(): Promise<void> {
   const seq = ++confirmSequence
   pickingLocal.value = true
   try {
-    const result = await selectForumResourceFile('blueprint')
-    if (!props.show || seq !== confirmSequence) return
+    const result = await selectForumResourceFiles('blueprint')
+    if (!props.show || seq !== confirmSequence) {
+      void releaseForumLocalPreviews(result.files.flatMap(file => file.previewToken ? [file.previewToken] : []))
+      return
+    }
     if (result.canceled || !result.files.length) return
-    const file = result.files[0]
-    emit('confirm', {
-      mode: 'file',
-      name: file.name,
-      file,
-    })
+    emit('confirm', result.files.map(file => ({mode: 'file' as const, name: file.name, file})))
     emit('update:show', false)
   } catch (error) {
     if (props.show && seq === confirmSequence) {
@@ -443,65 +498,66 @@ async function confirmSelection(): Promise<void> {
     emit('confirm', {
       mode: 'inline',
       name: inlineName.value.trim(),
-      blueprintCode: inlineCode.value.trim(),
+      blueprintCode: inlineCode.value,
     })
     emit('update:show', false)
     return
   }
 
-  const item = selectedItem.value
-  if (!item) return
-  const ext = (item.extension || '').toLowerCase()
+  const chosen = [...selectedItems.value]
+  if (!chosen.length) return
 
-  if (ext === '.bp') {
-    const seq = ++confirmSequence
-    confirming.value = true
-    try {
-      const detail = await ensureBlueprintDetail(item)
-      // 异步解析返回后确认弹窗仍打开且属于当前确认请求，避免用户中途关闭后静默插入。
-      if (!props.show || seq !== confirmSequence) return
-      const trimmedCode = detail?.code?.trim() || ''
-      if (!trimmedCode) {
-        message.error('无法读取该 .bp 蓝图编码，请改用 .txt 蓝图或手动粘贴编码。')
-        return
-      }
-      if (new TextEncoder().encode(trimmedCode).length > maxBlueprintBytes.value) {
-        message.error('该蓝图编码体积超出限制，无法插入。')
-        return
-      }
-      emit('confirm', {
-        mode: 'inline',
-        name: item.name,
-        blueprintCode: trimmedCode,
-      })
-      emit('update:show', false)
-    } finally {
-      if (seq === confirmSequence) {
-        confirming.value = false
+  const seq = ++confirmSequence
+  confirming.value = true
+  try {
+    const drafts: ForumBlueprintDraft[] = []
+    for (const item of chosen) {
+      const ext = (item.extension || '').toLowerCase()
+      if (ext === '.bp') {
+        const detail = await ensureBlueprintDetail(item)
+        if (!props.show || seq !== confirmSequence) return
+        const trimmedCode = detail?.code?.trim() || ''
+        if (!trimmedCode) {
+          message.error(`无法读取 .bp 蓝图「${item.name}」的编码，请改用 .txt 或手动粘贴编码。`)
+          return
+        }
+        if (new TextEncoder().encode(trimmedCode).length > maxBlueprintBytes.value) {
+          message.error(`蓝图「${item.name}」编码体积超出限制，无法插入。`)
+          return
+        }
+        drafts.push({
+          mode: 'inline',
+          name: item.name,
+          blueprintCode: trimmedCode,
+        })
+      } else {
+        const filePath = resolveBlueprintLibraryPath(item)
+        if (!filePath) {
+          message.error(`未能解析蓝图「${item.name}」的本地路径，请刷新后重试或改用本地选择。`)
+          return
+        }
+        const fileName = item.relativePath.replace(/\\/g, '/').split('/').pop() || `${item.name}.txt`
+        const file: ForumSelectedLocalFile = {
+          path: filePath,
+          name: fileName,
+          size: item.sizeBytes,
+          ext: '.txt',
+          contentType: 'text/plain; charset=utf-8',
+        }
+        drafts.push({
+          mode: 'file',
+          name: item.name || fileName,
+          file,
+        })
       }
     }
-    return
+    emit('confirm', drafts.length === 1 ? drafts[0] : drafts)
+    emit('update:show', false)
+  } finally {
+    if (seq === confirmSequence) {
+      confirming.value = false
+    }
   }
-
-  const filePath = resolveBlueprintLibraryPath(item)
-  if (!filePath) {
-    message.error('未能解析盒子蓝图库路径，请刷新后重试或改用本地选择。')
-    return
-  }
-  const fileName = item.relativePath.replace(/\\/g, '/').split('/').pop() || `${item.name}.txt`
-  const file: ForumSelectedLocalFile = {
-    path: filePath,
-    name: fileName,
-    size: item.sizeBytes,
-    ext: '.txt',
-    contentType: 'text/plain; charset=utf-8',
-  }
-  emit('confirm', {
-    mode: 'file',
-    name: item.name || fileName,
-    file,
-  })
-  emit('update:show', false)
 }
 </script>
 
@@ -509,7 +565,7 @@ async function confirmSelection(): Promise<void> {
   <!-- ~ 选择蓝图指令面板（高密度文件浏览器 + 粘贴蓝图编码） -->
   <!-- * 说明：采用单一细线分层结构展示盒子托管蓝图目录与文件，去除冗余卡片网格与胶囊标签；支持粘贴编码及本地 .txt 选择 -->
   <!-- * 交互：打开自动聚焦检索框；方向键 ↑/↓ 选择、Enter 进目录或插入正文、Backspace 返回上级、双击直接插入 -->
-  <!-- * 依赖：ForumResourcePickerShell、EnvironmentManagerService 与 selectForumResourceFile -->
+  <!-- * 依赖：ForumResourcePickerShell、EnvironmentManagerService 与 selectForumResourceFiles -->
   <!-- * 边界：二进制结构解析失败不阻塞合法 .txt 上传；超限、空文件与不支持格式置灰禁选 -->
   <ForumResourcePickerShell
     :show="show"
@@ -636,6 +692,7 @@ async function confirmSelection(): Promise<void> {
         ref="listViewportRef"
         class="rp-list-viewport"
         role="listbox"
+        :aria-multiselectable="unlimitedResources"
         aria-label="盒子托管蓝图列表"
       >
         <button
@@ -648,11 +705,11 @@ async function confirmSelection(): Promise<void> {
           :class="{
             'is-folder': item.type === 'folder',
             'is-enabled': item.type === 'blueprint' && item.state === 'enabled' && !resolveBlueprintDisabledReason(item),
-            'is-selected': selectedId === item.id || highlightedId === item.id,
+            'is-selected': selectedIdSet.has(item.id) || highlightedId === item.id,
             'is-disabled': item.type === 'blueprint' && Boolean(resolveBlueprintDisabledReason(item)),
           }"
           :disabled="item.type === 'blueprint' && Boolean(resolveBlueprintDisabledReason(item))"
-          :aria-selected="item.type === 'blueprint' ? selectedId === item.id : highlightedId === item.id"
+          :aria-selected="item.type === 'blueprint' ? selectedIdSet.has(item.id) : highlightedId === item.id"
           :title="resolveBlueprintDisabledReason(item) || `${item.name}${item.type === 'blueprint' ? `（${resolveBlueprintStatusText(item)}）` : ''}`"
           @click="handleRowClick(item)"
           @dblclick="handleRowDoubleClick(item)"
@@ -692,11 +749,11 @@ async function confirmSelection(): Promise<void> {
 
             <span
               class="rp-row-trail"
-              :class="{'is-brand': item.type === 'blueprint' && selectedId === item.id}"
+              :class="{'is-brand': item.type === 'blueprint' && selectedIdSet.has(item.id)}"
               aria-hidden="true"
             >
               <ChevronRight v-if="item.type === 'folder'" :size="14" />
-              <Check v-else-if="selectedId === item.id" :size="14" :stroke-width="2.4" />
+              <Check v-else-if="selectedIdSet.has(item.id)" :size="14" :stroke-width="2.4" />
             </span>
           </div>
         </button>
@@ -737,12 +794,21 @@ async function confirmSelection(): Promise<void> {
       <div v-if="isInlineTooLarge" class="rp-inline-status is-error" role="alert">
         蓝图编码体积超出限制，无法提交。
       </div>
+      <div v-else-if="unlimitedResources && unlimitedSingleFileSize" class="rp-inline-status">
+        不限个数与单文件体积，内联蓝图编码按 UTF-8 字节计入账号剩余存储空间。
+      </div>
     </div>
 
     <!-- 蓝图库模式：底部检视条 -->
     <template v-if="activeTab === 'library'" #inspector>
       <div class="rp-inspector">
-        <div v-if="selectedItem" class="rp-inspector-main">
+        <div v-if="selectedItems.length > 1" class="rp-inspector-main">
+          <span class="rp-inspector-title">已选 {{ selectedItems.length }} 份蓝图</span>
+          <span class="rp-inspector-sep" aria-hidden="true">·</span>
+          <span class="rp-inspector-muted">支持跨目录多选，确认后批量追加至正文</span>
+          <button type="button" class="rp-command-btn" @click="clearBlueprintSelection">清空已选</button>
+        </div>
+        <div v-else-if="selectedItem" class="rp-inspector-main">
           <span class="rp-inspector-title" :title="selectedItem.name">{{ selectedItem.name }}</span>
           <span v-if="resolveParentFolderHint(selectedItem.relativePath)" class="bp-inspector-folder type-mono">
             {{ resolveParentFolderHint(selectedItem.relativePath) }}
@@ -781,12 +847,12 @@ async function confirmSelection(): Promise<void> {
 
         <div v-else class="rp-inspector-main">
           <span class="rp-inspector-muted">
-            支持 .txt / .bp 蓝图，双击条目可快速插入
+            {{ unlimitedResources && unlimitedSingleFileSize ? '不限个数与单文件体积，仅受账号剩余存储空间限制 · 单击多选，双击快速插入' : '支持 .txt / .bp 蓝图，双击条目可快速插入' }}
           </span>
         </div>
 
-        <span v-if="selectedItem" class="rp-command-meta type-mono">
-          {{ formatFileSize(selectedItem.sizeBytes) }}
+        <span v-if="selectedItems.length > 0" class="rp-command-meta type-mono">
+          {{ formatFileSize(selectedTotalBytes) }}
         </span>
       </div>
     </template>
@@ -813,7 +879,7 @@ async function confirmSelection(): Promise<void> {
     <template #footer-right>
       <n-button size="small" secondary :disabled="confirming" @click="emit('update:show', false)">取消</n-button>
       <n-button size="small" type="primary" :loading="confirming" :disabled="!canConfirm" @click="confirmSelection">
-        插入到正文
+        {{ activeTab === 'library' && selectedItems.length > 1 ? `插入已选 (${selectedItems.length} 份)` : '插入到正文' }}
       </n-button>
     </template>
   </ForumResourcePickerShell>

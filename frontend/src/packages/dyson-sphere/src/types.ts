@@ -74,6 +74,8 @@ export interface DysonInteraction {
   wheelZoom: boolean;
   /** 按住鼠标中键拖动旋转视角，松开后自动复位 */
   orbitDrag: boolean;
+  /** 同时允许左键拖动旋转，须开启 orbitDrag，默认关闭以保留原有点击行为 */
+  primaryOrbitDrag?: boolean;
   /** 鼠标吸引太阳帆粒子，点击空白处散开 */
   pointerAttract: boolean;
 }

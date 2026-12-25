@@ -11,6 +11,7 @@ import (
 
 	api "DysonSphereBox/apiDefinition"
 	"DysonSphereBox/core/request"
+	"DysonSphereBox/helper/community/moderation"
 	"DysonSphereBox/helper/system/account"
 )
 
@@ -97,6 +98,9 @@ func requestFailure(err error) error {
 		reason = "canceled"
 	default:
 		if detail := request.Details(err); detail != nil {
+			if blocked := moderation.DecodeFailure(detail.Code, detail.Data); blocked != nil {
+				return blocked
+			}
 			reason = failureReason(detail)
 		}
 	}

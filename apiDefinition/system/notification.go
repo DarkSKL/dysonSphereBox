@@ -2,7 +2,9 @@ package system
 
 // 职责：定义桌面收件箱 HTTP 契约；使用：通知服务与请求封装；边界：路径相对于已配置的服务器前缀。
 
-// 职责：声明桌面通知路由；使用：按查询、标读和长连接选择；边界：服务端按当前凭据决定账号。
+import community "DysonSphereBox/apiDefinition/community"
+
+// 职责：声明桌面通知路由；使用：按查询、标读、删除和长连接选择；边界：服务端按当前凭据决定账号。
 const (
 	// APIURLNotificationStream 职责：订阅收件箱变化；使用：应用级 SSE；边界：事件仅提示重新查询。
 	APIURLNotificationStream = "/client/notify/stream"
@@ -12,6 +14,10 @@ const (
 	APIURLNotificationInbox = "/client/notify/inbox/getMyList"
 	// APIURLNotificationMarkRead 职责：写入站内信回执；使用：用户选择标读；边界：使用投递 ID。
 	APIURLNotificationMarkRead = "/client/notify/inbox/markRead"
+	// APIURLNotificationRemove 职责：删除指定投递；使用：单条或批量删除；边界：服务端仅处理当前账号的已读站内信。
+	APIURLNotificationRemove = "/client/notify/inbox/remove"
+	// APIURLNotificationRemoveRead 职责：清理全部已读投递；使用：一键清理；边界：覆盖当前账号全部分页。
+	APIURLNotificationRemoveRead = "/client/notify/inbox/removeRead"
 )
 
 // NotificationUnread 职责：描述未读汇总；使用：全局角标和分类；边界：不包含旧公告。
@@ -36,12 +42,20 @@ type NotificationPage struct {
 
 // NotificationDetail 职责：承载收件箱条目的结构化明细投影；使用：桌面站内信详情渲染；边界：仅包含服务端按模板白名单下发的收件人可见字段，缺失时全部省略。
 type NotificationDetail struct {
+	// RejectKind 职责：区分质量退回与违规；使用：作者侧界面；边界：缺省时兼容历史响应。
+	RejectKind string `json:"rejectKind,omitempty"`
+	// Suggestions 职责：提供修正建议；使用：作者侧界面；边界：缺省时兼容历史响应。
+	Suggestions []string `json:"suggestions,omitempty"`
+	// IssueTags 职责：标注问题类别；使用：作者侧界面；边界：缺省时兼容历史响应。
+	IssueTags []string `json:"issueTags,omitempty"`
 	// Action 职责：标识通知动作的稳定枚举；使用：前端驱动语义色、图标与状态文案；边界：未知枚举回退中性样式。
 	Action string `json:"action,omitempty"`
 	// ActorName 职责：记录操作人或审核人昵称快照；使用：站内信结构化元信息行；边界：无操作人时为空。
 	ActorName string `json:"actorName,omitempty"`
 	// ActorAvatar 职责：记录操作人或审核人头像地址；使用：站内信落款头像展示；边界：与论坛 authorAvatar 格式一致，无头像或系统自动操作时为空。
 	ActorAvatar string `json:"actorAvatar,omitempty"`
+	// ActorTitle 职责：承载操作人或审核人当前佩戴的头衔；使用：站内信落款展示；边界：系统自动操作、匿名或未佩戴头衔时由服务端省略。
+	ActorTitle *community.TitleBadge `json:"actorTitle,omitempty"`
 	// Reason 职责：承载收件人可见的原因或说明；使用：站内信结构化元信息区；边界：不含内部审计备注。
 	Reason string `json:"reason,omitempty"`
 	// ExpiresAt 职责：记录限时处置截止时间；使用：限时禁言等通知展示；边界：RFC3339 格式，永久或无期限时为空。
@@ -87,5 +101,17 @@ type NotificationReadRequest struct {
 // NotificationReadResult 职责：保留服务端写入结果；使用：按影响行数记录操作；边界：重复标读可返回零。
 type NotificationReadResult struct {
 	// Affected 职责：本次标读的行数；使用：判断是否产生新回执；边界：零可表示已读或撤回。
+	Affected int64 `json:"affected"`
+}
+
+// NotificationRemoveRequest 职责：携带待删除投递；使用：remove POST；边界：每批最多 200 个整数 ID。
+type NotificationRemoveRequest struct {
+	// IDs 职责：指定投递记录；使用：从待删除列表取得；边界：服务端仅删除当前账号的已读投递。
+	IDs []uint64 `json:"IDs"`
+}
+
+// NotificationRemoveResult 职责：保留删除结果；使用：呈现删除数量与记录操作；边界：重复删除可返回零。
+type NotificationRemoveResult struct {
+	// Affected 职责：统计实际删除行数；使用：单次结果或客户端分批累计；边界：不含未读及无权删除的投递。
 	Affected int64 `json:"affected"`
 }

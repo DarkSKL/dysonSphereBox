@@ -8,7 +8,7 @@ import {
   requestOpenAccountModal,
   verifiedAccountSession,
 } from '../../pages/services/account'
-import {serverEffectiveAddress} from '../../pages/services/server'
+import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
 import {
   createSponsorCheckout,
   SponsorError,
@@ -26,8 +26,8 @@ import type {
 // =============== 赞助卡片状态编排与回流刷新 ===============
 // 说明：集中维护游客匿名实时档位目录、已登录态权益快照与档位核对、方案选择、防重复跳链、
 //       浏览器回流定时补查及订单认领冷却状态。
-// 使用：由 components/system/about/sponsor-popover.vue 调用，接收浮卡显隐状态与外链打开回调。
-// 边界：账号切换或浮卡关闭时自动取消回流补查定时器；游客选档在登录后会按 verify 结果重新核对价格与在售状态。
+// 使用：由赞助弹窗或浮卡传入显隐状态与外链打开回调，常驻挂载时仅在打开期间加载数据。
+// 边界：账号切换或关闭时自动取消回流补查定时器；游客选档在登录后按最新核验结果核对价格与在售状态。
 
 interface SponsorBaselineSnapshot {
   readonly state: SponsorMembershipState
@@ -126,15 +126,18 @@ export function useSponsorCard(options: {
     return levels.value.find(item => item.level === selectedOption.value && item.hasPlanId) ?? null
   })
 
-  /** 当前是否可复用同账号、同方案、未过期的一次性跳链重新打开付款页 */
-  const canReopenActiveCheckout = computed(() => {
-    const record = activeCheckout.value
-    if (!record || !record.checkoutUrl) return false
+  /** 展示重开入口和实际点击时共用校验，预留十秒跳转时间，无法确认有效期时不复用。 */
+  const isCheckoutRecordFresh = (record: SponsorActiveCheckout, now = Date.now()): boolean => {
+    if (!record.checkoutUrl) return false
     if (record.sessionKey !== accountSessionKey.value) return false
     if (record.selection !== selectedOption.value) return false
     const expireMs = Date.parse(record.expireAt)
-    return Number.isFinite(expireMs) ? Date.now() < expireMs - 10_000 : true
-  })
+    return Number.isFinite(expireMs) && now < expireMs - 10_000
+  }
+
+  const canReopenActiveCheckout = computed(() => (
+    options.isOpen.value && !!activeCheckout.value && isCheckoutRecordFresh(activeCheckout.value)
+  ))
 
   /** 下一档升级差额（分）；无下一档目标时返回 null，差额下限为 0 */
   const nextTierGapCents = computed<number | null>(() => {
@@ -256,11 +259,8 @@ export function useSponsorCard(options: {
   }
 
   const applyVerification = (data: SponsorVerification): void => {
-    if (pendingGuestSelection.value) {
-      applyPendingGuestSelection(data)
-    } else {
-      reconcileSelection(data.levels)
-    }
+    // 订阅可能先收到缓存快照，游客选档须留给本次核验响应处理。
+    if (!pendingGuestSelection.value) reconcileSelection(data.levels)
     loadError.value = ''
     loadErrorReason.value = ''
 
@@ -317,6 +317,7 @@ export function useSponsorCard(options: {
   const loadGuestCatalog = async (mode: 'initial' | 'refresh' = 'initial'): Promise<boolean> => {
     const seq = ++catalogSequence
     const serverAddr = serverEffectiveAddress.value
+    const readyAtStart = serverAddressReady.value
 
     if (mode === 'initial' && !guestCatalog.value) {
       catalogLoading.value = true
@@ -337,6 +338,8 @@ export function useSponsorCard(options: {
       if (seq !== catalogSequence || serverAddr !== serverEffectiveAddress.value || isVerifiedAccount.value) {
         return false
       }
+      // 启动期发出的请求若在地址就绪后才失败，同址补读一次。
+      if (!readyAtStart && serverAddressReady.value && options.isOpen.value) return loadGuestCatalog(mode)
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '暂未获取到实时赞助档位，请稍后重试。')
       catalogError.value = err.message
       catalogErrorReason.value = err.reason
@@ -371,6 +374,7 @@ export function useSponsorCard(options: {
     try {
       const data = await sponsorRepository.verification.load(true, true)
       if (seq !== verifySequence || currentKey !== accountSessionKey.value) return false
+      if (options.isOpen.value && pendingGuestSelection.value) applyPendingGuestSelection(data)
       return Boolean(data)
     } catch (error) {
       if (seq !== verifySequence || currentKey !== accountSessionKey.value) return false
@@ -395,6 +399,8 @@ export function useSponsorCard(options: {
       const target = levels.value.find(item => item.level === selection)
       if (!target || !target.hasPlanId) return
     }
+    // 取消登录后主动改选，以最新选择为准，不再续接上一次登录请求。
+    pendingGuestSelection.value = null
     selectedOption.value = selection
     selectionInitialized.value = true
     checkoutError.value = ''
@@ -479,14 +485,24 @@ export function useSponsorCard(options: {
 
   /** 复用当前有效期内已创建的爱发电跳链再次打开系统浏览器，避免重复生成关联标识。 */
   const reopenActiveCheckout = (): void => {
-    if (!canReopenActiveCheckout.value || !activeCheckout.value) return
+    const record = activeCheckout.value
+    if (!record) return
+    // 弹窗长时间停留时计算属性可能未重新求值，点击时按当前时间重验。
+    if (!isCheckoutRecordFresh(record)) {
+      activeCheckout.value = null
+      awaitingPaymentReturn.value = false
+      checkoutBaseline = null
+      clearReturnTimers()
+      paymentFeedback.value = '该付款链接已过期或与当前账号、方案不匹配，请点击右下角按钮重新生成。'
+      return
+    }
     checkoutError.value = ''
     if (!awaitingPaymentReturn.value) {
       checkoutBaseline = captureBaseline(verification.value)
       awaitingPaymentReturn.value = true
     }
     paymentFeedback.value = '已重新打开刚才生成的爱发电付款页，支付完成后回到此处将自动刷新权益。'
-    options.onOpenUrl(activeCheckout.value.checkoutUrl)
+    options.onOpenUrl(record.checkoutUrl)
   }
 
   /** 用户主动提交爱发电成功订单号认领绑定。 */
@@ -601,17 +617,19 @@ export function useSponsorCard(options: {
     }
   })
 
-  watch(serverEffectiveAddress, (nextAddr, prevAddr) => {
-    if (nextAddr === prevAddr) return
+  watch([serverEffectiveAddress, serverAddressReady], ([nextAddr, ready], [prevAddr, wasReady]) => {
+    // 默认地址就绪时地址值可能不变，只补读启动期间失败的目录。
+    if (nextAddr === prevAddr && (!ready || !catalogError.value)) return
     resetGuestCatalog()
-    pendingGuestSelection.value = null
-    if (!isVerifiedAccount.value) {
-      selectionInitialized.value = false
-      selectedOption.value = 'custom'
-      if (options.isOpen.value) {
-        void loadGuestCatalog('initial')
+    // 首次校准仅更正查询作用域，实际切服才丢弃旧服务器下的游客选择。
+    if (wasReady && prevAddr) {
+      pendingGuestSelection.value = null
+      if (!isVerifiedAccount.value) {
+        selectionInitialized.value = false
+        selectedOption.value = 'custom'
       }
     }
+    if (!isVerifiedAccount.value && options.isOpen.value) void loadGuestCatalog('initial')
   })
 
   onMounted(() => {

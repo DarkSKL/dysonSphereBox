@@ -8,6 +8,8 @@ import (
 	"time"
 
 	communityAPI "DysonSphereBox/apiDefinition/community"
+	"DysonSphereBox/apiDefinition/community/pages"
+	feedbackAPI "DysonSphereBox/apiDefinition/feedback"
 	forumAPI "DysonSphereBox/apiDefinition/forum"
 	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core/requestcache"
@@ -102,9 +104,10 @@ func (s *NotificationService) keepConnected(parent context.Context, initial noti
 // markCommunityStale 职责：标记可能变化的社区缓存，包含论坛限制与子回复；使用：收到建连、消息或撤回事件时；边界：仅标脏当前会话，后续视图读取才会重验。
 func (s *NotificationService) markCommunityStale(session notification.Session) {
 	account.ServerRequests().MarkStale(requestcache.Scope{ID: session.Key, Context: session.Context},
+		feedbackAPI.MapAPI.ID, feedbackAPI.DetailAPI.ID, feedbackAPI.MineAPI.ID, feedbackAPI.PreviewAPI.ID, feedbackAPI.PreviewsAPI.ID,
 		forumAPI.CategoriesAPI.ID, forumAPI.LimitsAPI.ID, forumAPI.PostsAPI.ID, forumAPI.PostDetailAPI.ID,
-		forumAPI.RepliesAPI.ID, forumAPI.ReplyChildrenAPI.ID,
+		forumAPI.RepliesAPI.ID, forumAPI.ReplyChildrenAPI.ID, forumAPI.PostBundleAPI.ID,
 		forumAPI.AuthorProfileAPI.ID, forumAPI.MyPostsAPI.ID, forumAPI.MyPostDetailAPI.ID, forumAPI.MyOverviewAPI.ID,
-		forumAPI.MyTitlesAPI.ID, forumAPI.TitleStylesheetAPI.ID, communityAPI.BannersAPI.ID,
+		forumAPI.MyTitlesAPI.ID, forumAPI.TitleStylesheetAPI.ID, pages.HomeAPI.ID, pages.ProfileOverviewAPI.ID, pages.BootstrapAPI.ID, communityAPI.StudioOverviewAPI.ID,
 	)
 }

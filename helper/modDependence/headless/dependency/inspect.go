@@ -48,23 +48,28 @@ func Inspect(pluginRoot string) ([]contract.HeadlessDependencyStatus, error) {
 			continue
 		}
 
-		if manifest, err := readManifest(result.ManifestPath); err == nil {
-			if strings.TrimSpace(manifest.Name) != "" {
-				result.Name = manifest.Name
-			}
-			result.InstalledVersion = strings.TrimSpace(manifest.VersionNumber)
-			if strings.TrimSpace(manifest.Description) != "" {
-				result.Description = manifest.Description
-			}
-			if strings.TrimSpace(manifest.WebsiteURL) != "" {
-				result.Source = manifest.WebsiteURL
-			}
-		}
-
-		files := localComponentFiles(pluginRoot, item.Folder)
-		if record, ok := records[strings.ToLower(item.Folder)]; ok {
+		record, managed := records[strings.ToLower(item.Folder)]
+		var files []string
+		if managed {
 			result.InstalledVersion = record.version
 			files = record.files
+		} else {
+			files = localComponentFiles(pluginRoot, item.Folder)
+		}
+		if !managed || record.local {
+			if details, err := readManifest(result.ManifestPath); err == nil {
+				name := strings.TrimSpace(details.Name)
+				owner, _, _ := strings.Cut(item.Folder, "-")
+				if (name != "" && !strings.EqualFold(name, item.Name) && !strings.EqualFold(name, item.Folder)) ||
+					(details.Author != "" && !strings.EqualFold(strings.TrimSpace(details.Author), owner)) {
+					files = nil
+				} else {
+					result.InstalledVersion = strings.TrimSpace(details.VersionNumber)
+					if details.Description != "" {
+						result.Description = details.Description
+					}
+				}
+			}
 		}
 		for _, requiredFile := range item.RequiredFiles {
 			if !containsExistingFile(files, requiredFile) {

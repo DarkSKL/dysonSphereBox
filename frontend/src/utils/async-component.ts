@@ -43,12 +43,16 @@ export interface RetryDynamicImportOptions {
   readonly shouldContinue?: () => boolean
 }
 
+// 开发态 Vite 8 重优化大型依赖（如 @antv/g6、three）通常需要 4~6 秒，拉长退避窗口避免提前报错；生产态保持快速重试。
+const DEFAULT_IMPORT_RETRIES = import.meta.env.DEV ? 5 : 2
+const DEFAULT_IMPORT_BASE_DELAY_MS = import.meta.env.DEV ? 500 : 350
+
 export async function retryDynamicImport<T>(
   loader: () => Promise<T>,
   options: RetryDynamicImportOptions = {},
 ): Promise<T> {
-  const retries = options.retries ?? 2
-  const baseDelayMs = options.baseDelayMs ?? 350
+  const retries = options.retries ?? DEFAULT_IMPORT_RETRIES
+  const baseDelayMs = options.baseDelayMs ?? DEFAULT_IMPORT_BASE_DELAY_MS
   let lastError: unknown
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -74,8 +78,8 @@ export function defineResilientAsyncComponent<T extends Component = Component>(
   loader: AsyncComponentLoader<T>,
   options: {readonly retries?: number; readonly baseDelayMs?: number} = {},
 ): T {
-  const retries = options.retries ?? 2
-  const baseDelayMs = options.baseDelayMs ?? 350
+  const retries = options.retries ?? DEFAULT_IMPORT_RETRIES
+  const baseDelayMs = options.baseDelayMs ?? DEFAULT_IMPORT_BASE_DELAY_MS
   return defineAsyncComponent({
     loader,
     onError(error, retry, fail, attempts) {

@@ -15,6 +15,7 @@ import {useMessage} from 'naive-ui'
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
 import {
+  type ForumImageSelector,
   prepareForumDroppedImages,
   releaseForumLocalPreviews,
   selectForumImages,
@@ -73,6 +74,8 @@ const props = withDefaults(defineProps<{
   readonly show: boolean
   readonly maxCount: number
   readonly maxImageBytes?: number
+  /** 市场复用弹窗时提供自己的选图和暂存校验，缺省使用论坛服务。 */
+  readonly selectImages?: ForumImageSelector
   readonly disabled?: boolean
   /** 传入已有本地图片时进入单图二次裁剪模式 */
   readonly editingFile?: ForumSelectedLocalFile | null
@@ -126,7 +129,8 @@ interface ActivePointerDrag {
 let activeDrag: ActivePointerDrag | null = null
 
 const isEditMode = computed(() => Boolean(props.editingFile))
-const effectiveMaxImageBytes = computed(() => props.maxImageBytes ?? forumLimits.value.files.maxImageBytes)
+const effectiveMaxImageBytes = computed(() => !props.selectImages && forumLimits.value.files.unlimitedSingleFileSize
+  ? Infinity : props.maxImageBytes ?? forumLimits.value.files.maxImageBytes)
 const maxImageSizeLabel = computed(() => formatForumByteLimit(effectiveMaxImageBytes.value))
 const remainingSlots = computed(() => (isEditMode.value ? 0 : Math.max(0, props.maxCount - queue.value.length)))
 const isBusy = computed(() => picking.value || exporting.value || props.disabled)
@@ -583,7 +587,9 @@ async function handlePickImages(): Promise<void> {
   const seq = ++pickSeq
   picking.value = true
   try {
-    const result = await selectForumImages(pickLimit)
+    const result = props.selectImages
+      ? {files: await props.selectImages(pickLimit), canceled: false}
+      : await selectForumImages(pickLimit)
     if (!props.show || seq !== pickSeq) {
       const stray = result.files.map((f) => f.previewToken).filter((t): t is string => Boolean(t))
       if (stray.length) void releaseForumLocalPreviews(stray)
@@ -596,6 +602,7 @@ async function handlePickImages(): Promise<void> {
       queue.value = []
       decodedImages.clear()
       activeId.value = ''
+      void releaseForumLocalPreviews(result.files.slice(1).flatMap(file => file.previewToken ? [file.previewToken] : []))
       appendLocalFiles([result.files[0]], true)
     } else {
       appendLocalFiles(result.files, true)
@@ -681,7 +688,9 @@ async function importBrowserImageFiles(rawFiles: File[], source: 'drop' | 'paste
       }),
     )
     if (!props.show || seq !== pickSeq) return
-    const result = await stageForumDroppedImages(encoded, limit)
+    const result = props.selectImages
+      ? {files: await props.selectImages(limit, encoded)}
+      : await stageForumDroppedImages(encoded, limit)
     if (!props.show || seq !== pickSeq) {
       const stray = result.files.map((f) => f.previewToken).filter((t): t is string => Boolean(t))
       if (stray.length) void releaseForumLocalPreviews(stray)
@@ -692,6 +701,7 @@ async function importBrowserImageFiles(rawFiles: File[], source: 'drop' | 'paste
       queue.value = []
       decodedImages.clear()
       activeId.value = ''
+      void releaseForumLocalPreviews(result.files.slice(1).flatMap(file => file.previewToken ? [file.previewToken] : []))
       appendLocalFiles([result.files[0]], true)
     } else {
       appendLocalFiles(result.files, true)
@@ -724,7 +734,9 @@ async function processDroppedPayload(payload: ResolvedDroppedFiles): Promise<voi
     const seq = ++pickSeq
     picking.value = true
     try {
-      const result = await prepareForumDroppedImages(validPaths, limit)
+      const result = props.selectImages
+        ? {files: await props.selectImages(limit, validPaths)}
+        : await prepareForumDroppedImages(validPaths, limit)
       if (!props.show || seq !== pickSeq) {
         const stray = result.files.map((f) => f.previewToken).filter((t): t is string => Boolean(t))
         if (stray.length) void releaseForumLocalPreviews(stray)
@@ -735,7 +747,8 @@ async function processDroppedPayload(payload: ResolvedDroppedFiles): Promise<voi
         queue.value = []
         decodedImages.clear()
         activeId.value = ''
-        appendLocalFiles([result.files[0]], true)
+        void releaseForumLocalPreviews(result.files.slice(1).flatMap(file => file.previewToken ? [file.previewToken] : []))
+      appendLocalFiles([result.files[0]], true)
       } else {
         appendLocalFiles(result.files, true)
       }
@@ -918,7 +931,9 @@ async function exportCroppedQueueItem(item: CropQueueItem): Promise<ForumSelecte
   if (!encoded) {
     throw new Error(`裁剪后的图片超过 ${maxImageSizeLabel.value} 限制，请适当缩小裁剪范围`)
   }
-  const staged = await stageForumDroppedImages([encoded], 1)
+  const staged = props.selectImages
+    ? {files: await props.selectImages(1, [encoded])}
+    : await stageForumDroppedImages([encoded], 1)
   if (!staged.files.length) {
     throw new Error('暂存裁剪图片失败，请重试')
   }
@@ -1046,7 +1061,8 @@ onBeforeUnmount(() => {
     <template #header-extra>
       <span class="img-spec-pill type-mono">
         <template v-if="isEditMode">单图编辑</template>
-        <template v-else>{{ queue.length }} / {{ maxCount }}</template>
+        <template v-else-if="Number.isFinite(maxCount)">{{ queue.length }} / {{ maxCount }}</template>
+        <template v-else>{{ queue.length > 0 ? `已选 ${queue.length} 张` : '不限张数' }}</template>
       </span>
     </template>
 
@@ -1140,7 +1156,12 @@ onBeforeUnmount(() => {
             {{ picking ? '正在读取图片…' : isDragOver ? '松开添加图片至裁剪台' : '选择本地图片，或直接拖入 / Ctrl+V 粘贴' }}
           </span>
           <span class="pick-sub">
-            支持 JPEG、PNG、GIF、WebP · 单张不超过 {{ maxImageSizeLabel }} · 选图后可自由裁剪与旋转
+            <template v-if="!Number.isFinite(effectiveMaxImageBytes) && !Number.isFinite(maxCount)">
+              支持 JPEG、PNG、GIF、WebP · 不限个数与单文件体积，仅受账号剩余存储空间限制 · 选图后可自由裁剪与旋转
+            </template>
+            <template v-else>
+              支持 JPEG、PNG、GIF、WebP<span v-if="Number.isFinite(effectiveMaxImageBytes)"> · 单张不超过 {{ maxImageSizeLabel }}</span> · 选图后可自由裁剪与旋转
+            </template>
           </span>
         </button>
       </div>
@@ -1284,7 +1305,7 @@ onBeforeUnmount(() => {
             v-if="remainingSlots > 0"
             type="button"
             class="film-add-btn"
-            :title="`继续添加图片（还可添加 ${remainingSlots} 张）`"
+            :title="!Number.isFinite(remainingSlots) ? '继续添加图片' : `继续添加图片（还可添加 ${remainingSlots} 张）`"
             aria-label="继续添加图片"
             :disabled="isBusy"
             @click="handlePickImages"
@@ -1326,7 +1347,14 @@ onBeforeUnmount(() => {
         <div v-else class="rp-inspector-main">
           <span class="rp-inspector-metric">格式 <strong class="type-mono">JPEG / PNG / GIF / WebP</strong></span>
           <span class="rp-inspector-sep" aria-hidden="true">·</span>
-          <span class="rp-inspector-muted">还可添加 {{ maxCount }} 张，未裁剪图片按原图无损插入</span>
+          <span class="rp-inspector-muted">
+            <template v-if="!Number.isFinite(maxCount) && !Number.isFinite(effectiveMaxImageBytes)">
+              不限个数与单文件体积，仅受账号剩余存储空间限制，未裁剪图片按原图无损插入
+            </template>
+            <template v-else>
+              还可添加 {{ Number.isFinite(maxCount) ? maxCount : '多' }} 张，未裁剪图片按原图无损插入
+            </template>
+          </span>
         </div>
       </div>
     </template>

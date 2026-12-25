@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
-import {Bell, CheckCheck, Gift, Loader2, Megaphone, RotateCw, X} from '@lucide/vue'
+import {AlertTriangle, Bell, CheckCheck, Gift, ListChecks, Loader2, Megaphone, RotateCw, Trash2, X} from '@lucide/vue'
+import {useMessage} from 'naive-ui'
 import {useAnnouncements} from '../../composables/useAnnouncements'
 import {useNotifications} from '../../composables/useNotifications'
 import {accountSessionKey} from '../../pages/services/account'
@@ -15,15 +16,37 @@ const props = defineProps<{
   readonly mountTarget: HTMLElement | null
 }>()
 type NotificationTab = 'inbox' | 'announcement'
+type ConfirmDialogState =
+  | {
+      readonly kind: 'batch'
+      readonly ids: string[]
+      readonly title: string
+      readonly description: string
+      readonly confirmLabel: string
+    }
+  | {
+      readonly kind: 'clearRead'
+      readonly title: string
+      readonly description: string
+      readonly confirmLabel: string
+    }
 
 // =============== 消息侧栏状态 ===============
-// 说明：侧栏管理入口、分类和可见性；列表查询和确认查阅使用应用级状态。
+// 说明：侧栏管理入口、分类、批量删除模式与抽屉内嵌确认层；列表查询和确认查阅使用应用级状态。
 const show = ref(false)
 const tab = ref<NotificationTab>('inbox')
+const batchMode = ref(false)
+const confirmDialog = ref<ConfirmDialogState | null>(null)
+const confirmSubmitting = ref(false)
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
+const confirmCard = ref<HTMLElement | null>(null)
+const inboxRef = ref<InstanceType<typeof NotificationInbox> | null>(null)
+const message = useMessage()
 const announcements = useAnnouncements()
 const notifications = useNotifications()
+let confirmSeq = 0
+
 const triggerLabel = computed(() => {
   const unread = notifications.unreadCount.value
   const latest = announcements.hasUnread.value
@@ -37,11 +60,13 @@ const hasUnreadInbox = computed(() => (
 const refreshing = computed(() => (
   tab.value === 'announcement'
     ? announcements.historyLoading.value
-    : (notifications.listLoading.value || notifications.markingAllRead.value)
+    : (notifications.listLoading.value || notifications.markingAllRead.value || notifications.removingRead.value || confirmSubmitting.value)
 ))
 const markAllDisabled = computed(() => (
   notifications.markingAllRead.value ||
   notifications.listLoading.value ||
+  notifications.removingRead.value ||
+  confirmSubmitting.value ||
   !hasUnreadInbox.value
 ))
 const markAllTitle = computed(() => {
@@ -52,13 +77,161 @@ const markAllAriaLabel = computed(() => {
   if (notifications.markingAllRead.value) return '正在将全部未读站内信标为已读'
   return hasUnreadInbox.value ? '将全部未读站内信标为已读' : '全部已读，当前暂无未读站内信'
 })
+const batchToggleDisabled = computed(() => {
+  if (confirmSubmitting.value || notifications.removingRead.value) return true
+  if (batchMode.value) return false
+  return !notifications.hasReadLoaded.value || notifications.listLoading.value
+})
+const batchToggleTitle = computed(() => {
+  if (batchMode.value) return '退出批量选择'
+  if (!notifications.hasReadLoaded.value) return '暂无可删除的已读站内信'
+  return '批量选择'
+})
+const batchToggleAriaLabel = computed(() => {
+  if (batchMode.value) return '退出批量选择模式'
+  if (!notifications.hasReadLoaded.value) return '批量选择，当前暂无可删除的已读站内信'
+  return '开启站内信批量选择模式'
+})
+const clearReadDisabled = computed(() => (
+  !notifications.hasDeletableRead.value ||
+  notifications.removingRead.value ||
+  notifications.listLoading.value ||
+  confirmSubmitting.value
+))
+const clearReadTitle = computed(() => {
+  if (notifications.removingRead.value) return '正在清理已读站内信…'
+  if (!notifications.hasDeletableRead.value) return '暂无可清理的已读站内信'
+  return '清理全部已读'
+})
+const clearReadAriaLabel = computed(() => {
+  if (notifications.removingRead.value) return '正在清理全部已读站内信'
+  if (!notifications.hasDeletableRead.value) return '清理全部已读，当前暂无可清理的已读站内信'
+  return '清理当前账号全部已读站内信'
+})
+
+// =============== 批量选择与内嵌确认层 ===============
+// 说明：统一协调站内信右键菜单、批量选择模式与抽屉内嵌二次确认，避免切页、关抽屉或切号后残留状态。
+const resetInboxInteractions = (force = false): void => {
+  inboxRef.value?.closeContextMenu()
+  batchMode.value = false
+  inboxRef.value?.clearSelection()
+  if (force || !confirmSubmitting.value) {
+    confirmSeq += 1
+    confirmDialog.value = null
+    confirmSubmitting.value = false
+  }
+}
+
+const toggleBatchMode = (): void => {
+  if (batchToggleDisabled.value) return
+  inboxRef.value?.closeContextMenu()
+  batchMode.value = !batchMode.value
+}
+
+const enterBatchMode = (): void => {
+  if (confirmSubmitting.value || notifications.removingRead.value) return
+  batchMode.value = true
+}
+
+const exitBatchMode = (): void => {
+  if (confirmSubmitting.value || notifications.removingRead.value) return
+  batchMode.value = false
+}
+
+const openBatchDeleteConfirm = (ids: string[]): void => {
+  if (!ids.length || confirmSubmitting.value || notifications.removingRead.value) return
+  inboxRef.value?.closeContextMenu()
+  confirmDialog.value = {
+    kind: 'batch',
+    ids: [...ids],
+    title: '删除选中的站内信',
+    description: `将删除已选中的 ${ids.length} 条已读站内信，删除后不可恢复。`,
+    confirmLabel: '确认删除',
+  }
+  void nextTick(() => {
+    confirmCard.value?.focus({preventScroll: true})
+  })
+}
+
+const openClearReadConfirm = (): void => {
+  if (clearReadDisabled.value) return
+  inboxRef.value?.closeContextMenu()
+  confirmDialog.value = {
+    kind: 'clearRead',
+    title: '清理全部已读站内信',
+    description: '将删除当前账号下所有已读站内信（含已撤回记录），未读消息会完整保留，删除后不可恢复。',
+    confirmLabel: '清空已读',
+  }
+  void nextTick(() => {
+    confirmCard.value?.focus({preventScroll: true})
+  })
+}
+
+const closeConfirmDialog = (restorePanelFocus = true): void => {
+  if (confirmSubmitting.value) return
+  confirmDialog.value = null
+  if (restorePanelFocus && show.value) {
+    void nextTick(() => {
+      panel.value?.focus({preventScroll: true})
+    })
+  }
+}
+
+const submitConfirmDialog = async (): Promise<void> => {
+  const current = confirmDialog.value
+  if (!current || confirmSubmitting.value) return
+  const token = ++confirmSeq
+  confirmSubmitting.value = true
+  try {
+    if (current.kind === 'batch') {
+      const result = await notifications.removeEntries(current.ids)
+      if (confirmSeq !== token) return
+      confirmDialog.value = null
+      if (result.ok) {
+        batchMode.value = false
+        inboxRef.value?.clearSelection()
+        message.success(`已删除 ${result.affected} 条已读站内信`)
+      } else if (result.error) {
+        message.error(result.error)
+      }
+      return
+    }
+    const result = await notifications.removeAllRead()
+    if (confirmSeq !== token) return
+    confirmDialog.value = null
+    if (result.ok) {
+      if (batchMode.value) {
+        batchMode.value = false
+        inboxRef.value?.clearSelection()
+      }
+      message.success(result.affected > 0 ? `已清理 ${result.affected} 条已读站内信` : '暂无可清理的已读站内信')
+    } else if (result.error) {
+      message.error(result.error)
+    }
+  } finally {
+    if (confirmSeq === token) {
+      confirmSubmitting.value = false
+      if (show.value && !confirmDialog.value) {
+        void nextTick(() => {
+          panel.value?.focus({preventScroll: true})
+        })
+      }
+    }
+  }
+}
 
 // =============== 侧栏操作与焦点 ===============
-// 说明：点按或聚焦到外部时收起；键盘关闭时将焦点还给铃铛。
+// 说明：点按或聚焦到外部时收起，同时显式豁免站内信右键菜单弹层防止误关；
+//       Esc 键按「确认层 → 右键菜单 → 批量模式 → 抽屉」逐层收敛，关闭抽屉时将焦点还给铃铛。
+const isInsideNotificationOverlay = (target: Node): boolean => {
+  const element = target instanceof Element ? target : target.parentElement
+  return Boolean(element?.closest('[data-notification-context-menu], .notification-inbox-context-menu, .n-message-container'))
+}
 const restoreTriggerFocus = (): void => {
   if (!show.value && !props.disabled) trigger.value?.focus({preventScroll: true})
 }
 const closePanel = (restoreFocus = true): void => {
+  resetInboxInteractions()
   show.value = false
   if (restoreFocus) restoreTriggerFocus()
 }
@@ -68,6 +241,7 @@ const togglePanel = (): void => {
 }
 const selectTab = (value: NotificationTab): void => {
   if (tab.value === value) return
+  if (value === 'announcement') resetInboxInteractions()
   tab.value = value
   notifications.setAnnouncementTab(value === 'announcement')
   if (show.value && value === 'announcement') refreshCurrentTab()
@@ -87,9 +261,38 @@ const handleTabKeys = (event: KeyboardEvent): void => {
 }
 const dismissFromOutside = (event: Event): void => {
   if (!show.value || !(event.target instanceof Node)) return
+  if (isInsideNotificationOverlay(event.target)) return
   if (!trigger.value?.contains(event.target) && !panel.value?.contains(event.target)) closePanel(false)
 }
+const handleEscapeHierarchy = (event: KeyboardEvent): boolean => {
+  if (!show.value || announcements.historyDetailOpen.value) return false
+  if (confirmDialog.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    closeConfirmDialog()
+    return true
+  }
+  if (inboxRef.value?.isContextMenuOpen()) {
+    event.preventDefault()
+    event.stopPropagation()
+    inboxRef.value.closeContextMenu()
+    panel.value?.focus({preventScroll: true})
+    return true
+  }
+  if (batchMode.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    exitBatchMode()
+    return true
+  }
+  return false
+}
+const handleWindowKeydown = (event: KeyboardEvent): void => {
+  if (event.key !== 'Escape') return
+  handleEscapeHierarchy(event)
+}
 const dismissFromKeyboard = (event: KeyboardEvent): void => {
+  if (handleEscapeHierarchy(event)) return
   event.preventDefault()
   event.stopPropagation()
   closePanel()
@@ -132,10 +335,13 @@ const acknowledgeDetail = async (): Promise<void> => {
 }
 
 // =============== 面板与账号生命周期 ===============
-// 说明：打开时同步当前类别；账号切换、门禁关闭和卸载时撤销面板交互。
+// 说明：打开时同步当前类别；关闭、切号、门禁关闭和卸载时撤销批量模式、右键菜单与确认层。
 watch(show, async (opened) => {
   notifications.setPanelOpen(opened)
-  if (!opened) return
+  if (!opened) {
+    resetInboxInteractions()
+    return
+  }
   if (tab.value === 'announcement') refreshCurrentTab()
   await nextTick()
   if (show.value) panel.value?.focus({preventScroll: true})
@@ -147,6 +353,7 @@ watch(() => props.disabled, (disabled) => {
   }
 })
 watch(accountSessionKey, () => {
+  resetInboxInteractions(true)
   closePanel(false)
   selectTab('inbox')
 })
@@ -158,14 +365,17 @@ watch(announcements.historyDetailOpen, (opened) => {
 onMounted(() => {
   document.addEventListener('pointerdown', dismissFromOutside, true)
   document.addEventListener('focusin', dismissFromOutside)
+  window.addEventListener('keydown', handleWindowKeydown, true)
   document.addEventListener('visibilitychange', verifyDetail)
 })
 onBeforeUnmount(() => {
+  resetInboxInteractions(true)
   notifications.setPanelOpen(false)
   notifications.setAnnouncementTab(false)
   clearInterval(expiryTimer)
   document.removeEventListener('pointerdown', dismissFromOutside, true)
   document.removeEventListener('focusin', dismissFromOutside)
+  window.removeEventListener('keydown', handleWindowKeydown, true)
   document.removeEventListener('visibilitychange', verifyDetail)
 })
 </script>
@@ -221,10 +431,10 @@ onBeforeUnmount(() => {
         @keydown.esc.capture="dismissFromKeyboard"
       >
         <!-- ~ 侧栏头部操作 -->
-        <!-- * 说明：站内信分类下在刷新按钮左侧提供一键已读图标按钮，公告需逐条阅读确认故不展示 -->
-        <!-- * 交互：有未读站内信时一键批量标为已读；无未读、列表加载或提交中保持禁用 -->
-        <!-- * 依赖：应用级站内信未读计数与批量标读状态 -->
-        <!-- * 边界：仅操作当前账号的桌面可见未读站内信，不绕过公告人工查阅回执 -->
+        <!-- * 说明：站内信分类下提供全部已读、批量选择与一键清理已读图标按钮，公告需逐条阅读确认故不展示 -->
+        <!-- * 交互：点击批量选择切换多选模式；点击清理已读打开抽屉内嵌确认层；提交中以旋转图标防重入 -->
+        <!-- * 依赖：应用级站内信未读计数、hasReadLoaded、hasDeletableRead 与 batchMode -->
+        <!-- * 边界：仅操作当前账号的桌面可见站内信，无已读可删时保持禁用并给出悬浮原因 -->
         <header class="notification-drawer-header">
           <h2 id="notification-drawer-title">消息中心</h2>
           <div class="notification-drawer-actions">
@@ -238,6 +448,29 @@ onBeforeUnmount(() => {
             >
               <Loader2 v-if="notifications.markingAllRead.value" :size="16" :stroke-width="1.8" class="notification-action-spin" aria-hidden="true" />
               <CheckCheck v-else :size="17" :stroke-width="1.8" aria-hidden="true" />
+            </button>
+            <button
+              v-if="tab === 'inbox'"
+              type="button"
+              :class="{'is-active': batchMode}"
+              :title="batchToggleTitle"
+              :aria-label="batchToggleAriaLabel"
+              :aria-pressed="batchMode"
+              :disabled="batchToggleDisabled"
+              @click="toggleBatchMode"
+            >
+              <ListChecks :size="16" :stroke-width="1.8" aria-hidden="true" />
+            </button>
+            <button
+              v-if="tab === 'inbox'"
+              type="button"
+              :title="clearReadTitle"
+              :aria-label="clearReadAriaLabel"
+              :disabled="clearReadDisabled"
+              @click="openClearReadConfirm"
+            >
+              <Loader2 v-if="notifications.removingRead.value" :size="16" :stroke-width="1.8" class="notification-action-spin" aria-hidden="true" />
+              <Trash2 v-else :size="16" :stroke-width="1.8" aria-hidden="true" />
             </button>
             <button type="button" title="刷新" aria-label="刷新当前消息列表" :disabled="refreshing" @click="refreshCurrentTab">
               <RotateCw :size="16" :stroke-width="1.8" aria-hidden="true" />
@@ -286,10 +519,17 @@ onBeforeUnmount(() => {
 
         <NotificationInbox
           v-show="tab === 'inbox'"
+          ref="inboxRef"
           id="notification-inbox"
           role="tabpanel"
           aria-labelledby="notification-tab-inbox"
+          :batch-mode="batchMode"
+          :batch-busy="confirmSubmitting"
           @navigate="closePanel(false)"
+          @enter-batch="enterBatchMode"
+          @exit-batch="exitBatchMode"
+          @request-batch-delete="openBatchDeleteConfirm"
+          @request-clear-read="openClearReadConfirm"
         />
 
         <!-- ~ 历史公告列表 -->
@@ -327,6 +567,61 @@ onBeforeUnmount(() => {
             </button>
           </li>
         </NotificationFeed>
+
+        <!-- ~ 抽屉内嵌二次确认层 -->
+        <!-- * 说明：批量删除或一键清理全部已读时在抽屉内部居中展示轻确认卡片，保持上下文连贯 -->
+        <!-- * 交互：支持点击遮罩、取消按钮或按 Esc 关闭；确认提交期间显示加载态并禁止重复提交 -->
+        <!-- * 依赖：confirmDialog、confirmSubmitting 与 useNotifications 批量/全清删除方法 -->
+        <!-- * 边界：节点位于 #notification-drawer 内部，点击或聚焦绝不触发 dismissFromOutside 误关抽屉 -->
+        <Transition name="notification-confirm">
+          <div
+            v-if="confirmDialog"
+            class="notification-confirm-backdrop"
+            role="presentation"
+            @click.self="closeConfirmDialog()"
+          >
+            <div
+              ref="confirmCard"
+              class="notification-confirm-card"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="notification-confirm-title"
+              aria-describedby="notification-confirm-desc"
+              tabindex="-1"
+            >
+              <div class="notification-confirm-head">
+                <span class="notification-confirm-icon" aria-hidden="true">
+                  <AlertTriangle :size="16" :stroke-width="1.9" />
+                </span>
+                <h3 id="notification-confirm-title" class="notification-confirm-title">
+                  {{ confirmDialog.title }}
+                </h3>
+              </div>
+              <p id="notification-confirm-desc" class="notification-confirm-desc">
+                {{ confirmDialog.description }}
+              </p>
+              <div class="notification-confirm-actions">
+                <n-button
+                  size="small"
+                  secondary
+                  :disabled="confirmSubmitting"
+                  @click="closeConfirmDialog()"
+                >
+                  取消
+                </n-button>
+                <n-button
+                  size="small"
+                  type="error"
+                  :loading="confirmSubmitting"
+                  :disabled="confirmSubmitting"
+                  @click="submitConfirmDialog"
+                >
+                  {{ confirmDialog.confirmLabel }}
+                </n-button>
+              </div>
+            </div>
+          </div>
+        </Transition>
       </section>
     </Transition>
   </Teleport>
@@ -539,6 +834,16 @@ onBeforeUnmount(() => {
   background: var(--ds-active-bg);
 }
 
+.notification-drawer-actions button.is-active {
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+}
+
+.notification-drawer-actions button.is-active:hover:not(:disabled) {
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+}
+
 .notification-drawer-actions button:disabled {
   color: var(--ds-text-disabled);
   cursor: default;
@@ -554,9 +859,127 @@ onBeforeUnmount(() => {
   }
 }
 
+.ds-page-animations-off .notification-action-spin {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .notification-action-spin {
     animation: none;
+  }
+}
+
+// =============== 抽屉内嵌二次确认层 ===============
+// 说明：覆盖消息中心抽屉主体，以柔和遮罩与轻边框卡片承载不可逆删除确认。
+.notification-confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--ds-bg-app) 68%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.notification-confirm-card {
+  width: 100%;
+  max-width: 336px;
+  padding: 16px 18px 14px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 6px;
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 24%);
+  color: var(--ds-text-primary);
+}
+
+.notification-confirm-card:focus {
+  outline: none;
+}
+
+.notification-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.notification-confirm-icon {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--ds-error-border);
+  border-radius: 6px;
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+}
+
+.notification-confirm-title {
+  margin: 0;
+  color: var(--ds-text-primary);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.notification-confirm-desc {
+  margin: 10px 0 16px;
+  color: var(--ds-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.notification-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.notification-confirm-enter-active,
+.notification-confirm-leave-active {
+  transition: opacity 150ms ease;
+
+  .notification-confirm-card {
+    transition:
+      transform 170ms cubic-bezier(0.23, 1, 0.32, 1),
+      opacity 150ms ease;
+  }
+}
+
+.notification-confirm-enter-from,
+.notification-confirm-leave-to {
+  opacity: 0;
+
+  .notification-confirm-card {
+    transform: translateY(6px) scale(0.98);
+    opacity: 0;
+  }
+}
+
+.ds-page-animations-off .notification-confirm-enter-active,
+.ds-page-animations-off .notification-confirm-leave-active,
+.ds-page-animations-off .notification-confirm-enter-active .notification-confirm-card,
+.ds-page-animations-off .notification-confirm-leave-active .notification-confirm-card,
+.ds-page-animations-off .notification-drawer-enter-active,
+.ds-page-animations-off .notification-drawer-leave-active {
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notification-confirm-enter-active,
+  .notification-confirm-leave-active,
+  .notification-confirm-enter-active .notification-confirm-card,
+  .notification-confirm-leave-active .notification-confirm-card {
+    transition-duration: 0.01ms;
+  }
+
+  .notification-confirm-enter-from .notification-confirm-card,
+  .notification-confirm-leave-to .notification-confirm-card {
+    transform: none;
   }
 }
 

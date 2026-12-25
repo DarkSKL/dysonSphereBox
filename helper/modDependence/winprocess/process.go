@@ -1,15 +1,67 @@
 package winprocess
 
 // 文件职责：封装 Windows 进程查询、无头进程筛选以及游戏进程匹配的公共能力。
-// 使用：headless 根包查找 DSPGAME 无头进程；gameport 探测戴森球计划进程与其端口。
+// 使用：无头服务和端口探测读取进程，模组写入前检查当前游戏目录是否正在使用。
 // 边界：只读取系统进程输出，不启动、停止或修改任何进程；查询失败时按未运行处理。
 
 import (
+	"DysonSphereBox/utils/dysonsphere"
 	"DysonSphereBox/utils/wincommand"
 	"encoding/json"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
+
+// gameProcessState 职责：保存一次游戏目录占用查询的结果。使用：短时批量操作复用。边界：过期即重新查询。
+type gameProcessState struct {
+	// running 职责：保存游戏或本地服务器占用结果。使用：同目录快速检查。边界：查询失败视为未运行。
+	running bool
+	// expires 职责：限制检测结果有效期。使用：命中前检查。边界：过期不可复用。
+	expires time.Time
+}
+
+// gameProcesses 职责：按规范目录合并并发进程查询。使用：仅用于写入前的占用检查。边界：不影响服务器实时状态和端口查询。
+var gameProcesses = struct {
+	sync.Mutex
+	// byDir 职责：按规范路径隔离不同游戏副本。使用：持锁读取与更新。边界：新查询时清理过期项。
+	byDir map[string]gameProcessState
+}{byDir: make(map[string]gameProcessState)}
+
+// listGameProcesses 职责：提供占用检查专用的进程枚举入口。使用：测试时替换为本地样本。边界：不改变无头服务的实时查询。
+var listGameProcesses = ListProcesses
+
+// IsGameProcessRunning 职责：检查当前游戏本体或本地无头服务器是否占用同一目录。
+// 使用：模组文件变更前调用。边界：查询失败按未运行处理，两秒内按目录复用结果，不依赖启动参数。
+func IsGameProcessRunning(gameDir string) bool {
+	key := normalizeWindowsPathForCompare(gameDir)
+	if !filepath.IsAbs(key) {
+		return false
+	}
+	gameProcesses.Lock()
+	defer gameProcesses.Unlock()
+	now := time.Now()
+	if cached, ok := gameProcesses.byDir[key]; ok && now.Before(cached.expires) {
+		return cached.running
+	}
+	for dir, cached := range gameProcesses.byDir {
+		if !now.Before(cached.expires) {
+			delete(gameProcesses.byDir, dir)
+		}
+	}
+	running := false
+	if processes, err := listGameProcesses(dysonsphere.ExeName); err == nil {
+		for _, process := range processes {
+			if matchesGameExecutable(process, key, dysonsphere.ExeName) {
+				running = true
+				break
+			}
+		}
+	}
+	gameProcesses.byDir[key] = gameProcessState{running: running, expires: time.Now().Add(2 * time.Second)}
+	return running
+}
 
 // Process 表示 Windows 命令查询到的目标进程信息。
 // 职责：承载 PID、命令行、可执行路径与创建时间，供无头进程筛选和游戏端口探测共用。

@@ -11,6 +11,7 @@ export interface ForumResourceNodeOptions {
   getBindings: () => ForumDraftBindings
   onRemoveSlot: (slot: string) => void
   onCropSlot?: (slot: string) => void
+  resolveImageUrl?: (resourceId: number) => string
 }
 
 declare module '@tiptap/core' {
@@ -30,9 +31,10 @@ export const ForumResourceNode = Node.create<ForumResourceNodeOptions>({
 
   addOptions() {
     return {
-      getBindings: () => ({images: {}, video: null, blueprint: null, mod: null, save: null}),
+      getBindings: () => ({images: {}, videos: {}, blueprints: {}, mods: {}, saves: {}, embeds: {}, surveys: {}, remoteEmbeds: {}, remoteSurveys: {}, surveyUpdates: []}),
       onRemoveSlot: () => {},
       onCropSlot: undefined,
+      resolveImageUrl: undefined,
     }
   },
 

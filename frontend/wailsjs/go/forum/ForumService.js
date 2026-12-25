@@ -38,6 +38,10 @@ export function FetchBlueprintCode(arg1) {
   return window['go']['forum']['ForumService']['FetchBlueprintCode'](arg1);
 }
 
+export function GetCoverPresets(arg1) {
+  return window['go']['forum']['ForumService']['GetCoverPresets'](arg1);
+}
+
 export function GetLocalDraft(arg1) {
   return window['go']['forum']['ForumService']['GetLocalDraft'](arg1);
 }
@@ -70,6 +74,10 @@ export function ListLocalDrafts(arg1) {
   return window['go']['forum']['ForumService']['ListLocalDrafts'](arg1);
 }
 
+export function ListMyFavorites(arg1, arg2) {
+  return window['go']['forum']['ForumService']['ListMyFavorites'](arg1, arg2);
+}
+
 export function LocateReply(arg1) {
   return window['go']['forum']['ForumService']['LocateReply'](arg1);
 }
@@ -88,6 +96,10 @@ export function MyPosts(arg1) {
 
 export function MyTitles(arg1) {
   return window['go']['forum']['ForumService']['MyTitles'](arg1);
+}
+
+export function PostBundle(arg1) {
+  return window['go']['forum']['ForumService']['PostBundle'](arg1);
 }
 
 export function PostDetail(arg1) {
@@ -114,6 +126,10 @@ export function PublishReply(arg1) {
   return window['go']['forum']['ForumService']['PublishReply'](arg1);
 }
 
+export function ReadLocalBlueprintText(arg1) {
+  return window['go']['forum']['ForumService']['ReadLocalBlueprintText'](arg1);
+}
+
 export function ReleaseLocalPreviews(arg1) {
   return window['go']['forum']['ForumService']['ReleaseLocalPreviews'](arg1);
 }
@@ -132,6 +148,10 @@ export function Report(arg1) {
 
 export function ResolvePostShare(arg1) {
   return window['go']['forum']['ForumService']['ResolvePostShare'](arg1);
+}
+
+export function RestorePost(arg1) {
+  return window['go']['forum']['ForumService']['RestorePost'](arg1);
 }
 
 export function SaveLocalDraft(arg1) {
@@ -158,16 +178,44 @@ export function SelectResourceFile(arg1) {
   return window['go']['forum']['ForumService']['SelectResourceFile'](arg1);
 }
 
+export function SelectResourceFiles(arg1) {
+  return window['go']['forum']['ForumService']['SelectResourceFiles'](arg1);
+}
+
 export function SelectVideo() {
   return window['go']['forum']['ForumService']['SelectVideo']();
+}
+
+export function SelectVideos() {
+  return window['go']['forum']['ForumService']['SelectVideos']();
+}
+
+export function SetPostFavorite(arg1, arg2, arg3) {
+  return window['go']['forum']['ForumService']['SetPostFavorite'](arg1, arg2, arg3);
 }
 
 export function SetPostFeatured(arg1, arg2) {
   return window['go']['forum']['ForumService']['SetPostFeatured'](arg1, arg2);
 }
 
+export function SetPostLike(arg1, arg2, arg3) {
+  return window['go']['forum']['ForumService']['SetPostLike'](arg1, arg2, arg3);
+}
+
+export function SetReplyLike(arg1, arg2, arg3, arg4) {
+  return window['go']['forum']['ForumService']['SetReplyLike'](arg1, arg2, arg3, arg4);
+}
+
+export function SetSurveyState(arg1) {
+  return window['go']['forum']['ForumService']['SetSurveyState'](arg1);
+}
+
 export function StageDroppedImages(arg1) {
   return window['go']['forum']['ForumService']['StageDroppedImages'](arg1);
+}
+
+export function SubmitSurveyResponse(arg1) {
+  return window['go']['forum']['ForumService']['SubmitSurveyResponse'](arg1);
 }
 
 export function TitleStylesheet(arg1) {
@@ -180,6 +228,10 @@ export function UpdatePost(arg1) {
 
 export function UploadMyBanner(arg1) {
   return window['go']['forum']['ForumService']['UploadMyBanner'](arg1);
+}
+
+export function WithdrawPost(arg1) {
+  return window['go']['forum']['ForumService']['WithdrawPost'](arg1);
 }
 
 export function WithdrawReplyByModerator(arg1, arg2, arg3) {

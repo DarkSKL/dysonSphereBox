@@ -6,6 +6,8 @@ package feedback
 
 // 星系玩家接口路径仅用于已验证账号。
 const (
+	// PathLimits 职责：定位反馈发布门槛；使用：认证 GET；边界：相对于服务器前缀。
+	PathLimits = "/client/feedback/limits"
 	// PathMap 用于请求星图接口，路径相对于已配置服务器。
 	PathMap = "/client/feedback/map"
 	// PathPreview 用于请求预览接口，路径相对于已配置服务器。
@@ -14,6 +16,8 @@ const (
 	PathPreviews = "/client/feedback/previews"
 	// PathDetail 用于请求详情接口，路径相对于已配置服务器。
 	PathDetail = "/client/feedback/detail"
+	// ImagePath 职责：标识受鉴权保护的反馈图片；使用：声明 GET/HEAD；边界：路由占位符在声明时转换为客户端模板。
+	ImagePath = "/client/feedback/images/:id"
 	// PathMine 用于请求我的星星接口，路径相对于已配置服务器。
 	PathMine = "/client/feedback/mine"
 	// PathPublish 用于请求发布接口，路径相对于已配置服务器。
@@ -28,8 +32,4 @@ const (
 	PathWithdraw = "/client/feedback/withdraw"
 	// PathSeen 用于请求留言已读接口，路径相对于已配置服务器。
 	PathSeen = "/client/feedback/seen"
-	// PathNotices 用于请求提醒列表接口，路径相对于已配置服务器。
-	PathNotices = "/client/feedback/notices"
-	// PathReadNotice 用于请求提醒已读接口，路径相对于已配置服务器。
-	PathReadNotice = "/client/feedback/readNotice"
 )

@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import {Film, FolderOpen, RefreshCw, Trash2} from '@lucide/vue'
+import {Film, FolderOpen, Plus, RefreshCw, Trash2, X} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
-import {buildForumMediaUrl, releaseForumLocalPreviews, selectForumVideo} from '../../services/forum'
+import {forumLimits} from '../../composables/forum/useForumLimits'
+import {useForumMediaPlayback} from '../../composables/forum/useForumMediaPlayback'
+import {buildForumMediaUrl, releaseForumLocalPreviews, selectForumVideos} from '../../services/forum'
 import type {ForumResource, ForumSelectedLocalFile} from '../../types/forum'
 import {formatErrorMessage, formatFileSize} from '../../utils/format'
 import ForumResourcePickerShell from './forum-resource-picker-shell.vue'
 
 // =============== 视频附件选择与预览指令面板 ===============
-// 说明：统一承接工具栏与右侧检查栏的「视频 / 换视频」入口，展示 MP4 规格说明、已选或待替换视频的本地/远端预览、真实元信息与移除/更换操作。
-// 交互：点击选择区或主按钮呼出系统 MP4 文件选择器，选中后立即加载预览与时长/分辨率；确认后绑定并插入正文。
-// 边界：关闭弹窗或重新选择文件时主动释放未确认暂存视频的 previewToken，避免泄漏后端本地预览句柄。
+// 说明：统一承接工具栏与右侧检查栏的「视频」追加入口，展示 MP4 规格说明、多视频暂存队列、原生预览与真实元信息。
+// 交互：呼出系统 MP4 文件选择器支持一次多选或继续追加多个视频；点击队列项切换预览，确认后批量插入正文不覆盖已有视频。
+// 边界：关闭弹窗或移除队列项时主动释放未确认暂存视频的 previewToken，避免泄漏后端本地预览句柄。
 
 const props = defineProps<{
   readonly show: boolean
@@ -21,28 +23,39 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
-  (event: 'confirm', file: ForumSelectedLocalFile): void
+  (event: 'confirm', files: ForumSelectedLocalFile[]): void
   (event: 'remove'): void
 }>()
 
 const message = useMessage()
 const picking = ref(false)
-const stagedFile = ref<ForumSelectedLocalFile | null>(null)
+const stagedFiles = ref<ForumSelectedLocalFile[]>([])
+const activeStagedIndex = ref(0)
 const previewError = ref(false)
 const videoDuration = ref<number | null>(null)
 const videoResolution = ref('')
 
 let pickSequence = 0
 
+const unlimitedResources = computed(() => forumLimits.value.post.unlimitedResources)
+const unlimitedSingleFileSize = computed(() => forumLimits.value.files.unlimitedSingleFileSize)
 const hasExistingVideo = computed(() => Boolean(props.currentLocal || props.currentRemote))
 
+const activeStagedFile = computed(() => (
+  stagedFiles.value[activeStagedIndex.value] ?? stagedFiles.value[0] ?? null
+))
+
+const stagedTotalBytes = computed(() => (
+  stagedFiles.value.reduce((sum, file) => sum + Math.max(0, file.size || 0), 0)
+))
+
 const activeSource = computed(() => {
-  if (stagedFile.value) {
+  if (activeStagedFile.value) {
     return {
       kind: 'staged' as const,
-      name: stagedFile.value.name,
-      size: stagedFile.value.size,
-      url: stagedFile.value.previewUrl || '',
+      name: activeStagedFile.value.name,
+      size: activeStagedFile.value.size,
+      url: activeStagedFile.value.previewUrl || '',
     }
   }
   if (props.currentLocal) {
@@ -65,7 +78,8 @@ const activeSource = computed(() => {
 })
 
 const modalTitle = computed(() => {
-  if (stagedFile.value) return hasExistingVideo.value ? '替换视频' : '插入视频'
+  if (unlimitedResources.value) return '选择视频'
+  if (activeStagedFile.value) return hasExistingVideo.value ? '替换视频' : '插入视频'
   return hasExistingVideo.value ? '视频附件' : '插入视频'
 })
 
@@ -85,11 +99,22 @@ function resetMediaMetadata(): void {
 }
 
 function discardStagedPreview(): void {
-  const token = stagedFile.value?.previewToken
-  stagedFile.value = null
-  if (token) {
-    void releaseForumLocalPreviews([token])
+  const tokens = stagedFiles.value.flatMap((file) => (file.previewToken ? [file.previewToken] : []))
+  stagedFiles.value = []
+  activeStagedIndex.value = 0
+  if (tokens.length) void releaseForumLocalPreviews(tokens)
+}
+
+function removeStagedAt(index: number): void {
+  if (picking.value || props.disabled) return
+  const target = stagedFiles.value[index]
+  if (!target) return
+  stagedFiles.value.splice(index, 1)
+  if (target.previewToken) void releaseForumLocalPreviews([target.previewToken])
+  if (activeStagedIndex.value >= stagedFiles.value.length) {
+    activeStagedIndex.value = Math.max(0, stagedFiles.value.length - 1)
   }
+  resetMediaMetadata()
 }
 
 watch(() => activeSource.value?.url, () => {
@@ -122,22 +147,31 @@ function handleLoadedMetadata(event: Event): void {
   }
 }
 
-// =============== 选择本地视频、确认与移除 ===============
-async function handlePickVideo(): Promise<void> {
+// =============== 选择本地视频、追加队列、确认与移除 ===============
+async function handlePickVideo(append = false): Promise<void> {
   if (picking.value || props.disabled) return
   const seq = ++pickSequence
   picking.value = true
   try {
-    const result = await selectForumVideo()
+    const result = await selectForumVideos()
     if (!props.show || seq !== pickSequence) {
-      const strayToken = result.files?.[0]?.previewToken
-      if (strayToken) void releaseForumLocalPreviews([strayToken])
+      void releaseForumLocalPreviews(result.files.flatMap((file) => (file.previewToken ? [file.previewToken] : [])))
       return
     }
     if (result.canceled || !result.files.length) return
-    const nextFile = result.files[0]
-    discardStagedPreview()
-    stagedFile.value = nextFile
+
+    if (append && unlimitedResources.value && stagedFiles.value.length > 0) {
+      const prevLen = stagedFiles.value.length
+      stagedFiles.value = [...stagedFiles.value, ...result.files]
+      activeStagedIndex.value = prevLen
+    } else {
+      discardStagedPreview()
+      stagedFiles.value = unlimitedResources.value ? result.files : result.files.slice(0, 1)
+      if (!unlimitedResources.value && result.files.length > 1) {
+        void releaseForumLocalPreviews(result.files.slice(1).flatMap((file) => (file.previewToken ? [file.previewToken] : [])))
+      }
+      activeStagedIndex.value = 0
+    }
     resetMediaMetadata()
   } catch (error) {
     if (props.show && seq === pickSequence) {
@@ -151,11 +185,12 @@ async function handlePickVideo(): Promise<void> {
 }
 
 function handleConfirm(): void {
-  const file = stagedFile.value
-  if (!file || picking.value) return
+  const files = stagedFiles.value
+  if (!files.length || picking.value) return
   // 所有权移交父组件，不再在此处释放 previewToken。
-  stagedFile.value = null
-  emit('confirm', file)
+  stagedFiles.value = []
+  activeStagedIndex.value = 0
+  emit('confirm', files)
   emit('update:show', false)
 }
 
@@ -165,14 +200,16 @@ function handleRemove(): void {
   emit('remove')
   emit('update:show', false)
 }
+
+const {playForumVideo} = useForumMediaPlayback()
 </script>
 
 <template>
   <!-- ~ 视频选择与预览指令面板 -->
-  <!-- * 说明：统一视频选择容器，未选时呈现 MP4 规格与选择入口，已选或暂存时支持原生视频预览、真实元信息及更换/移除 -->
-  <!-- * 交互：选择本地文件后先展示预览再一键插入正文；已附带视频时支持直接移除或选择新文件替换 -->
-  <!-- * 依赖：ForumResourcePickerShell、selectForumVideo、releaseForumLocalPreviews 与 buildForumMediaUrl -->
-  <!-- * 边界：仅允许 .mp4 文件并由后端校验大小；预览地址不可用或解码失败时退化为简洁文件元信息展示 -->
+  <!-- * 说明：统一视频选择容器，支持一次多选或继续追加多个 MP4 视频，呈现原生视频预览、真实元信息与待插入队列 -->
+  <!-- * 交互：选择本地文件后预览并自由增删队列，确认后批量追加插入正文光标处而不覆盖旧资源 -->
+  <!-- * 依赖：ForumResourcePickerShell、selectForumVideos、releaseForumLocalPreviews 与 buildForumMediaUrl -->
+  <!-- * 边界：仅允许 .mp4 文件；无上限模式下不限制个数与单文件体积，仅受账号剩余存储空间限制 -->
   <ForumResourcePickerShell
     :show="show"
     :title="modalTitle"
@@ -185,10 +222,13 @@ function handleRemove(): void {
     </template>
 
     <template #header-extra>
-      <span class="video-spec-pill type-mono">MP4</span>
+      <span class="video-spec-pill type-mono">
+        <template v-if="stagedFiles.length > 0">已选 {{ stagedFiles.length }} 个 · MP4</template>
+        <template v-else>MP4</template>
+      </span>
     </template>
 
-    <!-- 视频预览态（已附带或刚选中的待插入文件） -->
+    <!-- 视频预览态（已附带或刚选中的待插入队列） -->
     <div v-if="activeSource" class="video-stage-wrap">
       <div class="video-player-frame" :class="{'has-video': Boolean(activeSource.url && !previewError)}">
         <video
@@ -198,6 +238,7 @@ function handleRemove(): void {
           :src="activeSource.url"
           controls
           preload="metadata"
+          @play="playForumVideo"
           @loadedmetadata="handleLoadedMetadata"
           @error="previewError = true"
         />
@@ -209,6 +250,42 @@ function handleRemove(): void {
           <span class="video-fallback-name type-mono">{{ activeSource.name }}</span>
         </div>
       </div>
+
+      <!-- 多视频待插入队列条 -->
+      <div v-if="stagedFiles.length > 0" class="video-queue-strip" aria-label="待插入视频队列">
+        <div
+          v-for="(file, idx) in stagedFiles"
+          :key="`${file.path}-${idx}`"
+          class="video-queue-chip"
+          :class="{'is-active': idx === activeStagedIndex}"
+          @click="activeStagedIndex = idx"
+        >
+          <Film :size="12" class="queue-chip-icon" aria-hidden="true" />
+          <span class="queue-chip-name type-mono" :title="file.name">{{ file.name }}</span>
+          <span v-if="file.size > 0" class="queue-chip-size type-mono">{{ formatFileSize(file.size) }}</span>
+          <button
+            type="button"
+            class="queue-chip-remove"
+            title="从队列移除"
+            aria-label="从队列移除"
+            :disabled="picking || disabled"
+            @click.stop="removeStagedAt(idx)"
+          >
+            <X :size="11" />
+          </button>
+        </div>
+
+        <button
+          v-if="unlimitedResources"
+          type="button"
+          class="video-queue-add"
+          :disabled="picking || disabled"
+          @click="handlePickVideo(true)"
+        >
+          <Plus :size="12" />
+          <span>继续添加</span>
+        </button>
+      </div>
     </div>
 
     <!-- 空选择态 -->
@@ -217,13 +294,15 @@ function handleRemove(): void {
         type="button"
         class="video-pick-surface"
         :disabled="picking || disabled"
-        @click="handlePickVideo"
+        @click="handlePickVideo(false)"
       >
         <span class="pick-icon" aria-hidden="true">
           <Film :size="22" :stroke-width="1.65" />
         </span>
         <span class="pick-title">{{ picking ? '正在打开文件选择器…' : '选择本地 MP4 视频' }}</span>
-        <span class="pick-sub">选择后将在此加载预览与时长信息，确认后插入正文光标处</span>
+        <span class="pick-sub">
+          {{ unlimitedResources ? '支持多选追加，选择后可在此预览时长与分辨率，确认后批量插入正文' : '选择后将在此加载预览与时长信息，确认后插入正文光标处' }}
+        </span>
       </button>
     </div>
 
@@ -231,7 +310,7 @@ function handleRemove(): void {
       <div class="rp-inspector">
         <div v-if="activeSource" class="rp-inspector-main">
           <span class="rp-inspector-title type-mono" :title="activeSource.name">{{ activeSource.name }}</span>
-          <span class="rp-micro-tag">{{ activeSource.kind === 'staged' ? '待插入' : '当前附带' }}</span>
+          <span class="rp-micro-tag">{{ activeSource.kind === 'staged' ? (stagedFiles.length > 1 ? `待插入 ${stagedFiles.length} 个` : '待插入') : '当前附带' }}</span>
           <span v-if="activeSource.size > 0" class="rp-inspector-muted type-mono">
             {{ formatFileSize(activeSource.size) }}
           </span>
@@ -243,18 +322,24 @@ function handleRemove(): void {
             <span class="rp-inspector-sep" aria-hidden="true">·</span>
             <span class="rp-inspector-muted type-mono">{{ videoResolution }}</span>
           </template>
+          <template v-if="stagedFiles.length > 1 && stagedTotalBytes > 0">
+            <span class="rp-inspector-sep" aria-hidden="true">·</span>
+            <span class="rp-inspector-muted type-mono">总计 {{ formatFileSize(stagedTotalBytes) }}</span>
+          </template>
         </div>
         <div v-else class="rp-inspector-main">
           <span class="rp-inspector-metric">容器 <strong class="type-mono">MP4 (.mp4)</strong></span>
           <span class="rp-inspector-sep" aria-hidden="true">·</span>
-          <span class="rp-inspector-muted">单篇帖子限附带 1 个视频</span>
+          <span class="rp-inspector-muted">
+            {{ unlimitedResources && unlimitedSingleFileSize ? '不限个数与单文件体积，仅受账号剩余存储空间限制' : '支持选择本地 MP4 视频插入正文' }}
+          </span>
         </div>
       </div>
     </template>
 
     <template #footer-left>
       <button
-        v-if="hasExistingVideo && !stagedFile"
+        v-if="hasExistingVideo && !activeStagedFile && !unlimitedResources"
         type="button"
         class="rp-footer-action is-danger"
         :disabled="picking || disabled"
@@ -264,11 +349,21 @@ function handleRemove(): void {
         <span>移除视频</span>
       </button>
       <button
-        v-else-if="stagedFile"
+        v-else-if="activeStagedFile && unlimitedResources"
         type="button"
         class="rp-footer-action"
         :disabled="picking || disabled"
-        @click="handlePickVideo"
+        @click="handlePickVideo(true)"
+      >
+        <Plus :size="13" />
+        <span>继续添加视频</span>
+      </button>
+      <button
+        v-else-if="activeStagedFile"
+        type="button"
+        class="rp-footer-action"
+        :disabled="picking || disabled"
+        @click="handlePickVideo(false)"
       >
         <RefreshCw :size="13" :class="{'rp-spin': picking}" />
         <span>重新选择</span>
@@ -277,16 +372,16 @@ function handleRemove(): void {
 
     <template #footer-right>
       <n-button size="small" secondary :disabled="picking" @click="emit('update:show', false)">
-        {{ activeSource && !stagedFile ? '关闭' : '取消' }}
+        {{ activeSource && !activeStagedFile ? '关闭' : '取消' }}
       </n-button>
       <n-button
-        v-if="stagedFile"
+        v-if="activeStagedFile"
         size="small"
         type="primary"
         :disabled="picking || disabled"
         @click="handleConfirm"
       >
-        {{ hasExistingVideo ? '替换原视频' : '插入到正文' }}
+        {{ stagedFiles.length > 1 ? `插入全部 (${stagedFiles.length} 个视频)` : '插入到正文' }}
       </n-button>
       <n-button
         v-else
@@ -294,10 +389,10 @@ function handleRemove(): void {
         type="primary"
         :loading="picking"
         :disabled="disabled"
-        @click="handlePickVideo"
+        @click="handlePickVideo(false)"
       >
         <template #icon><FolderOpen :size="14" /></template>
-        {{ hasExistingVideo ? '更换视频' : '选择本地视频' }}
+        {{ hasExistingVideo && !unlimitedResources ? '更换视频' : '选择本地视频' }}
       </n-button>
     </template>
   </ForumResourcePickerShell>
@@ -313,6 +408,9 @@ function handleRemove(): void {
 }
 
 .video-stage-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   padding: 14px 16px;
   background: var(--ds-bg-panel-elevated);
 }
@@ -340,6 +438,105 @@ function handleRemove(): void {
   max-height: 276px;
   object-fit: contain;
   background: #080b12;
+}
+
+.video-queue-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-height: 84px;
+  overflow-y: auto;
+}
+
+.video-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 5px 0 8px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;
+
+  &:hover {
+    border-color: var(--ds-border-default);
+    color: var(--ds-text-primary);
+  }
+
+  &.is-active {
+    border-color: var(--ds-brand);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+  }
+}
+
+.queue-chip-icon {
+  flex-shrink: 0;
+}
+
+.queue-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.queue-chip-size {
+  font-size: 10.5px;
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+}
+
+.queue-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+
+  &:hover:not(:disabled) {
+    background: var(--ds-error-bg);
+    color: var(--ds-error);
+  }
+}
+
+.video-queue-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px dashed var(--ds-border-default);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    border-color: var(--ds-brand);
+    color: var(--ds-brand);
+    background: var(--ds-active-bg);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 }
 
 .video-fallback {

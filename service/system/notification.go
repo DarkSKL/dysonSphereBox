@@ -98,3 +98,33 @@ func (s *NotificationService) MarkAllRead(sessionKey string) (systemAPI.Notifica
 	}
 	return result, err
 }
+
+// Remove 职责：删除指定已读站内信；使用：消息中心单条或批量删除；边界：分批提交，部分生效时也记录操作。
+func (s *NotificationService) Remove(sessionKey string, ids []string) (systemAPI.NotificationRemoveResult, error) {
+	ctx, err := s.requestContext(sessionKey)
+	if err != nil {
+		return systemAPI.NotificationRemoveResult{}, err
+	}
+	result, err := notification.RemoveNotifications(ctx, sessionKey, ids)
+	if result.Affected > 0 {
+		if err != nil {
+			account.RecordStateChange("notificationRemove", "已删除部分选中的站内信")
+		} else {
+			account.RecordStateChange("notificationRemove", "已删除选中的已读站内信")
+		}
+	}
+	return result, err
+}
+
+// RemoveAllRead 职责：清理当前账号全部已读站内信；使用：消息中心一键清理；边界：实际删除记录后才写入操作日志。
+func (s *NotificationService) RemoveAllRead(sessionKey string) (systemAPI.NotificationRemoveResult, error) {
+	ctx, err := s.requestContext(sessionKey)
+	if err != nil {
+		return systemAPI.NotificationRemoveResult{}, err
+	}
+	result, err := notification.RemoveAllRead(ctx, sessionKey)
+	if result.Affected > 0 {
+		account.RecordStateChange("notificationRemoveRead", "已清理全部已读站内信")
+	}
+	return result, err
+}

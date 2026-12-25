@@ -13,6 +13,8 @@ type ServiceGroup struct {
 	EnvironmentService
 	// ConfigurationService 职责：暴露系统配置读取和写入服务；使用：RegisterServices 绑定给配置页面；边界：注册时不触发配置迁移。
 	ConfigurationService
+	// DisplayService 职责：暴露高分辨率界面缩放状态查询、档位切换与跨屏同步服务；使用：RegisterServices 绑定给全局设置页与顶层快捷键；边界：注册时不探测屏幕或操作窗口。
+	DisplayService
 	// UpdateService 职责：暴露版本读取、检查更新和自更新服务；使用：RegisterServices 绑定给更新入口；边界：注册时不访问远端 Release。
 	UpdateService
 	// LogService 职责：暴露系统日志查询、补充记录和清理服务；使用：RegisterServices 绑定给日志页；边界：注册时不查询或写入日志。
@@ -40,6 +42,7 @@ func (serviceGroup *ServiceGroup) RegisterServices() []interface{} {
 	return []interface{}{
 		&serviceGroup.EnvironmentService,
 		&serviceGroup.ConfigurationService,
+		&serviceGroup.DisplayService,
 		&serviceGroup.UpdateService,
 		&serviceGroup.LogService,
 		&serviceGroup.TutorialService,

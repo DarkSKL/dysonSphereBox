@@ -4,6 +4,8 @@ import {computed, nextTick, onActivated, onMounted, ref, watch} from 'vue'
 import ForumFeaturedBadge from '../forum/forum-featured-badge.vue'
 import UserTitleBadge from '../common/user-title-badge.vue'
 import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {resolveForumCoverPresetUrl} from '../../composables/forum/useForumCoverPresets'
+import {useThemeMode} from '../../composables/useThemeMode'
 import {buildForumMediaUrl} from '../../services/forum'
 import type {ForumPostSummary} from '../../types/forum'
 import {
@@ -38,8 +40,10 @@ const coverAttempt = ref(0)
 const coverImgRef = ref<HTMLImageElement | null>(null)
 const avatarFailed = ref(false)
 
+const {themeMode} = useThemeMode()
 const rawCoverUrl = computed(() => (
-  props.post.coverResourceId ? buildForumMediaUrl(props.post.coverResourceId) : ''
+  props.post.coverResourceId ? buildForumMediaUrl(props.post.coverResourceId)
+    : props.post.coverPreset ? resolveForumCoverPresetUrl(props.post.coverPreset, themeMode.value, props.serverAddress, props.serverAddressReady) : ''
 ))
 
 /** 检查浏览器已缓存的封面图是否已解码完成，避免命中内存缓存时短暂滞留占位层。 */
@@ -100,6 +104,8 @@ const coverRenderKey = computed(() => (
 ))
 const isCoverLoading = computed(() => Boolean(coverUrl.value && !coverLoaded.value))
 const hasVisibleCover = computed(() => Boolean(coverUrl.value && coverLoaded.value))
+// 官方微浮雕预选封面采用哑光浅灰/午夜蓝基底，沿用柔和底栏样式避免浅色主题下被暗色渐变遮罩盖暗。
+const isPresetCover = computed(() => !props.post.coverResourceId && Boolean(props.post.coverPreset))
 const avatarUrl = computed(() => (
   !avatarFailed.value ? resolveAvatarUrl(props.post.authorAvatar, props.serverAddress, props.serverAddressReady) : ''
 ))
@@ -132,7 +138,7 @@ function openPost(): void {
     @keydown.enter.prevent="openPost"
     @keydown.space.prevent="openPost"
   >
-    <div class="post-cover ds-bracket-hover" :class="{'is-fallback': !hasVisibleCover}">
+    <div class="post-cover ds-bracket-hover" :class="{'is-fallback': !hasVisibleCover || isPresetCover}">
       <div
         class="cover-base"
         :class="{'is-loading': isCoverLoading}"
@@ -422,6 +428,11 @@ function openPost(): void {
   &.is-mod {
     border-color: rgb(255 193 90 / 0.62);
     color: #ffe0a3;
+  }
+
+  &.is-video {
+    border-color: rgb(196 150 255 / 0.62);
+    color: #e4ccff;
   }
 }
 

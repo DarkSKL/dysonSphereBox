@@ -129,6 +129,8 @@ export interface GovernanceCapabilities {
   canWithdrawReply: boolean
   canMuteUser: boolean
   canBanUser: boolean
+  canTakeDownMarketResource?: boolean
+  canHideMarketReview?: boolean
 }
 
 export interface MuteStatus {

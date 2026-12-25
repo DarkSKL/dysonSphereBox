@@ -41,6 +41,10 @@ type GovernanceCapabilities struct {
 	CanWithdrawReply bool `json:"canWithdrawReply"` // 版务撤回回复的权限。
 	CanMuteUser      bool `json:"canMuteUser"`      // 禁言和解禁权限。
 	CanBanUser       bool `json:"canBanUser"`       // 封禁和解封权限。
+	// CanTakeDownMarketResource 职责：标识市场下架权限；使用：资源详情治理入口；边界：缺省为无权限。
+	CanTakeDownMarketResource bool `json:"canTakeDownMarketResource,omitempty"`
+	// CanHideMarketReview 职责：标识评价和作者回复隐藏权限；使用：市场评价区；边界：缺省为无权限。
+	CanHideMarketReview bool `json:"canHideMarketReview,omitempty"`
 }
 
 // MuteStatus 职责：传递本人禁言投影；使用：论坛与共创界面；边界：截止时间仅限时禁言有效。

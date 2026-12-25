@@ -2,16 +2,27 @@
 import {nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {formatForumByteLimit, forumLimits} from '../../composables/forum/useForumLimits'
-import {cropImageTypes, releaseForumLocalPreviews, selectForumCropImage} from '../../services/forum'
+import {
+  cropImageTypes,
+  prepareForumDroppedImages,
+  releaseForumLocalPreviews,
+  selectForumCropImage,
+  type CropImageKind,
+} from '../../services/forum'
 import {formatErrorMessage} from '../../utils/format'
 
-// =============== 帖子封面选择与 16:9 裁剪器 ===============
-// 说明：工具栏、标题区与发布设置共用选图和裁剪弹窗，确认后将 960×540 JPEG 交给草稿。
-// 边界：取消、失活或销毁时丢弃未确认的裁剪结果。
+// =============== 16:9 封面选择与裁剪器 ===============
+// 说明：帖子编辑器与社区资源创作台共用选图和裁剪弹窗，确认后将 960×540 JPEG 交给调用方。
+// 边界：取消、失活或销毁时丢弃未确认的裁剪结果；可按场景覆写选图用途与字节上限。
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   disabled: boolean
-}>()
+  kind?: CropImageKind
+  maxBytes?: number
+}>(), {
+  kind: 'postCover',
+  maxBytes: 0,
+})
 
 const emit = defineEmits<{
   (event: 'confirm', jpeg: string): void
@@ -49,7 +60,7 @@ async function openFilePicker(): Promise<void> {
   picking = true
   let previewToken: string | undefined
   try {
-    const file = await selectForumCropImage('postCover')
+    const file = await selectForumCropImage(props.kind)
     previewToken = file?.previewToken
     if (file?.previewUrl && current === revision) await openCropSource(file.previewUrl)
   } catch (error) {
@@ -72,6 +83,30 @@ async function openCrop(file: File): Promise<void> {
     await openCropSource(url)
   } finally {
     URL.revokeObjectURL(url)
+  }
+}
+
+// 兼容 Windows WebView2 仅通过 Wails OnFileDrop 返回本地磁盘路径的拖放场景。
+async function openCropPath(path: string): Promise<void> {
+  const trimmed = path.trim()
+  if (!trimmed || props.disabled || picking || editing.value) return
+  const current = revision
+  picking = true
+  let previewToken: string | undefined
+  try {
+    const result = await prepareForumDroppedImages([trimmed], 1)
+    const first = result.files[0]
+    previewToken = first?.previewToken
+    if (first?.previewUrl && current === revision) {
+      await openCropSource(first.previewUrl)
+    } else if (current === revision && !result.canceled) {
+      message.warning('请选择 JPG、PNG、WebP、GIF 或 BMP 图片')
+    }
+  } catch (error) {
+    if (current === revision) message.error(formatErrorMessage(error))
+  } finally {
+    picking = false
+    if (previewToken) void releaseForumLocalPreviews([previewToken])
   }
 }
 
@@ -130,7 +165,7 @@ function moveDrag(event: PointerEvent): void {
 
 function confirm(): void {
   if (!canvas.value || !source.value || props.disabled) return
-  const maxCoverBytes = forumLimits.value.files.maxCoverBytes
+  const maxCoverBytes = props.maxBytes > 0 ? props.maxBytes : forumLimits.value.files.maxCoverBytes
   for (const quality of [0.92, 0.82, 0.7, 0.55]) {
     const url = canvas.value.toDataURL('image/jpeg', quality)
     if (!url.startsWith('data:image/jpeg;base64,')) break
@@ -150,6 +185,7 @@ function handleCropModalShow(show: boolean): void {
 defineExpose({
   openFilePicker,
   openCropFile: openCrop,
+  openCropPath,
 })
 </script>
 

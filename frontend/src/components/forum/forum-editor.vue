@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AtSign,
   Bold,
+  BookOpen,
   Code,
   Code2,
   FileArchive,
@@ -37,6 +38,7 @@ import {hasDraggedFiles} from '../../services/wails-file-drop'
 import type {
   ForumBlueprintDraft,
   ForumDraftBindings,
+  ForumQuotaPreflight,
   ForumMentionCandidate,
   ForumModDraft,
   ForumResource,
@@ -48,14 +50,22 @@ import {
   extractReferencedResourceSlots,
   isImageResourceSlot,
   isNumericResourceSlot,
+  countCodexRefs,
   markdownToTiptapHtml,
   tiptapDocToMarkdown,
 } from '../../utils/forum-markdown'
 import type {ForumEmojiItem} from '../../utils/forum-emojis'
+import {formatFileSize} from '../../utils/format'
 import {normalizeForumTextStyle, type ForumTextStyleChange} from '../../utils/forum-text-style'
 import {forumTableExtensions, pasteForumMarkdownTable} from './forum-editor-table'
 import ForumBlueprintModal from './forum-blueprint-modal.vue'
 import {ForumEmojiNode} from './forum-emoji-node'
+import type {ForumCodexRef, ForumEmbedDraft, ForumSurveyDraft, ForumUpdateSurveyInput} from '../../types/forum'
+import {stageForumSurveyUpdate} from '../../composables/forum/useForumRichBindings'
+import {ForumCodexNode} from './forum-codex-node'
+import ForumCodexModal from './forum-codex-modal.vue'
+import {ForumEmbedNode} from './forum-embed-node'
+import {ForumSurveyNode} from './forum-survey-node'
 import ForumEmojiPicker from './forum-emoji-picker.vue'
 import ForumFontPicker from './forum-font-picker.vue'
 import ForumImagePickerModal from './forum-image-picker-modal.vue'
@@ -75,6 +85,7 @@ import ForumVideoPickerModal from './forum-video-picker-modal.vue'
 const props = withDefaults(defineProps<{
   modelValue: string
   bindings: ForumDraftBindings
+  quotaPreflight?: ForumQuotaPreflight
   mode?: 'post' | 'reply'
   postId?: number
   localParticipants?: ForumMentionCandidate[]
@@ -115,6 +126,7 @@ const videoModalOpen = ref(false)
 const blueprintModalOpen = ref(false)
 const modModalOpen = ref(false)
 const saveModalOpen = ref(false)
+const codexModalOpen = ref(false)
 const linkModalOpen = ref(false)
 const linkUrlInput = ref('')
 
@@ -131,13 +143,16 @@ function handleTextStyle(change: ForumTextStyleChange): void {
   editor.value?.chain().focus().updateForumTextStyle(change).run()
 }
 
-const maxImages = computed(() => (props.mode === 'post' ? forumLimits.value.post.maxImages : forumLimits.value.reply.maxImages))
+const attachmentLimits = computed(() => props.mode === 'post' ? forumLimits.value.post : forumLimits.value.reply)
+const maxImages = computed(() => attachmentLimits.value.unlimitedResources ? Infinity : attachmentLimits.value.maxImages)
 const maxBodyChars = computed(() => (props.mode === 'post' ? forumLimits.value.post.bodyMaxChars : forumLimits.value.reply.bodyMaxChars))
 const maxMentions = computed(() => (props.mode === 'post' ? forumLimits.value.post.maxMentions : forumLimits.value.reply.maxMentions))
 const maxEmojis = computed(() => (props.mode === 'post' ? forumLimits.value.post.maxEmojis : forumLimits.value.reply.maxEmojis))
+const maxCodexRefs = computed(() => attachmentLimits.value.maxCodexRefs)
 const bodyCharCount = computed(() => Array.from(props.modelValue || '').length)
 const mentionedUserIds = computed(() => extractMentionedUserIds(props.modelValue || ''))
 const emojiCount = computed(() => countForumEmojis(props.modelValue || ''))
+const codexCount = computed(() => countCodexRefs(props.modelValue || ''))
 const referencedSlots = computed(() => new Set(extractReferencedResourceSlots(props.modelValue || '')))
 
 const activeRemoteResources = computed<Array<{slot: string; resource: ForumResource}>>(() => {
@@ -154,26 +169,43 @@ const activeRemoteResources = computed<Array<{slot: string; resource: ForumResou
 
 const remoteImageCount = computed(() => activeRemoteResources.value.filter((item) => item.resource.type === 'image').length)
 const imageCount = computed(() => Object.keys(props.bindings.images).length + remoteImageCount.value)
-const activeRemoteVideo = computed(() => activeRemoteResources.value.find((item) => item.resource.type === 'video')?.resource ?? null)
-const hasVideo = computed(() => Boolean(props.bindings.video || activeRemoteVideo.value))
-const hasBlueprint = computed(() => Boolean(props.bindings.blueprint || activeRemoteResources.value.some((item) => item.resource.type === 'blueprint')))
-const hasMod = computed(() => Boolean(props.bindings.mod || activeRemoteResources.value.some((item) => item.resource.type === 'mod')))
-const hasSave = computed(() => Boolean(props.bindings.save || activeRemoteResources.value.some((item) => item.resource.type === 'save')))
+const isUnlimitedImages = computed(() => !Number.isFinite(maxImages.value))
+const videoCount = computed(() => Object.keys(props.bindings.videos).length + activeRemoteResources.value.filter((item) => item.resource.type === 'video').length)
+const blueprintCount = computed(() => Object.keys(props.bindings.blueprints).length + activeRemoteResources.value.filter((item) => item.resource.type === 'blueprint').length)
+const modCount = computed(() => Object.keys(props.bindings.mods).length + activeRemoteResources.value.filter((item) => item.resource.type === 'mod').length)
+const saveCount = computed(() => Object.keys(props.bindings.saves).length + activeRemoteResources.value.filter((item) => item.resource.type === 'save').length)
+const hasVideo = computed(() => videoCount.value > 0)
+const hasBlueprint = computed(() => blueprintCount.value > 0)
+const hasMod = computed(() => modCount.value > 0)
+const hasSave = computed(() => saveCount.value > 0)
+const hasQuotaPreflight = computed(() => Boolean(props.quotaPreflight && props.quotaPreflight.limitBytes > 0))
+const quotaOverBytes = computed(() => {
+  const q = props.quotaPreflight
+  if (!q || !q.exceeded) return 0
+  return Math.max(0, q.projectedBytes - q.limitBytes)
+})
+const quotaAvailableBefore = computed(() => {
+  const q = props.quotaPreflight
+  if (!q || q.limitBytes <= 0) return 0
+  return Math.max(0, q.limitBytes - q.usedBytes)
+})
 const croppingImageFile = computed<ForumSelectedLocalFile | null>(() => (
   croppingImageSlot.value ? props.bindings.images[croppingImageSlot.value] ?? null : null
 ))
 
 // =============== 正文与本地附件实时同步（不在正文即直接删除） ===============
 const {
-  stashAndRemoveBinding,
   discardStashedSlot,
-  hasStashedImageSlot,
+  appendResources,
+  appendEmbed,
+  appendSurvey,
   clearStash,
 } = useForumBindingSync({
   getBody: () => props.modelValue || '',
   getBindings: () => props.bindings,
   enabled: () => true,
   allowPostOnlyResources: props.mode === 'post',
+  allowBlueprint: true,
   getResetKey: () => `${props.postId}:${props.mode}`,
 })
 
@@ -227,7 +259,6 @@ const editor = useEditor({
     }),
     ForumResourceNode.configure({
       getBindings: () => props.bindings,
-      onRemoveSlot: (slot) => removeBinding(slot, false),
       onCropSlot: (slot) => openCropForExistingImage(slot),
     }),
     ForumMentionNode.configure({
@@ -237,6 +268,13 @@ const editor = useEditor({
       onSuggestKeyDown: (event) => mentionPickerRef.value?.handleKeyDown(event) ?? false,
     }),
     ForumEmojiNode,
+    ForumCodexNode,
+    ...(props.mode === 'post'
+      ? [
+          ForumEmbedNode.configure({getBindings: () => props.bindings}),
+          ForumSurveyNode.configure({getBindings: () => props.bindings}),
+        ]
+      : []),
     ...(props.mode === 'post' ? [ForumTextStyleMark, ForumStyledCode] : []),
   ],
   onTransaction: () => { styleTransaction.value++ },
@@ -271,7 +309,7 @@ watch(() => props.disabled, (disabled) => {
 // 外部重置草稿（如发布成功清空）时同步回 TipTap。
 watch(() => props.modelValue, (nextValue) => {
   if (syncingFromEditor) return
-  if (!nextValue && !Object.keys(props.bindings.images).length) {
+  if (!nextValue && !Object.keys(props.bindings.images).length && !Object.keys(props.bindings.blueprints).length) {
     clearStash()
   }
   const instance = editor.value
@@ -333,7 +371,45 @@ function focusEditor(): void {
   editor.value?.commands.focus('end')
 }
 
-defineExpose({applyReplyTarget, focusEditor})
+// 供工具栏和配置弹窗调用，插入命令与绑定在同一编辑事务内落定。
+function insertCodex(ref: ForumCodexRef): boolean {
+  if (props.disabled || countCodexRefs(props.modelValue) >= attachmentLimits.value.maxCodexRefs) return false
+  return editor.value?.chain().focus().insertForumCodex(ref).run() ?? false
+}
+
+function insertEmbed(input: ForumEmbedDraft): boolean {
+  if (props.disabled) return false
+  return appendEmbed(input, slot => editor.value?.chain().focus().insertForumEmbed(slot).run() ?? false)
+}
+
+function insertSurvey(input: ForumSurveyDraft): boolean {
+  if (props.disabled) return false
+  return appendSurvey(input, slot => editor.value?.chain().focus().insertForumSurvey(slot).run() ?? false)
+}
+
+function updateSurvey(input: ForumUpdateSurveyInput): boolean {
+  if (props.disabled) return false
+  return stageForumSurveyUpdate(props.bindings, input)
+}
+
+function openCodexModal(): void {
+  if (props.disabled || maxCodexRefs.value <= 0) return
+  if (codexCount.value >= maxCodexRefs.value) {
+    message.warning(`${props.mode === 'post' ? '帖子' : '回复'}最多引用 ${maxCodexRefs.value} 个游戏图鉴`)
+    return
+  }
+  codexModalOpen.value = true
+}
+
+function handleSelectCodex(ref: ForumCodexRef): void {
+  if (!insertCodex(ref)) {
+    message.warning(`插入图鉴失败，可能已达到最多 ${maxCodexRefs.value} 个引用上限。`)
+  }
+}
+
+defineExpose({applyReplyTarget, focusEditor, insertCodex, insertEmbed, insertSurvey, updateSurvey})
+
+
 
 // =============== 插入资源标签到当前光标位置 ===============
 function insertSlotTags(slots: string[], insertTarget?: ForumImageInsertTarget | null): void {
@@ -367,81 +443,16 @@ function insertSlotTags(slots: string[], insertTarget?: ForumImageInsertTarget |
   chain.insertContent(contentNodes).run()
 }
 
-function insertSlotTag(slot: string): void {
-  insertSlotTags([slot])
-}
-
-// 从文档中移除指定槽位的全部标签节点。
-function removeSlotTagFromBody(slot: string): void {
-  if (!editor.value) return
-  const {state, view} = editor.value
-  const tr = state.tr
-  const positions: Array<{from: number; to: number}> = []
-  state.doc.descendants((node, pos) => {
-    if (node.type.name === 'forumResource' && node.attrs.slot === slot) {
-      positions.push({from: pos, to: pos + node.nodeSize})
-    }
-  })
-  if (positions.length) {
-    for (let i = positions.length - 1; i >= 0; i--) {
-      tr.delete(positions[i].from, positions[i].to)
-    }
-    view.dispatch(tr)
-  }
-}
-
-// 解除槽位绑定并按需同步移除正文标签节点。
-function removeBinding(slot: string, alsoRemoveTags = true): void {
-  stashAndRemoveBinding(slot)
-  if (alsoRemoveTags) {
-    removeSlotTagFromBody(slot)
-  }
-}
-
-// 编辑态替换单一资源（视频/蓝图/模组/存档）时，自动移除正文中同类型旧远端资源标签，保证总数不超服务端上限。
-function removeRemoteResourcesByKind(kind: 'video' | 'blueprint' | 'mod' | 'save'): void {
-  const toRemove = activeRemoteResources.value
-    .filter((item) => item.resource.type === kind)
-    .map((item) => item.slot)
-  for (const slot of toRemove) {
-    removeSlotTagFromBody(slot)
-  }
-}
-
-// =============== 资源插入操作与外部图片拖入 ===============
-function getFreeImageSlots(): string[] {
-  const remaining = maxImages.value - imageCount.value
-  const freshSlots: string[] = []
-  const stashedSlots: string[] = []
-  for (let i = 1; i <= maxImages.value; i++) {
-    const slot = `image${i}`
-    if (props.bindings.images[slot]) continue
-    if (hasStashedImageSlot(slot)) {
-      stashedSlots.push(slot)
-    } else {
-      freshSlots.push(slot)
-    }
-  }
-  return [...freshSlots, ...stashedSlots].slice(0, Math.max(0, remaining))
+// 删除单个节点后由正文同步器判断是否仍有引用，保留重复引用的绑定。
+function remainingImageCount(): number {
+  return Math.max(0, maxImages.value - imageCount.value)
 }
 
 function bindAndInsertImages(files: ForumSelectedLocalFile[], insertTarget?: ForumImageInsertTarget | null): void {
-  const freeSlots = getFreeImageSlots()
-  const insertedSlots: string[] = []
-  const unusedTokens: string[] = []
-  files.forEach((file, idx) => {
-    const slot = freeSlots[idx]
-    if (!slot) {
-      if (file.previewToken) unusedTokens.push(file.previewToken)
-      return
-    }
-    discardStashedSlot(slot)
-    props.bindings.images[slot] = file
-    insertedSlots.push(slot)
-  })
-  if (unusedTokens.length) {
-    void releaseForumLocalPreviews(unusedTokens)
-  }
+  const count = Math.min(files.length, remainingImageCount())
+  const insertedSlots = appendResources('image', files.slice(0, count))
+  const unusedTokens = files.slice(insertedSlots.length).flatMap(file => file.previewToken ? [file.previewToken] : [])
+  if (unusedTokens.length) void releaseForumLocalPreviews(unusedTokens)
   insertSlotTags(insertedSlots, insertTarget)
 }
 
@@ -462,9 +473,10 @@ const {
     && !blueprintModalOpen.value
     && !modModalOpen.value
     && !saveModalOpen.value
+    && !codexModalOpen.value
     && !linkModalOpen.value
   ),
-  getFreeSlots: getFreeImageSlots,
+  getFreeSlots: remainingImageCount,
   getMaxImages: () => maxImages.value,
   getMaxImageBytes: () => forumLimits.value.files.maxImageBytes,
   resolveDropPos: (clientX, clientY) => {
@@ -477,7 +489,7 @@ const {
 
 function handleInsertImages(): void {
   if (props.disabled) return
-  if (!getFreeImageSlots().length) {
+  if (!remainingImageCount()) {
     message.warning(`最多只能插入 ${maxImages.value} 张图片`)
     return
   }
@@ -518,75 +530,80 @@ function handleConfirmImages(files: ForumSelectedLocalFile[]): void {
 
 function openVideoPicker(): void {
   if (props.disabled || props.mode !== 'post') return
+  if (!attachmentLimits.value.unlimitedResources && hasVideo.value) {
+    message.warning('当前服务器仅允许一份同类附件，请先移除已有附件。')
+    return
+  }
   videoModalOpen.value = true
 }
 
-function handleConfirmVideo(nextFile: ForumSelectedLocalFile): void {
-  if (props.bindings.video?.previewToken) {
-    void releaseForumLocalPreviews([props.bindings.video.previewToken])
+function handleConfirmVideo(input: ForumSelectedLocalFile | ForumSelectedLocalFile[]): void {
+  const slots = appendResources('video', input)
+  if (!slots.length) {
+    const files = Array.isArray(input) ? input : [input]
+    void releaseForumLocalPreviews(files.flatMap(file => file.previewToken ? [file.previewToken] : []))
+    message.warning('当前服务器限制同类附件数量，请先移除已有附件。')
+    return
   }
-  discardStashedSlot('video')
-  removeRemoteResourcesByKind('video')
-  const hadTag = referencedSlots.value.has('video')
-  props.bindings.video = nextFile
-  if (!hadTag) {
-    insertSlotTag('video')
-  }
-}
-
-function handleRemoveVideo(): void {
-  if (props.bindings.video) {
-    removeBinding('video', true)
-  }
-  removeRemoteResourcesByKind('video')
+  insertSlotTags(slots)
 }
 
 function openBlueprintPicker(): void {
-  if (props.disabled || props.mode !== 'post') return
+  if (props.disabled) return
+  if (!attachmentLimits.value.unlimitedResources && hasBlueprint.value) {
+    message.warning('当前服务器仅允许一份同类附件，请先移除已有附件。')
+    return
+  }
   blueprintModalOpen.value = true
 }
 
-function handleConfirmBlueprint(draft: ForumBlueprintDraft): void {
-  discardStashedSlot('blueprint')
-  removeRemoteResourcesByKind('blueprint')
-  const hadTag = referencedSlots.value.has('blueprint')
-  props.bindings.blueprint = draft
-  if (!hadTag) {
-    insertSlotTag('blueprint')
+function handleConfirmBlueprint(input: ForumBlueprintDraft | ForumBlueprintDraft[]): void {
+  const slots = appendResources('blueprint', input)
+  if (!slots.length) {
+    const items = Array.isArray(input) ? input : [input]
+    void releaseForumLocalPreviews(items.flatMap(item => item.file?.previewToken ? [item.file.previewToken] : []))
+    message.warning('当前服务器限制同类附件数量，请先移除已有附件。')
+    return
   }
+  insertSlotTags(slots)
 }
 
 function openModPicker(): void {
   if (props.disabled || props.mode !== 'post') return
+  if (!attachmentLimits.value.unlimitedResources && hasMod.value) {
+    message.warning('当前服务器仅允许一份同类附件，请先移除已有附件。')
+    return
+  }
   modModalOpen.value = true
 }
 
-function handleConfirmMod(draft: ForumModDraft): void {
-  discardStashedSlot('mod')
-  removeRemoteResourcesByKind('mod')
-  const hadTag = referencedSlots.value.has('mod')
-  props.bindings.mod = draft
-  if (!hadTag) {
-    insertSlotTag('mod')
+function handleConfirmMod(input: ForumModDraft | ForumModDraft[]): void {
+  const slots = appendResources('mod', input)
+  if (!slots.length) {
+    message.warning('当前服务器限制同类附件数量，请先移除已有附件。')
+    return
   }
+  insertSlotTags(slots)
 }
 
 function openSavePicker(): void {
   if (props.disabled || props.mode !== 'post') return
+  if (!attachmentLimits.value.unlimitedResources && hasSave.value) {
+    message.warning('当前服务器仅允许一份同类附件，请先移除已有附件。')
+    return
+  }
   saveModalOpen.value = true
 }
 
-function handleConfirmSave(file: ForumSelectedLocalFile): void {
-  discardStashedSlot('save')
-  removeRemoteResourcesByKind('save')
-  const hadTag = referencedSlots.value.has('save')
-  props.bindings.save = file
-  if (!hadTag) {
-    insertSlotTag('save')
+function handleConfirmSave(input: ForumSelectedLocalFile | ForumSelectedLocalFile[]): void {
+  const slots = appendResources('save', input)
+  if (!slots.length) {
+    message.warning('当前服务器限制同类附件数量，请先移除已有附件。')
+    return
   }
+  insertSlotTags(slots)
 }
 
-// =============== 链接工具栏按钮 ===============
 function openLinkModal(): void {
   if (!editor.value) return
   linkUrlInput.value = String(editor.value.getAttributes('link').href || '')
@@ -614,7 +631,7 @@ function applyLink(): void {
   <!-- ~ 论坛特化 TipTap 可视化编辑器 -->
   <!-- * 说明：采用所见即所得编辑体验，内置 [[resource:...]] 附件预览、@ 提及检索、本地表情节点与图片拖入 -->
   <!-- * 交互：工具栏直接触发格式编排、表情、@ 提及与附件插入，拖入本机图片后自动校验并插入光标/落点处 -->
-  <!-- * 边界：禁用外部图片直连与原始 HTML；回复模式仅开放图片（最多 4 张），超限时展示上限提醒 -->
+  <!-- * 边界：禁用外部图片直连与原始 HTML；回复模式开放图片与单份蓝图，超限时展示上限提醒 -->
   <div
     class="forum-editor"
     :class="{
@@ -641,10 +658,10 @@ function applyLink(): void {
           <AlertCircle v-if="isImageLimitReached" :size="15" :stroke-width="1.85" />
           <ImagePlus v-else :size="15" :stroke-width="1.85" />
           <span class="editor-drop-title">
-            {{ isImageLimitReached ? `图片已达上限（${imageCount}/${maxImages}）` : '松开插入图片' }}
+            {{ isImageLimitReached ? `图片已达上限（${imageCount}/${Number.isFinite(maxImages) ? maxImages : '∞'}）` : '松开插入图片' }}
           </span>
           <span v-if="!isImageLimitReached" class="editor-drop-meta type-mono">
-            还可添加 {{ imageRemainingSlots }} 张
+            {{ attachmentLimits.unlimitedResources ? '按剩余配额上传' : `还可添加 ${imageRemainingSlots} 张` }}
           </span>
         </div>
       </div>
@@ -683,30 +700,49 @@ function applyLink(): void {
           placement="bottom-start"
           @select="handleSelectEmoji"
         />
-        <button type="button" class="tool-insert-btn" :disabled="disabled || imageCount >= maxImages" @click="handleInsertImages">
+        <button type="button" class="tool-insert-btn" :class="{'is-bound': imageCount > 0}" :disabled="disabled || (!isUnlimitedImages && imageCount >= maxImages)" @click="handleInsertImages">
           <ImageIcon :size="14" />
-          <span>图片 {{ imageCount }}/{{ maxImages }}</span>
+          <span>图片</span>
+          <span v-if="!isUnlimitedImages || imageCount > 0" class="tool-insert-count type-mono">{{ isUnlimitedImages ? imageCount : `${imageCount}/${maxImages}` }}</span>
+        </button>
+
+        <button v-if="mode === 'post'" type="button" class="tool-insert-btn" :class="{'is-bound': hasVideo}" :disabled="disabled" @click="openVideoPicker">
+          <Film :size="14" />
+          <span>视频</span>
+          <span v-if="videoCount > 0" class="tool-insert-count type-mono">{{ videoCount }}</span>
+        </button>
+
+        <button type="button" class="tool-insert-btn" :class="{'is-bound': hasBlueprint}" :disabled="disabled" @click="openBlueprintPicker">
+          <FileCode2 :size="14" />
+          <span>蓝图</span>
+          <span v-if="blueprintCount > 0" class="tool-insert-count type-mono">{{ blueprintCount }}</span>
+        </button>
+
+        <button
+          v-if="maxCodexRefs > 0"
+          type="button"
+          class="tool-insert-btn"
+          :class="{'is-bound': codexCount > 0}"
+          :disabled="disabled || codexCount >= maxCodexRefs"
+          :title="`搜索插入游戏图鉴（${codexCount}/${maxCodexRefs}）`"
+          @click="openCodexModal"
+        >
+          <BookOpen :size="14" />
+          <span>图鉴</span>
+          <span v-if="codexCount > 0" class="tool-insert-count type-mono">{{ codexCount }}</span>
         </button>
 
         <template v-if="mode === 'post'">
-          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasVideo}" :disabled="disabled" @click="openVideoPicker">
-            <Film :size="14" />
-            <span>{{ hasVideo ? '替换视频' : '视频' }}</span>
-          </button>
-
-          <button type="button" class="tool-insert-btn" :class="{'is-bound': hasBlueprint}" :disabled="disabled" @click="openBlueprintPicker">
-            <FileCode2 :size="14" />
-            <span>{{ hasBlueprint ? '替换蓝图' : '蓝图' }}</span>
-          </button>
-
           <button type="button" class="tool-insert-btn" :class="{'is-bound': hasMod}" :disabled="disabled" @click="openModPicker">
             <Package :size="14" />
-            <span>{{ hasMod ? '替换模组' : '模组' }}</span>
+            <span>模组</span>
+            <span v-if="modCount > 0" class="tool-insert-count type-mono">{{ modCount }}</span>
           </button>
 
           <button type="button" class="tool-insert-btn" :class="{'is-bound': hasSave}" :disabled="disabled" @click="openSavePicker">
             <FileArchive :size="14" />
-            <span>{{ hasSave ? '替换存档' : '存档' }}</span>
+            <span>存档</span>
+            <span v-if="saveCount > 0" class="tool-insert-count type-mono">{{ saveCount }}</span>
           </button>
         </template>
       </div>
@@ -714,6 +750,18 @@ function applyLink(): void {
 
     <div class="editor-wysiwyg-body" :style="{minHeight: `${minHeight}px`}">
       <EditorContent v-if="editor" :editor="editor" class="tiptap-content-host" />
+    </div>
+
+    <!-- ~ 回复/编辑区实时配额超额预警条 -->
+    <div
+      v-if="hasQuotaPreflight && quotaPreflight?.exceeded"
+      class="editor-quota-alert"
+      role="alert"
+    >
+      <AlertCircle :size="13" aria-hidden="true" />
+      <span>
+        预计超出存储配额 <strong class="type-mono">{{ formatFileSize(quotaOverBytes) }}</strong>（当前可用 {{ formatFileSize(quotaAvailableBefore) }}），请先移除部分图片或蓝图。
+      </span>
     </div>
 
     <div class="editor-footer" :class="{'is-compact': compact}">
@@ -739,16 +787,55 @@ function applyLink(): void {
         <button
           type="button"
           class="compact-tool-btn"
-          :disabled="disabled || imageCount >= maxImages"
-          :title="`插入、拖入或粘贴图片 (${imageCount}/${maxImages})`"
+          :class="{'is-active': imageCount > 0}"
+          :disabled="disabled || (!isUnlimitedImages && imageCount >= maxImages)"
+          :title="isUnlimitedImages ? '插入、拖入或粘贴图片（支持添加多张，按剩余配额上传）' : `插入、拖入或粘贴图片 (${imageCount}/${maxImages})`"
           aria-label="插入图片"
           @click="handleInsertImages"
         >
           <ImageIcon :size="14" />
-          <span v-if="imageCount > 0" class="compact-tool-count type-mono">{{ imageCount }}/{{ maxImages }}</span>
+          <span v-if="imageCount > 0" class="compact-tool-count type-mono">{{ isUnlimitedImages ? imageCount : `${imageCount}/${maxImages}` }}</span>
+        </button>
+        <button
+          type="button"
+          class="compact-tool-btn"
+          :class="{'is-active': hasBlueprint}"
+          :disabled="disabled"
+          title="插入蓝图（支持添加多份：盒子蓝图库 / 粘贴编码 / 本地 .txt）"
+          aria-label="插入蓝图"
+          @click="openBlueprintPicker"
+        >
+          <FileCode2 :size="14" />
+          <span v-if="blueprintCount > 0" class="compact-tool-count type-mono">{{ blueprintCount }}</span>
+        </button>
+        <button
+          v-if="maxCodexRefs > 0"
+          type="button"
+          class="compact-tool-btn"
+          :class="{'is-active': codexCount > 0}"
+          :disabled="disabled || codexCount >= maxCodexRefs"
+          :title="`插入游戏图鉴（${codexCount}/${maxCodexRefs}）`"
+          aria-label="插入游戏图鉴"
+          @click="openCodexModal"
+        >
+          <BookOpen :size="14" />
+          <span v-if="codexCount > 0" class="compact-tool-count type-mono">{{ codexCount }}</span>
         </button>
       </div>
       <div class="footer-meta">
+        <span
+          v-if="hasQuotaPreflight && quotaPreflight && !quotaPreflight.exceeded"
+          class="footer-quota-chip type-mono"
+          :class="{'is-warn': quotaPreflight.projectedBytes / quotaPreflight.limitBytes >= 0.85}"
+          :title="`已用 ${formatFileSize(quotaPreflight.usedBytes)} / 上限 ${formatFileSize(quotaPreflight.limitBytes)}`"
+        >
+          <template v-if="quotaPreflight.pendingBytes > 0">
+            本次 +{{ formatFileSize(quotaPreflight.pendingBytes) }} · 剩余 {{ formatFileSize(quotaPreflight.remainingBytes) }}
+          </template>
+          <template v-else>
+            可用配额 {{ formatFileSize(quotaPreflight.remainingBytes) }}
+          </template>
+        </span>
         <span
           v-if="compact ? emojiCount >= maxEmojis : emojiCount > 0"
           class="footer-mention-count"
@@ -801,15 +888,19 @@ function applyLink(): void {
 
     <ForumVideoPickerModal
       v-model:show="videoModalOpen"
-      :current-local="bindings.video"
-      :current-remote="activeRemoteVideo"
       :disabled="disabled"
       @confirm="handleConfirmVideo"
-      @remove="handleRemoveVideo"
     />
-    <ForumBlueprintModal v-model:show="blueprintModalOpen" :initial="bindings.blueprint" @confirm="handleConfirmBlueprint" />
-    <ForumSavePickerModal v-model:show="saveModalOpen" :initial="bindings.save" @confirm="handleConfirmSave" />
-    <ForumModPickerModal v-model:show="modModalOpen" :initial="bindings.mod" @confirm="handleConfirmMod" />
+    <ForumBlueprintModal v-model:show="blueprintModalOpen" @confirm="handleConfirmBlueprint" />
+    <ForumSavePickerModal v-model:show="saveModalOpen" @confirm="handleConfirmSave" />
+    <ForumModPickerModal v-model:show="modModalOpen" @confirm="handleConfirmMod" />
+    <ForumCodexModal
+      v-model:show="codexModalOpen"
+      :used-count="codexCount"
+      :max-count="maxCodexRefs"
+      :disabled="disabled"
+      @select="handleSelectCodex"
+    />
 
     <n-modal v-model:show="linkModalOpen" preset="card" title="设置链接" style="width: min(90vw, 440px);">
       <n-input v-model:value="linkUrlInput" placeholder="https://example.com" clearable @keyup.enter="applyLink" />
@@ -1155,6 +1246,50 @@ function applyLink(): void {
     min-height: 40px;
     font-size: 13.5px;
     line-height: 1.65;
+
+    p {
+      margin: 0 0 6px;
+    }
+
+    p:last-child {
+      margin-bottom: 0;
+    }
+
+    // 紧凑回复框内嵌蓝图/资源条收紧边距与内边距，适配楼中楼窄宽与 58-72px 高度而不撑出横向滚动条。
+    .forum-node-wrapper {
+      margin: 6px 0;
+      max-width: 100%;
+    }
+
+    .forum-node-wrapper:first-child {
+      margin-top: 2px;
+    }
+
+    .node-resource-strip {
+      gap: 9px;
+      padding: 7px 10px;
+    }
+
+    .node-resource-glyph {
+      width: 18px;
+      height: 18px;
+    }
+
+    .node-resource-title {
+      font-size: 12.5px;
+      line-height: 1.35;
+    }
+
+    .node-resource-meta {
+      margin-top: 1px;
+      font-size: 11px;
+    }
+
+    .node-remove-btn {
+      height: 24px;
+      padding: 0 7px;
+      font-size: 11.5px;
+    }
   }
 }
 
@@ -1211,6 +1346,11 @@ function applyLink(): void {
     background: var(--ds-active-bg);
     color: var(--ds-brand);
     font-weight: 600;
+
+    &:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--ds-brand) 14%, transparent);
+      color: var(--ds-brand);
+    }
   }
 
   &:disabled {
@@ -1222,6 +1362,39 @@ function applyLink(): void {
 .compact-tool-count {
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
+}
+
+.tool-insert-count {
+  font-size: 10.5px;
+  color: var(--ds-brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-quota-alert {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--ds-error-border);
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+  font-size: 11.5px;
+  line-height: 1.45;
+
+  svg {
+    flex-shrink: 0;
+  }
+}
+
+.footer-quota-chip {
+  font-size: 11px;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+
+  &.is-warn {
+    color: var(--ds-warning);
+    font-weight: 500;
+  }
 }
 
 .footer-meta {

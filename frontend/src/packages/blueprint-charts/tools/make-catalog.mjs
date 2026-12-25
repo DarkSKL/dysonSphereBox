@@ -7,7 +7,6 @@ const catalog = await read('../../../../../helper/blueprint/build/placement/game
 const facts = await read('../../../../../helper/factory/statistics/facts/game-25955035.json')
 const encItems = await read('../../../data/encyclopedia/item.json')
 const encBuildings = await read('../../../data/encyclopedia/building.json')
-const encResources = await read('../../../data/encyclopedia/resource.json')
 if (facts.source.gameVersion !== vanilla.gameVersion || catalog.source.gameVersion !== vanilla.gameVersion) {
   throw new Error('量化配方、建造盒和电力原型的游戏版本不一致')
 }
@@ -41,29 +40,20 @@ function outline({pos, ext, q}) {
 
 const factories = new Set(vanilla.recipes.flatMap(r => r.Factories))
 const items = {}, speeds = {}, recipes = {}, models = {}, power = {}, icons = {}
-// 对齐主应用 factory-icons.ts 的图鉴译名别名，为产能分析物品映射到 icons.webp 精灵坐标。
-const iconAliases = {
-  '极速分拣器': '急速分拣器', '极速传送带': '急速传送带', '钢材': '钢', '机枪弹箱': 'df-magnum-ammo-box',
-  '电弧熔炉': '电磁熔炉', '蓄电器（满）': '蓄电器 (满)', '全息信标': '信号塔', '近程电浆塔': '近程等离子体塔',
-  '低速传送带': '传送带', '低速分拣器': '分拣器', '流速器': '流速监测器', '物流运输站': '行星内物流运输站',
-  '制造台 Mk.IV': '重组式制造台', '熔炉 Mk.III': '负熵熔炉', '化工厂 Mk.II': '量子化工厂',
-  '矩阵研究站 Mk.II': '自演化研究站', '激光灯塔': '信号塔',
-}
-const iconByKey = new Map()
-for (const list of [encItems, encBuildings, encResources]) {
-  for (const entry of list) {
-    if (!entry.icon) continue
-    iconByKey.set(entry.id, [entry.icon.x, entry.icon.y])
-    const zh = entry.name?.zh?.replace(/\s/g, ' ')
-    if (zh && !iconByKey.has(zh)) iconByKey.set(zh, [entry.icon.x, entry.icon.y])
-  }
+// 物品和建筑使用同一张游戏原型表。按数字 ID 取坐标，不依赖译名或资源名称。
+const iconByGameId = new Map()
+for (const {gameId, icon} of [...encItems, ...encBuildings]) {
+  if (!Number.isSafeInteger(gameId) || iconByGameId.has(gameId) || !icon) throw new Error(`图鉴物品编号或图标无效：${gameId}`)
+  iconByGameId.set(gameId, [icon.x, icon.y])
 }
 for (const item of vanilla.items) {
   items[item.ID] = item.Name
   if (item.ID >= 2000 && factories.has(item.ID) && item.Speed > 0) speeds[item.ID] = item.Speed
-  const normalized = item.Name.replace(/\s/g, ' ')
-  const coord = iconByKey.get(iconAliases[normalized] ?? normalized)
-  if (coord) icons[item.ID] = coord
+  // 量化数据单独加入的伊卡洛斯和行星基地没有物品原型。
+  if (item.ID === 0 || item.ID === 1) continue
+  const coord = iconByGameId.get(item.ID)
+  if (!coord) throw new Error(`图鉴缺少原版物品图标：${item.ID}`)
+  icons[item.ID] = coord
 }
 for (const r of vanilla.recipes) {
   if (r.Type <= 0) continue
