@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {Search} from '@lucide/vue'
-import type {StarView} from '../../../packages/DSP-Seed-Finder'
+import type {StarView} from '../../../packages/DSP-Seed-Finder/index'
 import {spectrLabels, starTypeLabels} from '../../../pages/services/dysonSphere/seed-presentation'
 
 // =============== 恒星星系列表 ===============

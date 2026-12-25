@@ -24,7 +24,7 @@ import {
   type SearchPlan,
   type StarFilterResult,
   type StarView,
-} from '../../packages/DSP-Seed-Finder'
+} from '../../packages/DSP-Seed-Finder/index'
 import {createEmptyRuleDraft, describeEngineRule} from '../../pages/services/dysonSphere/seed-presentation'
 import {seedRepository} from '../../services/seed-repository'
 

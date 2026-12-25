@@ -25,7 +25,7 @@ import {
   type SearchSnapshot,
   type SearchStatus,
   type StarFilterResult,
-} from '../packages/DSP-Seed-Finder'
+} from '../packages/DSP-Seed-Finder/index'
 import {queryClient, scopedQueries} from './query'
 
 // =============== 设备作用域与规范化查询键 ===============

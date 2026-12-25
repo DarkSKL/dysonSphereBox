@@ -56,6 +56,7 @@ process.stdout.write(`  VITE ${viteVersion}  ready in 0 ms\n\n  ➜  Local:   ${
 
 const child = spawn(process.execPath, [VITE_BIN, '--port', String(port), '--strictPort'], {
   cwd: FRONTEND_DIR,
+  env: {...process.env, DSBOX_VITE_WS_PORT: String(port)},
   stdio: ['ignore', 'pipe', 'inherit'],
 });
 

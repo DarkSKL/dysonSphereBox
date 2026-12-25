@@ -342,8 +342,8 @@ func exactRateLimitCheck(rate *big.Rat, allowZero bool, label string) error {
 	} else if rate.Sign() <= 0 {
 		return qerror("Q_E_BAD_REQUEST", fmt.Sprintf("%s 必须为正数", label))
 	}
-	if rate.Cmp(ratInt(1000000000)) > 0 {
-		return qerror("Q_E_BAD_REQUEST", fmt.Sprintf("%s 不能超过 10 亿", label))
+	if rate.Cmp(ratInt(99999999)) > 0 {
+		return qerror("Q_E_BAD_REQUEST", fmt.Sprintf("%s 不能超过 1 亿", label))
 	}
 	return nil
 }

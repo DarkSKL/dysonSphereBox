@@ -25,7 +25,7 @@ import {
   type StarView,
   type VeinSummary,
   type VeinView,
-} from '../../../packages/DSP-Seed-Finder'
+} from '../../../packages/DSP-Seed-Finder/index'
 import {
   gasTypeLabels,
   planetTypeLabels,

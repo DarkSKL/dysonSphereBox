@@ -1782,7 +1782,7 @@
   },
   {
     "name": "start_seed_search_task",
-    "description": "启动异步种子区间搜索任务并立即返回任务句柄；支持找恒星（mode=star）和找星系（mode=galaxy，可用 Composite/CompositeAnd/CompositeOr 统计星系内满足条件的恒星数量）及 SpectrDistance 周围恒星条件；默认搜索 00000000–00000063、默认规则匹配出生恒星并只输出前 32 个命中种子且标记截断；完成后自动收到系统任务通知，无需反复查询进度；可用 get_seed_task 复查、cancel_seed_task 取消",
+    "description": "启动异步种子区间搜索任务并立即返回任务句柄；支持找恒星（mode=star）和找星系（mode=galaxy，可用 Composite/CompositeAnd/CompositeOr 统计星系内满足条件的恒星数量）及 SpectrDistance 周围恒星条件；默认搜索 00000000–99999999、默认规则匹配出生恒星并只输出前 32 个命中种子且标记截断；完成后自动收到系统任务通知，无需反复查询进度；可用 get_seed_task 复查、cancel_seed_task 取消",
     "domain": "read",
     "readOnly": true,
     "destructive": false,
@@ -1809,8 +1809,8 @@
           "type": "integer"
         },
         "endSeed": {
-          "default": "00000063",
-          "description": "包含结束种子，1 至 8 位十进制数字，省略时为 00000063，区间长度最多 1000000 个种子",
+          "default": "99999999",
+          "description": "包含结束种子，1 至 8 位十进制数字，省略时为 99999999，区间长度最多 100000000 个种子",
           "pattern": "^[0-9]{1,8}$",
           "type": "string"
         },

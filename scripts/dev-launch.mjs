@@ -563,6 +563,7 @@ if (cliOpts.bypassViteLock) {
 }
 const viteChild = spawn(process.execPath, viteArgs, {
   cwd: FRONTEND_DIR,
+  env: {...process.env, DSBOX_VITE_WS_PORT: String(vitePort)},
   stdio: 'inherit',
 });
 viteChild.on('exit', code => {

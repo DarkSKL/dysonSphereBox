@@ -56,9 +56,9 @@ export const DEFAULT_SEED_PARAMS: SeedParams = {
 
 export const DEFAULT_BATCH_SIZE = 32
 export const MAX_BATCH_SIZE = 256
-export const MAX_RANGE_LENGTH = 1_000_000
-export const MAX_RETAINED_HITS = 1_000
 export const MAX_SEED_VALUE = 99_999_999
+export const MAX_RANGE_LENGTH = MAX_SEED_VALUE + 1
+export const MAX_RETAINED_HITS = 1_000
 
 // =============== 规则草稿与引擎规则 ===============
 // 说明：草稿中的阈值保持界面展示单位（原油为每秒产量），转换函数只在提交前转换一次。

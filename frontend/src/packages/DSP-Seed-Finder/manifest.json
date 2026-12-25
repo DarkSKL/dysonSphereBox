@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "package": "dsp-seed-finder",
   "name": "DSP-Seed-Finder",
-  "engineVersion": "dsp-seed-finder-prebuilt-1",
+  "engineVersion": "dsp-seed-finder-prebuilt-2",
   "protocolVersion": 1,
   "ruleVersion": 1,
   "upstream": {
@@ -21,7 +21,7 @@
     "hiveCountRule": false,
     "oilRuleFactor": 25000,
     "oilDisplayFactor": 0.00004,
-    "maxRangeLength": 1000000,
+    "maxRangeLength": 100000000,
     "maxRetainedHits": 1000,
     "ruleTypes": [
       "StarType",
@@ -39,29 +39,33 @@
       "ThemeId",
       "Birth",
       "BirthDistance",
-      "XDistance"
+      "XDistance",
+      "SpectrDistance",
+      "Composite",
+      "CompositeAnd",
+      "CompositeOr"
     ]
   },
   "files": [
     {
       "path": "dsp_seed_finder.js",
-      "bytes": 20393,
-      "sha256": "cc1e4b0eb1a802d8422724baab87674ba86a747025eaea53f133df2d0f893936"
+      "bytes": 23469,
+      "sha256": "d915b51d3ceee287c70cb155e4a4021579e896c8049843e8220ece479a9520a0"
     },
     {
       "path": "dsp_seed_finder_bg.wasm",
-      "bytes": 410561,
-      "sha256": "1603399906ffdbaae5a412c244f7f00c66a3392da26548d8f6333905e9fcc93c"
+      "bytes": 2205629,
+      "sha256": "40d1d5b50bce90a3f712b62f44092b1ac2b4e2b5e3e27206e2669301e2c59388"
     },
     {
       "path": "dsp_seed_finder.d.ts",
       "bytes": 1720,
-      "sha256": "fd155431c359da28fa47c2e0f34fe77369b8ac7e59c3ab4c05cdf7d8d137c116"
+      "sha256": "cffa42d19de469eece9b67a7557b7ffc2e3c4716c289e44458eb370aabde3f08"
     },
     {
       "path": "dsp_seed_finder_bg.wasm.d.ts",
       "bytes": 766,
-      "sha256": "694c85fd6956327378e11ad4b19d0f0eecfb6da4b126e02dc96c5978c193eb65"
+      "sha256": "6606e23de0affe7dc901758854c24a805174782796112308d4f6d4d0064a12d3"
     }
   ],
   "licenseFiles": [

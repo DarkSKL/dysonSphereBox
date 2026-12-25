@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue'
 import {Copy} from '@lucide/vue'
-import {formatSeed, maxConcurrency, type SearchHit, type SearchPlan} from '../../../packages/DSP-Seed-Finder'
+import {formatSeed, maxConcurrency, type SearchHit, type SearchPlan} from '../../../packages/DSP-Seed-Finder/index'
 import {newGroup, type Mode, type useSeedSearch} from '../../../composables/dysonSphere/useSeedSearch'
 import {pageSize} from '../../../services/seed-profiles'
 import {describeRuleDraft, spectrOptions} from '../../../pages/services/dysonSphere/seed-presentation'
@@ -16,7 +16,7 @@ const emit = defineEmits<{
   (event: 'copy', seed: number): void
 }>()
 const {name, start, end, concurrency, params, combine, groups, profiles, current, rows, page, ready, running,
-  done, error, select, remove, run, pause, cancel, reset} = props.search
+  saving, done, error, select, remove, save, run, pause, cancel, reset} = props.search
 const galaxy = props.mode === 'galaxy'
 const locked = computed(() => running.value || !ready.value)
 const checked = computed(() => current.value ? current.value.next - current.value.plan.start : 0)
@@ -39,12 +39,13 @@ function groupKey(group: object): number {
 
 <template>
   <!-- ~ 搜索配置 -->
-  <!-- * 交互：从工具栏读取档案；在两栏内调整游戏参数和搜索范围 -->
+  <!-- * 交互：读取、保存或删除搜索档案；在两栏内调整游戏参数和搜索范围 -->
   <section class="search-panel">
     <div class="profile-bar">
       <h2>搜索档案</h2>
       <n-select class="profile-select" :value="current?.id" :options="options" placeholder="选择已保存档案" size="small" filterable
         :disabled="locked || !profiles.length" aria-label="读取搜索档案" @update:value="id => select(profiles.find(p => p.id === id))" />
+      <n-button size="small" :loading="saving" :disabled="locked || !current || saving" @click="save">保存档案</n-button>
       <n-popconfirm @positive-click="remove">
         <template #trigger><n-button size="small" :disabled="locked || !current">删除档案</n-button></template>
         删除此档案及所有命中结果？此操作无法撤销。
@@ -66,7 +67,7 @@ function groupKey(group: object): number {
           </div>
         </div>
         <label class="setting"><span>并发数</span><n-select v-model:value="concurrency" class="thread-count" size="small" :options="threads" :disabled="locked" /></label>
-        <p class="range-note">范围包含首尾，最多 100 万个种子。</p>
+        <p class="range-note">范围包含首尾，支持 00000000 至 99999999。</p>
       </div>
     </div>
 

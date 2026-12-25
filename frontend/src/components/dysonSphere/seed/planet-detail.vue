@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {AlertCircle, Orbit} from '@lucide/vue'
-import type {PlanetView, StarView} from '../../../packages/DSP-Seed-Finder'
+import type {PlanetView, StarView} from '../../../packages/DSP-Seed-Finder/index'
 import {
   describeTheme,
   formatDecimal,

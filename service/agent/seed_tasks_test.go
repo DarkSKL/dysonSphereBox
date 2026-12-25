@@ -17,7 +17,7 @@ func TestSeedTaskStoreLifecycle(t *testing.T) {
 	canceled := false
 	store.add(&seedTask{
 		ID: "seed_1", Kind: agentConstant.SeedTaskKindSearch, Status: agentConstant.TaskQueued,
-		Message: "queued", Progress: seedTaskProgress{StartSeed: "00000000", EndSeed: "00000063", Total: 64},
+		Message: "queued", Progress: seedTaskProgress{StartSeed: "00000000", EndSeed: "1000000", Total: 64},
 		cancel: func() { canceled = true },
 	})
 	if !store.update("seed_1", func(task *seedTask) {
@@ -175,6 +175,12 @@ func TestSeedToolValidationBeforeTaskCreation(t *testing.T) {
 	}
 	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "种子计算服务不可用") {
 		t.Fatalf("expected default seed search args to reach service dependency check, got %v", err)
+	}
+	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{"startSeed":"0","endSeed":"99999999"}`)); err == nil || !strings.Contains(err.Error(), "种子计算服务不可用") {
+		t.Fatalf("expected full seed range to reach service dependency check, got %v", err)
+	}
+	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{"startSeed":"0","endSeed":"100000000"}`)); err == nil || !strings.Contains(err.Error(), "endSeed") {
+		t.Fatalf("expected out-of-range end seed rejection, got %v", err)
 	}
 	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{"mode":"invalid"}`)); err == nil || !strings.Contains(err.Error(), "mode") {
 		t.Fatalf("expected invalid mode rejection, got %v", err)

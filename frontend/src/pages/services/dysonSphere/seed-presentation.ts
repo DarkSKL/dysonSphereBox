@@ -33,7 +33,7 @@ import {
   type StarType,
   type ThemeView,
   type VeinType,
-} from '../../../packages/DSP-Seed-Finder'
+} from '../../../packages/DSP-Seed-Finder/index'
 
 // =============== 枚举与选项标签 ===============
 // 说明：选项顺序沿用包内白名单顺序，界面不自行扩展不受支持的枚举或规则。

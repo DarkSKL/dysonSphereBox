@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "package": "dsp-seed-finder",
-  "engineVersion": "dsp-seed-finder-prebuilt-1",
+  "engineVersion": "dsp-seed-finder-prebuilt-2",
   "protocolVersion": 1,
   "ruleVersion": 1,
   "files": [
@@ -25,7 +25,7 @@
     "hiveCountRule": false,
     "oilRuleFactor": 25000,
     "oilDisplayFactor": 0.00004,
-    "maxRangeLength": 1000000,
+    "maxRangeLength": 100000000,
     "maxRetainedHits": 1000,
     "ruleTypes": [
       "StarType",
@@ -43,7 +43,11 @@
       "ThemeId",
       "Birth",
       "BirthDistance",
-      "XDistance"
+      "XDistance",
+      "SpectrDistance",
+      "Composite",
+      "CompositeAnd",
+      "CompositeOr"
     ]
   },
   "verifiedRuleShapes": {

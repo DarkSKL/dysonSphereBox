@@ -13,9 +13,9 @@ const SYNC_CHRONICLE_SCRIPT = resolve(FRONTEND_DIR, 'tools/sync-chronicle.mjs');
 const VERIFY_SEED_PACKAGE_SCRIPT = resolve(FRONTEND_DIR, 'tools/seed/verify-package.mjs');
 
 /** 运行子进程并实时转发输出，返回退出码。 */
-function runNodeScript(scriptPath, args) {
+function runNodeScript(scriptPath, args, nodeArgs = []) {
   return new Promise(resolveExit => {
-    const child = spawn(process.execPath, [scriptPath, ...args], {
+    const child = spawn(process.execPath, [...nodeArgs, scriptPath, ...args], {
       cwd: FRONTEND_DIR,
       stdio: 'inherit',
     });
@@ -43,8 +43,9 @@ const builtSeedPackageCheck = await runNodeScript(VERIFY_SEED_PACKAGE_SCRIPT, ['
 if (builtSeedPackageCheck !== 0) process.exit(builtSeedPackageCheck);
 
 console.log('[build] 正在检查本轮构建生成的组件和路由类型...');
+// 为全量 Vue 类型分析预留 4 GiB 堆空间，避免默认堆上限导致检查进程提前退出。
 const typecheckCode = await runNodeScript(VUE_TSC_BIN, [
   '--project', 'tsconfig.build.json',
   '--noEmit', '--incremental', '--tsBuildInfoFile', '.cache/build/vue-tsc.tsbuildinfo',
-]);
+], ['--max-old-space-size=4096']);
 if (typecheckCode !== 0) process.exit(typecheckCode);

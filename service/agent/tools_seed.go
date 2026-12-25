@@ -23,7 +23,7 @@ const (
 	defaultSeedMaxHits        = 32
 	maxSeedMaxHits            = 64
 	maxSeedStarsPerSeed       = 5
-	maxSeedRangeLength        = 1_000_000
+	maxSeedRangeLength        = 100_000_000
 	maxSeedRuleBytes          = 16 * 1024
 	maxSeedStarNumbers        = 8
 	maxSeedPlanetNumbers      = 8
@@ -39,7 +39,7 @@ const (
 	seedBridgeOperationSearch = "seedSearch"
 	seedBridgeOperationQuery  = "seedQuery"
 	defaultSeedSearchStart    = "00000000"
-	defaultSeedSearchEnd      = "00000063"
+	defaultSeedSearchEnd      = "99999999"
 	defaultSeedSearchMode     = "star"
 	defaultSeedQuerySeed      = "00000001"
 	defaultSeedConcurrency    = 4

@@ -16,7 +16,7 @@ import {
   type SpectrType,
   type StarType,
   type VeinType,
-} from '../../../packages/DSP-Seed-Finder'
+} from '../../../packages/DSP-Seed-Finder/index'
 import {
   combineOptions,
   conditionMax,

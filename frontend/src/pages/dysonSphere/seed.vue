@@ -9,7 +9,7 @@ import {useSeedSearch, type Mode} from '../../composables/dysonSphere/useSeedSea
 import SeedForm from '../../components/dysonSphere/seed/seed-form.vue'
 import StarList from '../../components/dysonSphere/seed/star-list.vue'
 import {useSeedFinder} from '../../composables/dysonSphere/useSeedFinder'
-import {ENGINE_VERSION, PROTOCOL_VERSION, RULE_VERSION, formatSeed, type RuleDraft, type SearchHit, type SearchPlan} from '../../packages/DSP-Seed-Finder'
+import {ENGINE_VERSION, PROTOCOL_VERSION, RULE_VERSION, formatSeed, type RuleDraft, type SearchHit, type SearchPlan} from '../../packages/DSP-Seed-Finder/index'
 import {describeParams} from '../services/dysonSphere/seed-presentation'
 
 definePage({meta: {layout: 'main', title: '地图种子', keepAlive: true}})

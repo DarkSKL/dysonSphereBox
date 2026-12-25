@@ -1,10 +1,11 @@
 // 两类搜索分别维护表单和档案，页面共享活动任务标识；星系查看使用原有独立查询实例。
 import {computed, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Ref} from 'vue'
+import {useMessage} from 'naive-ui'
 import {
-  compileSearch, DEFAULT_SEED_PARAMS, ENGINE_VERSION, formatSeed, maxConcurrency,
+  compileSearch, DEFAULT_SEED_PARAMS, ENGINE_VERSION, formatSeed, maxConcurrency, MAX_SEED_VALUE,
   parseSeedText, RULE_VERSION, startPool, type SearchGroup, type SearchHit, type SearchPlan,
-} from '../../packages/DSP-Seed-Finder'
-import {listProfiles, pageSize, readHits, writeProfile, type SeedProfile} from '../../services/seed-profiles'
+} from '../../packages/DSP-Seed-Finder/index'
+import {listProfiles, pageSize, readHits, replaceProfile, writeProfile, type SeedProfile} from '../../services/seed-profiles'
 
 export type Mode = SearchPlan['mode']
 const version = `${ENGINE_VERSION}:${RULE_VERSION}:1`
@@ -26,9 +27,10 @@ function example(mode: Mode): SearchGroup[] {
 }
 
 export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
+  const message = useMessage()
   const name = ref('')
   const start = ref('00000000')
-  const end = ref('00000063')
+  const end = ref(formatSeed(MAX_SEED_VALUE))
   const concurrency = ref(Math.min(4, Math.ceil(maxConcurrency / 2)))
   const params = ref({...DEFAULT_SEED_PARAMS})
   const combine = ref<SearchPlan['combine']>('And')
@@ -39,6 +41,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   const rows = shallowRef<SearchHit[]>([])
   const error = ref('')
   const ready = ref(false)
+  const saving = ref(false)
   const running = computed(() => active.value === mode)
   const done = computed(() => current.value && current.value.next > current.value.plan.end)
   let stop: ((cancel?: boolean) => void) | undefined
@@ -93,6 +96,56 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
       error.value = `删除失败：${reason}`
     } finally {
       ready.value = true
+    }
+  }
+
+  // =============== 当前档案保存 ===============
+  // 说明：把面板中的名称、范围、并发、参数与条件写回当前档案；条件或范围变化时清空旧命中并重置进度，未变化时保留现有结果。
+  // 边界：活动搜索、列表未就绪或正在保存时拒绝写入，避免与连续进度提交交错；校验失败时保持原档案与草稿不变。
+  async function save(): Promise<void> {
+    if (running.value || !ready.value || !current.value || saving.value) return
+    error.value = ''
+    const target = current.value
+    let plan: SearchPlan
+    try {
+      plan = JSON.parse(JSON.stringify({
+        mode, start: parseSeedText(start.value), end: parseSeedText(end.value),
+        combine: combine.value, groups: groups.value, params: params.value,
+      })) as SearchPlan
+      compileSearch(plan)
+    } catch (reason) {
+      error.value = `档案保存失败：${reason instanceof Error ? reason.message : String(reason)}`
+      message.error(error.value)
+      return
+    }
+    const changed = JSON.stringify(plan) !== JSON.stringify(target.plan)
+    const saved: SeedProfile = {
+      ...target,
+      name: name.value.trim() || target.name,
+      plan,
+      concurrency: Math.min(maxConcurrency, Math.max(1, Math.trunc(concurrency.value) || 1)),
+      updated: Date.now(),
+      ...(changed ? {version, next: plan.start, totalHits: 0, cancelled: false} : {}),
+    }
+    saving.value = true
+    try {
+      if (changed) await replaceProfile(saved)
+      else await writeProfile(saved, [])
+      profiles.value = [saved, ...profiles.value.filter(p => p.id !== saved.id)]
+      current.value = saved
+      name.value = saved.name
+      start.value = formatSeed(plan.start)
+      end.value = formatSeed(plan.end)
+      if (changed) {
+        page.value = 1
+        rows.value = []
+      }
+      message.success(changed ? '档案已保存，搜索进度已重置' : '档案已保存')
+    } catch (reason) {
+      error.value = `档案保存失败：${reason instanceof Error ? reason.message : String(reason)}`
+      message.error(error.value)
+    } finally {
+      saving.value = false
     }
   }
 
@@ -185,6 +238,6 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   onDeactivated(() => stop?.())
   onBeforeUnmount(() => stop?.())
   return {name, start, end, concurrency, params, combine, groups, profiles, current, rows, page, ready, running,
-    done, error, select, remove, run, pause: () => stop?.(), cancel: () => stop?.(true),
+    saving, done, error, select, remove, save, run, pause: () => stop?.(), cancel: () => stop?.(true),
     reset: (preset: boolean) => { groups.value = preset ? example(mode) : [newGroup()]; combine.value = 'And' }}
 }

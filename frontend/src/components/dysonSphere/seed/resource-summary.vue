@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type {VeinSummary} from '../../../packages/DSP-Seed-Finder'
+import type {VeinSummary} from '../../../packages/DSP-Seed-Finder/index'
 import {formatVeinCompact, formatVeinValue, veinLabels} from '../../../pages/services/dysonSphere/seed-presentation'
 
 // =============== 资源估算摘要 ===============

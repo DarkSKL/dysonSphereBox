@@ -95,6 +95,10 @@ export default defineConfig(({command}) => ({
     ],
   },
   server: {
+    // Wails 代理仅转发开发资源请求，热更新直接连接启动器分配的本地 Vite 端口。
+    ws: process.env.DSBOX_VITE_WS_PORT
+      ? {host: 'localhost', clientPort: Number(process.env.DSBOX_VITE_WS_PORT)}
+      : undefined,
     fs: {
       allow: [frontendDir, resourcesDir],
     },
