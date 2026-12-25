@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {Search} from '@lucide/vue'
 import type {StarView} from '../../../packages/DSP-Seed-Finder/index'
-import {spectrLabels, starTypeLabels} from '../../../pages/services/dysonSphere/seed-presentation'
+import {describeStarType, spectrLabels} from '../../../pages/services/dysonSphere/seed-presentation'
 
 // =============== 恒星星系列表 ===============
 // 说明：仅在当前星系快照内切换选中恒星，不触发重新计算；筛选时高亮命中并按开关隐藏未命中项。
@@ -62,7 +62,7 @@ const emit = defineEmits<{
             <span class="star-name">{{ star.name }}</span>
             <span v-if="props.filterApplied && props.matchedSet.has(star.index)" class="matched-badge">命中</span>
           </span>
-          <span class="star-meta">{{ starTypeLabels[star.type] }} · {{ spectrLabels[star.spectr] }} · {{ star.planets.length }} 行星</span>
+          <span class="star-meta">{{ describeStarType(star.type, star.spectr) }} · {{ spectrLabels[star.spectr] }} · {{ star.planets.length }} 行星</span>
         </span>
         <span class="star-numbers type-mono">
           <span>L {{ star.luminosity.toFixed(2) }}</span>

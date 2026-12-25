@@ -92,10 +92,14 @@ export type RuleDraftLeaf =
 
 export type RuleDraftLeafKind = RuleDraftLeaf['kind']
 
-export interface RuleDraft {
+export interface RuleDraftGroup {
   combine: RuleCombineMode
-  conditions: RuleDraftLeaf[]
+  conditions: RuleDraftNode[]
 }
+
+export type RuleDraftNode = RuleDraftLeaf | RuleDraftGroup
+
+export type RuleDraft = RuleDraftGroup
 
 export type EngineCondition =
   | {readonly type: ScalarComparison; readonly value: number}

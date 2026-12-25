@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed} from 'vue'
+import {computed, ref, watch} from 'vue'
 import {Copy} from '@lucide/vue'
 import {formatSeed, maxConcurrency, type SearchHit, type SearchPlan} from '../../../packages/DSP-Seed-Finder/index'
 import {newGroup, type Mode, type useSeedSearch} from '../../../composables/dysonSphere/useSeedSearch'
@@ -27,6 +27,32 @@ const options = computed(() => profiles.value.map(p => ({
 const comparisons = [{label: '至少', value: 'Gte'}, {label: '恰好', value: 'Eq'}, {label: '至多', value: 'Lte'}]
 const combinations = [{label: '全部组满足', value: 'And'}, {label: '任一组满足', value: 'Or'}]
 const threads = Array.from({length: maxConcurrency}, (_, i) => ({value: i + 1, label: `${i + 1} 路`}))
+const conditionsOpen = ref(false)
+
+watch(locked, (value) => {
+  if (value) conditionsOpen.value = false
+})
+
+function compareLabel(value: string): string {
+  return comparisons.find((item) => item.value === value)?.label ?? value
+}
+
+// 条件设置弹窗关闭后，主面板仍直接展示当前规则摘要，便于不打开弹窗核对条件。
+const ruleSummary = computed(() => {
+  if (!galaxy) {
+    const group = groups.value[0]
+    if (!group) return '未设置条件'
+    const rule = describeRuleDraft(group.draft)
+    return group.nearby ? `${rule} · 含周围恒星条件` : rule
+  }
+  const joiner = combine.value === 'And' ? ' 且 ' : ' 或 '
+  const groupsText = groups.value.map((group, index) => {
+    const rule = describeRuleDraft(group.draft)
+    const nearby = group.nearby ? ' · 含周围恒星条件' : ''
+    return `第 ${index + 1} 组：${compareLabel(group.compare)} ${group.count} 颗恒星符合「${rule}」${nearby}`
+  }).join(joiner)
+  return `${combine.value === 'And' ? '全部组满足' : '任一组满足'}：${groupsText}`
+})
 
 // 条件组重排后，展开状态跟随组对象，避免删除一组时误打开另一组。
 const groupKeys = new WeakMap<object, number>()
@@ -72,46 +98,64 @@ function groupKey(group: object): number {
     </div>
 
     <!-- ~ 搜索条件 -->
-    <!-- * 说明：找星系按组统计匹配颗数，组内条件可以展开编辑；找恒星直接显示规则 -->
+    <!-- * 说明：主面板仅显示设置按钮和当前规则摘要；完整规则与统计组在弹窗内编辑 -->
+    <!-- * 交互：点击“设置条件”打开弹窗，修改即时写回当前草稿 -->
+    <!-- * 边界：搜索运行或档案未就绪时禁止编辑；摘要随草稿同步更新 -->
     <div class="condition-section">
       <div class="section-heading">
         <h2>{{ galaxy ? '星系条件' : '恒星条件' }}</h2>
-        <n-select v-if="galaxy" v-model:value="combine" class="group-combine" :options="combinations" size="small" :disabled="locked" aria-label="组间关系" />
         <n-button size="tiny" :disabled="locked" @click="reset(true)">载入示例</n-button>
         <n-button size="tiny" :disabled="locked" @click="reset(false)">从空白开始</n-button>
       </div>
       <p>{{ galaxy ? '每组单独统计；同一颗恒星可计入多个组。' : '逐颗判断恒星；「且」要求同一颗恒星满足所有条件。' }}</p>
-      <div class="condition-frame">
-        <div v-for="(group, index) in groups" :key="groupKey(group)" class="condition-group">
-          <div v-if="galaxy" class="group-count">
-            <strong>第 {{ index + 1 }} 组</strong>
-            <span>有</span>
-            <n-select v-model:value="group.compare" size="small" class="count-compare" :options="comparisons" :disabled="locked" aria-label="数量关系" />
-            <n-input-number v-model:value="group.count" size="small" class="count-value" :show-button="false" :min="0" :max="params.starCount" :precision="0" :disabled="locked" aria-label="匹配恒星数" />
-            <span>颗恒星符合以下条件</span>
-            <n-button size="tiny" quaternary :disabled="locked || groups.length === 1" @click="groups.splice(index, 1)">移除组</n-button>
+      <div class="condition-summary-block">
+        <n-button type="primary" size="small" :disabled="locked" @click="conditionsOpen = true">设置条件</n-button>
+        <p class="condition-summary" aria-live="polite">
+          <span class="summary-label">当前规则</span>
+          <span class="summary-text">{{ ruleSummary }}</span>
+        </p>
+      </div>
+
+      <n-modal v-model:show="conditionsOpen" preset="card" title="设置条件" class="seed-conditions-modal" style="width: min(760px, calc(100vw - 32px))">
+        <div class="condition-modal">
+          <div v-if="galaxy" class="condition-modal-heading">
+            <span>组间关系</span>
+            <n-select v-model:value="combine" class="group-combine" :options="combinations" size="small" :disabled="locked" aria-label="组间关系" />
           </div>
-          <component :is="galaxy ? 'details' : 'div'" class="rule-detail">
-            <summary v-if="galaxy">
-              <span>条件集</span>
-              <span>{{ describeRuleDraft(group.draft) }}{{ group.nearby ? ' · 含周围恒星条件' : '' }}</span>
-            </summary>
-            <div class="rule-body">
-              <RuleEditor search :draft="group.draft" :disabled="locked" :busy="false" :error="null"
-                :summary="describeRuleDraft(group.draft)" :can-apply="false" :filter-applied="false" :filter-source="null"
-                :filter-rule-matches-draft="false" @update:draft="group.draft = $event" @clear="group.draft = newGroup().draft" />
-              <n-checkbox :checked="!!group.nearby" :disabled="locked"
-                @update:checked="group.nearby = $event ? {spectr: 'O', count: 1, distance: 4} : undefined">按周围恒星光谱和距离筛选</n-checkbox>
-              <div v-if="group.nearby" class="nearby-settings">
-                <label>光谱<n-select v-model:value="group.nearby.spectr" size="small" :options="spectrOptions" :disabled="locked" /></label>
-                <label>最远（光年）<n-input-number v-model:value="group.nearby.distance" size="small" :min="0.01" :disabled="locked" :show-button="false" /></label>
-                <label>至少（颗）<n-input-number v-model:value="group.nearby.count" size="small" :min="1" :precision="0" :disabled="locked" :show-button="false" /></label>
+          <div class="condition-frame">
+            <div v-for="(group, index) in groups" :key="groupKey(group)" class="condition-group">
+              <div v-if="galaxy" class="group-count">
+                <strong>第 {{ index + 1 }} 组</strong>
+                <span>有</span>
+                <n-select v-model:value="group.compare" size="small" class="count-compare" :options="comparisons" :disabled="locked" aria-label="数量关系" />
+                <n-input-number v-model:value="group.count" size="small" class="count-value" :show-button="false" :min="0" :max="params.starCount" :precision="0" :disabled="locked" aria-label="匹配恒星数" />
+                <span>颗恒星符合以下条件</span>
+                <n-button size="tiny" quaternary :disabled="locked || groups.length === 1" @click="groups.splice(index, 1)">移除组</n-button>
+              </div>
+              <div class="rule-detail">
+                <div class="rule-body">
+                  <RuleEditor search :draft="group.draft" :disabled="locked" :busy="false" :error="null"
+                    :summary="describeRuleDraft(group.draft)" :can-apply="false" :filter-applied="false" :filter-source="null"
+                    :filter-rule-matches-draft="false" @update:draft="group.draft = $event" @clear="group.draft = newGroup().draft" />
+                  <n-checkbox :checked="!!group.nearby" :disabled="locked"
+                    @update:checked="group.nearby = $event ? {spectr: 'O', count: 1, distance: 4} : undefined">按周围恒星光谱和距离筛选</n-checkbox>
+                  <div v-if="group.nearby" class="nearby-settings">
+                    <label>光谱<n-select v-model:value="group.nearby.spectr" size="small" :options="spectrOptions" :disabled="locked" /></label>
+                    <label>最远（光年）<n-input-number v-model:value="group.nearby.distance" size="small" :min="0.01" :disabled="locked" :show-button="false" /></label>
+                    <label>至少（颗）<n-input-number v-model:value="group.nearby.count" size="small" :min="1" :precision="0" :disabled="locked" :show-button="false" /></label>
+                  </div>
+                </div>
               </div>
             </div>
-          </component>
+            <n-button v-if="galaxy" size="small" :disabled="locked || groups.length >= 16" @click="groups.push(newGroup())">添加统计组</n-button>
+          </div>
         </div>
-        <n-button v-if="galaxy" size="small" :disabled="locked || groups.length >= 16" @click="groups.push(newGroup())">添加统计组</n-button>
-      </div>
+        <template #footer>
+          <div class="modal-footer">
+            <n-button size="small" type="primary" @click="conditionsOpen = false">完成</n-button>
+          </div>
+        </template>
+      </n-modal>
     </div>
 
     <!-- ~ 搜索操作与结果 -->
@@ -172,15 +216,20 @@ p { margin: 0; color: var(--ds-text-secondary); overflow-wrap: anywhere; }
 .thread-count { max-width: 144px; }
 .range-note { padding-left: 98px; font-size: 12px; }
 .condition-section, .condition-frame, .rule-body, .results { display: grid; gap: 10px; min-width: 0; }
+.condition-summary-block { display: grid; justify-items: start; gap: 8px; }
+.condition-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; width: 100%; font-size: 12px; line-height: 1.7; }
+.condition-summary .summary-label { flex: 0 0 auto; color: var(--ds-text-muted); }
+.condition-summary .summary-text { min-width: 0; color: var(--ds-text-secondary); overflow-wrap: anywhere; }
+.condition-modal { display: grid; gap: 10px; min-width: 0; }
+.condition-modal-heading { display: flex; align-items: center; gap: 8px; }
+.condition-modal-heading > span { color: var(--ds-text-secondary); }
+.modal-footer { display: flex; justify-content: flex-end; }
 .group-combine { width: 124px; }
 .condition-frame { justify-items: start; border: 1px solid var(--ds-border-default); border-radius: 4px; padding: 10px; }
 .condition-group { width: 100%; min-width: 0; padding: 10px; border-radius: 4px; background: var(--ds-bg-panel); }
 .count-compare { width: 84px; }
 .count-value { width: 64px; }
 .group-count strong { margin-right: 4px; }
-.rule-detail summary { margin-top: 8px; cursor: pointer; overflow-wrap: anywhere; }
-.rule-detail summary span + span { margin-left: 8px; color: var(--ds-text-secondary); }
-details .rule-body { margin-top: 10px; }
 .nearby-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 144px)); gap: 8px; }
 .nearby-settings label { display: grid; gap: 4px; }
 .search-actions { justify-content: flex-end; }
@@ -191,7 +240,7 @@ details .rule-body { margin-top: 10px; }
 .result-seed { flex: 1; display: grid; gap: 3px; min-width: 0; padding: 7px 0 7px 8px; border: 0; background: transparent; color: var(--ds-text-primary); text-align: left; cursor: pointer; }
 .result-seed:not(:disabled):hover strong { color: var(--ds-brand); text-decoration: underline; }
 .result-seed:disabled { cursor: wait; }
-.result-seed:focus-visible, .rule-detail summary:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: 1px; }
+.result-seed:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: 1px; }
 .result-seed small { color: var(--ds-text-secondary); }
 [role="alert"] { color: var(--ds-error); }
 @container seed-finder (max-width: 620px) { .settings-grid { grid-template-columns: 1fr; gap: 12px; } }

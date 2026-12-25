@@ -23,6 +23,7 @@ import {
   type OceanItemId,
   type RuleCombineMode,
   type RuleDraftLeaf,
+  type RuleDraftNode,
   type ScalarComparison,
   type RangeComparison,
   type SeedParams,
@@ -370,17 +371,21 @@ function compileRuleDraftLeaf(value: unknown): EngineRule {
   }
 }
 
-export function compileRuleDraft(value: unknown): EngineRule {
+function compileRuleDraftNode(value: unknown, depth: number): EngineRule {
   const record = assertRecord(value, 'ruleDraft')
+  if ('kind' in record) return compileRuleDraftLeaf(value)
   assertAllowedKeys(record, ['combine', 'conditions'], ['combine', 'conditions'], 'ruleDraft')
   if (record.combine !== 'And' && record.combine !== 'Or') throw invalidInput('规则组合方式无效')
   if (!Array.isArray(record.conditions) || record.conditions.length === 0) throw invalidInput('至少添加一条筛选规则')
-  if (record.conditions.length > MAX_RULE_LEAVES) throw invalidInput('单次规则最多包含 16 条叶子条件')
-  const leaves = record.conditions.map(compileRuleDraftLeaf)
-  const compiled: EngineRule = leaves.length === 1
-    ? leaves[0]
-    : Object.freeze({type: record.combine, rules: Object.freeze(leaves)})
-  return validateEngineRule(compiled)
+  if (record.conditions.length > MAX_RULE_LEAVES) throw invalidInput(`单次规则最多包含 ${MAX_RULE_LEAVES} 条叶子条件`)
+  if (depth > MAX_RULE_DEPTH) throw invalidInput('规则嵌套层数过多')
+  const children = record.conditions.map((child) => compileRuleDraftNode(child, depth + 1))
+  if (children.length === 1) return children[0]
+  return Object.freeze({type: record.combine, rules: Object.freeze(children)})
+}
+
+export function compileRuleDraft(value: unknown): EngineRule {
+  return validateEngineRule(compileRuleDraftNode(value, 1))
 }
 
 // =============== 规则运行时校验 ===============

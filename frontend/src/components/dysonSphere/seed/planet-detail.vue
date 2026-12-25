@@ -2,6 +2,7 @@
 import {AlertCircle, Orbit} from '@lucide/vue'
 import type {PlanetView, StarView} from '../../../packages/DSP-Seed-Finder/index'
 import {
+  describeStarType,
   describeTheme,
   formatDecimal,
   formatInteger,
@@ -9,7 +10,7 @@ import {
   gasTypeLabels,
   planetTypeLabels,
   spectrLabels,
-  starTypeLabels,
+  themeLabels,
   veinLabels,
 } from '../../../pages/services/dysonSphere/seed-presentation'
 
@@ -40,9 +41,9 @@ const emit = defineEmits<{
       <div class="star-title-row">
         <div>
           <h2>{{ props.star.name }}</h2>
-          <p class="star-subtitle">恒星 #{{ props.star.index + 1 }} · {{ starTypeLabels[props.star.type] }} · {{ spectrLabels[props.star.spectr] }} 光谱</p>
+          <p class="star-subtitle">恒星 #{{ props.star.index + 1 }} · {{ describeStarType(props.star.type, props.star.spectr) }} · {{ spectrLabels[props.star.spectr] }} 光谱</p>
         </div>
-        <span class="type-tag">{{ starTypeLabels[props.star.type] }}</span>
+        <span class="type-tag">{{ describeStarType(props.star.type, props.star.spectr) }}</span>
       </div>
       <dl class="metric-grid">
         <div><dt>光度</dt><dd class="type-mono">{{ formatDecimal(props.star.luminosity, 3) }}</dd></div>
@@ -72,7 +73,7 @@ const emit = defineEmits<{
           @click="emit('selectPlanet', planet.index)"
         >
           <span class="planet-index type-mono">#{{ planet.index + 1 }}</span>
-          <span>{{ planetTypeLabels[planet.type] }}</span>
+          <span>{{ themeLabels[planet.theme.id] ?? planetTypeLabels[planet.type] }}</span>
           <span v-if="planet.orbitAround !== null" class="moon-tag">卫星</span>
         </button>
       </div>

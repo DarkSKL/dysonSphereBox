@@ -104,7 +104,7 @@ export function validateManifestSchema(manifest, sourceVersions) {
   }
   if (capabilities.oilRuleFactor !== 25000) fail('capabilities.oilRuleFactor 必须为 25000');
   if (capabilities.oilDisplayFactor !== 0.00004) fail('capabilities.oilDisplayFactor 必须为 0.00004');
-  if (capabilities.maxRangeLength !== 1000000) fail('capabilities.maxRangeLength 不匹配');
+  if (capabilities.maxRangeLength !== FIXTURES.capabilities.maxRangeLength) fail('capabilities.maxRangeLength 不匹配');
   if (capabilities.maxRetainedHits !== 1000) fail('capabilities.maxRetainedHits 不匹配');
   if (!Array.isArray(capabilities.ruleTypes) || JSON.stringify(capabilities.ruleTypes) !== JSON.stringify(EXPECTED_RULES)) {
     fail('capabilities.ruleTypes 与已验证规则集合不一致');

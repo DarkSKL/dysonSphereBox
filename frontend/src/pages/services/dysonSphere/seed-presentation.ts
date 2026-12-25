@@ -24,10 +24,11 @@ import {
   type GasItemId,
   type OceanItemId,
   type PlanetType,
-  type RuleCombineMode,
   type RuleDraft,
+  type RuleDraftGroup,
   type RuleDraftLeaf,
   type RuleDraftLeafKind,
+  type RuleDraftNode,
   type SeedParams,
   type SpectrType,
   type StarType,
@@ -49,12 +50,37 @@ export const spectrLabels: Readonly<Record<SpectrType, string>> = {
   M: 'M', K: 'K', G: 'G', F: 'F', A: 'A', B: 'B', O: 'O', X: 'X（特殊）',
 }
 
+/** 根据恒星类型和光谱展示具体名称，规则筛选仍使用引擎的原始恒星类型。 */
+export function describeStarType(type: StarType, spectr: SpectrType): string {
+  switch (type) {
+    case 'GiantStar':
+      switch (spectr) {
+        case 'M':
+        case 'K':
+          return '红巨星'
+        case 'G':
+        case 'F':
+          return '黄巨星'
+        case 'A':
+          return '白巨星'
+        default:
+          return '蓝巨星'
+      }
+    case 'WhiteDwarf':
+    case 'NeutronStar':
+    case 'BlackHole':
+      return starTypeLabels[type]
+    default:
+      return `${spectr}型恒星`
+  }
+}
+
 export const veinLabels: Readonly<Record<VeinType, string>> = {
-  None: '无',
+  None: '',
   Iron: '铁矿',
   Copper: '铜矿',
-  Silicium: '硅矿',
-  Titanium: '钛矿',
+  Silicium: '硅石',
+  Titanium: '钛石',
   Stone: '石矿',
   Coal: '煤矿',
   Oil: '原油',
@@ -76,10 +102,44 @@ export const planetTypeLabels: Readonly<Record<PlanetType, string>> = {
   None: '无',
 }
 
-export const gasTypeLabels: Readonly<Record<GasItemId, string>> = {
+export const gasTypeLabels: Readonly<Record<GasItemId | 0, string>> = {
+  0: '',
   [GAS_TYPES.Fireice]: '可燃冰',
   [GAS_TYPES.Hydrogen]: '氢',
   [GAS_TYPES.Deuterium]: '重氢',
+}
+
+// 同名主题仍按编号区分，保证规则可精确选择对应的引擎主题。
+export const themeLabels: Readonly<Partial<Record<number, string>>> = {
+  1: '地中海',
+  2: '气态巨行星',
+  3: '气态巨行星',
+  4: '冰巨行星',
+  5: '冰巨行星',
+  6: '焦土',
+  7: '冰原冻土',
+  8: '海洋丛林',
+  9: '熔岩',
+  10: '冰原',
+  11: '贫瘠荒漠',
+  12: '戈壁',
+  13: '火山灰',
+  14: '红石',
+  15: '草原',
+  16: '水世界',
+  17: '盐碱地',
+  18: '樱林海',
+  19: '飓风石林',
+  20: '灰烬冻土',
+  21: '气态巨行星',
+  22: '热带草原',
+  23: '黑石盐滩',
+  24: '极寒冻土',
+  25: '潘多拉沼泽',
+}
+
+function describeThemeId(id: number, fallback = '未知主题'): string {
+  return `${themeLabels[id] ?? fallback}（主题 ${id}）`
 }
 
 export const oceanTypeLabels: Readonly<Record<OceanItemId, string>> = {
@@ -109,11 +169,6 @@ export const ruleKindLabels: Readonly<Record<RuleDraftLeafKind, string>> = {
   XDistance: '距黑洞或中子星的距离',
 }
 
-export const combineLabels: Readonly<Record<RuleCombineMode, string>> = {
-  And: '全部满足（且）',
-  Or: '任一满足（或）',
-}
-
 export const comparisonLabels: Readonly<Record<ConditionComparison, string>> = {
   Eq: '等于',
   Neq: '不等于',
@@ -136,9 +191,8 @@ export const spectrOptions = SPECTR_TYPES.map((value) => ({label: spectrLabels[v
 export const veinOptions = RESOURCE_VEINS.map((value) => ({label: veinLabels[value], value}))
 export const gasTypeOptions = Object.values(GAS_TYPES).map((value) => ({label: gasTypeLabels[value], value}))
 export const oceanTypeOptions = Object.values(OCEAN_TYPES).map((value) => ({label: oceanTypeLabels[value], value}))
-export const themeOptions = THEME_IDS.map((value) => ({label: `主题 ${value}`, value}))
+export const themeOptions = THEME_IDS.map((value) => ({label: describeThemeId(value), value}))
 export const ruleKindOptions = RULE_DRAFT_LEAF_KINDS.map((value) => ({label: ruleKindLabels[value], value}))
-export const combineOptions = (Object.keys(combineLabels) as RuleCombineMode[]).map((value) => ({label: combineLabels[value], value}))
 export const conditionTypeOptions = [...SCALAR_COMPARISONS, ...RANGE_COMPARISONS].map((value) => ({
   label: comparisonLabels[value],
   value,
@@ -196,6 +250,14 @@ export function createDefaultLeaf(kind: RuleDraftLeafKind): RuleDraftLeaf {
 
 export function createEmptyRuleDraft(): RuleDraft {
   return {combine: 'And', conditions: []}
+}
+
+export function isRuleDraftGroup(node: RuleDraftNode): node is RuleDraftGroup {
+  return 'conditions' in node
+}
+
+export function countRuleLeaves(draft: RuleDraft): number {
+  return draft.conditions.reduce((total, node) => total + (isRuleDraftGroup(node) ? countRuleLeaves(node) : 1), 0)
 }
 
 export type ConditionLeaf = Extract<RuleDraftLeaf, {condition: ConditionDraft}>
@@ -312,7 +374,7 @@ export function describeRuleLeaf(leaf: RuleDraftLeaf): string {
     case 'OceanType':
       return `海洋类型：${oceanTypeLabels[leaf.oceanType]}`
     case 'ThemeId':
-      return `星球主题：${leaf.themeIds.map((id) => `主题 ${id}`).join('、')}`
+      return `星球主题：${leaf.themeIds.map((id) => describeThemeId(id)).join('、')}`
     case 'Birth':
       return '需包含出生恒星'
     case 'BirthDistance':
@@ -322,10 +384,19 @@ export function describeRuleLeaf(leaf: RuleDraftLeaf): string {
   }
 }
 
+function describeRuleNode(node: RuleDraftNode, nested: boolean): string {
+  if (isRuleDraftGroup(node)) {
+    if (node.conditions.length === 0) return '未添加规则'
+    const joiner = node.combine === 'And' ? ' 且 ' : ' 或 '
+    const text = node.conditions.map((child) => describeRuleNode(child, true)).join(joiner)
+    return nested && node.conditions.length > 1 ? `（${text}）` : text
+  }
+  return describeRuleLeaf(node)
+}
+
 export function describeRuleDraft(draft: RuleDraft): string {
   if (draft.conditions.length === 0) return '未添加规则'
-  const joiner = draft.combine === 'And' ? ' 且 ' : ' 或 '
-  return draft.conditions.map(describeRuleLeaf).join(joiner)
+  return describeRuleNode(draft, false)
 }
 
 export function describeEngineRule(rule: EngineRule): string {
@@ -364,7 +435,7 @@ export function describeEngineRule(rule: EngineRule): string {
       case 'OceanType':
         return `海洋类型：${oceanTypeLabels[node.oceanType]}`
       case 'ThemeId':
-        return `星球主题：${node.themeIds.map((id) => `主题 ${id}`).join('、')}`
+        return `星球主题：${node.themeIds.map((id) => describeThemeId(id)).join('、')}`
       case 'Birth':
         return '需包含出生恒星'
       case 'BirthDistance':
@@ -381,5 +452,5 @@ export function describeParams(params: SeedParams): string {
 }
 
 export function describeTheme(theme: ThemeView): string {
-  return `${theme.name}（主题 ${theme.id}）`
+  return describeThemeId(theme.id, theme.name)
 }

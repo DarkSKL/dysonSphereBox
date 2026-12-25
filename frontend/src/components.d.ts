@@ -120,6 +120,8 @@ declare module 'vue' {
     DysonSphereSeedPlanetDetail: typeof import('./components/dysonSphere/seed/planet-detail.vue')['default']
     DysonSphereSeedResourceSummary: typeof import('./components/dysonSphere/seed/resource-summary.vue')['default']
     DysonSphereSeedRuleEditor: typeof import('./components/dysonSphere/seed/rule-editor.vue')['default']
+    DysonSphereSeedRuleGroupEditor: typeof import('./components/dysonSphere/seed/rule-group-editor.vue')['default']
+    DysonSphereSeedRuleLeafEditor: typeof import('./components/dysonSphere/seed/rule-leaf-editor.vue')['default']
     DysonSphereSeedSearchPanel: typeof import('./components/dysonSphere/seed/search-panel.vue')['default']
     DysonSphereSeedSeedForm: typeof import('./components/dysonSphere/seed/seed-form.vue')['default']
     DysonSphereSeedStarList: typeof import('./components/dysonSphere/seed/star-list.vue')['default']
