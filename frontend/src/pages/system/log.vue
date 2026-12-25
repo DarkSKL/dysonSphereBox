@@ -10,9 +10,15 @@ definePage({ meta: { layout: 'main', title: '系统日志' } })
 // =============== 日志展示 ===============
 // 说明：筛选、列表和详情共用统一契约；级别只表达严重度，结果直接展示 data.result。
 const logs = useLogs()
-const { query, items, total, loading, exporting, error, warning, health, healthWarning, selected, timeline, timelineWarning } = logs
+const { query, items, groups, total, loading, exporting, error, warning, health, healthWarning, selected, timeline, timelineWarning } = logs
 const showLogHealthDetails = logs.showLogHealthDetails
-const detailOpen = computed({ get: () => selected.value !== null, set: (open: boolean) => { if (!open) selected.value = null } })
+const detailOpen = computed({ get: () => selected.value !== null, set: (open: boolean) => { if (!open) logs.closeDetail() } })
+const splitDetail = computed(() => selected.value?.operationId && selected.value.namespace.startsWith('agent.'))
+const timelineList = ref<HTMLOListElement | null>(null)
+// 等待时间轴渲染后定位首个命中项，后续手动切换保留左栏滚动位置。
+watch(timeline, () => {
+  if (splitDetail.value) timelineList.value?.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
 const advanced = ref(false)
 const searchValue = ref(query.keyword)
 const contextEntry = ref<LogEntry | null>(null)
@@ -117,8 +123,8 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
             <span class="log-node" :data-level="entry.level" aria-hidden="true"></span>
             <div class="log-card ds-bracket-hover">
               <div class="log-card-top"><time class="type-mono">{{ timeLabel(entry.time) }}</time><span class="log-level" :data-level="entry.level">{{ entry.level }}</span><span class="log-namespace type-mono">{{ entry.namespace }}</span></div>
-              <div class="log-action">{{ entry.action }}</div>
-              <div class="log-reason">{{ entry.reason }}</div>
+              <div class="log-action">{{ entry.action }}<span v-if="groups[entry.id]" class="event-count">{{ groups[entry.id].count }} 条事件</span></div>
+              <div class="log-reason" :class="{ 'question-summary': groups[entry.id] }">{{ groups[entry.id] && entry.data.content || entry.reason }}</div>
               <div class="log-card-bottom"><span class="type-mono log-source">{{ entry.source }}</span><span>{{ handlerLabel(entry.handler) }}<span v-if="resultLabel(entry)"> · {{ resultLabel(entry) }}</span></span></div>
               <n-tooltip><template #trigger><n-button class="log-card-action" quaternary circle size="small" :aria-label="`查看日志详情：${entry.action}`" @click.stop="logs.select(entry)"><template #icon><Eye :size="16" /></template></n-button></template>查看详情</n-tooltip>
             </div>
@@ -131,25 +137,34 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
         <footer class="logs-pagination"><span>{{ range }} / {{ total }}</span><n-pagination :page="query.page" :page-size="query.pageSize" :item-count="total" :page-sizes="[25, 50, 100, 200]" show-size-picker @update:page="changePage" @update:page-size="changeSize" /></footer>
       </div>
     </div>
+    <!-- ~ 日志详情 -->
+    <!-- * 说明：AI 提问左侧展示完整时间轴，右侧展示选中事件 -->
+    <!-- * 交互：切换事件后重置右栏滚动位置，复制当前原始记录 -->
+    <!-- * 依赖：selected、timeline 与筛选命中标识 -->
+    <!-- * 边界：普通模块沿用单栏，关联查询失败时保留详情 -->
     <n-modal v-model:show="detailOpen">
-      <section v-if="selected" class="log-detail" role="dialog" aria-modal="true" aria-labelledby="log-detail-title">
+      <section v-if="selected" class="log-detail" :class="{ 'split-detail': splitDetail }" role="dialog" aria-modal="true" aria-labelledby="log-detail-title">
         <header class="detail-header"><h2 id="log-detail-title">日志详情</h2><div><n-tooltip><template #trigger><n-button quaternary circle aria-label="复制日志" @click="logs.copy"><template #icon><Copy :size="16" /></template></n-button></template>复制日志</n-tooltip><n-button quaternary circle aria-label="关闭详情" @click="detailOpen = false"><template #icon><X :size="17" /></template></n-button></div></header>
-        <p class="detail-action">{{ selected.action }}</p><p class="detail-reason">{{ selected.reason }}</p>
-        <dl class="detail-facts"><dt>触发者</dt><dd>{{ handlerLabel(selected.handler) }}</dd><dt>来源</dt><dd class="type-mono">{{ selected.source }}</dd><dt>会话</dt><dd class="type-mono">{{ selected.sessionId }}</dd><dt>操作</dt><dd class="type-mono">{{ selected.operationId || '未记录关联号' }}</dd><dt>版本</dt><dd class="type-mono">{{ selected.appVersion }}</dd></dl>
-        <template v-if="selected.operationId">
-          <h3>关联事件</h3>
+        <aside v-if="selected.operationId" class="timeline-pane">
+          <h3>关联事件 · {{ timeline.length }}</h3>
           <p v-if="timelineWarning" class="timeline-warning">{{ timelineWarning }}</p>
-          <ol class="log-timeline">
+          <ol ref="timelineList" class="log-timeline">
             <li v-for="item in timeline" :key="item.id">
               <button type="button" class="log-timeline-item" :class="{ active: item.id === selected.id }" :aria-current="item.id === selected.id ? 'true' : undefined" @click="selectTimelineEntry(item)">
                 <span class="log-level" :data-level="item.level">{{ item.level }}</span>
-                <span class="log-timeline-action">{{ item.action }}</span>
+                <span class="log-timeline-action">{{ item.action }}<template v-if="item.data.toolName"> · {{ item.data.toolName }}</template></span>
                 <small class="type-mono">{{ timeLabel(item.time) }}</small>
               </button>
             </li>
           </ol>
-        </template>
-        <h3>完整记录</h3><pre class="type-mono log-json">{{ json }}</pre>
+        </aside>
+        <div :key="selected.id" class="detail-pane">
+          <div class="detail-summary">
+            <p class="detail-action">{{ selected.action }}</p><p class="detail-reason">{{ selected.reason }}</p>
+            <dl class="detail-facts"><dt>触发者</dt><dd>{{ handlerLabel(selected.handler) }}</dd><dt>来源</dt><dd class="type-mono">{{ selected.source }}</dd><dt>会话</dt><dd class="type-mono">{{ selected.sessionId }}</dd><dt>操作</dt><dd class="type-mono">{{ selected.operationId || '未记录关联号' }}</dd><dt>版本</dt><dd class="type-mono">{{ selected.appVersion }}</dd></dl>
+          </div>
+          <div class="detail-record"><h3>完整记录</h3><pre class="type-mono log-json">{{ json }}</pre></div>
+        </div>
       </section>
     </n-modal>
     <n-dropdown trigger="manual" placement="bottom-start" :show="contextMenu.show" :x="contextMenu.x" :y="contextMenu.y" :options="contextOptions" @clickoutside="contextMenu.show = false" @select="selectContextAction" />
@@ -207,6 +222,8 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
 .log-level[data-level='Warn'] { color: var(--ds-warning); }
 .log-level[data-level='Info'] { color: var(--ds-info); }
 .log-action { font-weight: 700; color: var(--ds-text-primary); }
+.event-count { margin-left: 12px; font-size: 12px; font-weight: 400; color: var(--ds-text-secondary); }
+.question-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .log-reason, .log-secondary { color: var(--ds-text-secondary); font-size: 12px; margin-top: 5px; }
 .log-namespace { color: var(--ds-text-muted); font-size: 10px; }
 .log-source { font-size: 11px; }
@@ -214,6 +231,33 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
 .logs-pagination { padding: 16px 0; flex-wrap: wrap; }
 .log-detail { width: min(720px, calc(100vw - 32px)); max-height: min(80vh, 900px); overflow-y: auto; padding: 20px 24px 24px; border: 1px solid var(--ds-border-default); border-radius: 4px; background: var(--ds-bg-panel-elevated); color: var(--ds-text-primary); }
 .detail-header { border-bottom: 1px solid var(--ds-border-default); padding-bottom: 10px; }
+.log-detail:not(.split-detail) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  .detail-pane { display: contents; }
+  .timeline-pane { order: 1; }
+  .detail-record { order: 2; }
+}
+.log-detail.split-detail {
+  display: grid;
+  width: min(1120px, calc(100vw - 32px));
+  height: min(86vh, 900px);
+  max-height: 86vh;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 30%) minmax(0, 1fr);
+  overflow: hidden;
+  .detail-header { grid-column: 1 / -1; }
+  .timeline-pane { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--ds-border-default); }
+  .timeline-pane h3 { border: 0; padding: 12px 8px; margin: 0; }
+  .log-timeline, .detail-pane { overflow-y: auto; overscroll-behavior: contain; }
+  .detail-pane { padding-left: 16px; }
+  .log-json { max-height: none; }
+  @media (max-width: 700px) {
+    grid-template-columns: 36% minmax(0, 1fr);
+    .detail-pane { padding-left: 8px; }
+    .log-timeline-item { grid-template-columns: 1fr; }
+    .log-timeline-item small { grid-column: 1; }
+  }
+}
 .detail-header h2 { font-size: 14px; font-weight: 700; margin: 0; }
 .detail-header > div { display: flex; }
 .detail-action { font-size: 15px; font-weight: 700; margin: 16px 0 8px; overflow-wrap: anywhere; }

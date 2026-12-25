@@ -25,6 +25,7 @@ export interface LogEntry {
 }
 
 export interface LogQuery {
+  groupAgent?: boolean
   namespaces: string[]
   levels: string[]
   source: string
@@ -45,6 +46,7 @@ export interface LogHealth {
 }
 
 export interface LogPage {
+  readonly groups?: Record<string, { count: number; matchId: string }>
   readonly items: LogEntry[]
   readonly total: number
   readonly page: number

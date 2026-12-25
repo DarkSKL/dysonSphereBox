@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useMessage } from 'naive-ui'
 import { deleteLog, exportDiagnostics, getLogHealth, listLogs, openLogDirectory } from '../pages/services/logging'
 import { flushFrontendLogs, frontendLogHealth } from '../pages/services/diagnostics'
-import { emptyLogQuery, type LogEntry, type LogHealth } from '../types/logging'
+import { emptyLogQuery, type LogEntry, type LogHealth, type LogPage } from '../types/logging'
 import { formatErrorMessage } from '../utils/format'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 
@@ -12,6 +12,7 @@ export const useLogs = () => {
   const message = useMessage()
   const query = reactive(emptyLogQuery())
   const items = ref<LogEntry[]>([])
+  const groups = ref<NonNullable<LogPage['groups']>>({})
   const total = ref(0)
   const loading = ref(false)
   const exporting = ref(false)
@@ -39,8 +40,9 @@ export const useLogs = () => {
     loading.value = true; error.value = ''
     try {
       await flushFrontendLogs()
-      const [page, state] = await Promise.all([listLogs({ ...query }), getLogHealth()])
+      const [page, state] = await Promise.all([listLogs({ ...query, groupAgent: true }), getLogHealth()])
       if (disposed || current !== version) return
+      groups.value = page.groups ?? {}
       items.value = page.items; total.value = page.total; warning.value = page.warning; health.value = state
       frontendHealth.value = frontendLogHealth()
     } catch (caught) { if (!disposed && current === version) error.value = formatErrorMessage(caught) }
@@ -60,13 +62,34 @@ export const useLogs = () => {
     refreshTimer = window.setTimeout(() => { refreshTimer = undefined; void load() }, 250)
   }
 
+  // 关闭时取消旧请求的后续分页，释放已加载的模型请求与响应。
+  const closeDetail = (): void => {
+    detailVersion++
+    selected.value = null
+    timeline.value = []
+  }
+
+  // 关联查询仅保留操作号与 AI 模块范围，首屏最新时间固定后续分页上界。
   const select = async (entry: LogEntry): Promise<void> => {
     selected.value = entry; timeline.value = []; timelineWarning.value = ''
     const current = ++detailVersion
     if (!entry.operationId) return
     try {
-      const page = await listLogs({ ...emptyLogQuery(), operationId: entry.operationId, pageSize: 200 })
-      if (current === detailVersion && !disposed) { timeline.value = [...page.items].reverse(); timelineWarning.value = page.warning || (page.total > 200 ? '仅显示最近 200 条关联事件' : '') }
+      const group = groups.value[entry.id]
+      const filter = { ...emptyLogQuery(), operationId: entry.operationId, pageSize: 200 }
+      if (group) filter.namespaces = ['agent']
+      const events: LogEntry[] = []
+      while (true) {
+        const page = await listLogs(filter)
+        if (disposed || current !== detailVersion) return
+        if (page.warning) timelineWarning.value = page.warning
+        events.push(...page.items)
+        if (!page.items.length || events.length >= page.total) break
+        filter.to ||= page.items[0].time
+        filter.page++
+      }
+      timeline.value = events.reverse()
+      selected.value = events.find(item => item.id === group?.matchId) ?? entry
     } catch (caught) { if (current === detailVersion) timelineWarning.value = formatErrorMessage(caught) }
   }
 
@@ -94,7 +117,7 @@ export const useLogs = () => {
     try {
       await deleteLog(entry.id)
       if (disposed) return
-      if (selected.value?.id === entry.id) { selected.value = null; detailVersion++ }
+      if (selected.value?.id === entry.id) closeDetail()
       else if (selected.value?.operationId && selected.value.operationId === entry.operationId) await select(selected.value)
       await load()
       if (disposed) return
@@ -113,5 +136,5 @@ export const useLogs = () => {
     timer = window.setInterval(scheduleRefresh, 5000)
   })
   onBeforeUnmount(() => { disposed = true; version++; detailVersion++; clearInterval(timer); clearTimeout(refreshTimer); unsubscribe?.() })
-  return { query, items, total, loading, exporting, deleting, error, warning, health, healthWarning, showLogHealthDetails, selected, timeline, timelineWarning, load, select, selectTimelineEntry, remove, exportBundle, openDirectory, copy, reset }
+  return { query, items, groups, total, loading, exporting, deleting, error, warning, health, healthWarning, showLogHealthDetails, selected, timeline, timelineWarning, load, select, closeDetail, selectTimelineEntry, remove, exportBundle, openDirectory, copy, reset }
 }

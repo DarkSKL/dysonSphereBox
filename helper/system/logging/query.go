@@ -173,12 +173,20 @@ func List(db *gorm.DB, q systemHelper.LogQuery) (systemHelper.LogListResult, err
 	result := systemHelper.LogListResult{Items: []contract.Entry{}, Page: page, PageSize: size}
 	indexError, _ := Health()
 	if db != nil && indexError == "" {
-		query := ApplyQuery(db.Session(&gorm.Session{Logger: logger.Discard}).Model(&systemModel.LogEntry{}), q)
+		db = db.Session(&gorm.Session{Logger: logger.Discard})
+		query := ApplyQuery(db.Model(&systemModel.LogEntry{}), q)
+		if q.GroupAgent {
+			query = overviewQuery(db, q)
+		}
 		if err := query.Count(&result.Total).Error; err == nil {
 			rows := []systemModel.LogEntry{}
 			if err := query.Order("event_time DESC, id DESC").Limit(size).Offset((page - 1) * size).Find(&rows).Error; err == nil {
 				result.Items = systemHelper.ToLogEntries(rows)
-				return result, nil
+				if err := loadGroups(db, q, &result); err == nil {
+					return result, nil
+				} else {
+					indexError = err.Error()
+				}
 			} else {
 				indexError = err.Error()
 			}
@@ -192,12 +200,9 @@ func List(db *gorm.DB, q systemHelper.LogQuery) (systemHelper.LogListResult, err
 	}
 	items, warning := diagnostics.Default.ReadEntries()
 	result.Warning = "日志索引不可用，正在查看保留的文件记录。" + diagnostics.CleanText(indexError) + warning
-	matched := []contract.Entry{}
-	for _, item := range items {
-		if !deleted[item.ID] && !diagnostics.IsNoise(item) && Match(item, q) {
-			matched = append(matched, item)
-		}
-	}
+	items = slices.DeleteFunc(items, func(item contract.Entry) bool { return deleted[item.ID] || diagnostics.IsNoise(item) })
+	matched, groups := filterEntries(items, q)
+	result.Items = []contract.Entry{}
 	result.Total = int64(len(matched))
 	start := (page - 1) * size
 	if start < len(matched) {
@@ -206,6 +211,11 @@ func List(db *gorm.DB, q systemHelper.LogQuery) (systemHelper.LogListResult, err
 			end = len(matched)
 		}
 		result.Items = matched[start:end]
+		for _, item := range result.Items {
+			if item.Namespace == question && item.OperationID != "" && q.GroupAgent {
+				addGroup(&result, item.ID, groups[item.OperationID])
+			}
+		}
 	}
 	return result, nil
 }

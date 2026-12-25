@@ -15606,6 +15606,20 @@ export namespace system {
 	        this.message = source["message"];
 	    }
 	}
+	export class LogGroup {
+	    count: number;
+	    matchId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LogGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.count = source["count"];
+	        this.matchId = source["matchId"];
+	    }
+	}
 	export class LogHealth {
 	    file: diagnostics.Health;
 	    indexError: string;
@@ -15641,6 +15655,7 @@ export namespace system {
 		}
 	}
 	export class LogListResult {
+	    groups?: Record<string, LogGroup>;
 	    items: logging.Entry[];
 	    total: number;
 	    page: number;
@@ -15653,6 +15668,7 @@ export namespace system {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.groups = this.convertValues(source["groups"], LogGroup, true);
 	        this.items = this.convertValues(source["items"], logging.Entry);
 	        this.total = source["total"];
 	        this.page = source["page"];
@@ -15679,6 +15695,7 @@ export namespace system {
 		}
 	}
 	export class LogQuery {
+	    groupAgent?: boolean;
 	    namespaces: string[];
 	    levels: string[];
 	    handlers: string[];
@@ -15700,6 +15717,7 @@ export namespace system {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.groupAgent = source["groupAgent"];
 	        this.namespaces = source["namespaces"];
 	        this.levels = source["levels"];
 	        this.handlers = source["handlers"];
