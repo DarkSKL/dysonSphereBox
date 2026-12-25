@@ -1,0 +1,190 @@
+// 两类搜索分别维护表单和档案，页面共享活动任务标识；星系查看使用原有独立查询实例。
+import {computed, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Ref} from 'vue'
+import {
+  compileSearch, DEFAULT_SEED_PARAMS, ENGINE_VERSION, formatSeed, maxConcurrency,
+  parseSeedText, RULE_VERSION, startPool, type SearchGroup, type SearchHit, type SearchPlan,
+} from '../../packages/DSP-Seed-Finder'
+import {listProfiles, pageSize, readHits, writeProfile, type SeedProfile} from '../../services/seed-profiles'
+
+export type Mode = SearchPlan['mode']
+const version = `${ENGINE_VERSION}:${RULE_VERSION}:1`
+export function newGroup(): SearchGroup {
+  return {draft: {combine: 'And', conditions: []}, count: 1, compare: 'Gte'}
+}
+
+function example(mode: Mode): SearchGroup[] {
+  const first = newGroup()
+  const tidal = newGroup()
+  tidal.draft.conditions.push({kind: 'TidalLockCount', condition: {type: 'Gte', value: 1}})
+  if (mode === 'star') {
+    tidal.draft.conditions.unshift({kind: 'Luminosity', condition: {type: 'Gte', value: 1.5}})
+    return [tidal]
+  }
+  first.count = 2
+  first.draft.conditions.push({kind: 'Spectr', spectrs: ['O']})
+  return [first, tidal]
+}
+
+export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
+  const name = ref('')
+  const start = ref('00000000')
+  const end = ref('00000063')
+  const concurrency = ref(Math.min(4, Math.ceil(maxConcurrency / 2)))
+  const params = ref({...DEFAULT_SEED_PARAMS})
+  const combine = ref<SearchPlan['combine']>('And')
+  const groups = ref(example(mode))
+  const profiles = shallowRef<SeedProfile[]>([])
+  const current = shallowRef<SeedProfile>()
+  const page = ref(1)
+  const rows = shallowRef<SearchHit[]>([])
+  const error = ref('')
+  const ready = ref(false)
+  const running = computed(() => active.value === mode)
+  const done = computed(() => current.value && current.value.next > current.value.plan.end)
+  let stop: ((cancel?: boolean) => void) | undefined
+  let timer: number | undefined
+  let closing = false
+
+  // =============== 档案恢复与分页 ===============
+  // 切换档案时恢复其不可变参数副本；切换标签不会卸载当前搜索。
+  function select(profile?: SeedProfile): void {
+    current.value = profile
+    page.value = 1
+    error.value = ''
+    if (!profile) return
+    const plan = structuredClone(profile.plan)
+    start.value = formatSeed(plan.start)
+    end.value = formatSeed(plan.end)
+    groups.value = plan.groups
+    params.value = {...plan.params}
+    combine.value = plan.combine
+    concurrency.value = Math.min(maxConcurrency, profile.concurrency)
+    name.value = profile.name
+  }
+
+  void listProfiles().then(list => {
+    profiles.value = list.filter(p => p.plan.mode === mode).sort((a, b) => b.updated - a.updated)
+    select(profiles.value[0])
+    ready.value = true
+  }).catch(reason => { error.value = `无法打开本地档案：${reason}` })
+
+  watch([page, () => current.value?.id, () => Math.min(current.value?.totalHits ?? 0, page.value * pageSize)],
+    async (_, previous, cleanup) => {
+      let stale = false
+      cleanup(() => { stale = true })
+      if (!current.value || previous[0] !== page.value || previous[1] !== current.value.id) rows.value = []
+      if (!current.value) return
+      try {
+        const results = await readHits(current.value.id, page.value)
+        if (!stale) rows.value = results
+      } catch (reason) {
+        if (!stale) error.value = `读取结果失败：${reason}`
+      }
+    })
+
+  async function remove(): Promise<void> {
+    if (running.value || !current.value) return
+    ready.value = false
+    try {
+      await writeProfile(current.value, [], true)
+      profiles.value = profiles.value.filter(p => p.id !== current.value?.id)
+      select(profiles.value[0])
+    } catch (reason) {
+      error.value = `删除失败：${reason}`
+    } finally {
+      ready.value = true
+    }
+  }
+
+  // =============== 连续进度与写入 ===============
+  // 串行提交，写入失败时停在最后成功的事务。关闭窗口最多丢弃尚未提交的连续区间。
+  function run(resume = false): void {
+    if (active.value || !ready.value) return
+    error.value = ''
+    closing = false
+    try {
+      let profile: SeedProfile
+      if (resume && current.value) {
+        if (current.value.version !== version) throw Error('引擎或规则版本已变更，请新建搜索')
+        const threads = concurrency.value
+        select(current.value)
+        concurrency.value = threads
+        profile = {...current.value, concurrency: threads, cancelled: false}
+      } else {
+        const plan: SearchPlan = JSON.parse(JSON.stringify({
+          mode, start: parseSeedText(start.value), end: parseSeedText(end.value),
+          combine: combine.value, groups: groups.value, params: params.value,
+        }))
+        compileSearch(plan)
+        profile = {id: crypto.randomUUID(), name: name.value.trim() || `${mode === 'star' ? '恒星' : '星系'} ${new Date().toLocaleString()}`,
+          plan, version, concurrency: concurrency.value, next: plan.start, totalHits: 0, updated: Date.now(), cancelled: false}
+      }
+      let next = profile.next
+      let pending: SearchHit[] = []
+      let writing = false
+      let cancelled = false
+      let initial = true
+      const finish = () => {
+        window.clearInterval(timer)
+        terminate()
+        stop = undefined
+        active.value = null
+      }
+      async function flush(): Promise<void> {
+        if (writing) return
+        if (!initial && next === profile.next && !cancelled) {
+          if (closing) finish()
+          return
+        }
+        writing = true
+        const added = pending
+        pending = []
+        const saved = {...profile, next, totalHits: profile.totalHits + added.length, updated: Date.now(), cancelled}
+        try {
+          await writeProfile(saved, added)
+          profile = saved
+          current.value = saved
+          profiles.value = [saved, ...profiles.value.filter(item => item.id !== saved.id)]
+          initial = false
+        } catch (reason) {
+          error.value = `档案保存失败，搜索已停止：${reason}`
+          finish()
+          return
+        } finally {
+          writing = false
+        }
+        if (closing) {
+          if (next !== saved.next || cancelled !== saved.cancelled) void flush()
+          else finish()
+        }
+      }
+      const terminate = startPool(profile.plan, next, profile.concurrency, (position, hits) => {
+        next = position
+        pending.push(...hits)
+        if (next > profile.plan.end) stop?.()
+      }, reason => {
+        error.value = reason.message
+        stop?.()
+      })
+      active.value = mode
+      page.value = 1
+      current.value = profile
+      stop = (cancel = false) => {
+        if (closing) return
+        closing = true
+        cancelled = cancel
+        terminate()
+        void flush()
+      }
+      timer = window.setInterval(flush, 500)
+      void flush()
+    } catch (reason) {
+      error.value = reason instanceof Error ? reason.message : String(reason)
+    }
+  }
+  onDeactivated(() => stop?.())
+  onBeforeUnmount(() => stop?.())
+  return {name, start, end, concurrency, params, combine, groups, profiles, current, rows, page, ready, running,
+    done, error, select, remove, run, pause: () => stop?.(), cancel: () => stop?.(true),
+    reset: (preset: boolean) => { groups.value = preset ? example(mode) : [newGroup()]; combine.value = 'And' }}
+}

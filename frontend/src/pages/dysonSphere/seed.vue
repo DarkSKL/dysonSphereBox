@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import {AlertCircle, ChevronRight, Orbit} from '@lucide/vue'
-import {computed, onDeactivated, ref} from 'vue'
+import {computed, nextTick, onDeactivated, ref, watch} from 'vue'
 import PlanetDetail from '../../components/dysonSphere/seed/planet-detail.vue'
 import ResourceSummary from '../../components/dysonSphere/seed/resource-summary.vue'
 import RuleEditor from '../../components/dysonSphere/seed/rule-editor.vue'
-import SearchProgress from '../../components/dysonSphere/seed/search-progress.vue'
-import SearchResults from '../../components/dysonSphere/seed/search-results.vue'
+import SearchPanel from '../../components/dysonSphere/seed/search-panel.vue'
+import {useSeedSearch, type Mode} from '../../composables/dysonSphere/useSeedSearch'
 import SeedForm from '../../components/dysonSphere/seed/seed-form.vue'
 import StarList from '../../components/dysonSphere/seed/star-list.vue'
 import {useSeedFinder} from '../../composables/dysonSphere/useSeedFinder'
-import {ENGINE_VERSION, PROTOCOL_VERSION, RULE_VERSION, formatSeed, type RuleDraft} from '../../packages/DSP-Seed-Finder'
-import {describeEngineRule, describeParams} from '../services/dysonSphere/seed-presentation'
+import {ENGINE_VERSION, PROTOCOL_VERSION, RULE_VERSION, formatSeed, type RuleDraft, type SearchHit, type SearchPlan} from '../../packages/DSP-Seed-Finder'
+import {describeParams} from '../services/dysonSphere/seed-presentation'
 
 definePage({meta: {layout: 'main', title: '地图种子', keepAlive: true}})
 
@@ -18,21 +18,32 @@ definePage({meta: {layout: 'main', title: '地图种子', keepAlive: true}})
 // 说明：页面仅负责布局与事件转发；表单草稿、规则校验、请求代次和任务回收由 composable 与仓库负责。
 // 边界：页面不直接导入 Worker、WASM 或原始算法文件；所有数值来自已校验投影。
 const finder = useSeedFinder()
+const tab = ref<Mode | 'viewer'>('star')
+const viewerTab = ref<'resources' | 'stars'>('resources')
+const active = ref<Mode | null>(null)
+const searches = {star: useSeedSearch('star', active), galaxy: useSeedSearch('galaxy', active)}
+const modes = ['star', 'galaxy'] as const
+const titles = {star: '找恒星', galaxy: '找星系'}
+const root = ref<HTMLElement>()
+const offsets = {star: 0, galaxy: 0, viewer: 0}
+// 三个标签共用工作区滚动容器；从长列表进入详情时回到顶部，返回时恢复列表位置。
+watch(tab, async (next, previous) => {
+  const scroller = root.value?.closest('.app-route-scroll')
+  if (!scroller) return
+  offsets[previous] = scroller.scrollTop
+  await nextTick()
+  scroller.scrollTop = offsets[next]
+})
 const {
   seedText,
   paramDraft,
   ruleDraft,
-  rangeStartText,
-  rangeEndText,
-  batchSize,
   onlyMatched,
   galaxy,
   filterResult,
   filterSource,
-  searchSnapshot,
   singleError,
   filterError,
-  rangeError,
   singleLoading,
   filterLoading,
   draftStale,
@@ -43,26 +54,18 @@ const {
   selectedStar,
   selectedPlanet,
   ruleDraftSummary,
-  rangeBusy,
   canSubmitSingle,
   canApplyRule,
-  canStartRange,
   setParam,
   randomizesSeed,
   copyCurrentSeed,
   copySeedValue,
   submitGalaxy,
-  applyRuleToCurrent,
   clearAppliedFilter,
   clearRuleDraft,
   selectStar,
   selectPlanet,
   openHit,
-  startRangeSearch,
-  pauseSearch,
-  resumeSearch,
-  cancelSearch,
-  retrySearch,
 } = finder
 
 const sourceOpen = ref(false)
@@ -70,7 +73,6 @@ onDeactivated(() => {
   sourceOpen.value = false
 })
 
-const searchRuleSummary = computed(() => searchSnapshot.value ? describeEngineRule(searchSnapshot.value.rule) : '')
 const filterHitCount = computed(() => filterApplied.value && filterResult.value ? filterResult.value.indexes.length : 0)
 const filterSummaryText = computed(() => {
   if (!filterApplied.value) return ''
@@ -93,16 +95,17 @@ function updateRuleDraft(value: RuleDraft): void {
   ruleDraft.value = value
 }
 
-function updateRangeStart(value: string): void {
-  rangeStartText.value = value
+function viewHit(hit: SearchHit, plan: SearchPlan): void {
+  offsets.viewer = 0
+  viewerTab.value = plan.mode === 'star' ? 'stars' : 'resources'
+  tab.value = 'viewer'
+  openHit(hit, plan)
 }
 
-function updateRangeEnd(value: string): void {
-  rangeEndText.value = value
-}
-
-function updateBatchSize(value: number): void {
-  batchSize.value = value
+// 恒星筛选只影响详细列表；资源总览始终显示整个星系的汇总。
+function applyViewerFilter(): void {
+  viewerTab.value = 'stars'
+  void finder.applyRuleToCurrent()
 }
 
 function updateOnlyMatched(value: boolean): void {
@@ -115,8 +118,8 @@ function updateOnlyMatched(value: boolean): void {
   <!-- * 说明：在游戏工作区内离线查看单个种子星系，并按规则区间搜索命中种子 -->
   <!-- * 交互：种子输入/随机/复制、参数选择、规则编辑、单查筛选、批量暂停/继续/取消/重试与命中查看 -->
   <!-- * 依赖：packages/DSP-Seed-Finder 公开入口、seed-repository 与 useSeedFinder -->
-  <!-- * 边界：估算矿量口径；不提供实际矿量、HiveCount、存档读写或后台持续搜索 -->
-  <div class="seed-page">
+  <!-- * 边界：只保存搜索档案，不读写游戏存档；切换标签继续搜索，离开工作区暂停 -->
+  <div ref="root" class="seed-page">
     <header class="seed-header">
       <div class="seed-heading">
         <h1>地图种子</h1>
@@ -127,13 +130,21 @@ function updateOnlyMatched(value: boolean): void {
       <button type="button" class="source-link" @click="sourceOpen = true">来源与许可<ChevronRight :size="13" /></button>
     </header>
 
-    <div class="seed-layout">
+    <!-- ~ 搜索与查看切换 -->
+    <!-- * 说明：两个搜索页分别保存草稿，共享一个搜索名额；查看详情不停止 Worker -->
+    <n-tabs v-model:value="tab" class="seed-tabs" type="line">
+      <n-tab v-for="mode in modes" :key="mode" :name="mode">{{ titles[mode] }}{{ active === mode ? ' · 搜索中' : '' }}</n-tab>
+      <n-tab name="viewer">星系查看</n-tab>
+    </n-tabs>
+    <SearchPanel v-for="mode in modes" v-show="tab === mode" :key="mode" :mode="mode" :search="searches[mode]"
+      :blocked="!!active && active !== mode" :viewer-busy="!canSubmitSingle" @open="viewHit" @copy="copySeedValue" />
+    <div v-show="tab === 'viewer'" class="seed-layout mt-4">
       <aside class="seed-controls" aria-label="种子查询与搜索条件">
         <SeedForm
           :seed-text="seedText"
           :params="paramDraft"
           :loading="singleLoading"
-          :disabled="singleLoading || filterLoading || rangeBusy"
+          :disabled="singleLoading || filterLoading"
           :error="singleError"
           :stale="draftStale"
           @update:seed-text="updateSeedText"
@@ -144,7 +155,7 @@ function updateOnlyMatched(value: boolean): void {
         />
         <RuleEditor
           :draft="ruleDraft"
-          :disabled="rangeBusy || singleLoading || filterLoading"
+          :disabled="singleLoading || filterLoading"
           :busy="filterLoading"
           :error="filterError"
           :summary="ruleDraftSummary"
@@ -153,30 +164,13 @@ function updateOnlyMatched(value: boolean): void {
           :filter-source="filterSource"
           :filter-rule-matches-draft="filterRuleMatchesDraft"
           @update:draft="updateRuleDraft"
-          @apply="applyRuleToCurrent"
+          @apply="applyViewerFilter"
           @clear="clearRuleDraft"
           @clear-filter="clearAppliedFilter"
         />
-        <SearchProgress
-          :start-text="rangeStartText"
-          :end-text="rangeEndText"
-          :batch-size="batchSize"
-          :snapshot="searchSnapshot"
-          :error="rangeError"
-          :busy="rangeBusy"
-          :can-start="canStartRange"
-          @update:start-text="updateRangeStart"
-          @update:end-text="updateRangeEnd"
-          @update:batch-size="updateBatchSize"
-          @start="startRangeSearch"
-          @pause="pauseSearch"
-          @resume="resumeSearch"
-          @cancel="cancelSearch"
-          @retry="retrySearch"
-        />
       </aside>
 
-      <main class="seed-workspace" aria-label="星图与搜索结果">
+      <main class="seed-workspace" aria-label="星系查看结果">
         <div v-if="galaxy" class="viewer-toolbar">
           <div class="viewer-title-row">
             <h2 class="type-mono">{{ formatSeed(galaxy.seed) }}</h2>
@@ -187,7 +181,7 @@ function updateOnlyMatched(value: boolean): void {
           <p class="viewer-meta">{{ describeParams(galaxy.params) }} · 估算矿量 · 引擎 {{ galaxy.engineVersion }}</p>
           <p v-if="filterSummaryText" class="viewer-filter-note">
             {{ filterSummaryText }}
-            <button type="button" class="text-link" :disabled="rangeBusy || singleLoading" @click="clearAppliedFilter">清除筛选</button>
+            <button type="button" class="text-link" :disabled="singleLoading" @click="clearAppliedFilter">清除筛选</button>
           </p>
         </div>
 
@@ -210,8 +204,18 @@ function updateOnlyMatched(value: boolean): void {
           <p>在左侧填写 1 至 8 位种子并点击“查看星系”，即可离线查看恒星、行星与估算资源。也可以先添加规则，再按区间搜索种子。</p>
         </div>
 
+        <!-- ~ 星系查看子标签 -->
+        <!-- * 交互：切换标签保留恒星与行星选择；从恒星搜索进入时直接显示命中详情 -->
+        <!-- * 边界：资源为全星系估算汇总，不随恒星筛选变化 -->
         <template v-else>
-          <div class="viewer-grid" :class="{'is-loading': singleLoading}">
+          <n-tabs v-model:value="viewerTab" type="line" size="small" aria-label="星系查看内容">
+            <n-tab name="resources">星系资源总览</n-tab>
+            <n-tab name="stars">恒星详细列表</n-tab>
+          </n-tabs>
+          <div v-show="viewerTab === 'resources'" :class="{'viewer-loading': singleLoading}">
+            <ResourceSummary title="星系资源估算" :items="galaxy.totals" empty-text="当前星系没有矿脉资源" />
+          </div>
+          <div v-show="viewerTab === 'stars'" class="viewer-grid" :class="{'viewer-loading': singleLoading}">
             <StarList
               :stars="visibleStars"
               :selected-index="selectedStar?.index ?? null"
@@ -223,14 +227,10 @@ function updateOnlyMatched(value: boolean): void {
               @select="selectStar"
               @update:only-matched="updateOnlyMatched"
             />
-            <div class="detail-column">
-              <ResourceSummary title="星系资源估算" :items="galaxy.totals" empty-text="当前星系没有矿脉资源" />
-              <PlanetDetail :star="selectedStar" :planet="selectedPlanet" @select-planet="selectPlanet" />
-            </div>
+            <PlanetDetail :star="selectedStar" :planet="selectedPlanet" @select-planet="selectPlanet" />
           </div>
         </template>
 
-        <SearchResults :snapshot="searchSnapshot" :busy="rangeBusy" :rule-summary="searchRuleSummary" @open="openHit" @copy="copySeedValue" />
       </main>
     </div>
 
@@ -260,6 +260,7 @@ function updateOnlyMatched(value: boolean): void {
 
 <style scoped lang="scss">
 .seed-page { container: seed-finder / inline-size; min-height: 100%; box-sizing: border-box; padding: 14px var(--ds-page-padding-x) var(--ds-page-padding-bottom); color: var(--ds-text-primary); }
+.seed-tabs { position: sticky; top: 0; z-index: 5; background: var(--ds-bg-panel); }
 .seed-header { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--ds-border-subtle); padding-bottom: 10px; }
 .seed-heading { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 7px; }
 h1 { margin: 0; font-size: 19px; font-weight: 700; line-height: 1.3; }
@@ -290,9 +291,8 @@ h1 { margin: 0; font-size: 19px; font-weight: 700; line-height: 1.3; }
 .workspace-state { display: flex; min-height: 240px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--ds-text-muted); text-align: center; }
 .workspace-state h2 { margin: 0; color: var(--ds-text-primary); font-size: 15px; }
 .workspace-state p { max-width: 380px; margin: 0; font-size: 12px; line-height: 1.7; }
-.viewer-grid { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); align-items: start; gap: 20px; transition: opacity 120ms; }
-.viewer-grid.is-loading { opacity: 0.62; }
-.detail-column { display: flex; min-width: 0; flex-direction: column; gap: 14px; }
+.viewer-grid { --seed-viewer-list-max-height: 520px; display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); align-items: start; gap: 20px; transition: opacity 120ms; }
+.viewer-loading { opacity: 0.62; }
 .seed-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 24px; border-top: 1px solid var(--ds-border-subtle); padding-top: 14px; color: var(--ds-text-muted); font-size: 12px; }
 .source-properties { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 9px 12px; margin: 0 0 16px; font-size: 12px; line-height: 1.6; }
 .source-properties dt { color: var(--ds-text-secondary); }

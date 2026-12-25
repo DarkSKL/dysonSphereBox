@@ -141,7 +141,7 @@ function toGameDesc(input: SeedQueryInput): {seed: number; starCount: number; re
   }
 }
 
-export function callFindStars(input: SeedQueryInput, rule: EngineRule): void {
+export function callFindStars(input: SeedQueryInput, rule: import('./search-plan').SearchRule): void {
   rawFindStars(toGameDesc(input), rule)
 }
 

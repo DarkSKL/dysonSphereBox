@@ -151,7 +151,7 @@ h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .planet-tab.is-selected { border-color: var(--ds-border-strong); background: var(--ds-active-bg); color: var(--ds-text-primary); }
 .planet-index { color: var(--ds-text-muted); font-size: 10px; }
 .moon-tag { border-radius: 2px; padding: 0 3px; background: var(--ds-hover-bg); color: var(--ds-text-muted); font-size: 10px; }
-.planet-detail-content { border-left: 2px solid var(--ds-border-subtle); padding-left: 12px; }
+.planet-detail-content { max-height: var(--seed-viewer-list-max-height, 520px); overflow-y: auto; border-left: 2px solid var(--ds-border-subtle); padding-inline: 12px 4px; }
 .planet-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .theme-wind { flex: 0 0 auto; color: var(--ds-text-muted); font-size: 11px; }

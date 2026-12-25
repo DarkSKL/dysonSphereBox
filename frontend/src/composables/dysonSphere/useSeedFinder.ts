@@ -1,4 +1,4 @@
-// 文件职责：协调种子查找器页面的表单草稿、单查/筛选请求、规则编辑、区间搜索与页面生命周期回收。
+// 文件职责：协调星系查看的表单草稿、单查、筛选、命中定位与页面生命周期回收。
 // 使用：pages/dysonSphere/seed.vue 通过本组合式函数驱动组件；所有计算与缓存都委托 seed-repository。
 // 边界：组件只渲染返回状态与调用动作；本层不直接创建 Worker、访问 WASM 或持久化任何数据。
 
@@ -6,7 +6,6 @@ import {computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, sh
 import {useMessage} from 'naive-ui'
 import {ClipboardSetText} from '../../../wailsjs/runtime/runtime'
 import {
-  DEFAULT_BATCH_SIZE,
   DEFAULT_SEED_PARAMS,
   SeedFinderError,
   compileRuleDraft,
@@ -16,19 +15,18 @@ import {
   randomSeedValue,
   userMessageForError,
   validateSeedParams,
-  validateSeedRange,
   type EngineRule,
   type GalaxyView,
   type RuleDraft,
   type SeedParams,
   type SeedQueryInput,
   type SearchHit,
-  type SearchSnapshot,
+  type SearchPlan,
   type StarFilterResult,
   type StarView,
 } from '../../packages/DSP-Seed-Finder'
 import {createEmptyRuleDraft, describeEngineRule} from '../../pages/services/dysonSphere/seed-presentation'
-import {seedRepository, type SeedRangeController} from '../../services/seed-repository'
+import {seedRepository} from '../../services/seed-repository'
 
 export interface SeedParamDraft {
   starCount: number
@@ -85,7 +83,7 @@ export function useSeedFinder() {
   })
   const ruleDraft = ref<RuleDraft>(createEmptyRuleDraft())
   const galaxy = shallowRef<GalaxyView | null>(null)
-  const filterResult = shallowRef<StarFilterResult | null>(null)
+  const filterResult = shallowRef<Omit<StarFilterResult, 'rule'> & {rule?: EngineRule} | null>(null)
   const filterSource = ref<FilterSource | null>(null)
   const onlyMatched = ref(true)
   const selectedStarIndex = ref(0)
@@ -95,15 +93,6 @@ export function useSeedFinder() {
   const filterLoading = ref(false)
   const filterError = ref<string | null>(null)
 
-  // =============== 区间搜索状态 ===============
-  // 说明：搜索任务由仓库持有，页面只保存只读快照、订阅清理函数和区间草稿。
-  const rangeStartText = ref('00000000')
-  const rangeEndText = ref('00000063')
-  const batchSize = ref<number>(DEFAULT_BATCH_SIZE)
-  const rangeError = ref<string | null>(null)
-  const searchSnapshot = shallowRef<SearchSnapshot | null>(null)
-  let rangeController: SeedRangeController | null = null
-  let detachRange: (() => void) | null = null
   let singleSeq = 0
   let filterSeq = 0
   let pageActive = true
@@ -197,20 +186,9 @@ export function useSeedFinder() {
     }
   }, {flush: 'sync'})
 
-  const rangeStatus = computed(() => searchSnapshot.value?.status ?? 'idle')
-  const rangeBusy = computed(() => {
-    const status = rangeStatus.value
-    return status === 'running' || status === 'pausing' || status === 'paused'
-  })
-  const rangeProgress = computed(() => {
-    const snapshot = searchSnapshot.value
-    if (!snapshot || snapshot.total <= 0) return 0
-    return Math.min(100, Math.max(0, (snapshot.queried / snapshot.total) * 100))
-  })
   const singleBusy = computed(() => singleLoading.value || filterLoading.value)
-  const canSubmitSingle = computed(() => !singleLoading.value && !filterLoading.value && !rangeBusy.value)
-  const canApplyRule = computed(() => !filterLoading.value && !rangeBusy.value && !singleLoading.value)
-  const canStartRange = computed(() => !rangeBusy.value && !singleLoading.value && !filterLoading.value)
+  const canSubmitSingle = computed(() => !singleBusy.value)
+  const canApplyRule = canSubmitSingle
 
   // =============== 种子与表单动作 ===============
   function syncParamDraft(params: SeedParams): void {
@@ -268,7 +246,7 @@ export function useSeedFinder() {
   // =============== 单星系生成与规则筛选 ===============
   async function loadGalaxy(
     input: SeedQueryInput,
-    options: {hit?: {rule: EngineRule; indexes: readonly number[]}} = {},
+    options: {hit?: SearchHit} = {},
   ): Promise<GalaxyView | null> {
     const seq = ++singleSeq
     singleLoading.value = true
@@ -283,7 +261,6 @@ export function useSeedFinder() {
         filterResult.value = {
           seed: result.seed,
           params: result.params,
-          rule: options.hit.rule,
           indexes: [...options.hit.indexes],
           engineVersion: result.engineVersion,
           ruleVersion: result.ruleVersion,
@@ -381,7 +358,6 @@ export function useSeedFinder() {
   function clearRuleDraft(): void {
     ruleDraft.value = createEmptyRuleDraft()
     filterError.value = null
-    rangeError.value = null
   }
 
   function selectStar(index: number): void {
@@ -397,111 +373,12 @@ export function useSeedFinder() {
     selectedPlanetIndex.value = index
   }
 
-  function openHit(hit: SearchHit): void {
-    const snapshot = searchSnapshot.value
-    if (!snapshot) return
-    if (rangeBusy.value) {
-      message.warning('搜索仍在进行，请等待完成或取消后再查看命中种子')
-      return
-    }
-    const seed = hit.seed
-    const params = snapshot.params
-    void (async () => {
-      const result = await loadGalaxy({seed, ...params}, {hit: {rule: snapshot.rule, indexes: hit.indexes}})
-      if (!result) return
-      seedText.value = formatSeed(result.seed)
-      syncParamDraft(result.params)
-      message.success(`已打开命中种子 ${formatSeed(result.seed)}`)
-    })()
-  }
-
-  // =============== 区间搜索动作 ===============
-  function bindRangeController(controller: SeedRangeController): void {
-    detachRange?.()
-    rangeController = controller
-    detachRange = controller.subscribe((snapshot) => {
-      if (rangeController !== controller || !pageActive) return
-      searchSnapshot.value = snapshot
-    })
-    searchSnapshot.value = controller.snapshot()
-  }
-
-  function startRangeSearch(): void {
-    rangeError.value = null
-    if (!canStartRange.value) {
-      if (rangeBusy.value) rangeError.value = '已有批量搜索正在进行，请先等待或取消'
-      return
-    }
-    let range: {start: number; end: number}
-    let params: SeedParams
-    let rule: EngineRule
-    try {
-      const start = parseSeedText(rangeStartText.value)
-      const end = parseSeedText(rangeEndText.value)
-      range = validateSeedRange({start, end})
-      params = validateSeedParams({...paramDraft})
-      rule = compileRuleDraft(ruleDraft.value)
-    } catch (error) {
-      rangeError.value = describeCaught(error)
-      return
-    }
-    try {
-      const controller = seedRepository.createRangeSearch(range, params, rule, {batchSize: batchSize.value})
-      bindRangeController(controller)
-      rangeStartText.value = formatSeed(range.start)
-      rangeEndText.value = formatSeed(range.end)
-    } catch (error) {
-      rangeError.value = describeCaught(error)
-      logSeedFinderFailure('page.findRange', error)
-    }
-  }
-
-  function pauseSearch(): void {
-    try {
-      rangeController?.pause()
-    } catch (error) {
-      logSeedFinderFailure('page.pauseRange', error)
-    }
-  }
-
-  function resumeSearch(): void {
-    try {
-      rangeController?.resume()
-    } catch (error) {
-      logSeedFinderFailure('page.resumeRange', error)
-    }
-  }
-
-  function cancelSearch(): void {
-    rangeError.value = null
-    try {
-      rangeController?.cancel()
-    } catch (error) {
-      logSeedFinderFailure('page.cancelRange', error)
-    }
-  }
-
-  function retrySearch(): void {
-    const controller = rangeController
-    const snapshot = searchSnapshot.value
-    if (!controller || !snapshot) return
-    if (snapshot.status !== 'failed') {
-      message.warning('仅失败任务可从首个未确认种子重试')
-      return
-    }
-    try {
-      const started = controller.retry()
-      if (!started) {
-        message.warning('当前任务已全部确认或版本不再匹配，无法续查')
-        return
-      }
-      searchSnapshot.value = controller.snapshot()
-      rangeError.value = null
-      message.info(`将从种子 ${formatSeed(snapshot.nextSeed)} 继续搜索`)
-    } catch (error) {
-      rangeError.value = describeCaught(error)
-      logSeedFinderFailure('page.retryRange', error)
-    }
+  // 按档案快照打开，星系命中不对查看器施加恒星过滤。
+  function openHit(hit: SearchHit, plan: SearchPlan): void {
+    if (singleBusy.value) return
+    seedText.value = formatSeed(hit.seed)
+    syncParamDraft(plan.params)
+    void loadGalaxy({seed: hit.seed, ...plan.params}, plan.mode === 'star' ? {hit} : {})
   }
 
   // =============== 页面生命周期 ===============
@@ -512,11 +389,6 @@ export function useSeedFinder() {
     filterSeq += 1
     singleLoading.value = false
     filterLoading.value = false
-    detachRange?.()
-    detachRange = null
-    rangeController = null
-    searchSnapshot.value = null
-    rangeError.value = null
     singleError.value = null
     filterError.value = null
     galaxy.value = null
@@ -543,9 +415,6 @@ export function useSeedFinder() {
     seedText,
     paramDraft,
     ruleDraft,
-    rangeStartText,
-    rangeEndText,
-    batchSize,
     selectedStarIndex,
     selectedPlanetIndex,
     onlyMatched,
@@ -553,10 +422,8 @@ export function useSeedFinder() {
     galaxy,
     filterResult,
     filterSource,
-    searchSnapshot,
     singleError,
     filterError,
-    rangeError,
     singleLoading,
     filterLoading,
     // 派生状态
@@ -568,13 +435,9 @@ export function useSeedFinder() {
     selectedStar,
     selectedPlanet,
     ruleDraftSummary,
-    rangeStatus,
-    rangeBusy,
-    rangeProgress,
     singleBusy,
     canSubmitSingle,
     canApplyRule,
-    canStartRange,
     // 动作
     setParam,
     randomizesSeed,
@@ -587,10 +450,5 @@ export function useSeedFinder() {
     selectStar,
     selectPlanet,
     openHit,
-    startRangeSearch,
-    pauseSearch,
-    resumeSearch,
-    cancelSearch,
-    retrySearch,
   }
 }

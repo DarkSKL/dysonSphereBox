@@ -107,6 +107,9 @@ export {
   createSeedEngine,
 } from './src/scheduler'
 
+export {compileSearch, priority, type SearchPlan, type SearchGroup} from './src/search-plan'
+export {startPool, maxConcurrency} from './src/search-pool'
+
 export {
   ENGINE_VERSION,
   PROTOCOL_VERSION,

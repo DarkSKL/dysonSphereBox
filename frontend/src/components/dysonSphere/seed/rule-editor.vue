@@ -43,6 +43,7 @@ import {
 // 说明：编辑页面上限内的规则草稿；原油阈值保持每秒产量，直到提交时由包内编译函数统一换算。
 // 边界：只编辑草稿和请求筛选，不直接构造引擎规则或调用 Worker；能力集合与当前预构建产物一致。
 const props = defineProps<{
+  search?: boolean
   draft: RuleDraft
   disabled: boolean
   busy: boolean
@@ -233,10 +234,10 @@ function clearDraft(): void {
   <!-- * 说明：支持当前预构建产物验证过的 16 类叶子条件、且/或组合及 16 条上限 -->
   <!-- * 交互：增删条件、切换条件类型与参数、应用当前星系筛选；原油阈值按每秒产量录入 -->
   <!-- * 边界：不提供实际矿量与 HiveCount；不执行任意脚本或自定义表达式 -->
-  <section class="rule-panel" aria-labelledby="rule-editor-title">
+  <section class="rule-panel" :class="{'search-rules': props.search}" aria-label="筛选规则">
     <header class="rule-heading">
       <div>
-        <h2 id="rule-editor-title">筛选规则</h2>
+        <h2>筛选规则</h2>
         <p class="rule-subtitle">{{ props.draft.conditions.length }} / {{ MAX_RULE_LEAVES }} 条条件 · 原油阈值单位：每秒产量</p>
       </div>
       <n-button v-if="props.draft.conditions.length > 0" size="tiny" quaternary :disabled="props.disabled" @click="clearDraft">清空规则</n-button>
@@ -256,7 +257,7 @@ function clearDraft(): void {
     </div>
 
     <div v-if="props.draft.conditions.length === 0" class="rule-empty">
-      暂未添加条件。添加至少一条规则后，可用于筛选当前星系或按区间搜索种子。
+      点击「添加条件」设置恒星的筛选条件。
     </div>
 
     <div v-else class="condition-list">
@@ -367,7 +368,7 @@ function clearDraft(): void {
           <template v-else-if="leaf.kind === 'XDistance'">
             <label class="switch-field">
               <n-switch size="small" :value="leaf.all" :disabled="props.disabled" @update:value="setXDistanceAll(index, $event)" />
-              <span>检查全部恒星</span>
+              <span>检查所有黑洞和中子星</span>
             </label>
           </template>
           <template v-else-if="leaf.kind === 'Birth'">
@@ -428,7 +429,7 @@ function clearDraft(): void {
         <template #icon><Plus :size="14" /></template>
         添加条件
       </n-button>
-      <n-button size="small" type="primary" :loading="props.busy" :disabled="props.disabled || !props.canApply || props.draft.conditions.length === 0" @click="emit('apply')">
+      <n-button v-if="!props.search" size="small" type="primary" :loading="props.busy" :disabled="props.disabled || !props.canApply || props.draft.conditions.length === 0" @click="emit('apply')">
         <template #icon><Filter :size="14" /></template>
         筛选当前星系
       </n-button>
@@ -462,6 +463,9 @@ function clearDraft(): void {
 
 <style scoped lang="scss">
 .rule-panel { border-top: 1px solid var(--ds-border-default); padding-top: 12px; }
+.search-rules { border: 0; padding: 0; }
+.search-rules .condition-list { max-height: none; overflow: visible; }
+.search-rules .condition-top { max-width: 520px; }
 .rule-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .rule-subtitle { margin: 3px 0 0; color: var(--ds-text-muted); font-size: 11px; line-height: 1.5; }

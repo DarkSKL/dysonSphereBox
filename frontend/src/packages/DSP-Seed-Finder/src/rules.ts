@@ -459,8 +459,8 @@ function validateEngineRuleNode(value: unknown, depth: number, state: {leaves: n
       return Object.freeze({type, includeGiant: assertBoolean(record.includeGiant, 'includeGiant'), condition: validateEngineCondition(record.condition)})
     }
     case 'GasCount': {
-      assertAllowedKeys(record, ['type', 'condition'], ['type', 'condition'], 'rule.GasCount')
-      if ('ice' in record) assertAllowedKeys(record, ['type', 'condition', 'ice'], ['type', 'condition'], 'rule.GasCount')
+      // 未指定冰巨星时只检查行星列表；显式 true 和 false 都需要计算主题温度。
+      assertAllowedKeys(record, ['type', 'condition', 'ice'], ['type', 'condition'], 'rule.GasCount')
       state.leaves += 1
       const condition = validateEngineCondition(record.condition)
       return 'ice' in record

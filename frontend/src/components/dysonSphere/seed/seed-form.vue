@@ -11,6 +11,7 @@ import type {SeedParamDraft} from '../../../composables/dysonSphere/useSeedFinde
 // =============== 种子与参数表单 ===============
 // 说明：只编辑页面草稿，提交按钮触发校验与计算；输入框允许录入非法值以便在提交前给出明确错误。
 const props = defineProps<{
+  paramsOnly?: boolean
   seedText: string
   params: SeedParamDraft
   loading: boolean
@@ -33,15 +34,15 @@ const emit = defineEmits<{
   <!-- * 说明：固定版本引擎需要显式传入全部参数；界面只提供受支持取值 -->
   <!-- * 交互：输入/随机/复制种子，选择四项参数并提交生成；随机和复制不自动启动计算 -->
   <!-- * 边界：估算矿量口径固定，不提供实际矿量与 HiveCount 等当前产物不支持的能力 -->
-  <section class="seed-panel form-panel" aria-labelledby="seed-form-title">
-    <header class="panel-heading">
+  <section class="seed-panel form-panel" :class="{'params-only': props.paramsOnly}" aria-label="游戏参数">
+    <header v-if="!props.paramsOnly" class="panel-heading">
       <div>
-        <h2 id="seed-form-title">星系种子</h2>
+        <h2>星系种子</h2>
         <p class="panel-subtitle">离线本地计算 · 估算矿量口径</p>
       </div>
     </header>
 
-    <div class="seed-input-row">
+    <div v-if="!props.paramsOnly" class="seed-input-row">
       <label class="field-label" for="seed-text-input">种子（1–8 位数字）</label>
       <div class="seed-input-controls">
         <n-input
@@ -125,7 +126,7 @@ const emit = defineEmits<{
       <span>{{ props.error }}</span>
     </div>
 
-    <div class="form-footer">
+    <div v-if="!props.paramsOnly" class="form-footer">
       <span class="form-hint">{{ props.stale ? '草稿已修改，重新查看以刷新结果' : '所有参数会随查询完整传给固定引擎' }}</span>
       <n-button type="primary" size="small" :loading="props.loading" :disabled="props.disabled" @click="emit('submit')">
         <template #icon><Search :size="14" /></template>
@@ -147,6 +148,10 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .icon-button { width: 28px; height: 28px; flex-shrink: 0; }
 .param-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .field { min-width: 0; }
+.params-only { border: 0; padding: 0; }
+.params-only .param-grid { grid-template-columns: 1fr; }
+.params-only .field { display: grid; grid-template-columns: 90px minmax(0, 144px); align-items: center; gap: 8px; }
+.params-only .field-label { margin: 0; font-size: 13px; }
 .inline-error { display: flex; align-items: flex-start; gap: 6px; margin-top: 10px; border-left: 2px solid var(--ds-danger, #b45454); padding: 6px 8px; background: var(--ds-danger-bg, rgb(180 84 84 / 0.08)); color: var(--ds-danger, #b45454); font-size: 12px; line-height: 1.5; }
 .inline-error svg { flex-shrink: 0; margin-top: 2px; }
 .form-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; }

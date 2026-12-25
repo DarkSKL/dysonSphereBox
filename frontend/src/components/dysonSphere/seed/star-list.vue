@@ -80,7 +80,7 @@ const emit = defineEmits<{
 h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .star-count { color: var(--ds-text-muted); font-family: var(--ds-font-mono); font-size: 11px; }
 .matched-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--ds-text-secondary); font-size: 12px; white-space: nowrap; }
-.star-list { display: flex; max-height: 520px; flex-direction: column; gap: 2px; overflow: auto; padding-right: 2px; }
+.star-list { display: flex; max-height: var(--seed-viewer-list-max-height, 520px); flex-direction: column; gap: 2px; overflow: auto; padding-right: 2px; }
 .star-row { display: flex; width: 100%; align-items: center; gap: 9px; border: 0; border-left: 2px solid transparent; padding: 7px 8px; background: transparent; color: var(--ds-text-primary); text-align: left; cursor: pointer; transition: background-color 120ms, border-color 120ms; }
 .star-row:hover { background: var(--ds-hover-bg); }
 .star-row:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: -2px; }

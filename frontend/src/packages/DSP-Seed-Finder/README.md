@@ -1,67 +1,59 @@
-# DSP-Seed-Finder 本地算法包
+# DSP Seed Finder
 
-本目录保存地图种子查找器所需的预构建 WebAssembly 引擎、TypeScript 封装与校验清单。桌面应用只读取随安装包发布的本地资源，不连接外部种子服务，也不在常规构建中调用 Rust。
+DSP Seed Finder is a tool designed to assist you in finding seeds for Dyson Sphere Program.
 
-## 当前产物与来源
+[Link to DSP Seed Finder](https://doubleuth.github.io/DSP-Seed-Finder/).
 
-- 固定产物目录名沿用仓库中实际交付的 `frontend/src/packages/DSP-Seed-Finder/`，文件名为实际批次 `dsp_seed_finder.js`、`dsp_seed_finder_bg.wasm`、`dsp_seed_finder.d.ts`、`dsp_seed_finder_bg.wasm.d.ts`；方案文档中的全小写 `dsp-seed-finder/dist/worldgen.*` 为拟议命名，并未用于本批次。
-- 上游项目：<https://github.com/DoubleUTH/DSP-Seed-Finder>，Apache-2.0。候选源码提交参考 `49c02c55471cc2343365355da11d63e61dd9d527`，但现有预构建产物未携带可核验的提交/工具链元数据，且其导出与规则能力与参考源码存在差异，因此不将参考提交当作本批次的确定构建来源。
-- 真实完整性依据为 `manifest.json` 中逐文件的字节数与 SHA-256，以及 `frontend/tools/seed/verify-package.mjs` 的构建校验。许可证、来源、修改记录与依赖清单位于 `frontend/public/licenses/dsp-seed-finder/`。
-- 已按本机 Node 运行验证实际导出签名：默认导出 `init(BufferSource)`；`generate(gameDesc)`；`findStars(gameDesc, rule)` 通过全局 `worldgen.found(result)` 异步回调。批量回调必须始终返回 Promise，解析值为下一个待查种子编号，解析为 `null` 结束循环。
+This tool offers the following functions.
 
-## 能力与限制（以实际产物为准）
+1. **Galaxy Finder**: You can search for galaxies based on the number of stars that meet your specified criteria, such as luminosity, the presence of gas giants or tidally locked planets, Vein amounts, and more.
+2. **Galaxy Viewer**: The galaxy viewer provides a overview of galaxy details, allowing you to explore different galaxies in the game.
+3. ~~**Star Finder**: You can search for star systems that match your preferences and criteria, such as luminosity, the presence of gas giants or tidally locked planets, Vein amounts, and more.~~ Deprecated to avoid confusion with Galaxy Finder.
 
-- 支持：单种子星系生成；按规则筛选当前种子命中的恒星索引；含首尾区间 `[start, end]` 的分批搜索、暂停/继续/取消、失败保留已确认结果、重试和历史结果浏览。
-- 仅支持估算矿量口径：Worker 从原始 `veins` 按 `minGroup * minPatch * minAmount`、`maxGroup * maxPatch * maxAmount`、三组中点和乘积 / 8 汇总。实际产物不包含 `actualVeins` 字段，也不存在 `useActualVeins` 参数，因此界面不提供实际矿量模式，相关数值均标注为估算。
-- 实际产物不包含 `HiveCount` 规则，向其传 `HiveCount` 会触发 WASM 异常，因此本包与页面均不提供该规则。界面仅支持 `rules.ts` 白名单内的规则与组合。
-- 当前产物原始行星类型使用 `Vocano` 拼写，投影层原样保留；展示标签在页面层转换为中文。
-- 原油规则阈值在界面按每秒产量录入，提交前统一乘以 `25000` 转换为内部单位；展示内部值乘 `0.00004` 得到每秒产量。转换只在规则编译时执行一次。
-- 全部计算在专用模块 Worker 中进行，页面、仓库与其他主线程模块不得直接导入 `engine.ts`、WASM 文件或 Worker 文件。
+This tool is not official and is not affiliated with the game developers.
 
-## 公开入口
+## Notes
 
-业务代码从本目录 `index.ts` 导入：
+This tool runs on your own PC instead of a server, which means it will utilize your CPU and slow down other processes during the search process.
 
-```ts
-import {
-  createSeedEngine,
-  parseSeedText,
-  formatSeed,
-  compileRuleDraft,
-  ENGINE_VERSION,
-  PROTOCOL_VERSION,
-  RULE_VERSION,
-} from '../../packages/DSP-Seed-Finder'
+The search results are automatically stored in your browser, allowing you to pause the search at any time and resume it later. However, please note that clearing your browser history may also delete the search results.
 
-const engine = createSeedEngine()
-const galaxy = await engine.generate({
-  seed: parseSeedText('00000001'),
-  starCount: 64,
-  resourceMultiplier: 1,
-  hiveInitialColonize: 1,
-  hiveMaxDensity: 1,
-})
-const rule = compileRuleDraft({
-  combine: 'And',
-  conditions: [{kind: 'StarType', starTypes: ['GiantStar']}],
-})
-const task = engine.findRange({start: 0, end: 63}, galaxy.params, rule, {batchSize: 32})
+This tool offers two searching modes. By default, it operates in browser mode, conducting the search within your browser. Alternatively, it can run in native mode, requiring you to download and run a program locally for the search to take place on your machine. In my experience, native mode runs 2-5 times faster. Browser mode is provided for users who may have concerns about downloading programs.
+
+~~This tool does not accurately generate the amount of vein a planet has. The reason for this is that the vein generation algorithm in the game is extremely complex and relies on specific functions within the Unity Engine. Implementing this algorithm accurately in this tool is very challenging and time-consuming. Therefore, an estimated value for the Vein amount is provided as an alternative.~~
+
+Update: the generation of the actual amount of veins has been implemented. It is quite a bit slower, therefore using the estimated value is still provided as an alternative.
+
+If you find the search process to be slow, you can try narrowing it down by applying more specific rules. The tool is optimized for finding rare, one-in-a-million kind of seeds.
+
+## Reporting Issues
+
+If you run into any issues while using this tool, feel free to open a new issue in this repository.
+
+## Compile the program
+
+1. Install Rust and Node.js
+2. Run the following command to install wasm-pack on your machine.
+
+```shell
+cargo install wasm-pack
 ```
 
-- 引擎默认惰性创建唯一 Worker；初始化超时 10 秒，单查/单批超时 30 秒，结束握手回收超时 5 秒。
-- 单查遵循最后提交优先：已有活动单查时，最多保留一个待替换请求；旧待处理请求以 `SUPERSEDED` 拒绝。批量任务进行中拒绝新的单查；单查进行中拒绝启动批量。
-- 区间长度上限 1,000,000；命中列表最多保留前 1,000 个种子，命中总数继续统计并设置 `truncated`。
-- 暂停等待期间停用批次超时看门狗；恢复时重新计时。取消与故障分别使用 `cancelled`、`failed` 终态，并保留已提交批次覆盖范围。
+3. Run the following to install dependencies
 
-## 更新与重建步骤
+```shell
+npm install
+```
 
-1. 从固定上游提交准备与当前封装兼容的 wasm-bindgen `web` 产物，先在隔离暂存目录编译与测试。
-2. 用新产物整体替换四个 `dsp_seed_finder*` 文件，不得只替换 WASM 或手改生成的 JS/声明。
-3. 同步更新 `src/version.ts` 的 `ENGINE_VERSION`（规则/协议变化时同步 `RULE_VERSION`/`PROTOCOL_VERSION`）、`manifest.json` 的哈希与来源说明、README 与许可材料。
-4. 如上游规则结构变化，同步更新 `src/rules.ts`、`src/engine.ts` 与校验协议；确认不存在能力声明与实际产物不一致。
-5. 运行 `cd frontend && npm run build` 与 `node --test tools/seed/verify-package.test.mjs`。构建前校验产物、清单与许可，构建后校验输出 WASM 与许可副本；任何失败均返回非零，禁止使用旧 `dist` 继续发布。
-6. 桌面端真机验证单查、筛选、批量暂停/取消、切页回收、断网加载与双架构打包；这些运行态验收不由 Node 校验替代。
+4. Run the following commands to compile
 
-## 回退
+```shell
+npm run build
+```
 
-本包与 `manifest.json`、许可目录、封装源码处于同一仓库提交边界。发布后发现问题时，整体回退到上一份验证通过的提交并重新构建，禁止仅替换二进制或仅回退前端页面。规则版本或引擎版本变化后，页面查询键包含版本号，旧结果不会被静默复用。
+5. For development, use the following after building
+
+```shell
+npm run dev # for web
+cargo run   # for native mode
+```

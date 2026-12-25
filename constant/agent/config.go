@@ -38,9 +38,9 @@ const (
 	// DefaultMaxMessages 职责：限制单会话消息数量；使用：追加消息时同步裁剪内存与 SQLite 历史；边界：仅保留最近消息，更旧消息会被丢弃。
 	DefaultMaxMessages = 200
 	// MaxToolRounds 职责：限制单轮对话中的模型工具调用轮数；使用：会话循环；边界：超出后终止并提示。
-	MaxToolRounds = 32
+	MaxToolRounds = 16
 	// MaxToolResultBytes 职责：限制返回给模型的工具结果大小；使用：结果裁剪；边界：超出追加截断标记。
-	MaxToolResultBytes = 16 * 1024
+	MaxToolResultBytes = 32 * 1024
 	// MaxUISummaryBytes 职责：限制前端展示的工具结果摘要大小；使用：会话消息裁剪；边界：超出追加截断标记。
 	MaxUISummaryBytes = 4 * 1024
 	// MaxLogTailBytes 职责：限制开服日志工具返回的文本大小；使用：read_headless_log；边界：超出截断尾部。

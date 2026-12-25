@@ -1,0 +1,197 @@
+<script setup lang="ts">
+import {computed} from 'vue'
+import {Copy} from '@lucide/vue'
+import {formatSeed, maxConcurrency, type SearchHit, type SearchPlan} from '../../../packages/DSP-Seed-Finder'
+import {newGroup, type Mode, type useSeedSearch} from '../../../composables/dysonSphere/useSeedSearch'
+import {pageSize} from '../../../services/seed-profiles'
+import {describeRuleDraft, spectrOptions} from '../../../pages/services/dysonSphere/seed-presentation'
+import RuleEditor from './rule-editor.vue'
+import SeedForm from './seed-form.vue'
+
+// =============== 当前标签的搜索状态 ===============
+// 每个标签固定对应一份搜索状态，查看命中时始终使用已保存参数。
+const props = defineProps<{mode: Mode; search: ReturnType<typeof useSeedSearch>; blocked: boolean; viewerBusy: boolean}>()
+const emit = defineEmits<{
+  (event: 'open', hit: SearchHit, plan: SearchPlan): void
+  (event: 'copy', seed: number): void
+}>()
+const {name, start, end, concurrency, params, combine, groups, profiles, current, rows, page, ready, running,
+  done, error, select, remove, run, pause, cancel, reset} = props.search
+const galaxy = props.mode === 'galaxy'
+const locked = computed(() => running.value || !ready.value)
+const checked = computed(() => current.value ? current.value.next - current.value.plan.start : 0)
+const total = computed(() => current.value ? current.value.plan.end - current.value.plan.start + 1 : 0)
+const options = computed(() => profiles.value.map(p => ({
+  label: `${p.name} · ${formatSeed(p.plan.start)}–${formatSeed(p.plan.end)} · ${new Date(p.updated).toLocaleString()}`, value: p.id,
+})))
+const comparisons = [{label: '至少', value: 'Gte'}, {label: '恰好', value: 'Eq'}, {label: '至多', value: 'Lte'}]
+const combinations = [{label: '全部组满足', value: 'And'}, {label: '任一组满足', value: 'Or'}]
+const threads = Array.from({length: maxConcurrency}, (_, i) => ({value: i + 1, label: `${i + 1} 路`}))
+
+// 条件组重排后，展开状态跟随组对象，避免删除一组时误打开另一组。
+const groupKeys = new WeakMap<object, number>()
+let nextGroupKey = 0
+function groupKey(group: object): number {
+  if (!groupKeys.has(group)) groupKeys.set(group, ++nextGroupKey)
+  return groupKeys.get(group)!
+}
+</script>
+
+<template>
+  <!-- ~ 搜索配置 -->
+  <!-- * 交互：从工具栏读取档案；在两栏内调整游戏参数和搜索范围 -->
+  <section class="search-panel">
+    <div class="profile-bar">
+      <h2>搜索档案</h2>
+      <n-select class="profile-select" :value="current?.id" :options="options" placeholder="选择已保存档案" size="small" filterable
+        :disabled="locked || !profiles.length" aria-label="读取搜索档案" @update:value="id => select(profiles.find(p => p.id === id))" />
+      <n-popconfirm @positive-click="remove">
+        <template #trigger><n-button size="small" :disabled="locked || !current">删除档案</n-button></template>
+        删除此档案及所有命中结果？此操作无法撤销。
+      </n-popconfirm>
+    </div>
+    <div class="settings-grid">
+      <div class="settings-column">
+        <label class="setting"><span>新档案名称</span><n-input v-model:value="name" size="small" :maxlength="64" placeholder="留空按搜索时间命名" :disabled="locked" /></label>
+        <SeedForm params-only seed-text="" :params="params" :loading="false" :disabled="locked" :error="null" :stale="false"
+          @update:param="(key, value) => params[key] = value" />
+      </div>
+      <div class="settings-column">
+        <div class="setting">
+          <span>种子范围</span>
+          <div class="seed-range">
+            <n-input v-model:value="start" size="small" class="type-mono" :disabled="locked" aria-label="起始种子" />
+            <span>至</span>
+            <n-input v-model:value="end" size="small" class="type-mono" :disabled="locked" aria-label="结束种子" />
+          </div>
+        </div>
+        <label class="setting"><span>并发数</span><n-select v-model:value="concurrency" class="thread-count" size="small" :options="threads" :disabled="locked" /></label>
+        <p class="range-note">范围包含首尾，最多 100 万个种子。</p>
+      </div>
+    </div>
+
+    <!-- ~ 搜索条件 -->
+    <!-- * 说明：找星系按组统计匹配颗数，组内条件可以展开编辑；找恒星直接显示规则 -->
+    <div class="condition-section">
+      <div class="section-heading">
+        <h2>{{ galaxy ? '星系条件' : '恒星条件' }}</h2>
+        <n-select v-if="galaxy" v-model:value="combine" class="group-combine" :options="combinations" size="small" :disabled="locked" aria-label="组间关系" />
+        <n-button size="tiny" :disabled="locked" @click="reset(true)">载入示例</n-button>
+        <n-button size="tiny" :disabled="locked" @click="reset(false)">从空白开始</n-button>
+      </div>
+      <p>{{ galaxy ? '每组单独统计；同一颗恒星可计入多个组。' : '逐颗判断恒星；「且」要求同一颗恒星满足所有条件。' }}</p>
+      <div class="condition-frame">
+        <div v-for="(group, index) in groups" :key="groupKey(group)" class="condition-group">
+          <div v-if="galaxy" class="group-count">
+            <strong>第 {{ index + 1 }} 组</strong>
+            <span>有</span>
+            <n-select v-model:value="group.compare" size="small" class="count-compare" :options="comparisons" :disabled="locked" aria-label="数量关系" />
+            <n-input-number v-model:value="group.count" size="small" class="count-value" :show-button="false" :min="0" :max="params.starCount" :precision="0" :disabled="locked" aria-label="匹配恒星数" />
+            <span>颗恒星符合以下条件</span>
+            <n-button size="tiny" quaternary :disabled="locked || groups.length === 1" @click="groups.splice(index, 1)">移除组</n-button>
+          </div>
+          <component :is="galaxy ? 'details' : 'div'" class="rule-detail">
+            <summary v-if="galaxy">
+              <span>条件集</span>
+              <span>{{ describeRuleDraft(group.draft) }}{{ group.nearby ? ' · 含周围恒星条件' : '' }}</span>
+            </summary>
+            <div class="rule-body">
+              <RuleEditor search :draft="group.draft" :disabled="locked" :busy="false" :error="null"
+                :summary="describeRuleDraft(group.draft)" :can-apply="false" :filter-applied="false" :filter-source="null"
+                :filter-rule-matches-draft="false" @update:draft="group.draft = $event" @clear="group.draft = newGroup().draft" />
+              <n-checkbox :checked="!!group.nearby" :disabled="locked"
+                @update:checked="group.nearby = $event ? {spectr: 'O', count: 1, distance: 4} : undefined">按周围恒星光谱和距离筛选</n-checkbox>
+              <div v-if="group.nearby" class="nearby-settings">
+                <label>光谱<n-select v-model:value="group.nearby.spectr" size="small" :options="spectrOptions" :disabled="locked" /></label>
+                <label>最远（光年）<n-input-number v-model:value="group.nearby.distance" size="small" :min="0.01" :disabled="locked" :show-button="false" /></label>
+                <label>至少（颗）<n-input-number v-model:value="group.nearby.count" size="small" :min="1" :precision="0" :disabled="locked" :show-button="false" /></label>
+              </div>
+            </div>
+          </component>
+        </div>
+        <n-button v-if="galaxy" size="small" :disabled="locked || groups.length >= 16" @click="groups.push(newGroup())">添加统计组</n-button>
+      </div>
+    </div>
+
+    <!-- ~ 搜索操作与结果 -->
+    <!-- * 边界：续搜采用原档案条件，点击种子查看详情，复制为独立操作 -->
+    <div class="results">
+      <div class="search-actions">
+        <template v-if="running">
+          <n-button type="primary" size="small" @click="pause">暂停</n-button>
+          <n-button size="small" @click="cancel">取消搜索</n-button>
+        </template>
+        <template v-else>
+          <n-button type="primary" size="small" :disabled="locked || blocked" @click="run()">新建并搜索</n-button>
+          <n-button v-if="current && !done && !current.cancelled" size="small" :disabled="locked || blocked" @click="run(true)">按原档案续搜</n-button>
+        </template>
+        <span v-if="blocked">请先暂停另一标签页中的搜索</span>
+      </div>
+      <p v-if="error" role="alert">{{ error }}</p>
+      <!-- ~ 已提交结果 -->
+      <!-- * 说明：仅显示与档案进度一致的结果；星系命中只显示种子，点击查看完整星系 -->
+      <template v-if="current">
+        <div class="result-title">
+          <h2>搜索结果 · {{ current.totalHits }} 个种子</h2>
+          <span>{{ running ? '搜索中' : done ? '已完成' : current.cancelled ? '已取消' : '已暂停' }}</span>
+          <span class="type-mono">{{ checked }} / {{ total }}</span>
+        </div>
+        <n-progress type="line" :percentage="Math.floor(checked * 100 / total)" :show-indicator="false" />
+        <p>本机档案 · {{ current.name }} · {{ formatSeed(current.plan.start) }}–{{ formatSeed(current.plan.end) }}</p>
+        <p v-if="!current.totalHits">{{ done ? '区间内没有匹配的种子，可调整筛选条件后重新搜索。' : '暂无命中结果' }}</p>
+        <n-pagination v-if="current.totalHits > pageSize" v-model:page="page" :item-count="current.totalHits" :page-size="pageSize" :page-slot="5" size="small" />
+        <div v-if="rows.length" class="result-grid">
+          <div v-for="hit in rows" :key="hit.seed" class="result-cell">
+            <button type="button" class="result-seed" :disabled="viewerBusy" :aria-label="`查看种子 ${formatSeed(hit.seed)}`" @click="emit('open', hit, current.plan)">
+              <strong class="type-mono">{{ formatSeed(hit.seed) }}</strong>
+              <small v-if="!galaxy" :title="`恒星 #${hit.indexes.map(i => i + 1).join('、#')}`">{{ hit.indexes.length }} 颗匹配恒星</small>
+            </button>
+            <n-button size="tiny" quaternary :aria-label="`复制种子 ${formatSeed(hit.seed)}`" title="复制种子" @click="emit('copy', hit.seed)">
+              <template #icon><Copy :size="13" /></template>
+            </n-button>
+          </div>
+        </div>
+      </template>
+      <p v-else>开始搜索后，命中的种子会显示在这里。</p>
+    </div>
+  </section>
+</template>
+
+<style scoped lang="scss">
+.search-panel { display: grid; gap: 18px; padding-top: 16px; font-size: 13px; }
+h2 { margin: 0; font-size: 15px; font-weight: 600; }
+p { margin: 0; color: var(--ds-text-secondary); overflow-wrap: anywhere; }
+.profile-bar, .section-heading, .group-count, .search-actions, .result-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.profile-select { width: min(100%, 380px); }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 36px; }
+.settings-column { display: grid; align-content: start; gap: 8px; }
+.setting { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: center; gap: 8px; }
+.setting > span { color: var(--ds-text-secondary); }
+.seed-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
+.thread-count { max-width: 144px; }
+.range-note { padding-left: 98px; font-size: 12px; }
+.condition-section, .condition-frame, .rule-body, .results { display: grid; gap: 10px; min-width: 0; }
+.group-combine { width: 124px; }
+.condition-frame { justify-items: start; border: 1px solid var(--ds-border-default); border-radius: 4px; padding: 10px; }
+.condition-group { width: 100%; min-width: 0; padding: 10px; border-radius: 4px; background: var(--ds-bg-panel); }
+.count-compare { width: 84px; }
+.count-value { width: 64px; }
+.group-count strong { margin-right: 4px; }
+.rule-detail summary { margin-top: 8px; cursor: pointer; overflow-wrap: anywhere; }
+.rule-detail summary span + span { margin-left: 8px; color: var(--ds-text-secondary); }
+details .rule-body { margin-top: 10px; }
+.nearby-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 144px)); gap: 8px; }
+.nearby-settings label { display: grid; gap: 4px; }
+.search-actions { justify-content: flex-end; }
+.result-title { border-top: 1px solid var(--ds-border-subtle); padding-top: 12px; }
+.result-title h2 { margin-right: auto; }
+.result-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 128px), 1fr)); gap: 8px; }
+.result-cell { display: flex; align-items: center; gap: 2px; min-width: 0; padding-right: 4px; border: 1px solid var(--ds-border-subtle); border-radius: 4px; background: var(--ds-bg-panel); }
+.result-seed { flex: 1; display: grid; gap: 3px; min-width: 0; padding: 7px 0 7px 8px; border: 0; background: transparent; color: var(--ds-text-primary); text-align: left; cursor: pointer; }
+.result-seed:not(:disabled):hover strong { color: var(--ds-brand); text-decoration: underline; }
+.result-seed:disabled { cursor: wait; }
+.result-seed:focus-visible, .rule-detail summary:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: 1px; }
+.result-seed small { color: var(--ds-text-secondary); }
+[role="alert"] { color: var(--ds-error); }
+@container seed-finder (max-width: 620px) { .settings-grid { grid-template-columns: 1fr; gap: 12px; } }
+</style>

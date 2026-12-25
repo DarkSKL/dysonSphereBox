@@ -106,7 +106,7 @@ export const ruleKindLabels: Readonly<Record<RuleDraftLeafKind, string>> = {
   ThemeId: '星球主题',
   Birth: '出生恒星',
   BirthDistance: '距出生恒星距离',
-  XDistance: 'X 方向距离',
+  XDistance: '距黑洞或中子星的距离',
 }
 
 export const combineLabels: Readonly<Record<RuleCombineMode, string>> = {
@@ -318,7 +318,7 @@ export function describeRuleLeaf(leaf: RuleDraftLeaf): string {
     case 'BirthDistance':
       return `距出生恒星距离 ${describeConditionDraft(leaf.condition)}`
     case 'XDistance':
-      return `${leaf.all ? '全部恒星' : '单颗恒星'}的 X 方向距离 ${describeConditionDraft(leaf.condition)}`
+      return `距${leaf.all ? '所有' : '任一'}黑洞或中子星 ${describeConditionDraft(leaf.condition)}`
   }
 }
 
@@ -370,7 +370,7 @@ export function describeEngineRule(rule: EngineRule): string {
       case 'BirthDistance':
         return `距出生恒星距离 ${describeEngineCondition(node.condition)}`
       case 'XDistance':
-        return `${node.all ? '全部恒星' : '单颗恒星'}的 X 方向距离 ${describeEngineCondition(node.condition)}`
+        return `距${node.all ? '所有' : '任一'}黑洞或中子星 ${describeEngineCondition(node.condition)}`
     }
   }
   return walk(rule, false)
