@@ -34,7 +34,7 @@ import (
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListEnvironmentMods
-// @MCP:param query {"maxLength":100,"type":"string"}
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListMods(query string) ([]EnvironmentModItem, error) {
 	resources, err := service.scanLibraryMods()
 	if err != nil {

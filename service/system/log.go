@@ -23,15 +23,15 @@ type LogService struct{}
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolQuerySystemLogs
-// @MCP:param keyword {"maxLength":200,"type":"string"}
-// @MCP:param namespaces {"items":{"maxLength":180,"type":"string"},"maxItems":64,"type":"array"}
-// @MCP:param levels {"items":{"enum":["Debug","Info","Warn","Error","Fatal"],"type":"string"},"maxItems":5,"type":"array"}
-// @MCP:param handlers {"items":{"enum":["User","System","Unknown"],"type":"string"},"maxItems":3,"type":"array"}
-// @MCP:param source {"maxLength":200,"type":"string"}
-// @MCP:param sessionId {"maxLength":120,"type":"string"}
-// @MCP:param operationId {"maxLength":120,"type":"string"}
-// @MCP:param from {"maxLength":40,"type":"string"}
-// @MCP:param to {"maxLength":40,"type":"string"}
+// @MCP:param keyword {"default":"","maxLength":200,"type":"string"}
+// @MCP:param namespaces {"default":[],"items":{"maxLength":180,"type":"string"},"maxItems":64,"type":"array"}
+// @MCP:param levels {"default":[],"items":{"enum":["Debug","Info","Warn","Error","Fatal"],"type":"string"},"maxItems":5,"type":"array"}
+// @MCP:param handlers {"default":[],"items":{"enum":["User","System","Unknown"],"type":"string"},"maxItems":3,"type":"array"}
+// @MCP:param source {"default":"","maxLength":200,"type":"string"}
+// @MCP:param sessionId {"default":"","maxLength":120,"type":"string"}
+// @MCP:param operationId {"default":"","maxLength":120,"type":"string"}
+// @MCP:param from {"default":"","maxLength":40,"type":"string"}
+// @MCP:param to {"default":"","maxLength":40,"type":"string"}
 // @MCP:param page {"default":1,"minimum":1,"type":"integer"}
 // @MCP:param pageSize {"default":20,"maximum":50,"minimum":1,"type":"integer"}
 func (service *LogService) ListLogs(query systemHelper.LogQuery) (systemHelper.LogListResult, error) {

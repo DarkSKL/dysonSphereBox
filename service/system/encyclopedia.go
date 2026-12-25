@@ -13,9 +13,9 @@ import encyclopediaHelper "DysonSphereBox/helper/encyclopedia"
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolSearchEncyclopedia
-// @MCP:param keyword {"maxLength":100,"type":"string"}
-// @MCP:param kind {"enum":["building","item","recipe","technology","resource"],"type":"string"}
-// @MCP:param tag {"maxLength":100,"type":"string"}
+// @MCP:param keyword {"default":"","maxLength":100,"type":"string"}
+// @MCP:param kind {"default":"","enum":["","building","item","recipe","technology","resource"],"type":"string"}
+// @MCP:param tag {"default":"","maxLength":100,"type":"string"}
 // @MCP:param limit {"default":20,"maximum":50,"minimum":1,"type":"integer"}
 func SearchEncyclopedia(keyword, kind, tag string, limit int) (encyclopediaHelper.SearchResult, error) {
 	return encyclopediaHelper.Search(keyword, kind, tag, limit)
@@ -43,8 +43,8 @@ func GetEncyclopediaEntry(key string) (encyclopediaHelper.EntryDetail, error) {
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolSearchEncyclopediaAchievements
-// @MCP:param keyword {"maxLength":100,"type":"string"}
-// @MCP:param group {"enum":["gathering","construction","icarus","exploration","production","power","challenge","combat"],"type":"string"}
+// @MCP:param keyword {"default":"","maxLength":100,"type":"string"}
+// @MCP:param group {"default":"","enum":["","gathering","construction","icarus","exploration","production","power","challenge","combat"],"type":"string"}
 // @MCP:param limit {"default":20,"maximum":50,"minimum":1,"type":"integer"}
 func SearchEncyclopediaAchievements(keyword, group string, limit int) (encyclopediaHelper.AchievementSearchResult, error) {
 	return encyclopediaHelper.SearchAchievements(keyword, group, limit)

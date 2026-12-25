@@ -143,6 +143,7 @@
           "type": "string"
         },
         "parentId": {
+          "default": "",
           "maxLength": 120,
           "type": "string"
         }
@@ -169,14 +170,17 @@
           "type": "integer"
         },
         "name": {
+          "default": "",
           "maxLength": 32,
           "type": "string"
         },
         "password": {
+          "default": "",
           "maxLength": 32,
           "type": "string"
         },
         "ports": {
+          "default": [],
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -187,6 +191,7 @@
                 "type": "integer"
               },
               "label": {
+                "default": "",
                 "maxLength": 16,
                 "type": "string"
               },
@@ -277,6 +282,7 @@
       "additionalProperties": false,
       "properties": {
         "key": {
+          "default": "",
           "maxLength": 64,
           "type": "string"
         },
@@ -287,6 +293,7 @@
           "type": "integer"
         },
         "query": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         }
@@ -627,6 +634,7 @@
           "type": "string"
         },
         "version": {
+          "default": "",
           "maxLength": 64,
           "type": "string"
         }
@@ -660,14 +668,17 @@
       "additionalProperties": false,
       "properties": {
         "inviteCode": {
+          "default": "",
           "maxLength": 64,
           "type": "string"
         },
         "password": {
+          "default": "",
           "maxLength": 32,
           "type": "string"
         },
         "roomId": {
+          "default": "",
           "maxLength": 120,
           "type": "string"
         }
@@ -717,10 +728,12 @@
       "additionalProperties": false,
       "properties": {
         "parentId": {
+          "default": "",
           "maxLength": 120,
           "type": "string"
         },
         "query": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         }
@@ -750,6 +763,7 @@
       "additionalProperties": false,
       "properties": {
         "query": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         }
@@ -779,18 +793,22 @@
       "additionalProperties": false,
       "properties": {
         "authorId": {
-          "minimum": 1,
+          "default": 0,
+          "minimum": 0,
           "type": "integer"
         },
         "categoryId": {
-          "minimum": 1,
+          "default": 0,
+          "minimum": 0,
           "type": "integer"
         },
         "keyword": {
+          "default": "",
           "maxLength": 120,
           "type": "string"
         },
         "onlyFeatured": {
+          "default": false,
           "type": "boolean"
         },
         "page": {
@@ -805,6 +823,7 @@
           "type": "integer"
         },
         "sort": {
+          "default": "latest",
           "enum": [
             "latest",
             "hot",
@@ -893,6 +912,7 @@
       "additionalProperties": false,
       "properties": {
         "keyword": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         },
@@ -937,6 +957,7 @@
       "additionalProperties": false,
       "properties": {
         "query": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         }
@@ -959,6 +980,7 @@
           "type": "string"
         },
         "targetParentId": {
+          "default": "",
           "maxLength": 120,
           "type": "string"
         }
@@ -991,10 +1013,12 @@
       "additionalProperties": false,
       "properties": {
         "from": {
+          "default": "",
           "maxLength": 40,
           "type": "string"
         },
         "handlers": {
+          "default": [],
           "items": {
             "enum": [
               "User",
@@ -1007,10 +1031,12 @@
           "type": "array"
         },
         "keyword": {
+          "default": "",
           "maxLength": 200,
           "type": "string"
         },
         "levels": {
+          "default": [],
           "items": {
             "enum": [
               "Debug",
@@ -1025,6 +1051,7 @@
           "type": "array"
         },
         "namespaces": {
+          "default": [],
           "items": {
             "maxLength": 180,
             "type": "string"
@@ -1033,6 +1060,7 @@
           "type": "array"
         },
         "operationId": {
+          "default": "",
           "maxLength": 120,
           "type": "string"
         },
@@ -1048,14 +1076,17 @@
           "type": "integer"
         },
         "sessionId": {
+          "default": "",
           "maxLength": 120,
           "type": "string"
         },
         "source": {
+          "default": "",
           "maxLength": 200,
           "type": "string"
         },
         "to": {
+          "default": "",
           "maxLength": 40,
           "type": "string"
         }
@@ -1079,6 +1110,7 @@
           "type": "integer"
         },
         "source": {
+          "default": "",
           "maxLength": 64,
           "type": "string"
         }
@@ -1196,10 +1228,12 @@
       "additionalProperties": false,
       "properties": {
         "inviteCode": {
+          "default": "",
           "maxLength": 64,
           "type": "string"
         },
         "roomId": {
+          "default": "",
           "maxLength": 120,
           "type": "string"
         }
@@ -1229,10 +1263,12 @@
       "additionalProperties": false,
       "properties": {
         "name": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         },
         "parentId": {
+          "default": "",
           "maxLength": 200,
           "type": "string"
         },
@@ -1258,11 +1294,14 @@
       "additionalProperties": false,
       "properties": {
         "keyword": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         },
         "kind": {
+          "default": "",
           "enum": [
+            "",
             "building",
             "item",
             "recipe",
@@ -1278,6 +1317,7 @@
           "type": "integer"
         },
         "tag": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         }
@@ -1295,7 +1335,9 @@
       "additionalProperties": false,
       "properties": {
         "group": {
+          "default": "",
           "enum": [
+            "",
             "gathering",
             "construction",
             "icarus",
@@ -1308,6 +1350,7 @@
           "type": "string"
         },
         "keyword": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         },
@@ -1363,6 +1406,7 @@
       "additionalProperties": false,
       "properties": {
         "dataset": {
+          "default": "Vanilla",
           "enum": [
             "Vanilla"
           ],
@@ -1426,10 +1470,12 @@
           "type": "integer"
         },
         "name": {
+          "default": "",
           "maxLength": 60,
           "type": "string"
         },
         "parentId": {
+          "default": "",
           "maxLength": 200,
           "type": "string"
         },
@@ -1439,6 +1485,7 @@
           "type": "string"
         },
         "saveName": {
+          "default": "",
           "maxLength": 100,
           "type": "string"
         }
@@ -1463,7 +1510,7 @@
   },
   {
     "name": "start_seed_galaxy_query_task",
-    "description": "启动异步单种子星系查询任务并立即返回任务句柄；必须提供 starSelector 与 include，行星级内容必须提供 planetFilter；rule 不能为空对象，若提供必须包含 type 与完整规则；结果按 limits 与筛选条件裁剪并标记 truncated；完成后自动通知，可用 get_seed_task 复查、cancel_seed_task 取消",
+    "description": "启动异步单种子星系查询任务并立即返回任务句柄；支持 starSelector、include 与 planetFilter 筛选，省略时默认查询种子 00000001、第 1 颗恒星和完整内容；rule 不能为空对象，若提供必须包含 type 与完整规则；结果按 limits 与筛选条件裁剪并标记 truncated；完成后自动通知，可用 get_seed_task 复查、cancel_seed_task 取消",
     "domain": "read",
     "readOnly": true,
     "destructive": false,
@@ -1471,7 +1518,14 @@
       "additionalProperties": false,
       "properties": {
         "include": {
-          "description": "要返回的内容范围",
+          "default": [
+            "galaxyResources",
+            "stars",
+            "planets",
+            "veins",
+            "gases"
+          ],
+          "description": "要返回的内容范围，省略时返回全部内容",
           "items": {
             "enum": [
               "galaxyResources",
@@ -1489,6 +1543,12 @@
         },
         "limits": {
           "additionalProperties": false,
+          "default": {
+            "maxPlanetsPerStar": 2,
+            "maxResourceItems": 6,
+            "maxStars": 2,
+            "maxVeinsPerPlanet": 4
+          },
           "description": "输出数量上限；超出时裁剪并标记 truncated",
           "properties": {
             "maxPlanetsPerStar": {
@@ -1520,9 +1580,16 @@
         },
         "params": {
           "additionalProperties": false,
-          "description": "游戏参数，省略时使用默认值",
+          "default": {
+            "hiveInitialColonize": 1,
+            "hiveMaxDensity": 1,
+            "resourceMultiplier": 1,
+            "starCount": 64
+          },
+          "description": "游戏参数，省略时使用默认值：starCount=64、resourceMultiplier=1、hiveInitialColonize=1、hiveMaxDensity=1",
           "properties": {
             "hiveInitialColonize": {
+              "default": 1,
               "enum": [
                 0.01,
                 0.25,
@@ -1535,6 +1602,7 @@
               "type": "number"
             },
             "hiveMaxDensity": {
+              "default": 1,
               "enum": [
                 1,
                 1.5,
@@ -1545,6 +1613,7 @@
               "type": "number"
             },
             "resourceMultiplier": {
+              "default": 1,
               "enum": [
                 0.1,
                 0.5,
@@ -1560,6 +1629,7 @@
               "type": "number"
             },
             "starCount": {
+              "default": 64,
               "maximum": 64,
               "minimum": 32,
               "type": "integer"
@@ -1569,13 +1639,18 @@
         },
         "planetFilter": {
           "additionalProperties": false,
-          "description": "行星筛选；include 包含 planets、veins 或 gases 时必填；至少一项条件或显式 all=true；多条件按且组合",
+          "default": {
+            "all": true
+          },
+          "description": "行星筛选；省略时等价于 all=true；显式条件时多条件按且组合；all 不能与其他筛选条件同时使用",
           "properties": {
             "all": {
+              "default": true,
               "description": "显式表示不额外筛选行星，不能与其他筛选条件同时使用",
               "type": "boolean"
             },
             "gasTypes": {
+              "default": [],
               "items": {
                 "enum": [
                   1011,
@@ -1587,6 +1662,7 @@
               "type": "array"
             },
             "oceanTypes": {
+              "default": [],
               "items": {
                 "enum": [
                   0,
@@ -1600,6 +1676,7 @@
               "type": "array"
             },
             "planetNumbers": {
+              "default": [],
               "items": {
                 "minimum": 1,
                 "type": "integer"
@@ -1609,6 +1686,7 @@
               "type": "array"
             },
             "themeIds": {
+              "default": [],
               "items": {
                 "maximum": 25,
                 "minimum": 1,
@@ -1619,6 +1697,7 @@
               "type": "array"
             },
             "types": {
+              "default": [],
               "items": {
                 "enum": [
                   "Vocano",
@@ -1633,6 +1712,7 @@
               "type": "array"
             },
             "veinTypes": {
+              "default": [],
               "items": {
                 "enum": [
                   "Iron",
@@ -1658,13 +1738,19 @@
           "type": "object"
         },
         "seed": {
-          "description": "目标种子，1 至 8 位十进制数字，可输入 1 或 00000001",
+          "default": "00000001",
+          "description": "目标种子，1 至 8 位十进制数字，可输入 1 或 00000001，省略时为 00000001",
           "pattern": "^[0-9]{1,8}$",
           "type": "string"
         },
         "starSelector": {
           "additionalProperties": false,
-          "description": "恒星选择器；starNumbers（1 开始，最多 8 个）与 rule 至少提供一项，同时提供时取交集；rule 不能为空对象，若提供必须包含合法 type 与完整叶条件",
+          "default": {
+            "starNumbers": [
+              1
+            ]
+          },
+          "description": "恒星选择器；starNumbers（1 开始，最多 8 个）与 rule 至少提供一项，同时提供时取交集；省略时默认选择第 1 颗恒星；rule 不能为空对象，若提供必须包含合法 type 与完整叶条件",
           "properties": {
             "rule": {
               "description": "与搜索规则同结构，不能为空对象；必须包含 type；原油阈值按每秒产量传入",
@@ -1675,6 +1761,9 @@
               "type": "object"
             },
             "starNumbers": {
+              "default": [
+                1
+              ],
               "items": {
                 "maximum": 64,
                 "minimum": 1,
@@ -1688,17 +1777,12 @@
           "type": "object"
         }
       },
-      "required": [
-        "seed",
-        "starSelector",
-        "include"
-      ],
       "type": "object"
     }
   },
   {
     "name": "start_seed_search_task",
-    "description": "启动异步种子区间搜索任务并立即返回任务句柄；必须提供区间与规则，默认只输出前 32 个命中种子并标记截断；完成后自动收到系统任务通知，无需反复查询进度；可用 get_seed_task 复查、cancel_seed_task 取消",
+    "description": "启动异步种子区间搜索任务并立即返回任务句柄；支持找恒星（mode=star）和找星系（mode=galaxy，可用 Composite/CompositeAnd/CompositeOr 统计星系内满足条件的恒星数量）及 SpectrDistance 周围恒星条件；默认搜索 00000000–00000063、默认规则匹配出生恒星并只输出前 32 个命中种子且标记截断；完成后自动收到系统任务通知，无需反复查询进度；可用 get_seed_task 复查、cancel_seed_task 取消",
     "domain": "read",
     "readOnly": true,
     "destructive": false,
@@ -1712,12 +1796,21 @@
             16,
             32,
             64,
-            128
+            128,
+            256
           ],
           "type": "integer"
         },
+        "concurrency": {
+          "default": 4,
+          "description": "并行搜索 Worker 数量，默认 4",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
         "endSeed": {
-          "description": "包含结束种子，区间长度最多 1000000 个种子",
+          "default": "00000063",
+          "description": "包含结束种子，1 至 8 位十进制数字，省略时为 00000063，区间长度最多 1000000 个种子",
           "pattern": "^[0-9]{1,8}$",
           "type": "string"
         },
@@ -1740,11 +1833,27 @@
           "minimum": 1,
           "type": "integer"
         },
+        "mode": {
+          "default": "star",
+          "description": "搜索模式：star 找恒星（返回命中恒星）；galaxy 找星系（用 Composite、CompositeAnd、CompositeOr 统计满足条件的恒星数量）",
+          "enum": [
+            "star",
+            "galaxy"
+          ],
+          "type": "string"
+        },
         "params": {
           "additionalProperties": false,
+          "default": {
+            "hiveInitialColonize": 1,
+            "hiveMaxDensity": 1,
+            "resourceMultiplier": 1,
+            "starCount": 64
+          },
           "description": "游戏参数，省略时使用默认值：starCount=64、resourceMultiplier=1、hiveInitialColonize=1、hiveMaxDensity=1",
           "properties": {
             "hiveInitialColonize": {
+              "default": 1,
               "enum": [
                 0.01,
                 0.25,
@@ -1757,6 +1866,7 @@
               "type": "number"
             },
             "hiveMaxDensity": {
+              "default": 1,
               "enum": [
                 1,
                 1.5,
@@ -1767,6 +1877,7 @@
               "type": "number"
             },
             "resourceMultiplier": {
+              "default": 1,
               "enum": [
                 0.1,
                 0.5,
@@ -1782,6 +1893,7 @@
               "type": "number"
             },
             "starCount": {
+              "default": 64,
               "maximum": 64,
               "minimum": 32,
               "type": "integer"
@@ -1790,10 +1902,14 @@
           "type": "object"
         },
         "rule": {
-          "description": "恒星筛选规则；不能为空对象，至少包含一条叶子条件；支持 And/Or 与 16 类叶条件，最多 16 个叶条件、嵌套深度 3；比较符为 Eq/Neq/Lt/Lte/Gt/Gte/Between/NotBetween；原油阈值按每秒产量传入；不支持 HiveCount 与实际矿量字段",
+          "default": {
+            "type": "Birth"
+          },
+          "description": "筛选规则；支持 And/Or、CompositeAnd/CompositeOr、Composite 星系统计、SpectrDistance（周围指定光谱恒星数量/距离）与 16 类叶条件；Composite 的 condition 统计匹配恒星数（Eq/Gte/Lte）；SpectrDistance 使用 spectr 单字符串与 countCondition、distanceCondition；原油阈值按每秒产量传入；不支持 HiveCount 与实际矿量字段",
           "minProperties": 1,
           "properties": {
             "all": {
+              "default": false,
               "type": "boolean"
             },
             "condition": {
@@ -1820,7 +1936,56 @@
               ],
               "type": "object"
             },
+            "countCondition": {
+              "description": "标量条件 {type,value:number} 或区间条件 {type,value:[min,max]}",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "Eq",
+                    "Neq",
+                    "Lt",
+                    "Lte",
+                    "Gt",
+                    "Gte",
+                    "Between",
+                    "NotBetween"
+                  ],
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "type",
+                "value"
+              ],
+              "type": "object"
+            },
+            "distanceCondition": {
+              "description": "标量条件 {type,value:number} 或区间条件 {type,value:[min,max]}",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "Eq",
+                    "Neq",
+                    "Lt",
+                    "Lte",
+                    "Gt",
+                    "Gte",
+                    "Between",
+                    "NotBetween"
+                  ],
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "type",
+                "value"
+              ],
+              "type": "object"
+            },
             "excludeGiant": {
+              "default": false,
               "type": "boolean"
             },
             "gasType": {
@@ -1835,6 +2000,7 @@
               "type": "boolean"
             },
             "iceMode": {
+              "default": "all",
               "enum": [
                 "all",
                 "ice",
@@ -1843,6 +2009,7 @@
               "type": "string"
             },
             "includeGiant": {
+              "default": false,
               "type": "boolean"
             },
             "oceanType": {
@@ -1855,6 +2022,10 @@
               ],
               "type": "integer"
             },
+            "rule": {
+              "description": "Composite 内的子规则",
+              "type": "object"
+            },
             "rules": {
               "items": {
                 "type": "object"
@@ -1864,22 +2035,39 @@
               "type": "array"
             },
             "spectr": {
-              "items": {
-                "enum": [
-                  "M",
-                  "K",
-                  "G",
-                  "F",
-                  "A",
-                  "B",
-                  "O",
-                  "X"
-                ],
-                "type": "string"
-              },
-              "maxItems": 8,
-              "minItems": 1,
-              "type": "array"
+              "oneOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "M",
+                      "K",
+                      "G",
+                      "F",
+                      "A",
+                      "B",
+                      "O",
+                      "X"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 8,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "enum": [
+                    "M",
+                    "K",
+                    "G",
+                    "F",
+                    "A",
+                    "B",
+                    "O",
+                    "X"
+                  ],
+                  "type": "string"
+                }
+              ]
             },
             "starType": {
               "items": {
@@ -1910,6 +2098,10 @@
               "enum": [
                 "And",
                 "Or",
+                "CompositeAnd",
+                "CompositeOr",
+                "Composite",
+                "SpectrDistance",
                 "StarType",
                 "Spectr",
                 "Luminosity",
@@ -1955,16 +2147,12 @@
           "type": "object"
         },
         "startSeed": {
-          "description": "包含起始种子，1 至 8 位十进制数字",
+          "default": "00000000",
+          "description": "包含起始种子，1 至 8 位十进制数字，省略时为 00000000",
           "pattern": "^[0-9]{1,8}$",
           "type": "string"
         }
       },
-      "required": [
-        "startSeed",
-        "endSeed",
-        "rule"
-      ],
       "type": "object"
     }
   },

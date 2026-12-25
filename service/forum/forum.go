@@ -84,11 +84,11 @@ func (service *ForumService) Limits(input api.SessionRequest) (api.ForumLimits, 
 // @MCP:domain community
 // @MCP:access read
 // @MCP:handler toolListForumPosts
-// @MCP:param categoryId {"minimum":1,"type":"integer"}
-// @MCP:param authorId {"minimum":1,"type":"integer"}
-// @MCP:param keyword {"maxLength":120,"type":"string"}
-// @MCP:param onlyFeatured {"type":"boolean"}
-// @MCP:param sort {"enum":["latest","hot","replies"],"type":"string"}
+// @MCP:param categoryId {"default":0,"minimum":0,"type":"integer"}
+// @MCP:param authorId {"default":0,"minimum":0,"type":"integer"}
+// @MCP:param keyword {"default":"","maxLength":120,"type":"string"}
+// @MCP:param onlyFeatured {"default":false,"type":"boolean"}
+// @MCP:param sort {"default":"latest","enum":["latest","hot","replies"],"type":"string"}
 // @MCP:param page {"default":1,"minimum":1,"type":"integer"}
 // @MCP:param pageSize {"default":10,"maximum":20,"minimum":1,"type":"integer"}
 func (service *ForumService) Posts(input api.PostListRequest) (api.PostPage, error) {

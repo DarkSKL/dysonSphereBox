@@ -6,18 +6,22 @@ import {
   RULE_VERSION,
   createSeedEngine,
   formatSeed,
+  maxConcurrency,
+  startRulePool,
   validateEngineRule,
+  validateSearchRule,
   validateSeedParams,
   validateSeedRange,
   type EngineRule,
   type GasView,
   type GalaxyView,
   type PlanetView,
-  type RangeSearchTask,
+  type SearchRule,
   type SeedParams,
   type SeedQueryInput,
   type SeedEngine,
   type SeedRange,
+  type SearchHit,
   type StarView,
   type VeinSummary,
   type VeinView,
@@ -41,6 +45,7 @@ export interface SeedMcpParamsPayload {
 
 export interface SeedSearchTaskPayload {
   kind: 'seedSearch'
+  mode?: 'star' | 'galaxy'
   startSeed: number
   endSeed: number
   startCode: string
@@ -51,6 +56,7 @@ export interface SeedSearchTaskPayload {
   maxStarsPerSeed: number
   includeMatchedStars: boolean
   batchSize: number
+  concurrency?: number
 }
 
 export interface SeedStarSelectorPayload {
@@ -129,8 +135,11 @@ function scaleOilCondition(condition: unknown): unknown {
 function transformUserRule(value: unknown): unknown {
   if (!isRecord(value)) return value
   const type = value.type
-  if ((type === 'And' || type === 'Or') && Array.isArray(value.rules)) {
+  if ((type === 'And' || type === 'Or' || type === 'CompositeAnd' || type === 'CompositeOr') && Array.isArray(value.rules)) {
     return {...value, rules: value.rules.map((child) => transformUserRule(child))}
+  }
+  if (type === 'Composite') {
+    return {...value, rule: transformUserRule(value.rule)}
   }
   if (type === 'AverageVeinAmount' && value.vein === 'Oil') {
     return {...value, condition: scaleOilCondition(value.condition)}
@@ -138,9 +147,9 @@ function transformUserRule(value: unknown): unknown {
   return value
 }
 
-/** 将工具输入规则（原油每秒阈值）换算成引擎规则，并复用包内严格校验。 */
-export function compileMcpRule(raw: unknown): EngineRule {
-  return validateEngineRule(transformUserRule(raw))
+/** 将工具输入规则（原油每秒阈值）换算成引擎规则，兼容星系统计与周围恒星规则。 */
+export function compileMcpRule(raw: unknown): SearchRule {
+  return validateSearchRule(transformUserRule(raw))
 }
 
 function normalizeParams(params: SeedMcpParamsPayload): SeedParams {
@@ -208,10 +217,13 @@ function buildSearchSummary(result: Record<string, unknown>): string {
   const returned = Number(result.returnedSeedCount) || 0
   const candidates = Array.isArray(result.candidates) ? result.candidates as Record<string, unknown>[] : []
   const first = candidates[0]
+  const galaxyMode = result.mode === 'galaxy'
   const firstText = first
-    ? `；种子 ${String(first.seed)} 有 ${Number(first.matchedStarCount) || 0} 颗恒星符合条件`
+    ? galaxyMode
+      ? `；种子 ${String(first.seed)} 星系符合条件`
+      : `；种子 ${String(first.seed)} 有 ${Number(first.matchedStarCount) || 0} 颗恒星符合条件`
     : ''
-  return `区间 ${range.startSeed}–${range.endSeed} 命中 ${matched} 个种子，返回 ${returned} 个${firstText}`
+  return `区间 ${range.startSeed}–${range.endSeed} 命中 ${matched} 个${galaxyMode ? '符合条件的星系' : ''}种子，返回 ${returned} 个${firstText}`
 }
 
 function buildQuerySummary(result: Record<string, unknown>): string {
@@ -260,53 +272,93 @@ export async function executeSeedSearchTask(
   const params = normalizeParams(payload.params)
   const rule = compileMcpRule(payload.rule)
   const range: SeedRange = validateSeedRange({start: payload.startSeed, end: payload.endSeed})
-  const engine: SeedEngine = createSeedEngine()
-  let task: RangeSearchTask | null = null
+  const mode = payload.mode === 'galaxy' ? 'galaxy' : 'star'
+  const concurrency = Math.min(maxConcurrency, Math.max(1, Math.floor(payload.concurrency || 4)))
+  let engine: SeedEngine | null = null
+  let stop: (() => void) | null = null
   let canceled = false
-  let unsubscribe: (() => void) | null = null
+  let finished = false
+  let queried = 0
+  let matchedSeedCount = 0
+  const retained: SearchHit[] = []
+  let resolveDone: (value: {queried: number}) => void
+  let rejectDone: (reason: unknown) => void
+  const done = new Promise<{queried: number}>((resolve, reject) => { resolveDone = resolve; rejectDone = reject })
+  const release = () => {
+    try {
+      stop?.()
+    } catch {
+      // 忽略重复停止异常。
+    }
+    stop = null
+    try {
+      engine?.dispose()
+    } catch {
+      // 忽略重复释放异常。
+    }
+    engine = null
+  }
   callbacks.registerCancel?.(() => {
+    if (finished) return
     canceled = true
-    try {
-      task?.cancel()
-    } catch {
-      // 已终态或已释放时忽略取消异常。
-    }
-    try {
-      engine.dispose()
-    } catch {
-      // 重复释放忽略。
-    }
+    finished = true
+    release()
+    rejectDone(new SeedMcpCanceledError())
   })
   try {
-    task = engine.findRange(range, params, rule, {batchSize: payload.batchSize})
-    unsubscribe = task.subscribe((snapshot) => {
-      if (canceled) return
+    const total = range.end - range.start + 1
+    stop = startRulePool(rule, params, mode, range.start, range.end, range.start, concurrency, (next, hits) => {
+      if (finished) return
+      queried = Math.min(total, next - range.start)
+      matchedSeedCount += hits.length
+      for (const hit of hits) {
+        if (retained.length < payload.maxHits) retained.push(hit)
+      }
+      const truncated = matchedSeedCount > payload.maxHits
       callbacks.onProgress?.({
-        stage: snapshot.status === 'failed' ? 'failed' : snapshot.status === 'paused' ? 'paused' : 'searching',
+        stage: next > range.end ? 'completed' : 'searching',
         startSeed: formatSeed(range.start),
         endSeed: formatSeed(range.end),
-        nextSeed: snapshot.nextSeed <= range.end ? formatSeed(snapshot.nextSeed) : '',
-        queried: snapshot.queried,
-        total: snapshot.total,
-        matchedSeedCount: snapshot.hitCount,
-        retainedHitCount: snapshot.hits.length,
-        truncated: snapshot.truncated,
+        nextSeed: next <= range.end ? formatSeed(next) : '',
+        queried,
+        total,
+        matchedSeedCount,
+        retainedHitCount: retained.length,
+        truncated,
       })
+      if (next > range.end && !finished) {
+        finished = true
+        release()
+        resolveDone({queried})
+      }
+    }, (error) => {
+      if (finished) return
+      finished = true
+      release()
+      rejectDone(error)
     })
-    const snapshot = await task.done
-    if (canceled || snapshot.status === 'cancelled') throw new SeedMcpCanceledError()
-    if (snapshot.status === 'failed') throw new Error(snapshot.error?.message || '种子搜索失败')
-    if (snapshot.status !== 'completed') throw new Error('种子搜索未正常完成')
+    if (canceled) {
+      stop?.()
+      stop = null
+    }
+    await done
+    if (canceled) throw new SeedMcpCanceledError()
 
-    const hitList = snapshot.hits.slice(0, payload.maxHits)
     const candidates: Record<string, unknown>[] = []
     let anyStarsTruncated = false
-    for (const hit of hitList) {
+    engine = createSeedEngine()
+    for (const hit of retained) {
       if (canceled) throw new SeedMcpCanceledError()
       const candidate: Record<string, unknown> = {
         seed: formatSeed(hit.seed),
         seedValue: hit.seed,
         matchedStarCount: hit.indexes.length,
+      }
+      if (mode === 'galaxy') {
+        candidate.mode = 'galaxy'
+        candidate.galaxyMatched = true
+        candidates.push(candidate)
+        continue
       }
       if (payload.includeMatchedStars) {
         const indexes = hit.indexes.slice(0, payload.maxStarsPerSeed)
@@ -338,32 +390,25 @@ export async function executeSeedSearchTask(
       }
       candidates.push(candidate)
     }
-    const matchedSeedCount = snapshot.hitCount
     const result = {
       summary: '',
+      mode,
       range: {startSeed: payload.startCode, endSeed: payload.endCode},
       params,
       resourceMode: 'estimate',
       engineVersion: ENGINE_VERSION,
       ruleVersion: RULE_VERSION,
-      scannedSeeds: snapshot.queried,
+      scannedSeeds: queried,
       matchedSeedCount,
       returnedSeedCount: candidates.length,
-      truncated: snapshot.truncated || matchedSeedCount > candidates.length || anyStarsTruncated,
+      truncated: matchedSeedCount > candidates.length || anyStarsTruncated,
       candidates,
     }
     result.summary = buildSearchSummary(result)
     return finalizeSearchResult(result)
   } finally {
-    unsubscribe?.()
-    if (task && !canceled && task.snapshot().status !== 'completed' && task.snapshot().status !== 'cancelled' && task.snapshot().status !== 'failed') {
-      try {
-        task.cancel()
-      } catch {
-        // 忽略清理异常。
-      }
-    }
-    engine.dispose()
+    finished = true
+    release()
   }
 }
 
@@ -434,7 +479,7 @@ export async function executeSeedQueryTask(
     const rule = payload.starSelector.rule
     if (rule !== undefined && rule !== null) {
       callbacks.onProgress?.({stage: 'filtering'})
-      const filterResult = await engine.searchStar(input, compileMcpRule(rule))
+      const filterResult = await engine.searchStar(input, validateEngineRule(transformUserRule(rule)) as EngineRule)
       if (canceled) throw new SeedMcpCanceledError()
       allowedIndexes = [...filterResult.indexes]
     }

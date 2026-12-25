@@ -129,8 +129,8 @@ func (service *EnvironmentManagerService) getOverviewWithoutRecovery() (Environm
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListBlueprints
-// @MCP:param parentId {"maxLength":120,"type":"string"}
-// @MCP:param query {"maxLength":100,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":120,"type":"string"}
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListBlueprints(parentId string, query string) (EnvironmentBlueprintPage, error) {
 	resolver := environmentHelper.Resolver{}
 	libraryRoot, err := resolver.LibraryRoot("blueprints")
@@ -307,7 +307,7 @@ func (service *EnvironmentManagerService) GetBlueprintDetail(itemId string) (Env
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListSaves
-// @MCP:param query {"maxLength":100,"type":"string"}
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListSaves(query string) ([]EnvironmentSaveItem, error) {
 	resolver := environmentHelper.Resolver{}
 	saveRoot := resolver.ResolveSaveRoot()
@@ -524,7 +524,7 @@ func (service *EnvironmentManagerService) UnlinkEnvironmentSyncRecord(itemId str
 // @MCP:destructive false
 // @MCP:handler toolCreateBlueprintFolder
 // @MCP:param name {"maxLength":100,"minLength":1,"type":"string"}
-// @MCP:param parentId {"maxLength":120,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":120,"type":"string"}
 // @MCP:required name
 func (service *EnvironmentManagerService) CreateBlueprintFolder(parentId string, name string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("create_folder", "blueprint", parentId, map[string]interface{}{
@@ -665,8 +665,8 @@ func (service *EnvironmentManagerService) QuickImportBlueprint(parentId string, 
 // @MCP:access write
 // @MCP:destructive true
 // @MCP:handler toolSaveGeneratedBlueprint
-// @MCP:param name {"maxLength":100,"type":"string"}
-// @MCP:param parentId {"maxLength":200,"type":"string"}
+// @MCP:param name {"default":"","maxLength":100,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":200,"type":"string"}
 // @MCP:param taskId {"maxLength":80,"minLength":1,"type":"string"}
 // @MCP:required taskId
 func (service *EnvironmentManagerService) SaveGeneratedBlueprint(parentId string, name string, code string) (EnvironmentOperationResult, error) {
@@ -1004,7 +1004,7 @@ func (service *EnvironmentManagerService) renameBlueprintLibraryNode(itemId stri
 // @MCP:destructive false
 // @MCP:handler toolMoveBlueprintItem
 // @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
-// @MCP:param targetParentId {"maxLength":120,"type":"string"}
+// @MCP:param targetParentId {"default":"","maxLength":120,"type":"string"}
 // @MCP:required itemId
 func (service *EnvironmentManagerService) MoveBlueprintItem(itemId string, targetParentId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("move", "blueprint", itemId, map[string]interface{}{

@@ -95,7 +95,7 @@ func (service *MultiplayerService) GetState() State { return defaultController()
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListLobbyRooms
-// @MCP:param keyword {"maxLength":100,"type":"string"}
+// @MCP:param keyword {"default":"","maxLength":100,"type":"string"}
 // @MCP:param order {"default":"desc","enum":["asc","desc"],"type":"string"}
 // @MCP:param page {"default":1,"minimum":1,"type":"integer"}
 // @MCP:param pageSize {"default":10,"maximum":50,"minimum":1,"type":"integer"}
@@ -120,9 +120,9 @@ func (service *MultiplayerService) LobbyWatch(on bool) ActionResult {
 // @MCP:destructive false
 // @MCP:handler toolCreateRoom
 // @MCP:param maxMembers {"default":8,"maximum":16,"minimum":2,"type":"integer"}
-// @MCP:param name {"maxLength":32,"type":"string"}
-// @MCP:param password {"maxLength":32,"type":"string"}
-// @MCP:param ports {"items":{"additionalProperties":false,"properties":{"count":{"default":1,"maximum":32,"minimum":1,"type":"integer"},"label":{"maxLength":16,"type":"string"},"port":{"maximum":65535,"minimum":1,"type":"integer"},"proto":{"enum":["tcp","udp","both"],"type":"string"}},"required":["proto","port"],"type":"object"},"maxItems":8,"type":"array"}
+// @MCP:param name {"default":"","maxLength":32,"type":"string"}
+// @MCP:param password {"default":"","maxLength":32,"type":"string"}
+// @MCP:param ports {"default":[],"items":{"additionalProperties":false,"properties":{"count":{"default":1,"maximum":32,"minimum":1,"type":"integer"},"label":{"default":"","maxLength":16,"type":"string"},"port":{"maximum":65535,"minimum":1,"type":"integer"},"proto":{"enum":["tcp","udp","both"],"type":"string"}},"required":["proto","port"],"type":"object"},"maxItems":8,"type":"array"}
 // @MCP:param visibility {"default":"public","enum":["public","private"],"type":"string"}
 func (service *MultiplayerService) CreateRoom(request mpAPI.RoomCreateRequest) ActionResult {
 	return defaultController().createRoom(request)
@@ -136,8 +136,8 @@ func (service *MultiplayerService) CreateRoom(request mpAPI.RoomCreateRequest) A
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolResolveRoom
-// @MCP:param inviteCode {"maxLength":64,"type":"string"}
-// @MCP:param roomId {"maxLength":120,"type":"string"}
+// @MCP:param inviteCode {"default":"","maxLength":64,"type":"string"}
+// @MCP:param roomId {"default":"","maxLength":120,"type":"string"}
 func (service *MultiplayerService) ResolveRoom(request mpAPI.RoomResolveRequest) ActionResult {
 	return defaultController().resolveRoom(request)
 }
@@ -151,9 +151,9 @@ func (service *MultiplayerService) ResolveRoom(request mpAPI.RoomResolveRequest)
 // @MCP:access write
 // @MCP:destructive false
 // @MCP:handler toolJoinRoom
-// @MCP:param inviteCode {"maxLength":64,"type":"string"}
-// @MCP:param password {"maxLength":32,"type":"string"}
-// @MCP:param roomId {"maxLength":120,"type":"string"}
+// @MCP:param inviteCode {"default":"","maxLength":64,"type":"string"}
+// @MCP:param password {"default":"","maxLength":32,"type":"string"}
+// @MCP:param roomId {"default":"","maxLength":120,"type":"string"}
 func (service *MultiplayerService) JoinRoom(request mpAPI.RoomJoinRequest) ActionResult {
 	return defaultController().joinRoom(request)
 }

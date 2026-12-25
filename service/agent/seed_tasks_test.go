@@ -121,6 +121,36 @@ func TestSeedRuleRejectsEmptyAndInvalidRules(t *testing.T) {
 	}
 }
 
+func TestSeedRuleSupportsCompositeAndDistanceRules(t *testing.T) {
+	valid := []string{
+		`{"type":"SpectrDistance","spectr":"O","countCondition":{"type":"Gte","value":1},"distanceCondition":{"type":"Lte","value":4}}`,
+		`{"type":"And","rules":[{"type":"SpectrDistance","spectr":"O","countCondition":{"type":"Gte","value":1},"distanceCondition":{"type":"Lte","value":4}},{"type":"Luminosity","condition":{"type":"Gte","value":1.5}}]}`,
+		`{"type":"Composite","rule":{"type":"TidalLockCount","condition":{"type":"Gte","value":1}},"condition":{"type":"Gte","value":2}}`,
+		`{"type":"CompositeAnd","rules":[{"type":"Composite","rule":{"type":"Spectr","spectr":["O"]},"condition":{"type":"Gte","value":2}},{"type":"Composite","rule":{"type":"Birth"},"condition":{"type":"Eq","value":1}}]}`,
+		`{"type":"CompositeOr","rules":[{"type":"Composite","rule":{"type":"Spectr","spectr":["O"]},"condition":{"type":"Lte","value":0}},{"type":"Composite","rule":{"type":"Birth"},"condition":{"type":"Gte","value":1}}]}`,
+	}
+	for _, raw := range valid {
+		if _, err := validateSeedRuleRaw(json.RawMessage(raw), "rule"); err != nil {
+			t.Fatalf("expected valid rule: %s: %v", raw, err)
+		}
+	}
+	invalid := []string{
+		`{"type":"SpectrDistance","spectr":["O"],"countCondition":{"type":"Gte","value":1},"distanceCondition":{"type":"Lte","value":4}}`,
+		`{"type":"SpectrDistance","spectr":"O","countCondition":{"type":"Gte","value":1}}`,
+		`{"type":"SpectrDistance","spectr":"Z","countCondition":{"type":"Gte","value":1},"distanceCondition":{"type":"Lte","value":4}}`,
+		`{"type":"Composite","rule":{},"condition":{"type":"Gte","value":1}}`,
+		`{"type":"Composite","rule":{"type":"Birth"},"condition":{"type":"Gt","value":1}}`,
+		`{"type":"Composite","rule":{"type":"Birth"},"condition":{"type":"Gte","value":1.5}}`,
+		`{"type":"CompositeAnd","rules":[]}`,
+		`{"type":"CompositeOr","rules":[{"type":"Composite"}]}`,
+	}
+	for _, raw := range invalid {
+		if _, err := validateSeedRuleRaw(json.RawMessage(raw), "rule"); err == nil {
+			t.Fatalf("expected rule rejection: %s", raw)
+		}
+	}
+}
+
 func TestSeedGalaxyQueryRejectsEmptyRuleBeforeTaskCreation(t *testing.T) {
 	service := &AgentService{}
 	for _, raw := range []string{
@@ -142,6 +172,15 @@ func TestSeedToolValidationBeforeTaskCreation(t *testing.T) {
 	service := &AgentService{}
 	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{"startSeed":"5","endSeed":"1","rule":{"type":"Birth"}}`)); err == nil || !strings.Contains(err.Error(), "startSeed") {
 		t.Fatalf("expected range error, got %v", err)
+	}
+	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "种子计算服务不可用") {
+		t.Fatalf("expected default seed search args to reach service dependency check, got %v", err)
+	}
+	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{"mode":"invalid"}`)); err == nil || !strings.Contains(err.Error(), "mode") {
+		t.Fatalf("expected invalid mode rejection, got %v", err)
+	}
+	if _, err := service.toolStartSeedGalaxyQueryTask(context.Background(), json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "种子计算服务不可用") {
+		t.Fatalf("expected default galaxy query args to reach service dependency check, got %v", err)
 	}
 	if _, err := service.toolStartSeedGalaxyQueryTask(context.Background(), json.RawMessage(`{"seed":"1","starSelector":{"starNumbers":[1]},"include":["stars"]}`)); err == nil || !strings.Contains(err.Error(), "种子计算服务不可用") {
 		t.Fatalf("expected dependency error, got %v", err)

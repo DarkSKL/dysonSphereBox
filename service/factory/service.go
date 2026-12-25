@@ -54,9 +54,9 @@ func (s *Service) ListDatasets() contract.DatasetResponse {
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolDescribeDataset
-// @MCP:param key {"maxLength":64,"type":"string"}
+// @MCP:param key {"default":"","maxLength":64,"type":"string"}
 // @MCP:param limit {"default":20,"maximum":50,"minimum":1,"type":"integer"}
-// @MCP:param query {"maxLength":100,"type":"string"}
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 	d, err := quant.LoadVanillaDataset(key)
 	if err != nil {
@@ -73,7 +73,7 @@ func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 // @MCP:access write
 // @MCP:destructive false
 // @MCP:handler toolSolveProduction
-// @MCP:param dataset {"enum":["Vanilla"],"type":"string"}
+// @MCP:param dataset {"default":"Vanilla","enum":["Vanilla"],"type":"string"}
 // @MCP:param targets {"items":{"additionalProperties":false,"properties":{"item":{"maxLength":60,"type":"string"},"itemId":{"minimum":0,"type":"integer"},"rateExact":{"maxLength":256,"type":"string"},"ratePerMinute":{"exclusiveMinimum":0,"type":"number"}},"type":"object"},"maxItems":20,"minItems":1,"type":"array"}
 // @MCP:required targets
 func (s *Service) Solve(req quant.Request) contract.QuantResponse {
@@ -190,10 +190,10 @@ func (s *Service) Generate(req build.Request) (response contract.GenerateRespons
 // @MCP:handler toolStartBlueprintGeneration
 // @MCP:param density {"default":"standard","enum":["standard","dense"],"type":"string"}
 // @MCP:param mode {"default":1,"maximum":4,"minimum":1,"type":"integer"}
-// @MCP:param name {"maxLength":60,"type":"string"}
-// @MCP:param parentId {"maxLength":200,"type":"string"}
+// @MCP:param name {"default":"","maxLength":60,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":200,"type":"string"}
 // @MCP:param planId {"maxLength":120,"minLength":1,"type":"string"}
-// @MCP:param saveName {"maxLength":100,"type":"string"}
+// @MCP:param saveName {"default":"","maxLength":100,"type":"string"}
 // @MCP:required planId
 func (s *Service) GenerateObserved(parent context.Context, req build.Request, taskID string, observer func(build.Progress)) (response contract.GenerateResponse) {
 	if parent == nil {

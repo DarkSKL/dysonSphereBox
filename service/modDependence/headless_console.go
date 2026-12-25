@@ -27,7 +27,7 @@ import (
 // @MCP:access read
 // @MCP:handler toolReadHeadlessLog
 // @MCP:param lines {"default":80,"maximum":200,"minimum":1,"type":"integer"}
-// @MCP:param source {"maxLength":64,"type":"string"}
+// @MCP:param source {"default":"","maxLength":64,"type":"string"}
 func (service *HeadlessService) ReadServerLog(source string) (*headlessContract.HeadlessLogSnapshot, error) {
 	gameDir, err := gamepath.GetConfiguredGameDir()
 	if errors.Is(err, gamepath.ErrGameDirNotConfigured) {

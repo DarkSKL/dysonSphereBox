@@ -42,7 +42,7 @@ type InstallerService struct{}
 // @MCP:handler toolInstallMod
 // @MCP:param name {"maxLength":200,"minLength":1,"type":"string"}
 // @MCP:param namespace {"maxLength":100,"minLength":1,"type":"string"}
-// @MCP:param version {"maxLength":64,"type":"string"}
+// @MCP:param version {"default":"","maxLength":64,"type":"string"}
 // @MCP:required namespace,name
 func (service *InstallerService) InstallRemotePackage(pack modAPI.RemoteModPackageDTO) (*contract.PackageInstallResult, error) {
 	return service.runInstall(pack.Key, task.Intent{Pack: pack}, "")

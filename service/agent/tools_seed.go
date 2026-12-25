@@ -38,6 +38,12 @@ const (
 	maxSeedMaxResources       = 8
 	seedBridgeOperationSearch = "seedSearch"
 	seedBridgeOperationQuery  = "seedQuery"
+	defaultSeedSearchStart    = "00000000"
+	defaultSeedSearchEnd      = "00000063"
+	defaultSeedSearchMode     = "star"
+	defaultSeedQuerySeed      = "00000001"
+	defaultSeedConcurrency    = 4
+	maxSeedConcurrency        = 16
 )
 
 type seedParamsArg struct {
@@ -55,6 +61,7 @@ type seedParamsPayload struct {
 }
 
 type startSeedSearchTaskArgs struct {
+	Mode                string          `json:"mode"`
 	StartSeed           string          `json:"startSeed"`
 	EndSeed             string          `json:"endSeed"`
 	Params              seedParamsArg   `json:"params"`
@@ -63,6 +70,7 @@ type startSeedSearchTaskArgs struct {
 	MaxStarsPerSeed     int             `json:"maxStarsPerSeed"`
 	IncludeMatchedStars *bool           `json:"includeMatchedStars"`
 	BatchSize           int             `json:"batchSize"`
+	Concurrency         int             `json:"concurrency"`
 }
 
 type seedStarSelectorArg struct {
@@ -98,6 +106,7 @@ type startSeedGalaxyQueryTaskArgs struct {
 
 type seedSearchTaskPayload struct {
 	Kind                string            `json:"kind"`
+	Mode                string            `json:"mode"`
 	StartSeed           int               `json:"startSeed"`
 	EndSeed             int               `json:"endSeed"`
 	StartCode           string            `json:"startCode"`
@@ -108,6 +117,7 @@ type seedSearchTaskPayload struct {
 	MaxStarsPerSeed     int               `json:"maxStarsPerSeed"`
 	IncludeMatchedStars bool              `json:"includeMatchedStars"`
 	BatchSize           int               `json:"batchSize"`
+	Concurrency         int               `json:"concurrency"`
 }
 
 type seedQueryTaskPayload struct {
@@ -128,6 +138,19 @@ func (s *AgentService) toolStartSeedSearchTask(ctx context.Context, args json.Ra
 	if err := agentToolkit.Decode(args, &input); err != nil {
 		return nil, err
 	}
+	mode := strings.TrimSpace(input.Mode)
+	if mode == "" {
+		mode = defaultSeedSearchMode
+	}
+	if mode != "star" && mode != "galaxy" {
+		return nil, errors.New("mode 只能为 star 或 galaxy")
+	}
+	if strings.TrimSpace(input.StartSeed) == "" {
+		input.StartSeed = defaultSeedSearchStart
+	}
+	if strings.TrimSpace(input.EndSeed) == "" {
+		input.EndSeed = defaultSeedSearchEnd
+	}
 	start, startCode, err := parseSeedCode(input.StartSeed, "startSeed")
 	if err != nil {
 		return nil, err
@@ -146,7 +169,11 @@ func (s *AgentService) toolStartSeedSearchTask(ctx context.Context, args json.Ra
 	if err != nil {
 		return nil, err
 	}
-	rule, err := validateSeedRuleRaw(input.Rule, "rule")
+	rawRule := bytes.TrimSpace(input.Rule)
+	if len(rawRule) == 0 || bytes.Equal(rawRule, []byte("null")) {
+		rawRule = json.RawMessage(`{"type":"Birth"}`)
+	}
+	rule, err := validateSeedRuleRaw(rawRule, "rule")
 	if err != nil {
 		return nil, err
 	}
@@ -173,15 +200,23 @@ func (s *AgentService) toolStartSeedSearchTask(ctx context.Context, args json.Ra
 		batchSize = 32
 	}
 	switch batchSize {
-	case 16, 32, 64, 128:
+	case 16, 32, 64, 128, 256:
 	default:
-		return nil, errors.New("batchSize 只能为 16、32、64 或 128")
+		return nil, errors.New("batchSize 只能为 16、32、64、128 或 256")
+	}
+	concurrency := input.Concurrency
+	if concurrency == 0 {
+		concurrency = defaultSeedConcurrency
+	}
+	if concurrency < 1 || concurrency > maxSeedConcurrency {
+		return nil, fmt.Errorf("concurrency 必须在 1 到 %d 之间", maxSeedConcurrency)
 	}
 	if s.Deps.Seed == nil {
 		return nil, errors.New("种子计算服务不可用")
 	}
 	payload := seedSearchTaskPayload{
 		Kind:                agentConstant.SeedTaskKindSearch,
+		Mode:                mode,
 		StartSeed:           start,
 		EndSeed:             end,
 		StartCode:           startCode,
@@ -192,6 +227,7 @@ func (s *AgentService) toolStartSeedSearchTask(ctx context.Context, args json.Ra
 		MaxStarsPerSeed:     maxStarsPerSeed,
 		IncludeMatchedStars: includeMatchedStars,
 		BatchSize:           batchSize,
+		Concurrency:         concurrency,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -215,6 +251,24 @@ func (s *AgentService) toolStartSeedGalaxyQueryTask(ctx context.Context, args js
 	var input startSeedGalaxyQueryTaskArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(input.Seed) == "" {
+		input.Seed = defaultSeedQuerySeed
+	}
+	selectorRuleEmpty := len(bytes.TrimSpace(input.StarSelector.Rule)) == 0 || bytes.Equal(bytes.TrimSpace(input.StarSelector.Rule), []byte("null"))
+	if len(input.StarSelector.StarNumbers) == 0 && selectorRuleEmpty {
+		input.StarSelector.StarNumbers = []int{1}
+	}
+	if len(input.Include) == 0 {
+		input.Include = []string{"galaxyResources", "stars", "planets", "veins", "gases"}
+	}
+	if input.PlanetFilter == nil {
+		for _, value := range input.Include {
+			if value == "planets" || value == "veins" || value == "gases" {
+				input.PlanetFilter = &seedPlanetFilterArg{All: true}
+				break
+			}
+		}
 	}
 	seed, seedCode, err := parseSeedCode(input.Seed, "seed")
 	if err != nil {
@@ -561,6 +615,10 @@ var (
 		"PlanetInDysonCount": true, "GasCount": true, "GasRate": true, "OceanType": true, "ThemeId": true,
 		"Birth": true, "BirthDistance": true, "XDistance": true,
 	}
+	seedRuleCompositeTypes = map[string]bool{
+		"Composite": true, "CompositeAnd": true, "CompositeOr": true,
+	}
+	seedRuleDistanceTypes = map[string]bool{"SpectrDistance": true}
 )
 
 func validateSeedRuleRaw(raw json.RawMessage, field string) (json.RawMessage, error) {
@@ -583,7 +641,13 @@ func validateSeedRuleRaw(raw json.RawMessage, field string) (json.RawMessage, er
 		return nil, fmt.Errorf("%s 不能为空规则对象", field)
 	}
 	leaves := 0
-	if err := validateSeedRuleNode(object, field, 1, &leaves); err != nil {
+	maxLeaves := 16
+	maxDepth := 3
+	if seedRuleContainsComposite(object) {
+		maxLeaves = 256
+		maxDepth = 4
+	}
+	if err := validateSeedRuleNode(object, field, 1, &leaves, maxLeaves, maxDepth); err != nil {
 		return nil, err
 	}
 	if leaves == 0 {
@@ -687,50 +751,91 @@ func requireSeedRuleStringArray(object map[string]any, key, path string, allowed
 }
 
 func validateSeedRuleCondition(value any, path string) error {
+	return validateSeedRuleConditionAt(value, path+".condition")
+}
+
+func validateSeedRuleCompositeCondition(value any, fullPath string) error {
+	if err := validateSeedRuleConditionAt(value, fullPath); err != nil {
+		return err
+	}
+	condition := value.(map[string]any)
+	kind := condition["type"].(string)
+	if kind != "Eq" && kind != "Gte" && kind != "Lte" {
+		return fmt.Errorf("%s.type 只支持 Eq、Gte 或 Lte", fullPath)
+	}
+	number, ok := condition["value"].(float64)
+	if !ok || math.Trunc(number) != number || number < 0 {
+		return fmt.Errorf("%s.value 必须为非负整数", fullPath)
+	}
+	return nil
+}
+
+func validateSeedRuleConditionAt(value any, fullPath string) error {
 	condition, ok := value.(map[string]any)
 	if !ok || len(condition) == 0 {
-		return fmt.Errorf("%s.condition 不能为空", path)
+		return fmt.Errorf("%s 不能为空", fullPath)
 	}
-	if err := checkSeedRuleKeys(condition, path+".condition", "type", "value"); err != nil {
+	if err := checkSeedRuleKeys(condition, fullPath, "type", "value"); err != nil {
 		return err
 	}
 	kind, ok := condition["type"].(string)
 	if !ok {
-		return fmt.Errorf("%s.condition.type 必须为比较符", path)
+		return fmt.Errorf("%s.type 必须为比较符", fullPath)
 	}
 	switch kind {
 	case "Eq", "Neq", "Lt", "Lte", "Gt", "Gte", "Between", "NotBetween":
 	default:
-		return fmt.Errorf("%s.condition.type 不在支持范围内", path)
+		return fmt.Errorf("%s.type 不在支持范围内", fullPath)
 	}
 	rawValue, exists := condition["value"]
 	if !exists {
-		return fmt.Errorf("%s.condition 缺少 value", path)
+		return fmt.Errorf("%s 缺少 value", fullPath)
 	}
 	if kind == "Between" || kind == "NotBetween" {
 		pair, ok := rawValue.([]any)
 		if !ok || len(pair) != 2 {
-			return fmt.Errorf("%s.condition.value 必须为两个数字的数组", path)
+			return fmt.Errorf("%s.value 必须为两个数字的数组", fullPath)
 		}
 		minValue, minOK := pair[0].(float64)
 		maxValue, maxOK := pair[1].(float64)
 		if !minOK || !maxOK || math.IsNaN(minValue) || math.IsInf(minValue, 0) || math.IsNaN(maxValue) || math.IsInf(maxValue, 0) {
-			return fmt.Errorf("%s.condition.value 必须为有限数字", path)
+			return fmt.Errorf("%s.value 必须为有限数字", fullPath)
 		}
 		if minValue > maxValue {
-			return fmt.Errorf("%s.condition.value 最小值不能大于最大值", path)
+			return fmt.Errorf("%s.value 最小值不能大于最大值", fullPath)
 		}
 		return nil
 	}
 	number, ok := rawValue.(float64)
 	if !ok || math.IsNaN(number) || math.IsInf(number, 0) {
-		return fmt.Errorf("%s.condition.value 必须为有限数字", path)
+		return fmt.Errorf("%s.value 必须为有限数字", fullPath)
 	}
 	return nil
 }
 
-func validateSeedRuleNode(object map[string]any, path string, depth int, leaves *int) error {
-	if depth > 3 {
+func seedRuleContainsComposite(value any) bool {
+	switch typed := value.(type) {
+	case map[string]any:
+		if kind, ok := typed["type"].(string); ok && strings.HasPrefix(kind, "Composite") {
+			return true
+		}
+		for _, child := range typed {
+			if seedRuleContainsComposite(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if seedRuleContainsComposite(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateSeedRuleNode(object map[string]any, path string, depth int, leaves *int, maxLeaves, maxDepth int) error {
+	if depth > maxDepth {
 		return fmt.Errorf("%s 规则嵌套层数过多", path)
 	}
 	if len(object) == 0 {
@@ -744,13 +849,13 @@ func validateSeedRuleNode(object map[string]any, path string, depth int, leaves 
 	if !ok || strings.TrimSpace(ruleType) == "" {
 		return fmt.Errorf("%s.type 必须为非空字符串", path)
 	}
-	if !seedRuleLeafTypes[ruleType] {
+	if !seedRuleLeafTypes[ruleType] && !seedRuleCompositeTypes[ruleType] && !seedRuleDistanceTypes[ruleType] {
 		return fmt.Errorf("%s.type 不在支持范围内：%s", path, ruleType)
 	}
 	leaf := func() error {
 		*leaves += 1
-		if *leaves > 16 {
-			return fmt.Errorf("%s 规则叶节点超过 16 条", path)
+		if *leaves > maxLeaves {
+			return fmt.Errorf("%s 规则叶节点超过 %d 条", path, maxLeaves)
 		}
 		return nil
 	}
@@ -775,9 +880,67 @@ func validateSeedRuleNode(object map[string]any, path string, depth int, leaves 
 			if !ok || len(childObject) == 0 {
 				return fmt.Errorf("%s.rules[%d] 不能为空规则对象", path, index)
 			}
-			if err := validateSeedRuleNode(childObject, fmt.Sprintf("%s.rules[%d]", path, index), depth+1, leaves); err != nil {
+			if err := validateSeedRuleNode(childObject, fmt.Sprintf("%s.rules[%d]", path, index), depth+1, leaves, maxLeaves, maxDepth); err != nil {
 				return err
 			}
+		}
+	case "CompositeAnd", "CompositeOr":
+		if err := checkSeedRuleKeys(object, path, "type", "rules"); err != nil {
+			return err
+		}
+		rawRules, exists := object["rules"]
+		if !exists {
+			return fmt.Errorf("%s 缺少 rules", path)
+		}
+		rules, ok := rawRules.([]any)
+		if !ok || len(rules) == 0 {
+			return fmt.Errorf("%s.rules 必须为非空数组", path)
+		}
+		if len(rules) > 16 {
+			return fmt.Errorf("%s.rules 最多包含 16 项", path)
+		}
+		for index, child := range rules {
+			childObject, ok := child.(map[string]any)
+			if !ok || len(childObject) == 0 {
+				return fmt.Errorf("%s.rules[%d] 不能为空规则对象", path, index)
+			}
+			if err := validateSeedRuleNode(childObject, fmt.Sprintf("%s.rules[%d]", path, index), depth+1, leaves, maxLeaves, maxDepth); err != nil {
+				return err
+			}
+		}
+	case "Composite":
+		if err := checkSeedRuleKeys(object, path, "type", "rule", "condition"); err != nil {
+			return err
+		}
+		rawChild, exists := object["rule"]
+		if !exists {
+			return fmt.Errorf("%s 缺少 rule", path)
+		}
+		childObject, ok := rawChild.(map[string]any)
+		if !ok || len(childObject) == 0 {
+			return fmt.Errorf("%s.rule 不能为空规则对象", path)
+		}
+		if err := validateSeedRuleCompositeCondition(object["condition"], path+".condition"); err != nil {
+			return err
+		}
+		if err := validateSeedRuleNode(childObject, path+".rule", depth+1, leaves, maxLeaves, maxDepth); err != nil {
+			return err
+		}
+	case "SpectrDistance":
+		if err := checkSeedRuleKeys(object, path, "type", "spectr", "countCondition", "distanceCondition"); err != nil {
+			return err
+		}
+		if err := leaf(); err != nil {
+			return err
+		}
+		if _, err := requireSeedRuleString(object, "spectr", path, seedRuleSpectrs); err != nil {
+			return err
+		}
+		if err := validateSeedRuleConditionAt(object["countCondition"], path+".countCondition"); err != nil {
+			return err
+		}
+		if err := validateSeedRuleConditionAt(object["distanceCondition"], path+".distanceCondition"); err != nil {
+			return err
 		}
 	case "StarType":
 		if err := checkSeedRuleKeys(object, path, "type", "starType"); err != nil {
