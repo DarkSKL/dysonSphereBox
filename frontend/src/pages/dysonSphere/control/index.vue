@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import {ref} from 'vue'
+import {onActivated, onMounted, ref} from 'vue'
 import {History} from '@lucide/vue'
+import {listAgentSessions} from '../../../services/agent'
 import {useRouter} from 'vue-router'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 import {useControlPet} from '../../../composables/useControlPet'
@@ -20,6 +21,22 @@ const {wake, listen} = useControlPet(true)
 const suggestions = {catalog: examples.catalog, recipe: examples.recipe}
 const entry = ref<HTMLElement>()
 const opening = ref(false)
+const hasHistory = ref(false)
+
+// 只有后端已有会话时提供继续入口，缓存恢复时重新检查。
+async function refreshHistory() {
+  try {
+    hasHistory.value = (await listAgentSessions()).length > 0
+  } catch {
+    hasHistory.value = false
+  }
+}
+onMounted(refreshHistory)
+let firstActivation = true
+onActivated(() => {
+  if (!firstActivation) void refreshHistory()
+  firstActivation = false
+})
 
 // 记录输入框起点，仅在首条消息提交时触发跨页位移动画。
 async function send(question: string): Promise<void> {
@@ -62,7 +79,7 @@ async function send(question: string): Promise<void> {
         </button>
       </div>
     </div>
-    <button class="resume" type="button" @click="router.push('/dysonSphere/control/chat')">
+    <button v-if="hasHistory" class="resume" type="button" @click="router.push('/dysonSphere/control/chat')">
       <History :size="15" />继续上次对话
     </button>
     <div ref="petDock" class="control-pet-dock">

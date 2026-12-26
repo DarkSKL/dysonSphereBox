@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import {ArrowUp, ChevronDown, LoaderCircle, MessageCircle, Blocks} from '@lucide/vue'
+import {ArrowUp, Square, ChevronDown, LoaderCircle, MessageCircle, Blocks} from '@lucide/vue'
 import type {InputInst} from 'naive-ui'
 import {h, nextTick, onDeactivated, reactive, ref, toRefs} from 'vue'
 import {examples, type ExampleKey} from './examples'
 
 // =============== 对话输入与工具选择 ===============
 // 说明：工具菜单仅切换预设提问，缓存页保留未发送的草稿。中文输入法确认候选项时不触发发送。
-const props = defineProps<{busy: boolean; initial: boolean; buffer?: {draft: string; tool: ExampleKey | undefined}}>()
-const emit = defineEmits<{focus: []; typing: []; send: [question: string, tool?: ExampleKey]}>()
+const props = defineProps<{busy: boolean; running?: boolean; initial: boolean; buffer?: {draft: string; tool: ExampleKey | undefined}}>()
+const emit = defineEmits<{stop: []; focus: []; typing: []; send: [question: string, tool?: ExampleKey]}>()
 const input = ref<InputInst>()
 const {draft, tool} = toRefs(props.buffer ?? reactive({draft: '', tool: undefined as ExampleKey | undefined}))
 const open = ref(false)
@@ -72,7 +72,10 @@ onDeactivated(() => { open.value = false })
       </n-dropdown>
       <span class="assistant-label">AI 助手</span>
       <span class="key-hint">Shift + Enter 换行</span>
-      <button type="submit" class="send" :disabled="!draft.trim() || busy" aria-label="发送" title="发送（Enter）">
+      <button v-if="running" type="button" class="send" aria-label="停止生成" title="停止生成" @click="emit('stop')">
+        <Square :size="15" fill="currentColor" />
+      </button>
+      <button v-else type="submit" class="send" :disabled="!draft.trim() || busy" aria-label="发送" title="发送（Enter）">
         <LoaderCircle v-if="busy" :size="17" />
         <ArrowUp v-else :size="21" :stroke-width="2.3" />
       </button>

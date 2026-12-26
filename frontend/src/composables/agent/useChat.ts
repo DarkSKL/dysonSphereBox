@@ -1,10 +1,9 @@
 // =============== AI 助手聊天状态编排 ===============
 // 说明：维护会话列表、当前会话、设置面板、工具清单与蓝图任务，并订阅后端会话/任务事件。
-// 使用：pages/agent/chat.vue 调用 useAgentChat；页面只负责渲染与用户交互。
+// 使用：主控会话仓库调用 useAgentChat；页面只负责渲染与用户交互。
 // 边界：不持久化会话；不拼装工具参数；所有模型与工具执行都在 Go 后端完成。
 
 import {useMessage} from 'naive-ui'
-import {takeOpening} from '../useControlChat'
 import {computed, onActivated, onBeforeUnmount, onMounted, ref} from 'vue'
 import {taskInProgress} from './chat-message-model'
 import {
@@ -38,7 +37,7 @@ import {
 
 const TASK_LIMIT = 8
 
-export function useAgentChat() {
+export function useAgentChat(takeOpening: () => {question: string; origin?: DOMRect} | undefined) {
   const message = useMessage()
   const status = ref<AgentStatus | null>(null)
   const settings = ref<AgentSettings | null>(null)
@@ -48,7 +47,13 @@ export function useAgentChat() {
   const activeSession = ref<AgentSession | null>(null)
   const tasks = ref<AgentBlueprintTask[]>([])
   const seedTasks = ref<AgentSeedTask[]>([])
-  const draft = ref('')
+  // 以会话标识隔离未发送草稿，后台消息更新不覆盖编辑内容。
+  const drafts = ref<Record<string, string>>({})
+  const draft = computed({
+    get: () => drafts.value[activeSessionId.value] ?? '',
+    set: (text: string) => { drafts.value[activeSessionId.value] = text },
+  })
+  const origin = ref<DOMRect>()
   const initializing = ref(true)
   const creating = ref(false)
   const sending = ref(false)
@@ -307,6 +312,7 @@ export function useAgentChat() {
     error.value = ''
     try {
       await deleteAgentSession(sessionId)
+      delete drafts.value[sessionId]
       if (disposed) return
       if (activeSessionId.value === sessionId) {
         activeSessionId.value = ''
@@ -339,6 +345,8 @@ export function useAgentChat() {
       let sessionId = activeSessionId.value
       if (!sessionId) {
         const session = await createAgentSession('')
+        drafts.value[session.id] = drafts.value[''] ?? text
+        delete drafts.value['']
         if (disposed) return
         sessionId = session.id
         activeSessionId.value = session.id
@@ -347,7 +355,7 @@ export function useAgentChat() {
       }
       await sendAgentMessage(sessionId, text)
       if (disposed) return
-      if (draft.value.trim() === text) draft.value = ''
+      if (drafts.value[sessionId]?.trim() === text) delete drafts.value[sessionId]
       await refreshActiveSession()
       await refreshStatus()
     } catch (caught) {
@@ -460,7 +468,11 @@ export function useAgentChat() {
     offSessionUpdated = onAgentSessionUpdated((payload) => {
       const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
       if (sessionId && sessionId === activeSessionId.value) scheduleActiveRefresh()
-      else scheduleSessionListRefresh()
+      else {
+        scheduleSessionListRefresh()
+        // 后台会话结束时同步解除其他输入框的发送限制。
+        if (sessionId === status.value?.runningSessionId) void refreshStatus()
+      }
     })
     offTaskUpdated = onAgentTaskUpdated((payload) => {
       const taskId = typeof payload?.taskId === 'string' ? payload.taskId : ''
@@ -476,13 +488,21 @@ export function useAgentChat() {
 
   async function loadInitial(): Promise<void> {
     const opening = takeOpening()
+    origin.value = opening?.origin
     if (!loadedOnce || opening) initializing.value = true
     try {
       await Promise.all([refreshStatus(), refreshTools(), refreshTasks(), refreshSeedTasks()])
       await refreshSessions()
       if (opening && !disposed) {
-        draft.value = opening.question
-        if (await createSession() && !anyRunning.value) await send()
+        const session = await createSession()
+        if (session && activeSessionId.value === session.id) {
+          draft.value = opening.question
+          if (!anyRunning.value) await send()
+        } else if (!session && !disposed) {
+          activeSessionId.value = ''
+          activeSession.value = null
+          draft.value = opening.question
+        }
       } else if (activeSessionId.value) await refreshActiveSession()
     } finally {
       if (!disposed) {
@@ -527,6 +547,7 @@ export function useAgentChat() {
     tasks,
     seedTasks,
     draft,
+    origin,
     initializing,
     creating,
     sending,
