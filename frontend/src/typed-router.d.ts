@@ -163,6 +163,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/dysonSphere/pet-preview': RouteRecordInfo<
+      '/dysonSphere/pet-preview',
+      '/dysonSphere/pet-preview',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/dysonSphere/seed': RouteRecordInfo<
       '/dysonSphere/seed',
       '/dysonSphere/seed',
@@ -335,6 +342,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/dysonSphere/multiplayer.vue': {
       routes:
         | '/dysonSphere/multiplayer'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/pet-preview.vue': {
+      routes:
+        | '/dysonSphere/pet-preview'
       views:
         | never
     }

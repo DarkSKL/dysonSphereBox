@@ -48,3 +48,10 @@ export type PetAction = typeof actions[number];
 export function isPetState(value: unknown): value is PetState {
   return typeof value === 'string' && Object.hasOwn(stateLabels, value);
 }
+
+// =============== 表情行为 ===============
+// 说明：按需加入陪伴池、固定视线或自带眨眼名单；其余表情沿用自动眨眼。
+export const COMPANION_STATES: readonly PetState[] = ['curious', 'bored', 'happy', 'playful'];
+export const STILL_EYES = new Set<PetState>(['sleeping', 'peeking', 'powering-down']);
+// 笑眼本身是闭合的，打招呼时移走指针也要保留弧度，避免自动眨眼压平笑脸。
+export const OWN_BLINK = new Set<PetState>(['waking', 'drowsy', 'spawning', 'humming', 'happy', 'laughing']);

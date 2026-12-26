@@ -123,6 +123,7 @@ onDeactivated(() => { open.value = false })
     <div class="composer-actions">
       <n-dropdown
         v-model:show="open" trigger="click" placement="top-start" :options="options"
+        scrollable style="max-height: min(320px, 45vh)"
         :disabled="switching" keyboard @select="selectOption"
       >
         <button type="button" class="model" aria-haspopup="menu" :aria-expanded="open" :title="active.model ? `当前模型：${active.model}` : '选择模型'">

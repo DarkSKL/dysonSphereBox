@@ -361,7 +361,7 @@ async function exportChat(): Promise<void> {
   border-radius: 12px;
   box-shadow: 0 24px 80px #0003;
 }
-header, footer, button, label, .agent-permission-row, .agent-tool-item-top {
+header, footer, button:where(:not(.n-button)), label, .agent-permission-row, .agent-tool-item-top {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -380,7 +380,7 @@ nav {
   border-right: 1px solid var(--ds-border-subtle);
   overflow-y: auto;
 }
-button {
+button:where(:not(.n-button)) {
   padding: 7px 10px;
   border-radius: 5px;
   color: var(--ds-text-secondary);
@@ -391,7 +391,7 @@ nav button:nth-child(5), nav button:last-child { margin-top: 20px; position: rel
 nav button:nth-child(5)::before, nav button:last-child::before {
   content: ''; position: absolute; inset: -10px 8px auto; border-top: 1px solid var(--ds-border-subtle);
 }
-button:hover, button[aria-current], button[aria-pressed=true] {
+button:where(:not(.n-button)):hover, button[aria-current], button[aria-pressed=true] {
   background: var(--ds-active-bg);
   color: var(--ds-text-primary);
 }

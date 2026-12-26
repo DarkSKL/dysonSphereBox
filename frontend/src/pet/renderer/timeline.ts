@@ -1,3 +1,4 @@
+import { COMPANION_STATES, OWN_BLINK, STILL_EYES } from './catalog';
 import type { PetAction, PetState } from './catalog';
 
 // =============== 动画时间线 ===============
@@ -16,10 +17,6 @@ export type Frame = {
   reduced: boolean;
 };
 
-const COMPANION_STATES: PetState[] = ['curious', 'bored', 'happy', 'playful'];
-const STILL_EYES = new Set(['sleeping', 'peeking', 'powering-down']);
-// 笑眼本身是闭合的，打招呼时移走指针也要保留弧度，避免自动眨眼压平笑脸。
-const OWN_BLINK = new Set(['waking', 'drowsy', 'spawning', 'humming', 'happy', 'laughing']);
 const GREETING_SECONDS = 1.85;
 const FALL_ASLEEP_SECONDS = 2.5;
 const DROWSY_AFTER = 80;

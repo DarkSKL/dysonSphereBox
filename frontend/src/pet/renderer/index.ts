@@ -13,6 +13,8 @@ export { petPalettes } from './palette';
 export type { PetTheme } from './palette';
 
 export interface PetOptions {
+  /** 调试预览按帧读取播放倍率；普通宿主沿用实时速度。 */
+  playbackRate?: () => number;
   theme?: PetTheme;
   motionEnabled?: boolean;
   /** 为桌面悬浮球启用黑金点阵和镜片材质。 */
@@ -120,7 +122,7 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
       previousTime = undefined;
       return;
     }
-    const delta = Math.max(0, now - (previousTime ?? now)) / 1000;
+    const delta = Math.max(0, now - (previousTime ?? now)) / 1000 * (options.playbackRate?.() ?? 1);
     previousTime = now;
     timeline.tick(delta);
     if (excitationAge < excitationDuration) advanceExcitation(delta);

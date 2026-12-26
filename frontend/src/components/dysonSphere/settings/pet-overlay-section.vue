@@ -88,6 +88,9 @@ function toggleWindow(): void {
   <!-- * 依赖：应用壳订阅的悬浮宠物状态与指令回执 -->
   <!-- * 边界：断线后只允许重新同步，不支持悬浮的平台保留原有盒内互动 -->
   <SettingsSection id="game-settings-pet-overlay" title="悬浮宠物" :description="hint">
+    <template #extra>
+      <n-button size="small" secondary @click="$router.push('/dysonSphere/pet-preview')">表情预览与调试</n-button>
+    </template>
     <div class="pet-window-status" role="status">
       <span>桌面状态</span>
       <strong>{{ statusText }}</strong>
