@@ -1,61 +1,55 @@
-import { modes, shapes, states, type PetAction, type PetMode, type PetShape, type PetState } from './catalog';
+import { isPetState, type PetAction, type PetState } from './catalog';
+import { isPetShape, type PetShape } from './orb-shapes';
+import { mix } from './orb-surface';
 import type { PetTheme } from './palette';
-import { createRenderer } from './renderer';
+import { createRenderer, type Appearance } from './renderer';
 import { Timeline } from './timeline';
 
-export { actions, modes, shapes, states, type PetAction, type PetMode, type PetOption, type PetShape, type PetState } from './catalog';
+// =============== 宿主接入 ===============
+// 说明：主窗和悬浮页共用同一套表情与画布时钟，各自决定交互方式和可见性。
+export { stateLabels, type PetAction, type PetState } from './catalog';
+export type { PetShape } from './orb-shapes';
 export { petPalettes } from './palette';
 export type { PetTheme } from './palette';
 
 export interface PetOptions {
   theme?: PetTheme;
   motionEnabled?: boolean;
+  /** 为桌面悬浮球启用黑金点阵和镜片材质。 */
+  instrument?: boolean;
   /** 首帧就绘制指定的表情，避免睡眠启动时短暂睁眼。 */
-  initialState?: PetState;
+  initialState?: PetState | null;
+  /** 快捷栏只需要显示中的表情和实际动效偏好。未提供时不维护回调状态。 */
+  onStatus?: (state: PetState, reduced: boolean) => void;
   /** 日常陪伴默认会在长时间无交互后入睡，手动控制睡眠的宿主可关闭。 */
   autoSleep?: boolean;
   /** 向同场景的光效提供眼睛亮度和相对球半径的悬浮高度，不改变动作。 */
   onFrame?: (power: number, lift: number) => void;
 }
 
-/** 控件选择与当前表情。暂停和跟随保留用户偏好，系统减少动态效果单独报告。 */
-export interface PetStatus {
-  readonly theme: PetTheme;
-  readonly mode: PetMode;
-  readonly state: PetState;
-  readonly shape: PetShape;
-  readonly outline: boolean;
-  readonly follow: boolean;
-  readonly paused: boolean;
-  readonly reduced: boolean;
-  /** “全部动作”从 1 开始计数，其他模式固定为 1 / 1。 */
-  readonly step: number;
-  readonly total: number;
-}
-
-/** 各实例独立持有时钟、播放位置和订阅。 */
+/** 宿主管理事件和元素生命周期，各实例独立持有动画时钟。 */
 export interface Pet {
   setTheme(theme: PetTheme): void;
   /** 应用关闭动画或系统要求减少动态效果时，保留一帧当前业务状态。 */
   setMotionEnabled(enabled: boolean): void;
-  setMode(id: PetMode): void;
-  /** 进入单项查看，重选同一项从头播放。 */
-  setState(id: PetState): void;
-  /** 从清醒状态逐渐入睡，再次切换表情或模式可以中断。 */
+  /** 指定表情从头播放，传入空值恢复日常陪伴。 */
+  setState(id: PetState | null): void;
+  /** 从清醒状态逐渐入睡，切换表情或恢复陪伴可以中断。 */
   sleep(): void;
   /** 接受图形 id、auto（随表情）或 none（关闭）。 */
   setShape(id: PetShape): void;
   setOutline(value: boolean): void;
-  setFollow(value: boolean): void;
   setPaused(value: boolean): void;
+  /** 悬浮球进入高亮；连续传入 true 时提示选中了另一项。 */
+  setExcitation(value: boolean): void;
   trigger(id: PetAction): void;
   /** 屏幕坐标归一化到 [-1, 1]，向右、向下为正。 */
   setGaze(x: number, y: number): void;
   clearGaze(): void;
-  /** 立即发送一次快照，之后仅在状态改变时发送。返回取消订阅函数。 */
-  subscribe(listener: (status: PetStatus) => void): () => void;
   destroy(): void;
 }
+
+const excitationDuration = .18;
 
 /** 宿主负责设置画布的 CSS 尺寸和绑定指针事件。 */
 export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): Pet {
@@ -63,15 +57,14 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
   const view = doc.defaultView ?? window;
   const motion = view.matchMedia('(prefers-reduced-motion: reduce)');
   const timeline = new Timeline(options.autoSleep);
-  if (options.initialState) timeline.select('manual', options.initialState);
-  const draw = createRenderer(canvas, options.onFrame);
-  const listeners = new Set<(status: PetStatus) => void>();
+  if (options.initialState !== undefined) timeline.select(options.initialState);
+  const instrument = options.instrument ?? false;
+  const draw = createRenderer(canvas, instrument, options.onFrame);
 
-  let theme = options.theme ?? 'light';
+  const appearance: Appearance = {
+    theme: options.theme ?? 'light', shape: 'auto', outline: false, excitation: 0, backingScale: 1,
+  };
   let motionEnabled = options.motionEnabled ?? true;
-  let shape: PetShape = 'auto';
-  let outline = false;
-  let follow = true;
   let paused = false;
   let reduced = !motionEnabled || motion.matches;
   let destroyed = false;
@@ -81,32 +74,32 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
   let previousTime: number | undefined;
   let resolution: MediaQueryList | undefined;
 
-  function snapshot(): PetStatus {
-    return Object.freeze({
-      theme,
-      mode: timeline.mode,
-      state: timeline.displayState(reduced),
-      shape,
-      outline,
-      follow,
-      paused,
-      reduced,
-      step: timeline.step,
-      total: timeline.mode === 'all' ? states.length : 1,
-    });
+  // =============== 仪表增亮 ===============
+  // 说明：复用表情的虚拟时钟。暂停或减少动态效果时直接绘制目标亮度。
+  let excited = false;
+  let excitationStart = 0;
+  let excitationAge = excitationDuration;
+
+  function advanceExcitation(delta: number): void {
+    excitationAge = Math.min(excitationDuration, excitationAge + delta);
+    const t = excitationAge / excitationDuration;
+    const progress = t * t * (3 - 2 * t);
+    const cue = excited ? .27 * Math.sin(Math.PI * t) ** 2 : 0;
+    appearance.excitation = Math.min(1.27, mix(excitationStart, Number(excited), progress) + cue);
   }
 
-  let status = snapshot();
+  // =============== 渲染调度 ===============
+  // 说明：仅在首帧、表情变化或动效偏好变化时回报，主题与暂停只影响绘制。
+  let reportedState: PetState | undefined;
+  let reportedReduced: boolean | undefined;
 
   function notify(): void {
-    const next = snapshot();
-    const keys = Object.keys(next) as (keyof PetStatus)[];
-    if (keys.some((key) => next[key] !== status[key])) {
-      status = next;
-      for (const listener of listeners) {
-        listener(status);
-      }
-    }
+    if (!options.onStatus) return;
+    const state = timeline.displayState(reduced);
+    if (reportedState === state && reportedReduced === reduced) return;
+    reportedState = state;
+    reportedReduced = reduced;
+    options.onStatus(state, reduced);
   }
 
   function visible(): boolean {
@@ -118,7 +111,7 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
   }
 
   function paint(): void {
-    draw(timeline.frame(shape, outline, reduced), theme);
+    draw(timeline.frame(reduced), appearance);
   }
 
   function tick(now: number): void {
@@ -130,11 +123,10 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
     const delta = Math.max(0, now - (previousTime ?? now)) / 1000;
     previousTime = now;
     timeline.tick(delta);
+    if (excitationAge < excitationDuration) advanceExcitation(delta);
     paint();
     frameId = view.requestAnimationFrame(tick);
-    if (timeline.state !== status.state || timeline.step !== status.step) {
-      notify();
-    }
+    notify();
   }
 
   function refresh(): void {
@@ -147,6 +139,8 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
         frameId = undefined;
       }
       previousTime = undefined;
+      appearance.excitation = Number(excited);
+      excitationAge = excitationDuration;
       if (!visible() || reduced) {
         timeline.clearGaze(true);
       }
@@ -159,14 +153,10 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
     notify();
   }
 
-  // 在同一次变更中更新动画和订阅，避免动画帧提前读到新偏好。
+  // 在同一次变更中更新动画和宿主状态，避免动画帧提前读到新偏好。
   function onMotionChange(): void {
     const next = !motionEnabled || motion.matches;
-    if (next && timeline.fallingAsleep) timeline.select('manual', 'sleeping');
-    // 静态模式已显示睁眼后的待机表情，恢复动画时不再重播唤醒片段。
-    if (reduced && !next && timeline.mode === 'footer' && timeline.state === 'waking') {
-      timeline.select('footer');
-    }
+    if (next !== reduced) timeline.settleMotion(next);
     reduced = next;
     refresh();
   }
@@ -180,8 +170,10 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
     hasSize = width > 0 && height > 0;
     if (hasSize && !doc.hidden && inView) {
       const ratio = view.devicePixelRatio || 1;
-      const w = Math.max(1, Math.round(width * ratio));
-      const h = Math.max(1, Math.round(height * ratio));
+      // 悬浮球给独立灯珠超采样，灯珠间距仍按 CSS 尺寸计算。
+      appearance.backingScale = instrument ? Math.max(2, ratio) : ratio;
+      const w = Math.max(1, Math.round(width * appearance.backingScale));
+      const h = Math.max(1, Math.round(height * appearance.backingScale));
       if (canvas.width !== w) {
         canvas.width = w;
       }
@@ -216,23 +208,17 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
 
   return {
     setTheme(value) {
-      if (theme === value || destroyed) return;
-      theme = value;
+      if (appearance.theme === value || destroyed) return;
+      appearance.theme = value;
       refresh();
     },
     setMotionEnabled(value) {
       motionEnabled = value;
       onMotionChange();
     },
-    setMode(id) {
-      if (!destroyed && modes.some((mode) => mode.id === id)) {
-        timeline.select(id);
-        refresh();
-      }
-    },
     setState(id) {
-      if (!destroyed && states.some((state) => state.id === id)) {
-        timeline.select('manual', id);
+      if (!destroyed && (id === null || isPetState(id))) {
+        timeline.select(id);
         refresh();
       }
     },
@@ -242,26 +228,19 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
       if (running() && timeline.state !== 'peeking' && timeline.state !== 'sleeping') {
         timeline.fallAsleep();
       } else {
-        timeline.select('manual', 'sleeping');
+        timeline.select('sleeping');
       }
       refresh();
     },
     setShape(id) {
-      if (shape !== id && (id === 'auto' || id === 'none' || shapes.some((s) => s.id === id))) {
-        shape = id;
+      if (appearance.shape !== id && isPetShape(id)) {
+        appearance.shape = id;
         refresh();
       }
     },
     setOutline(value) {
-      if (outline !== value) {
-        outline = value;
-        refresh();
-      }
-    },
-    setFollow(value) {
-      if (follow !== value) {
-        follow = value;
-        timeline.clearGaze(true);
+      if (appearance.outline !== value) {
+        appearance.outline = value;
         refresh();
       }
     },
@@ -271,6 +250,13 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
         refresh();
       }
     },
+    setExcitation(value) {
+      if (!instrument || destroyed || (!value && !excited)) return;
+      excited = value;
+      excitationStart = appearance.excitation;
+      excitationAge = 0;
+      if (!running()) refresh();
+    },
     trigger(id) {
       if (running()) {
         timeline.trigger(id);
@@ -278,23 +264,13 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
       }
     },
     setGaze(x, y) {
-      if (running() && follow) {
+      if (running()) {
         timeline.setGaze(x, y);
-        if (timeline.state !== status.state) {
-          notify();
-        }
+        notify();
       }
     },
     clearGaze() {
       timeline.clearGaze(!running());
-    },
-    subscribe(listener) {
-      if (destroyed) {
-        return () => {};
-      }
-      listeners.add(listener);
-      listener(status);
-      return () => listeners.delete(listener);
     },
     destroy() {
       if (destroyed) {
@@ -310,7 +286,6 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
       view.removeEventListener('resize', resize);
       motion.removeEventListener('change', onMotionChange);
       resolution?.removeEventListener('change', watchResolution);
-      listeners.clear();
     },
   };
 }

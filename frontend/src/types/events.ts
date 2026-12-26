@@ -1,5 +1,5 @@
 import type {AlgoVizBuildingEvent} from '../packages/algorithm-viz/src'
-import type {PetAction} from '../packages/orb-pet'
+import type {PetAction} from '../pet/renderer'
 
 // =============== 前端业务事件契约 ===============
 // 说明：事件统一按「模块:功能:触发点」命名，before 表示操作开始，after 表示操作完成。

@@ -1,0 +1,151 @@
+/* 哑黑底盘、冷灰待机电平和唯一一组琥珀色光源。 */
+.orbit-wheel {
+  --hot: #fff4c2;
+  --gold: #ffb830;
+  --spill: #e67e00;
+  --response: 180ms cubic-bezier(.23, 1, .32, 1);
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 盘面缝隙也由底盘接住，避免点到被遮住的卡片边线。 */
+.orbit-base {
+  filter: drop-shadow(0 4px 7px #0102058c);
+  pointer-events: visiblePainted;
+}
+
+.orbit-target {
+  fill: transparent;
+  outline: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  pointer-events: none;
+}
+
+.is-open .orbit-target { pointer-events: fill; }
+.orbit-target:focus-visible { stroke: var(--hot); stroke-width: 1.5; }
+
+/* 倒角、导轨、指示灯按屏幕像素计宽，缩放圆盘不会把它们放大成光带。 */
+.orbit-cover, .orbit-inner-rim, .orbit-joint, .orbit-wire,
+.orbit-ticks path, .orbit-rail use, .orbit-indicator, .orbit-indicator-core {
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.orbit-cover {
+  stroke-width: 1px;
+  pointer-events: none;
+}
+
+.orbit-inner-rim { stroke-width: 1px; opacity: .43; }
+.orbit-joint { fill: none; stroke: #303742; stroke-width: .75px; }
+.orbit-wire {
+  fill: none;
+  stroke-width: 1px;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 1.3px #e67e0077);
+}
+
+.orbit-rail { fill: none; stroke-linecap: round; }
+.orbit-channel { stroke: #424d59; stroke-width: 1.25px; }
+.orbit-filament {
+  stroke: var(--gold);
+  stroke-width: 2.6px;
+  filter: drop-shadow(0 0 2px var(--spill));
+}
+.orbit-core { stroke: var(--hot); stroke-width: 1px; }
+
+.orbit-ticks {
+  stroke: #5c697b;
+  stroke-width: 1px;
+  transition: stroke var(--response);
+}
+
+.orbit-indicator, .orbit-indicator-core { stroke-linecap: round; }
+.orbit-indicator {
+  stroke: #687685;
+  stroke-width: 2.8px;
+  transition: stroke var(--response);
+}
+
+.orbit-indicator-core {
+  stroke: var(--hot);
+  stroke-width: 1.55px;
+  filter: drop-shadow(0 0 2px var(--gold));
+}
+
+.orbit-symbol {
+  transform-origin: 0 0;
+  transition: transform var(--response);
+}
+
+.orbit-idle { color: #536172; stroke-width: 1.92; }
+.orbit-diode {
+  color: #bdcada;
+  stroke-width: 2.16;
+  transition: color var(--response);
+}
+
+.orbit-bloom {
+  color: var(--spill);
+  stroke-width: 3.6;
+  filter: blur(4px);
+  opacity: .59;
+}
+
+.orbit-light {
+  color: var(--gold);
+  stroke-width: 2.38;
+  filter: blur(.65px);
+}
+
+.orbit-hot { color: var(--hot); stroke-width: .91; }
+
+.orbit-power, .orbit-name {
+  opacity: 0;
+  transition: opacity var(--response);
+}
+
+.orbit-name {
+  fill: var(--hot);
+  paint-order: stroke;
+  stroke: #120e08bb;
+  stroke-width: 1.65;
+  stroke-linejoin: round;
+  font: 600 18px "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  transform: translateY(3px);
+  transition: opacity var(--response), transform var(--response);
+}
+
+.orbit-key.is-lit .orbit-symbol { transform: translateY(-11px) scale(.84); }
+.orbit-key.is-lit .orbit-diode { color: var(--hot); }
+.orbit-key.is-lit .orbit-ticks { stroke: #b48034; }
+.orbit-key.is-lit .orbit-indicator { stroke: var(--gold); }
+.orbit-key.is-lit :is(.orbit-power,.orbit-name) { opacity: 1; }
+.orbit-key.is-lit .orbit-name { transform: translateY(0); }
+
+/* 短促的通电脉冲只影响光晕，热核与文字的亮度不闪动。 */
+@media (prefers-reduced-motion: no-preference) {
+  .orbit-key.is-lit .orbit-bloom { animation: orbit-energize 210ms ease-out; }
+  .orbit-key.is-lit .orbit-filament { animation: orbit-arc-on 190ms ease-out; }
+}
+
+@keyframes orbit-energize {
+  0%, 100% { opacity: .59; }
+  42% { opacity: .92; }
+}
+
+@keyframes orbit-arc-on {
+  0% { stroke-width: 1.3px; }
+  45% { stroke-width: 3.6px; }
+  100% { stroke-width: 2.6px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-wheel { --response: 0ms linear; }
+}

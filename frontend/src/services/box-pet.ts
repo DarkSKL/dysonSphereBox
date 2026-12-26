@@ -1,6 +1,6 @@
 import {computed, shallowRef} from 'vue'
 import {EventsOn} from '../../wailsjs/runtime/runtime'
-import {actions, states, type PetAction, type PetState} from '../packages/orb-pet'
+import {actions, isPetState, type PetAction, type PetState} from '../pet/renderer/catalog'
 import {eventBus} from '../utils/event-bus'
 
 // =============== 盒子宠物表现接口 ===============
@@ -29,7 +29,7 @@ export function dispatchPetCommand(command: PetCommand): void {
       awake.value = false
       break
     case 'state':
-      if (states.some(option => option.id === command.state)) requestedState.value = command.state
+      if (isPetState(command.state)) requestedState.value = command.state
       break
     case 'action':
       if (petState.value !== 'sleeping' && actions.includes(command.action)) {
@@ -42,7 +42,7 @@ export function dispatchPetCommand(command: PetCommand): void {
   }
 }
 
-/** Wails 可通过 pet:command 发送单个指令对象，纯前端预览直接调用上面的入口。 */
+/** Wails 可通过 pet:command 发送单个指令对象，盒内交互直接调用同一入口。 */
 export function installPetCommands(): () => void {
   const runtime = (window as Window & {runtime?: {EventsOnMultiple?: unknown}}).runtime
   if (typeof runtime?.EventsOnMultiple !== 'function') return () => undefined

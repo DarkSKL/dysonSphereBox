@@ -115,6 +115,7 @@ declare module 'vue' {
     DysonSphereNetworkTrendChart: typeof import('./components/dysonSphere/network-trend-chart.vue')['default']
     DysonSphereSettingsBepinexSection: typeof import('./components/dysonSphere/settings/bepinex-section.vue')['default']
     DysonSphereSettingsGamePathSection: typeof import('./components/dysonSphere/settings/game-path-section.vue')['default']
+    DysonSphereSettingsPetOverlaySection: typeof import('./components/dysonSphere/settings/pet-overlay-section.vue')['default']
     FeedbackGalaxyMap: typeof import('./components/feedback/galaxy-map.vue')['default']
     FeedbackGalaxyMinimap: typeof import('./components/feedback/galaxy-minimap.vue')['default']
     FeedbackMapStatus: typeof import('./components/feedback/map-status.vue')['default']

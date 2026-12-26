@@ -49,6 +49,62 @@ function shellMaterial(size: number, theme: PetTheme): HTMLCanvasElement {
   return canvas
 }
 
+// =============== 仪表镜片 ===============
+// 说明：黑色球壳与镜片反光分别烘焙，按分辨率复用。反光固定在屏幕坐标系，点阵在镜片下转动。
+type InstrumentGlass = { shell: HTMLCanvasElement, lens: HTMLCanvasElement }
+const instrumentMaterials = new Map<number, InstrumentGlass>()
+const instrumentGold = ['#ffb830', '#fff4c2', '#e67e00'] as const
+const instrumentBright = ['#ffe761', '#ffffb4', '#ffb00d'] as const
+
+function instrumentGlass(size: number): InstrumentGlass {
+  const n = size <= 256 ? 256 : size <= 512 ? 512 : 896
+  const known = instrumentMaterials.get(n)
+  if (known) return known
+
+  const shell = document.createElement('canvas')
+  const lens = document.createElement('canvas')
+  shell.width = shell.height = lens.width = lens.height = n
+  const body = shell.getContext('2d')!
+  const coat = lens.getContext('2d')!
+  const bodyPixels = body.createImageData(n, n)
+  const coatPixels = coat.createImageData(n, n)
+  for (let row = 0; row < n; row++) {
+    const y = (2 * row + 1) / n - 1
+    for (let col = 0; col < n; col++) {
+      const x = (2 * col + 1) / n - 1
+      const r2 = x * x + y * y
+      if (r2 > 1.032) continue
+      const z = Math.sqrt(Math.max(0, 1 - r2))
+      // 对角坐标沿球面弯折光带，边缘和底部保留较弱的反射。
+      const u = .6 * x + .8 * y
+      const v = .8 * x - .6 * y
+      const top = clamp(-u)
+      const underside = clamp(y)
+      const ambient = 4 + 19 * clamp(.35 - .6 * u) ** 2
+        + (1 - z) ** 3 * (4 + 18 * top + 11 * underside)
+      const color = 4 * (row * n + col)
+      bodyPixels.data[color] = ambient * .85
+      bodyPixels.data[color + 1] = ambient
+      bodyPixels.data[color + 2] = ambient * 1.29 + 3
+      bodyPixels.data[color + 3] = 255
+
+      const rim = Math.exp(-(((z - .145) / .097) ** 2)) * (.075 + .46 * top ** 3 + .073 * underside)
+      const strip = .36 * Math.exp(-(((u + .908 - .40 * v * v) / .017) ** 2) - (v / .34) ** 4)
+      const reflection = .059 * Math.exp(-(((u + .79 - .30 * v * v) / .067) ** 2) - ((v + .02) / .29) ** 2)
+      const bounce = .08 * underside ** 3 * Math.exp(-(((z - .29) / .17) ** 2))
+      coatPixels.data[color] = 159
+      coatPixels.data[color + 1] = 193
+      coatPixels.data[color + 2] = 233
+      coatPixels.data[color + 3] = 255 * clamp(rim + strip + reflection + bounce)
+    }
+  }
+  body.putImageData(bodyPixels, 0, 0)
+  coat.putImageData(coatPixels, 0, 0)
+  const material = { shell, lens }
+  instrumentMaterials.set(n, material)
+  return material
+}
+
 type Ring = { y: number, r: number }
 
 // =============== 点阵投影 ===============
@@ -57,9 +113,12 @@ export class Surface {
   readonly ctx: CanvasRenderingContext2D
   palette = petPalettes.light
   radius = 0
+  cssRadius = 0
   small = false
   pitch = .032
   private shell?: HTMLCanvasElement
+  private lens?: HTMLCanvasElement
+  private roll = 0
   private rings: Ring[] = []
   private longitudeX = new Float32Array(0)
   private longitudeZ = new Float32Array(0)
@@ -68,33 +127,40 @@ export class Surface {
   private cosPitch = 1
   private halos = new Map<Tone, HTMLCanvasElement>()
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, readonly instrument = false) {
     const context = canvas.getContext('2d', { alpha: true })
     if (!context) throw new Error('Canvas 2D is unavailable')
     this.ctx = context
   }
 
-  begin(theme: PetTheme, lift: number, yaw: number, tilt: number, roll: number, light: number) {
+  begin(theme: PetTheme, lift: number, yaw: number, tilt: number, roll: number, light: number, backingScale: number) {
     const c = this.ctx
     const { width, height } = c.canvas
     const r = Math.min(width, height) * .4
+    const resized = r !== this.radius
+    const wasSmall = this.small
+    this.radius = r
+    this.cssRadius = r / backingScale
+    // 小球无需逐帧投影背板暗点。悬浮球的稀疏灯珠由 CSS 尺寸单独控制。
+    this.small = this.instrument ? r < 80 : r < 80 || this.cssRadius < 50
     const palette = petPalettes[theme]
     if (this.palette !== palette) {
       this.palette = palette
       this.halos.clear()
-      this.shell = undefined
+      if (!this.instrument) this.shell = undefined
     }
-    if (!this.shell || r !== this.radius) {
-      this.shell = shellMaterial(2 * r, theme)
+    if (!this.shell || resized) {
+      if (this.instrument) {
+        const material = instrumentGlass(2 * r)
+        this.shell = material.shell
+        this.lens = material.lens
+      } else {
+        this.shell = shellMaterial(2 * r, theme)
+      }
     }
-    if (r !== this.radius) {
-      this.radius = r
-      // 快捷栏球径只有 38～45 个 CSS 像素，高分屏也无需逐帧投影数千个背板暗点。
-      const cssRadius = r / (c.canvas.ownerDocument.defaultView?.devicePixelRatio || 1)
-      this.small = r < 80 || cssRadius < 50
-      if (!this.small) this.prepareGrid()
-    }
+    if (!this.small && (resized || wasSmall)) this.prepareGrid()
     this.yaw = yaw
+    this.roll = roll
     this.sinPitch = Math.sin(tilt)
     this.cosPitch = Math.cos(tilt)
     c.save()
@@ -106,14 +172,26 @@ export class Surface {
     c.clip()
     c.drawImage(this.shell, -1, -1, 2, 2)
     if (light < 1) {
-      c.fillStyle = this.palette.dim
+      c.fillStyle = this.instrument ? '#03050b' : this.palette.dim
       c.globalAlpha = 1 - light
       c.fillRect(-1, -1, 2, 2)
     }
     c.rotate(roll)
-    if (!this.small) this.texture(light)
-    c.globalCompositeOperation = 'screen'
+    if (this.instrument ? this.cssRadius >= 50 : !this.small) this.texture(light)
+    c.globalCompositeOperation = this.instrument ? 'lighter' : 'screen'
     c.globalAlpha = 1
+  }
+
+  /** 抵消球面滚转，将镜片反光叠放在灯珠和表情上。 */
+  reflect(light: number): void {
+    if (!this.lens) return
+    const c = this.ctx
+    c.save()
+    c.rotate(-this.roll)
+    c.globalCompositeOperation = 'screen'
+    c.globalAlpha = .55 + .45 * light
+    c.drawImage(this.lens, -1, -1, 2, 2)
+    c.restore()
   }
 
   end() {
@@ -161,8 +239,10 @@ export class Surface {
         c.arc(x, y, size, 0, TAU)
       }
     }
-    c.fillStyle = this.palette.lattice
-    c.globalAlpha = .105 * light * ease(48, 104, this.radius)
+    c.fillStyle = this.instrument ? '#a9bdce' : this.palette.lattice
+    c.globalAlpha = this.instrument
+      ? .055 * light * ease(48, 85, this.cssRadius)
+      : .105 * light * ease(48, 104, this.radius)
     c.fill()
   }
 
@@ -203,6 +283,13 @@ export class Surface {
     this.fill(color, alpha)
   }
 
+  /** 仪表的默认眼睛使用金色灯珠，任务和情绪颜色沿用所选主题。 */
+  ink(tone: Tone) {
+    if (this.instrument && (tone === 'primary' || tone === 'gold')) return instrumentGold
+    if (this.instrument && tone === 'bright') return instrumentBright
+    return this.palette.inks[tone]
+  }
+
   // 用光斑中心的两条切向量变换光晕，保证它随球面转动。
   glow(lon: number, lat: number, width: number, height: number, tone: Tone, strength: number) {
     const a = this.yaw + lon
@@ -217,14 +304,15 @@ export class Surface {
       const ctx = sprite.getContext('2d')!
       const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64)
       for (const [p, a] of [[0, 'ff'], [.23, 'a4'], [.48, '3b'], [.72, '0e'], [1, '00']] as const)
-        g.addColorStop(p, this.palette.inks[tone][2] + a)
+        g.addColorStop(p, this.ink(tone)[2] + a)
       ctx.fillStyle = g
       ctx.fillRect(0, 0, 128, 128)
       this.halos.set(tone, sprite)
     }
     const c = this.ctx
     c.save()
-    c.globalAlpha = clamp(strength * this.palette.bloom * ease(0, .42, depth))
+    const bloom = this.instrument ? 1 : this.palette.bloom
+    c.globalAlpha = clamp(strength * bloom * ease(0, .42, depth))
     c.transform(z, -x * this.sinPitch, -x * y, r * this.cosPitch - y * z * this.sinPitch,
       x * r, y * this.cosPitch + z * r * this.sinPitch)
     c.drawImage(sprite, -width, -height, 2 * width, 2 * height)

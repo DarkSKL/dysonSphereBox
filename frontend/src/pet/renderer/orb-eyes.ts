@@ -1,5 +1,5 @@
 import { clamp, ease, mix, type Surface } from './orb-surface'
-import type { PetPalette, Tone } from './palette'
+import type { Tone } from './palette'
 import { insideHeart, eyeSignal, isSignalState } from './orb-signals'
 import type { Eye, Pose } from './orb-motion'
 
@@ -42,24 +42,26 @@ export function clearOfEyes(p: Pose, x: number, y: number) {
   return ease(.032, .117, d)
 }
 
-function eyebrow(s: Surface, e: Eye, cx: number, cy: number, base: string, power: number) {
+function eyebrow(s: Surface, e: Eye, cx: number, cy: number, base: string, power: number, pitch: number) {
   if (e.brow < .008) return
   // 眉毛沿同一球面采样，两端逐渐收窄。
-  const n = Math.ceil(e.w / .011)
   const half = .45 * e.w * (.79 + .21 * e.brow)
+  const n = s.instrument ? Math.max(1, Math.round(2 * half / pitch)) : Math.ceil(e.w / .011)
+  const size = s.instrument ? pitch * .34 : s.small ? .029 : .024
   s.ctx.beginPath()
   for (let i = 0; i <= n; i++) {
     const u = i * 2 / n - 1
     const x = half * u
-    const radius = (s.small ? .029 : .024) * (1 - .37 * u * u)
+    const radius = size * (1 - .37 * u * u)
     s.led(cx + x, cy + browY(e, x), radius)
   }
   s.fill(base, power * e.brow)
 }
 
-function color(inks: PetPalette['inks'], from: Tone, to: Tone, k: number, band: 0 | 1 | 2) {
-  if (from === to || k === 1) return inks[to][band]
-  const a = inks[from][band], b = inks[to][band]
+function color(s: Surface, from: Tone, to: Tone, k: number, band: 0 | 1 | 2) {
+  const b = s.ink(to)[band]
+  if (from === to || k === 1) return b
+  const a = s.ink(from)[band]
   const channel = (i: number) =>
     Math.round(mix(parseInt(a.slice(i, i + 2), 16), parseInt(b.slice(i, i + 2), 16), k))
   return `rgb(${channel(1)},${channel(3)},${channel(5)})`
@@ -68,12 +70,15 @@ function color(inks: PetPalette['inks'], from: Tone, to: Tone, k: number, band: 
 export type EyeTransition = { state: string, age: number, tone: Tone }
 
 function eyeLights(s: Surface, p: Pose, e: Eye, side: number, state: string, age: number,
-                   previous: EyeTransition | undefined, k: number) {
+                   previous: EyeTransition | undefined, k: number, excitation: number) {
   const from = previous?.tone ?? p.tone
   const signal = isSignalState(state) || state === 'lovestruck'
   const priorSignal = previous && isSignalState(previous.state) ? previous : undefined
   const cx = p.x + p.gap * side + e.x, cy = p.y + e.y
-  const d = signal ? (s.small ? .021 : .014) : s.small ? .032 : .023
+  // 仪表灯珠在高 DPI 仍保持相同的视觉间距，眼内图案使用稍密的采样。
+  const d = s.instrument
+    ? mix(.070, .054, ease(42, 71, s.cssRadius)) * (signal ? .78 : 1)
+    : signal ? (s.small ? .021 : .014) : s.small ? .032 : .023
   const width = e.w / 2 + .055
   const height = e.h / 2 + Math.abs(e.tilt) * width + Math.abs(e.bow) + .06
   // 按亮度分批绘制点阵，眨眼时采样网格固定，避免边缘闪烁。
@@ -118,15 +123,18 @@ function eyeLights(s: Surface, p: Pose, e: Eye, side: number, state: string, age
   const lit = (.56 + .44 * ease(.06, .35, e.h)) * (1 - .9 * e.hollow) * dim
   const aura = (tone: Tone, strength: number) => {
     const y = cy + (e.lid - e.lower) * e.h * .245
-    s.glow(cx, y, .455, e.h * .59 + .245, tone, .34 * strength)
-    s.glow(cx, y, width * 1.54, height * 1.33, tone, .42 * strength)
+    if (s.instrument) {
+      s.glow(cx, y, width * 1.92, height * 1.51, tone, (.18 + .066 * excitation) * strength)
+    } else {
+      s.glow(cx, y, .455, e.h * .59 + .245, tone, .34 * strength)
+      s.glow(cx, y, width * 1.54, height * 1.33, tone, .42 * strength)
+    }
   }
   if (k < 1) aura(from, lit * power * (1 - k))
   aura(p.tone, lit * power * k)
-  const { inks } = s.palette
-  const base = color(inks, from, p.tone, k, 0)
-  const hot = color(inks, from, p.tone, k, 1)
-  const glow = color(inks, from, p.tone, k, 2)
+  const base = color(s, from, p.tone, k, 0)
+  const hot = color(s, from, p.tone, k, 1)
+  const glow = color(s, from, p.tone, k, 2)
   const layer = (cells: number[], radius: number, ink: string, alpha: number) => {
     if (alpha < .004) return
     s.ctx.beginPath()
@@ -137,19 +145,26 @@ function eyeLights(s: Surface, p: Pose, e: Eye, side: number, state: string, age
   for (let i = 0; i <= levels; i++) {
     const cells = batches[i]
     if (!cells.length) continue
-    // 小球的波形和箭头常常不足一个像素，提升中间亮度，保留图案与眼底的明暗差。
     const level = levels ? i / levels : 1
-    const intensity = s.small ? level ** .72 : level
-    layer(cells, .816, glow, .31 * intensity ** 2)
-    layer(cells, s.small ? .59 : .465, base, .107 + .893 * intensity)
-    layer(cells, .293, hot, .48 * intensity ** 3)
+    if (s.instrument) {
+      // 将亮芯和光晕限制在单颗灯珠内，增亮时保留点与点之间的暗隙。
+      layer(cells, .473, glow, (.21 + .064 * excitation) * level ** 2)
+      layer(cells, .411, base, .08 + (.87 + .042 * excitation) * level)
+      layer(cells, .29, hot, (.78 + .166 * excitation) * level ** 3)
+    } else {
+      // 贴近一像素的波形和箭头提升中间亮度，保留图案与眼底的明暗差。
+      const intensity = s.small ? level ** .72 : level
+      layer(cells, .816, glow, .31 * intensity ** 2)
+      layer(cells, s.small ? .59 : .465, base, .107 + .893 * intensity)
+      layer(cells, .293, hot, .48 * intensity ** 3)
+    }
   }
-  if (!signal) eyebrow(s, e, cx, cy, base, power)
+  if (!signal) eyebrow(s, e, cx, cy, base, power, d)
 }
 
 export function eyes(s: Surface, p: Pose, state: string, age: number,
-                     previous: EyeTransition | undefined, k: number) {
+                     previous: EyeTransition | undefined, k: number, excitation: number) {
   if (p.power < .002) return
-  eyeLights(s, p, p.left, -1, state, age, previous, k)
-  eyeLights(s, p, p.right, 1, state, age, previous, k)
+  eyeLights(s, p, p.left, -1, state, age, previous, k, excitation)
+  eyeLights(s, p, p.right, 1, state, age, previous, k, excitation)
 }

@@ -5,7 +5,7 @@ import type { Tone } from './palette'
 
 // 图形轮廓定义在边长为二的正方形中，第二条路径可选，用于玻璃内部切面。
 type Glyph = [tone: Tone, halfWidth: number, halfHeight: number, path: string, cuts?: string]
-const glyphs: Record<string, Glyph> = {
+const glyphs = {
   blob: ['gold', .91, .91, 'M0 -1A1 1 0 1 1 0 1A1 1 0 1 1 0 -1Z'],
   pebble: ['honey', .34, .173, 'M-.96 .15C-1.1 -.65 -.24 -1.25 .39 -.85C1.2 -.32 1.2 .75 .56 .89C-.22 1.04 -.81 .95 -.96 .15Z'],
   bean: ['mint', .251, .173, 'M-.92 -.55C-.63 -1.37 -.06 -.01 .41 -.65C.93 -1.36 1.29 .05 .6 .73C-.16 1.42 -1.22 .54 -.92 -.55Z'],
@@ -31,6 +31,15 @@ const glyphs: Record<string, Glyph> = {
   heart: ['pink', .302, .268, 'M0 -.56C-.52 -1.54 -1.67 -.35 -.48 .53L0 1 .48 .53C1.67 -.35 .52 -1.54 0 -.56Z'],
   sparkle: ['lemon', .23, .254, 'M0 -1Q.11 -.1 1 0Q.11 .1 0 1Q-.11 .1 -1 0Q-.11 -.1 0 -1Z'],
   star6: ['lemon', .32, .33, 'M0 -1L.29 -.51 .89 -.5 .597 0 .89 .5 .29 .51 0 1 -.29 .51 -.89 .5 -.597 0 -.89 -.5 -.29 -.51Z'],
+} satisfies Record<string, Glyph>
+
+// 图案类型直接取自可绘制的路径，保留自动、关闭和手动指定图案的能力。
+type GlyphId = keyof typeof glyphs
+export type PetShape = GlyphId | 'auto' | 'none'
+
+/** 校验宿主指定的图案，避免维护第二张图案选择表。 */
+export function isPetShape(value: unknown): value is PetShape {
+  return value === 'auto' || value === 'none' || (typeof value === 'string' && Object.hasOwn(glyphs, value))
 }
 
 const background = new Set(['arch', 'horseshoe', 'blob', 'squircle'])
@@ -83,10 +92,8 @@ function accent(id: string, x: number, y: number, t: number) {
   }
 }
 
-export function drawShape(s: Surface, p: Pose, shape: string, age: number,
+export function drawShape(s: Surface, p: Pose, id: GlyphId, age: number,
                           outline: boolean, reduced: boolean) {
-  if (shape === 'auto' || shape === 'none' || !Object.hasOwn(glyphs, shape)) return
-  const id = shape
   const glyph = glyphs[id]
   const [tone, w, h] = glyph
   const backdrop = background.has(id)

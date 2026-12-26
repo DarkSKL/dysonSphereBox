@@ -3,6 +3,7 @@ import {
   provide, shallowRef, watch, type CSSProperties, type InjectionKey, type Ref, type ShallowRef,
 } from 'vue'
 import {useRoute} from 'vue-router'
+import {petOverlayVisible} from '../../services/pet-overlay'
 
 // =============== 宠物停靠位置 ===============
 // 说明：位置只在当前外壳内共享。路由开始换页时先测量旧位置，避免缓存页移出文档后丢失坐标。
@@ -33,7 +34,9 @@ export function usePagePetDock() {
   onActivated(attach)
   onDeactivated(detach)
   onBeforeUnmount(detach)
-  const settled = computed(() => !!target.value && dock.value === target.value && !transitioning.value)
+  // 外窗占用宠物时，主控页暂停依赖中心球的光效和提示。
+  const settled = computed(() => !!target.value && dock.value === target.value
+    && !transitioning.value && !petOverlayVisible.value)
   return {petDock: target, settled, appearance}
 }
 
@@ -86,7 +89,8 @@ export function usePetTransition(button: Ref<HTMLElement | undefined>, motion: R
     }
   }, {flush: 'sync'})
 
-  watch(motion, enabled => { if (!enabled) finish() })
+  // 外窗接管或关闭动画时同步结束位移，避免延迟的动画回调把按钮搬回旧页面。
+  watch(motion, enabled => { if (!enabled) finish() }, {flush: 'sync'})
   onMounted(() => window.addEventListener('resize', finish))
   onBeforeUnmount(() => {
     window.removeEventListener('resize', finish)

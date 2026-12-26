@@ -543,7 +543,7 @@ let restartingApp = false;
 let shuttingDown = false;
 let stopBackendWatcher = () => {};
 
-// 1. t=0 启动 Vite（与 bindings 生成、Go 开发版编译完全三路并行）
+// 1. 尽早启动 Vite，开发端口就绪前可以并行准备其余资源。
 let viteExited = false;
 const viteArgs = [VITE_BIN, '--port', String(vitePort), '--strictPort'];
 if (cliOpts.bypassViteLock) {
@@ -571,14 +571,14 @@ const cleanupNextBinary = () => {
   }
 };
 
-// 2. 启动期并行执行：Vite 就绪探测 +（按需）bindings 单次生成 + Go 开发版编译
+// 2. 悬浮页仅打包渲染器和 Vue 占位组件，与 Vite、绑定生成、Go 开发版编译并行。
 if (needsInitialBindings) {
   console.log('[dev] 检测到 Go 绑定接口变更，并行启动 Vite、生成 bindings 与编译桌面端...');
 } else {
   console.log('[dev] Go 绑定接口未变更，跳过启动期 bindings，并行启动 Vite 与编译桌面端...');
 }
 
-const [bindingsInitRes, devBuildInitRes, viteReadyRes] = await Promise.all([
+const [bindingsInitRes, devBuildInitRes, viteReadyRes, petBuild] = await Promise.all([
   needsInitialBindings
     ? generateBindingsOnce({silentOnCompileError: false, reason: 'startup', wailsConfig})
     : Promise.resolve({code: 0}),
@@ -587,9 +587,12 @@ const [bindingsInitRes, devBuildInitRes, viteReadyRes] = await Promise.all([
     console.error(`[dev] ${err.message}`);
     return 'vite-failed';
   }),
+  runCommandCaptured(process.execPath, [join(FRONTEND_DIR, 'tools', 'build-pet.mjs')], {cwd: FRONTEND_DIR}),
 ]);
 
-if (bindingsInitRes.code !== 0 || devBuildInitRes.code !== 0 || viteReadyRes !== 'ok' || viteExited) {
+if (petBuild.stdout) process.stdout.write(petBuild.stdout);
+if (petBuild.stderr) process.stderr.write(petBuild.stderr);
+if (bindingsInitRes.code !== 0 || devBuildInitRes.code !== 0 || viteReadyRes !== 'ok' || viteExited || petBuild.code !== 0) {
   await shutdownAll(1);
 }
 

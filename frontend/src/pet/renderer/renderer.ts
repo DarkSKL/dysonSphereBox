@@ -2,32 +2,26 @@ import { effects, particles } from './orb-effects'
 import { eyes, type EyeTransition } from './orb-eyes'
 import { isSignalState } from './orb-signals'
 import { blend, blink, fallingAsleep, pose, type Pose } from './orb-motion'
-import { drawShape } from './orb-shapes'
+import { drawShape, type PetShape } from './orb-shapes'
 import { ease, mix, Surface, TAU } from './orb-surface'
 import type { PetTheme } from './palette'
-import type { PetShape, PetState } from './catalog'
+import type { Frame } from './timeline'
 
-export type Frame = {
-  state: PetState
-  sleepProgress?: number
+// =============== 画布外观 ===============
+// 说明：材质、图案和采样倍率只用于绘制，切换外观不会重置时间线。
+export interface Appearance {
+  theme: PetTheme
   shape: PetShape
   outline: boolean
-  time: number
-  age: number
-  gazeX: number
-  gazeY: number
-  blink: number
-  spin: number
-  bounce: number
-  burst: number
-  reduced: boolean
+  excitation: number
+  backingScale: number
 }
 
 /** 宿主管理画布尺寸和时间，主题只影响材质，切换时沿用当前姿态。 */
 export function createRenderer(
-  canvas: HTMLCanvasElement, onFrame?: (power: number, lift: number) => void,
-): (frame: Frame, theme: PetTheme) => void {
-  const surface = new Surface(canvas)
+  canvas: HTMLCanvasElement, instrument: boolean, onFrame?: (power: number, lift: number) => void,
+): (frame: Frame, appearance: Appearance) => void {
+  const surface = new Surface(canvas, instrument)
   let previous: Pose | undefined
   let transition: Pose | undefined
   let oldEyes: EyeTransition | undefined
@@ -38,9 +32,10 @@ export function createRenderer(
   let started = 0
   let yaw = 0, pitch = 0
 
-  return (frame, theme) => {
+  return (frame, appearance) => {
     if (!canvas.width || !canvas.height) return
-    const { reduced, shape, outline, time, age, state, gazeX: x, gazeY: y } = frame
+    const { theme, shape, outline, excitation, backingScale } = appearance
+    const { reduced, time, age, state, gazeX: x, gazeY: y } = frame
     const dt = time - lastTime
     const reset = reduced || lastReduced || !previous || dt < 0
     const face = frame.sleepProgress === undefined
@@ -81,7 +76,7 @@ export function createRenderer(
     const lift = Math.min(.222, face.lift + (reduced ? 0 : .176 * frame.bounce))
 
     surface.begin(theme, lift, yaw + face.yaw + spin, pitch + face.nod,
-      face.roll + .059 * yaw, face.light)
+      face.roll + .059 * yaw, face.light, backingScale)
     try {
       // 任务信号只绘制在眼睛里，避免装饰图形分散注意力。
       if (!isSignalState(state)) {
@@ -91,7 +86,10 @@ export function createRenderer(
           if (frame.burst >= 0) particles(surface, frame.burst)
         }
       }
-      eyes(surface, face, state, age, oldEyes, k)
+      // 仪表灯珠按面层覆盖绘制，镜片反光始终叠在点阵前面。
+      if (instrument) surface.ctx.globalCompositeOperation = 'source-over'
+      eyes(surface, face, state, age, oldEyes, k, excitation)
+      surface.reflect(face.light)
     } finally {
       surface.end()
     }

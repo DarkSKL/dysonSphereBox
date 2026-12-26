@@ -4,8 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "npm run build:pet",
     "dev": "vite",
     "build": "node tools/build-runner.mjs",
+    "build:pet": "node tools/build-pet.mjs",
     "typecheck": "vue-tsc --noEmit --incremental --tsBuildInfoFile .cache/vue-tsc.tsbuildinfo",
     "models:prepare": "node tools/model-compression/prepare.mjs",
     "models:compare": "node tools/model-compression/prepare.mjs --compare",

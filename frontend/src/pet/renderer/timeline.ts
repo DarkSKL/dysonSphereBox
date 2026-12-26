@@ -1,8 +1,22 @@
-import { states, type PetAction, type PetMode, type PetShape, type PetState } from './catalog';
-import type { Frame } from './renderer';
+import type { PetAction, PetState } from './catalog';
 
-const FOOTER: PetState[] = ['curious', 'bored', 'happy', 'playful'];
-const HERO: PetState[] = ['waking', 'idle', 'happy', 'idle', 'curious'];
+// =============== 动画时间线 ===============
+// 说明：只输出动作、表情和视线的采样结果，绘制材质和像素倍率由画布宿主持有。
+export type Frame = {
+  state: PetState;
+  sleepProgress?: number;
+  time: number;
+  age: number;
+  gazeX: number;
+  gazeY: number;
+  blink: number;
+  spin: number;
+  bounce: number;
+  burst: number;
+  reduced: boolean;
+};
+
+const COMPANION_STATES: PetState[] = ['curious', 'bored', 'happy', 'playful'];
 const STILL_EYES = new Set(['sleeping', 'peeking', 'powering-down']);
 // 笑眼本身是闭合的，打招呼时移走指针也要保留弧度，避免自动眨眼压平笑脸。
 const OWN_BLINK = new Set(['waking', 'drowsy', 'spawning', 'humming', 'happy', 'laughing']);
@@ -47,15 +61,14 @@ function jumpAt(seconds: number): number {
 
 /** 时间单位为秒。外部仅在可见且允许动画时推进时钟。 */
 export class Timeline {
-  public mode: PetMode = 'footer';
-  public step = 1;
+  // 只有日常陪伴会随机切换表情。指定表情与主动入睡均由宿主接管。
+  private companion = true;
 
   private time = 0;
   private baseState: PetState = 'idle';
   private age = 0;
   private duration = random(5, 8);
   private lastVisit?: PetState;
-  private heroIndex = 0;
   private lastInteraction = 0;
   private lastMove = -Infinity;
   private nearby = false;
@@ -91,11 +104,11 @@ export class Timeline {
 
   // 手动入睡只播放一次。业务单独指定的“犯困”没有结束时间，仍然保留原来的循环。
   public get fallingAsleep(): boolean {
-    return this.mode === 'manual' && this.baseState === 'drowsy' && this.duration !== Infinity;
+    return !this.companion && this.baseState === 'drowsy' && this.duration !== Infinity;
   }
 
   public fallAsleep(): void {
-    this.select('manual', 'drowsy');
+    this.select('drowsy');
     this.clearGaze(true);
     this.duration = FALL_ASLEEP_SECONDS;
   }
@@ -104,13 +117,18 @@ export class Timeline {
   public displayState(reduced: boolean): PetState {
     if (!reduced) return this.state;
     if (this.fallingAsleep) return 'sleeping';
-    return this.mode === 'manual' ? this.baseState : 'idle';
+    return this.companion ? 'idle' : this.baseState;
   }
 
-  public select(mode: PetMode, state = this.baseState): void {
-    this.mode = mode;
-    this.step = 1;
-    this.heroIndex = 0;
+  /** 关闭动画时完成入睡，恢复时跳过静态模式已经显示过的唤醒片段。 */
+  public settleMotion(reduced: boolean): void {
+    if (reduced && this.fallingAsleep) this.select('sleeping');
+    else if (!reduced && this.companion && this.state === 'waking') this.select(null);
+  }
+
+  /** 指定表情从头播放，空值让小球恢复陪伴并接续睡眠或半醒姿态。 */
+  public select(state: PetState | null): void {
+    this.companion = state === null;
     this.lastVisit = undefined;
     this.lastInteraction = this.time;
     this.curiousAfter = this.time;
@@ -120,23 +138,15 @@ export class Timeline {
     this.nextBlink = this.time + random(1.6, 4.1);
     this.doubleBlink = false;
     this.age = 0;
-    if (mode === 'manual') {
-      this.enter(state, Infinity);
-    } else if (mode === 'all') {
-      this.enter(states[0].id, 3.8);
-    } else if (mode === 'footer') {
-      // 手动唤醒也复用原有的睁眼动作，结束后回到日常陪伴。
-      if (this.baseState === 'sleeping' || this.baseState === 'peeking') this.interact(false);
-      else this.enter('idle', random(5, 8));
-    } else {
-      this.enter('waking', 2.4);
-    }
+    if (state !== null) this.enter(state, Infinity);
+    else if (this.baseState === 'sleeping' || this.baseState === 'peeking') this.interact(false);
+    else this.enter('idle', random(5, 8));
   }
 
   private enter(state: PetState, duration: number): void {
     this.baseState = state;
     this.duration = duration;
-    if (state === 'curious' && this.mode === 'footer') {
+    if (state === 'curious' && this.companion) {
       this.noticed = true;
       this.curiousAfter = this.time + CURIOUS_COOLDOWN;
     }
@@ -149,21 +159,12 @@ export class Timeline {
   }
 
   private advance(): void {
-    if (this.mode === 'all') {
-      this.step = this.step % states.length + 1;
-      this.enter(states[this.step - 1].id, 3.8);
-    } else if (this.mode === 'statement') {
-      this.enter('idle', Infinity);
-    } else if (this.mode === 'hero') {
-      this.heroIndex = this.heroIndex % (HERO.length - 1) + 1;
-      const next = HERO[this.heroIndex];
-      this.enter(next, next === 'idle' ? random(4, 6.5) : 2.8);
-    } else if (this.baseState === 'drowsy') {
+    if (this.baseState === 'drowsy') {
       this.enter('sleeping', Infinity);
     } else if (this.baseState === 'playful') {
       this.enter('happy', 1.8);
     } else if (this.baseState === 'idle') {
-      const choices = FOOTER.filter((id) =>
+      const choices = COMPANION_STATES.filter((id) =>
         id !== this.lastVisit && (id !== 'curious' || this.time >= this.curiousAfter),
       );
       this.lastVisit = choices[Math.floor(Math.random() * choices.length)];
@@ -174,7 +175,7 @@ export class Timeline {
   }
 
   private interact(greet: boolean): void {
-    if (this.mode !== 'footer') {
+    if (!this.companion) {
       return;
     }
     this.lastInteraction = this.time;
@@ -207,7 +208,7 @@ export class Timeline {
   }
 
   private leaveNearby(): void {
-    if (this.nearby && this.mode === 'footer' && this.baseState === 'curious') {
+    if (this.nearby && this.companion && this.baseState === 'curious') {
       this.duration = Math.min(this.duration, this.age + 0.58);
       this.nextBlink = this.time + 0.32;
     }
@@ -224,8 +225,8 @@ export class Timeline {
     this.interact(false);
     this.lastMove = this.time;
     // 指针移动优先于随机待机动作。保留主动问候、正在唤醒和看向指针的歪头表情。
-    if (this.mode === 'footer' && this.time >= this.greetingEnd) {
-      if (this.baseState !== 'curious' && FOOTER.includes(this.baseState)) {
+    if (this.companion && this.time >= this.greetingEnd) {
+      if (this.baseState !== 'curious' && COMPANION_STATES.includes(this.baseState)) {
         this.age = 0;
         this.enter('idle', random(5, 8));
       }
@@ -333,9 +334,9 @@ export class Timeline {
 
   public tick(dt: number): void {
     this.time += dt;
-    // 打招呼暂时接管表情，结束后接着播放原片段，保留轮播位置。
+    // 打招呼暂时接管表情，结束后接着播放原片段，保留原来的动作进度。
     this.age += Math.min(dt, Math.max(0, this.time - this.greetingEnd));
-    if (this.mode === 'footer') {
+    if (this.companion) {
       this.updateCompanion();
     }
     while (this.age >= this.duration) {
@@ -345,15 +346,13 @@ export class Timeline {
     this.updateEyes(dt);
   }
 
-  public frame(shape: PetShape, outline: boolean, reduced: boolean): Frame {
+  public frame(reduced: boolean): Frame {
     const age = this.time < this.greetingEnd ? this.time - this.greetingStart : this.age;
     const spin = (this.time - this.spinStart) / 1.05;
     const burst = (this.time - this.burstStart) / 0.96;
     return {
       state: this.displayState(reduced),
       sleepProgress: !reduced && this.fallingAsleep ? this.age / this.duration : undefined,
-      shape,
-      outline,
       reduced,
       time: reduced ? 0 : this.time,
       age: reduced ? .82 : age,

@@ -1,4 +1,4 @@
-import {petPalettes, type PetTheme} from '../../../packages/orb-pet'
+import {petPalettes, type PetTheme} from '../../../pet/renderer'
 
 // =============== 点阵字模 ===============
 // 说明：按行用五位二进制描述一个数字。以圆点复用宠物眼睛的材质，字模只在换肤时绘制。
