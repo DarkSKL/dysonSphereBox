@@ -13,6 +13,7 @@ import (
 
 	"DysonSphereBox/core"
 	environmentHelper "DysonSphereBox/helper/environment"
+	envpath "DysonSphereBox/helper/environment/pathops"
 	"DysonSphereBox/helper/modDependence/modownership"
 	environmentModel "DysonSphereBox/model/environment"
 	"gorm.io/gorm"
@@ -116,7 +117,7 @@ func ReconcileLocalResourceStates(ctx context.Context) error {
 		// 即使库源同时消失，也不能丢弃旧游戏目录的文件归属证据。
 		canClean := true
 		for _, synced := range files {
-			if synced.Kind != item.Kind || !service.syncedRecordTargetMatchesCurrentRoot(synced, currentRoots[item.Kind]) {
+			if synced.Kind != item.Kind || !envpath.MatchesSyncTarget(synced, currentRoots[item.Kind]) {
 				canClean = false
 				break
 			}

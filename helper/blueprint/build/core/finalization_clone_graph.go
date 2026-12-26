@@ -4,7 +4,6 @@ package build
 // 使用：定稿冻结和每次终检建立独占临时图；边界：不用反射，不复制任务回调，保留循环引用及图内指针身份。
 
 import (
-	"maps"
 	"slices"
 
 	blueprint "DysonSphereBox/helper/blueprint"
@@ -1891,44 +1890,6 @@ func (c *finalizationCloner) blueprintDocument(v blueprint.Document) blueprint.D
 	out.EnvelopeFields = copyFinalizationSlice(c, v.EnvelopeFields, func(v string) string { return c.copyString(v) })
 	out.OriginalGzip = copyFinalizationSlice(c, v.OriginalGzip, func(v byte) byte { return v })
 	out.Summary = c.blueprintSummary(v.Summary)
-	return out
-}
-
-// quantDatasetInfo 职责：复制DatasetInfo的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
-func (c *finalizationCloner) quantDatasetInfo(v quant.DatasetInfo) quant.DatasetInfo {
-	out := v
-	out.Key = c.copyString(v.Key)
-	out.Name = c.copyString(v.Name)
-	out.GameVersion = c.copyString(v.GameVersion)
-	out.DataVersion = c.copyString(v.DataVersion)
-	return out
-}
-
-// quantItem 职责：复制Item的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
-func (c *finalizationCloner) quantItem(v quant.Item) quant.Item {
-	out := v
-	out.Name = c.copyString(v.Name)
-	return out
-}
-
-// quantDataset 职责：复制Dataset的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
-func (c *finalizationCloner) quantDataset(v quant.Dataset) quant.Dataset {
-	out := v
-	out.Info = c.quantDatasetInfo(v.Info)
-	out.ExactItems = maps.Clone(v.ExactItems)
-	out.ExactRecipes = copyFinalizationMap(c, v.ExactRecipes, func(i int) int { return i }, func(v quant.ExactRecipeNumbers) quant.ExactRecipeNumbers {
-		v.ItemCounts = slices.Clone(v.ItemCounts)
-		v.ResultCounts = slices.Clone(v.ResultCounts)
-		return v
-	})
-	out.Items = copyFinalizationSlice(c, v.Items, func(v quant.Item) quant.Item { return c.quantItem(v) })
-	out.Recipes = copyFinalizationSlice(c, v.Recipes, func(v quant.Recipe) quant.Recipe { return c.quantRecipe(v) })
-	out.ByID = copyFinalizationMap(c, v.ByID, func(v int) int { return v }, func(v quant.Item) quant.Item { return c.quantItem(v) })
-	out.ByName = copyFinalizationMap(c, v.ByName, func(v string) string { return c.copyString(v) }, func(v quant.Item) quant.Item { return c.quantItem(v) })
-	out.RecipeByID = copyFinalizationMap(c, v.RecipeByID, func(v int) int { return v }, func(v int) int { return v })
-	out.Choices = copyFinalizationMap(c, v.Choices, func(v string) string { return c.copyString(v) }, func(v []int) []int { return copyFinalizationSlice(c, v, func(v int) int { return v }) })
-	out.ExternalOnly = copyFinalizationMap(c, v.ExternalOnly, func(v string) string { return c.copyString(v) }, func(v bool) bool { return v })
-	out.Order = copyFinalizationSlice(c, v.Order, func(v string) string { return c.copyString(v) })
 	return out
 }
 

@@ -50,16 +50,32 @@ type State struct {
 	Pending []string `json:"pending"`
 }
 
-// RelayAdmissionView 是本地独立维护的 Relay 准入投影。
+// NoticeView 职责：保存离房和管理原因；使用：Wails 投影和缓存页面恢复；边界：纯文本显示，不触发自动加入。
+type NoticeView struct {
+	// Code 职责：管理原因码；使用：中文码表；边界：0 时只展示 Message。
+	Code int `json:"code"`
+	// Message 职责：安全原因说明；使用：补充默认文案；边界：不渲染 HTML。
+	Message string `json:"message"`
+}
+
+// RelayAdmissionView 职责：描述本地独立维护的中继准入提示；使用：成员重试；边界：不改变房间和链路状态。
 type RelayAdmissionView struct {
-	SessionID   string `json:"sessionId"`
-	RoomID      string `json:"roomId"`
-	Stage       string `json:"stage"`
-	Status      string `json:"status"`
-	ErrorCode   int    `json:"errorCode"`
+	// SessionID 产生准入事件的会话标识。
+	SessionID string `json:"sessionId"`
+	// RoomID 本次容量提示所属房间。
+	RoomID string `json:"roomId"`
+	// Stage 中继拒绝所处的连接阶段。
+	Stage string `json:"stage"`
+	// Status 服务端确认的拒绝类型。
+	Status string `json:"status"`
+	// ErrorCode 服务端给出的容量原因码。
+	ErrorCode int `json:"errorCode"`
+	// RelayPeerID 发生拒绝的指定中继标识。
 	RelayPeerID string `json:"relayPeerId"`
-	AtMs        int64  `json:"atMs"`
-	Retrying    bool   `json:"retrying"`
+	// AtMs 服务端事件时间，单位毫秒。
+	AtMs int64 `json:"atMs"`
+	// Retrying 标识本轮手动重试是否仍在进行。
+	Retrying bool `json:"retrying"`
 }
 
 // ConnectionView 是控制链路状态。

@@ -15,6 +15,7 @@ import (
 
 	"DysonSphereBox/core"
 	environmentHelper "DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/environment/desktop"
 	marketHelper "DysonSphereBox/helper/market"
 	"DysonSphereBox/helper/modDependence/engine/paths"
 	"DysonSphereBox/helper/modDependence/fileops"
@@ -195,12 +196,7 @@ func (service *EnvironmentManagerService) scanLibraryMods() ([]environmentHelper
 // 使用：环境页模组工具栏“打开目录”调用。
 // 边界：只打开目录；目录不存在时创建空目录以便用户导入资源。
 func (service *EnvironmentManagerService) OpenModLibraryDir() error {
-	resolver := environmentHelper.Resolver{}
-	path, err := resolver.LibraryRoot("plugins")
-	if err != nil {
-		return err
-	}
-	return openDirectory(path)
+	return desktop.OpenLibraryDirectory("plugins")
 }
 
 // OpenModRealDir 打开游戏真实 Mod 目录。
@@ -213,7 +209,7 @@ func (service *EnvironmentManagerService) OpenModRealDir() error {
 	if modRoot.Path == "" || !modRoot.Exists {
 		return fmt.Errorf("未找到真实 Mod 目录")
 	}
-	return openExistingDirectory(modRoot.Path)
+	return desktop.OpenExistingDirectory(modRoot.Path)
 }
 
 // upsertScannedModItems 职责：从本次扫描结果中仅登记已成功提交或复用的包。
@@ -232,7 +228,7 @@ func (service *EnvironmentManagerService) upsertScannedModItemsWithPublish(mods 
 		byName[strings.ToLower(environmentHelper.ModLibraryDirName(mod.LibraryPath))] = mod
 	}
 	now := time.Now()
-	return writeEnvironmentIndex(core.GLOBAL.DB, func(tx *gorm.DB) error {
+	return service.writeEnvironmentIndex(core.GLOBAL.DB, func(tx *gorm.DB) error {
 		for _, dir := range imported {
 			mod, ok := byName[strings.ToLower(dir.Name)]
 			if !ok || !mod.Supported {

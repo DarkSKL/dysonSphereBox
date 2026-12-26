@@ -118,9 +118,6 @@ func (p *Plan) EnableLocal(item environment.ModResource, layout environment.BepI
 	return records, nil
 }
 
-// HasLocalFiles 职责：判断当前库项是否仍有游戏侧清单。使用：删除前即使状态异常也必须检查。边界：不以列表状态代替同步证据。
-func (v *Inventory) HasLocalFiles(id string) bool { return len(v.localFiles[id]) > 0 }
-
 // LibraryManaged 职责：判断库目录或可信的作者包名是否与市场重合。使用：资源页提示。边界：最终切换由实际文件计划和数据库决定。
 func LibraryManaged(dirs map[string]struct{}, item environment.ModResource) bool {
 	if environment.IsInstallerManagedDir(dirs, environment.ModLibraryDirName(item.LibraryPath)) {
@@ -128,16 +125,6 @@ func LibraryManaged(dirs map[string]struct{}, item environment.ModResource) bool
 	}
 	_, ok := dirs[resourceIdentity(item)]
 	return ok
-}
-
-// RepairLocal 职责：按用户选定方向修复已登记文件；使用：调用方持有模组写锁；边界：原提交回调继续在单笔事务内运行。
-func (p *Plan) RepairLocal(library string, rows []em.EnvSyncedFile, restoreGame bool, finalize func(*gorm.DB) error) error {
-	return p.RepairLocalAndReportMissing(library, rows, restoreGame, func(tx *gorm.DB, _ int) error {
-		if finalize != nil {
-			return finalize(tx)
-		}
-		return nil
-	})
 }
 
 // RepairLocalAndReportMissing 职责：修复已登记文件并报告未能回写的数量；使用：调用方持有模组写锁；边界：只有镜像回写可跳过真正缺失的游戏文件，其登记原样保留。

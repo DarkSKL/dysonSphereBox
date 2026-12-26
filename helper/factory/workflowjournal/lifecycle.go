@@ -10,7 +10,7 @@ import (
 
 // Reserve 职责：在任何取消旧任务或校验输入之前原子占用新身份；使用：服务 Generate 入口；边界：无图无事件，必须以 BindPlan 或 FinishBeforeStart 完结，同 ID 拒绝。
 func (s *Store) Reserve(taskID string) (*Writer, error) {
-	return s.start(taskID, workflow.PlanDescription{}, "running", "pending", "等待装载实际冻结计划")
+	return s.start(taskID, workflow.PlanDescription{}, false, "pending", "等待装载实际冻结计划")
 }
 
 // BindPlan 职责：将已预留任务绑定到实际执行的冻结图；使用：WithWorkflowStart 回调；边界：只能绑定一次，容量不足保留指纹及不可用说明，不能因此改变业务结果。

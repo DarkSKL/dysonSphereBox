@@ -46,12 +46,7 @@ type graph struct {
 	limitErr error
 }
 
-// Resolve 职责：通过项目市场目录解析主包及其依赖。使用：安装引擎入口。边界：兼容按无版本身份或完整组件键索引的安装快照，根组件位于输出末尾。
-func Resolve(ctx context.Context, pack api.RemoteModPackageDTO, installed map[string]domain.Component) ([]domain.Component, error) {
-	return ResolveWithCatalog(ctx, pack, installed, NewCatalog())
-}
-
-// ResolveWithCatalog 职责：通过指定目录解析主包及其依赖。使用：离线或确定性测试。边界：普通包优先复用本地，整合包使用精确版本。
+// ResolveWithCatalog 职责：通过指定目录解析主包及其依赖。使用：安装服务传入本次任务的市场目录。边界：普通包优先复用本地，整合包使用精确版本。
 func ResolveWithCatalog(ctx context.Context, pack api.RemoteModPackageDTO, installed map[string]domain.Component, catalog Catalog) ([]domain.Component, error) {
 	if err := domain.Check(ctx); err != nil {
 		return nil, err

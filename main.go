@@ -67,8 +67,8 @@ func main() {
 			ZoomFactor:           1,
 			DisablePinchZoom:     true,
 		},
-		// Wails 2.12 在创建控制器前处理 DisableWebViewDrop，会触发空指针；
-		// 保留文件拖入桥接，拖入文件或链接的默认导航由前端入口阻止。
+		// 桌面宿主启用文件拖入桥接，供页面接收本地文件。
+		// 前端入口通过 installWebviewDropGuard 阻止拖入文件或链接引发的默认导航。
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop: true,
 		},

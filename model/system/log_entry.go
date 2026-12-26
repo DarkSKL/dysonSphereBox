@@ -11,8 +11,8 @@ import (
 
 // LogEntry 保存 schemaVersion=2 的统一日志事件。
 // 职责：以 action/source/reason/namespace/data/handler 为核心保存可诊断事实。
-// 使用：诊断采集器写入，日志服务查询。
-// 边界：JSONL 是原始证据，本表是可重建索引；字段不表达未经验证的根因。
+// 使用：日志索引服务接收诊断事件、回放 JSONL 并导入旧版 system_logs，供查询和导出。
+// 边界：当前诊断事件以 JSONL 为原始记录，旧表迁入的事件用 legacy- 前缀标识。
 type LogEntry struct {
 	// ID 职责：保存日志唯一标识；使用：查询和导出；边界：不作为业务去重键。
 	ID string `json:"id" gorm:"primaryKey;type:varchar(40);comment:日志唯一标识;column:id"`
@@ -38,7 +38,7 @@ type LogEntry struct {
 	SessionID string `json:"sessionId" gorm:"type:varchar(40);not null;index:idx_log_entry_session_time,priority:1;comment:运行会话;column:session_id"`
 	// OperationID 职责：保存一次操作关联号；使用：聚合时间线；边界：无法关联时为空。
 	OperationID string `json:"operationId" gorm:"type:varchar(40);index:idx_log_entry_operation_time,priority:1;comment:操作关联;column:operation_id"`
-	// AppVersion 职责：保存盒子版本；使用：回归诊断；边界：未知版本为空。
+	// AppVersion 职责：保存盒子版本；使用：回归诊断；边界：迁移旧日志时用 unknown 标记无法还原的版本。
 	AppVersion string `json:"appVersion" gorm:"type:varchar(64);index;comment:应用版本;column:app_version"`
 	// DeletedAt 职责：持久化用户删除标记；使用：列表、导出及文件回放排除已删除记录；边界：不改写原始 JSONL 证据。
 	DeletedAt gorm.DeletedAt `json:"-" gorm:"index;column:deleted_at"`

@@ -87,6 +87,31 @@ func EnumerateTransportCandidates(ctx context.Context, input *PreparedInput, opt
 	return result, nil
 }
 
+// transportCandidateRouteCount 职责：按明确带/臂档位与固定跨度统计实际供需路线数；使用：大厂排序探针。
+// 边界：独立规范设置及物流摘要与同一档位一致，七端口和双排仍走原规划；错误仅表示无法估计，不删除候选。
+func transportCandidateRouteCount(ctx context.Context, input *PreparedInput, spec TransportCandidateSpec, span float64) (int, error) {
+	// 探针继承已核验生产事实，与正式候选使用相同的只读份额缓存键。
+	ctx = context.WithValue(ctx, transportRowSourceKey{}, input)
+	probe, err := input.newAssembly(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	setting := input.request.Setting
+	setting.BeltLv, setting.InserterLv = spec.BeltLevel, spec.InserterLevel
+	setting, err = normalizeSetting(setting)
+	if err != nil {
+		return 0, err
+	}
+	probe.setting, probe.logistics = setting, newLogisticsSummary(*input.graph, setting)
+	probe.denseSpatial, probe.denseMaxSpan, probe.denseCapacityFill = true, span, true
+	request := input.request
+	request.Setting = setting
+	if _, err := probe.planTransportRows(ctx, request, input.dataset); err != nil {
+		return 0, err
+	}
+	return len(probe.transportRoutes), nil
+}
+
 // ApplyTransportCandidate 职责：只应用一个明确运输档位并生成不可变计划；使用：运输再准备第一步；边界：不自动升档、不执行容量校验、不重载设备数据或流图。
 func ApplyTransportCandidate(ctx context.Context, input *PreparedInput, spec TransportCandidateSpec) (*InputTransportPlan, error) {
 	if err := ctx.Err(); err != nil {

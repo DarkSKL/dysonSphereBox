@@ -1,8 +1,8 @@
 package registry
 
-// 文件职责：查询稳定安装及当前游戏目录内的托管路径。
-// 使用：市场列表、资源库和依赖解析读取已安装登记。
-// 边界：仅兼容查询入口读取全局数据库，不写进度、不扫描游戏文件。
+// 文件职责：查询稳定安装的根包键和可复用的活动组件。
+// 使用：市场列表、依赖解析和环境检查读取已安装登记。
+// 边界：通过安装器共享入口读取数据库，不写进度、不扫描游戏文件。
 
 import (
 	"strings"
@@ -10,11 +10,9 @@ import (
 	installstate "DysonSphereBox/constant/modDependence/install"
 	"DysonSphereBox/constant/modDependence/source"
 	"DysonSphereBox/helper/modDependence/engine/domain"
-	"DysonSphereBox/helper/modDependence/engine/paths"
 	"DysonSphereBox/helper/modDependence/installer/shared"
 	"DysonSphereBox/helper/modDependence/modownership"
 	"DysonSphereBox/model/modDependence/installed"
-	"gorm.io/gorm"
 )
 
 // ListInstalledPackageKeys 返回活动的已安装根包键。
@@ -83,42 +81,4 @@ func InstalledThunderstoreComponents() (map[string]domain.Component, error) {
 		result[identity] = domain.FromInstalledComponent(row)
 	}
 	return result, nil
-}
-
-// currentManagedPaths 职责：限制索引为当前游戏根内的登记；使用：路径与插件目录查询；边界：目录不可用时返回空集合。
-func currentManagedPaths(db *gorm.DB) ([]string, error) {
-	root, err := modownership.CurrentRoot()
-	if err != nil {
-		return nil, nil
-	}
-	var rows []installed.ModInstalledFile
-	if err := db.Select("target_path", "relative_path").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	prefix := strings.TrimRight(paths.NormalizeForCompare(root), "/") + "/"
-	result := make([]string, 0, len(rows))
-	for _, row := range rows {
-		target, inRoot := strings.CutPrefix(paths.NormalizeForCompare(row.TargetPath), prefix)
-		if !inRoot {
-			continue
-		}
-		relative := managedRelative(row.RelativePath)
-		if relative == "" {
-			relative = "bepinex/" + target
-		}
-		result = append(result, relative)
-	}
-	return result, nil
-}
-
-// managedRelative 职责：统一现行与历史相对路径前缀；使用：摘要和托管索引；边界：空路径保留为空。
-func managedRelative(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return ""
-	}
-	relative := strings.TrimLeft(paths.NormalizeForCompare(value), "/")
-	if !strings.HasPrefix(relative, "bepinex/") {
-		relative = "bepinex/" + relative
-	}
-	return relative
 }

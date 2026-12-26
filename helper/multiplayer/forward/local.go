@@ -21,7 +21,6 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/libp2p/go-libp2p/core/protocol"
 )
 
 // LocalPort 是成员的一个本地端口展示项。
@@ -645,6 +644,3 @@ func (session *localUDPSession) close() {
 		_ = stream.Reset()
 	}
 }
-
-// protocolID 把字符串转换为 libp2p 协议 ID。
-func protocolID(value string) protocol.ID { return protocol.ID(value) }

@@ -266,3 +266,26 @@ func (b *builder) makeDenseFlyBoundaryMonitor(host *placed) {
 	monitor.flowMonitorHost = host
 	monitor.record.Yaw, monitor.record.Yaw2 = host.record.Yaw, host.record.Yaw
 }
+
+// rememberFlyDoseHosts 职责：在球面投影前登记单排已装配供剂带的宿主；使用：配送边界准备；边界：不替代终检的剂槽采样和物料可达性验证。
+func rememberFlyDoseHosts(rows []*transportRow) error {
+	if len(rows) != 1 {
+		return nil
+	}
+	l := rows[0].line
+	if l == nil || len(l.coaters) == 0 || l.coaterInput == nil {
+		return nil
+	}
+	belts := indexFinalCoaterBelts(l.all)
+	for _, coater := range l.coaters {
+		host, err := assembledCoaterDoseHost(coater, belts)
+		if err != nil {
+			return err
+		}
+		if host != nil {
+			// 这里仍是装配坐标。球面重定位会缩放同一对节点的经向距离，终检比较实体身份。
+			coater.nativeAlignedDoseHost = host
+		}
+	}
+	return nil
+}

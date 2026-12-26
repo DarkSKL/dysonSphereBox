@@ -140,14 +140,6 @@ func (p *generationPreview) publishLocked(event Progress, terminal bool) {
 	publishProgress(ctx, event)
 }
 
-// publish 职责：串行发布候选快照；使用：最终获选快照分块；边界：不分配候选身份。
-func (p *generationPreview) publish(event Progress) {
-	lock := p.guard()
-	lock.Lock()
-	defer lock.Unlock()
-	p.publishLocked(event, false)
-}
-
 // start 职责：仅为已绑定完整Solve的候选创建平台；使用：装配器开始提交实体前；边界：外层组事件不能调用本方法造平台。
 func (p *generationPreview) start() {
 	lock := p.guard()

@@ -1,7 +1,7 @@
 package contract
 
 // 文件职责：定义已安装 Mod 包摘要的跨层契约。
-// 使用：v2/query 读取本地安装记录后构造，InstallerService 透出给资源页展示市场安装的模组。
+// 使用：engine/registry 的 ListInstalledPackageSummaries 汇总本地登记，供资源页展示和模组更新检查使用。
 // 边界：只描述展示字段，不执行文件操作、不暴露安装会话 manifest 或绝对目标路径。
 
 import "time"

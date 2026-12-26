@@ -47,12 +47,6 @@ func (index *polarStationIndex) add(item int16, point placement.Vector) {
 	group.index.add(point, point)
 }
 
-// conflicts 职责：仅查询阈值包围范围内的同类设施；使用：每次真实经向位置试探；边界：窄相位仍用原距离平方严格小于判断。
-func (index *polarStationIndex) conflicts(item int16, point placement.Vector) bool {
-	_, found := index.conflictMargin(item, point)
-	return found
-}
-
 // conflictMargin 职责：返回一个真实间距冲突的内余量；使用：保守经向步进；边界：余量不含外扩桶误差，不跨越可能有效的坐标。
 func (index *polarStationIndex) conflictMargin(item int16, point placement.Vector) (float64, bool) {
 	for _, other := range index.items {

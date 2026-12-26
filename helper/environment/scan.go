@@ -300,24 +300,6 @@ func ScanSaves(saveRoot string) ([]SaveResource, error) {
 	return resources, nil
 }
 
-// CountFirstLevelDirs 统计指定目录下一级目录数量。
-// 职责：为首次同步预览统计游戏侧已有 Mod 数量。
-// 使用：PreviewInitialSync 调用。
-// 边界：目录不存在返回 0；普通文件和模组暂存目录不计入。
-func CountFirstLevelDirs(root string) int {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return 0
-	}
-	count := 0
-	for _, entry := range entries {
-		if entry.IsDir() && !IsModStagingName(entry.Name()) {
-			count++
-		}
-	}
-	return count
-}
-
 // CountBlueprintFiles 统计蓝图根目录下可纳管蓝图文件数量。
 // 职责：为首次同步预览统计游戏侧已有蓝图文件。
 // 使用：PreviewInitialSync 调用。

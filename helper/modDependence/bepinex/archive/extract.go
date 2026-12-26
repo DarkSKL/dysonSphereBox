@@ -53,11 +53,6 @@ func CacheDirectory(dir string) (string, error) {
 	return absolute, nil
 }
 
-// ExtractPackage 职责：发布完整框架解压目录。使用：框架安装。边界：返回专用缓存中的目录。
-func ExtractPackage(bufferDir string, zipPath string, pkg *contract.BepInExPackage) (string, error) {
-	return ExtractPackageWithContext(context.Background(), bufferDir, zipPath, pkg)
-}
-
 // ExtractPackageWithContext 职责：解压和发布框架 ZIP，并传递取消信号。使用：可取消的框架安装。边界：只写专用缓存目录。
 // 逻辑流：检查归档与目标 => 私有目录解压 => 保留旧副本直至新目录替换成功 => 清理暂存文件。
 func ExtractPackageWithContext(ctx context.Context, bufferDir string, zipPath string, pkg *contract.BepInExPackage) (string, error) {

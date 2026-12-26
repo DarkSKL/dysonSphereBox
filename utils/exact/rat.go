@@ -91,11 +91,6 @@ func IsPositive(a *big.Rat) bool {
 	return Sign(a) > 0
 }
 
-// IsNonNegative 职责：判定有理数是否大于等于 0；使用：余额与非负速率检查；边界：nil 返回 true。
-func IsNonNegative(a *big.Rat) bool {
-	return Sign(a) >= 0
-}
-
 // Min 职责：返回两者中较小的新有理数；使用：贪心配对与自循环抵消；边界：nil 视为 0，不修改入参。
 func Min(a, b *big.Rat) *big.Rat {
 	left, right := Clone(a), Clone(b)
@@ -126,17 +121,6 @@ func MinCap(limit, candidate *big.Rat) *big.Rat {
 		return Clone(candidate)
 	}
 	return Min(limit, candidate)
-}
-
-// Sum 职责：精确累加一组有理数；使用：多份额汇总与端口合并；边界：空切片返回 0，不修改任何入参。
-func Sum(values ...*big.Rat) *big.Rat {
-	total := Zero()
-	for _, v := range values {
-		if v != nil && v.Sign() != 0 {
-			total.Add(total, v)
-		}
-	}
-	return total
 }
 
 // Float64 职责：将精确有理数投影到最近 IEEE-754 float64；使用：仅限最终 DTO 兼容边界或几何评分输出；边界：禁止用于业务守恒、拆路或容量比较。

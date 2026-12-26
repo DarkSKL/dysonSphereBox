@@ -6,7 +6,6 @@ package cache
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	ts "DysonSphereBox/apiDefinition/modDependence/thunderstore"
@@ -26,11 +25,6 @@ const (
 	thunderstorePackageCacheTTL = 6 * time.Hour
 )
 
-// ReadThunderstorePackages 职责：保留读取未过期索引的入口。使用：兼容已有调用。边界：离线回退通过带上下文入口选择。
-func ReadThunderstorePackages() ([]ts.Package, bool) {
-	return ReadThunderstorePackagesWithContext(context.Background(), false)
-}
-
 // ReadThunderstorePackagesWithContext 职责：读取并验证一个缓存快照。使用：加载器查询新鲜或过期目录。边界：取消、坏数据或未初始化 DB 视为无缓存。
 func ReadThunderstorePackagesWithContext(ctx context.Context, allowExpired bool) ([]ts.Package, bool) {
 	db := core.GLOBAL.DB
@@ -49,15 +43,6 @@ func ReadThunderstorePackagesWithContext(ctx context.Context, allowExpired bool)
 	}
 	packages, err := thunderstoreview.DecodeCatalog(row.Content)
 	return packages, err == nil && ctx.Err() == nil
-}
-
-// WriteThunderstorePackages 职责：保留写入已解码索引的入口。使用：兼容已有调用。边界：网络路径使用原始 JSON，无需再次序列化。
-func WriteThunderstorePackages(packages []ts.Package) {
-	if content, err := json.Marshal(packages); err == nil {
-		if _, err := thunderstoreview.DecodeCatalog(content); err == nil {
-			WriteThunderstoreCatalog(context.Background(), content, time.Now())
-		}
-	}
 }
 
 // WriteThunderstoreCatalog 职责：原子写入已验证的目录快照。使用：完整下载后调用。边界：上下文取消或较迟完成的旧请求不会覆盖更新快照。

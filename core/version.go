@@ -7,5 +7,5 @@ package core
 // Version 是当前应用版本。
 // 职责：保存当前构建的语义化版本标识。
 // 使用：发布构建时通过 -ldflags 注入，例如 -X DysonSphereBox/core.Version=v1.0.0。
-// 边界：开发环境未注入时保持 dev 标记，更新检查会把它视为可被正式版本更新。
+// 边界：未注入时使用 v0.0.0，更新检查按语义化版本比较。
 var Version = "v0.0.0"

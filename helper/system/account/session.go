@@ -28,7 +28,7 @@ var needChangePasswordState struct {
 }
 
 // sessionMutationState 职责：串行会话替换与响应副作用，记录登录/退出/切服代次。
-// 使用：SaveToken、请求快照及响应接受检查；边界：随机起点隔离重启前后的 WebView 缓存，静默续期保留当前代次。
+// 使用：会话替换、请求快照及响应接受检查；边界：随机起点隔离重启前后的 WebView 缓存，静默续期保留当前代次。
 var sessionMutationState = struct {
 	*sync.Mutex
 	generation uint64
@@ -187,22 +187,6 @@ func tokenLocked() (string, bool) {
 	return sessionMutationState.cachedToken, true
 }
 
-// SaveToken 保存服务端签发的账号 token。
-// 职责：写入 Account/Token 配置，供后续请求与重启后恢复会话使用。
-// 使用：登录成功或显式替换会话时调用；静默续期由 acceptAccountResponse 写入。
-// 边界：递增会话代次以作废旧响应；配置未初始化时返回错误，空 token 等同于清除。
-func SaveToken(token string) error {
-	sessionMutationState.Lock()
-	defer sessionMutationState.Unlock()
-	if err := saveTokenValue(token); err != nil {
-		return err
-	}
-	sessionMutationState.generation++
-	invalidateLocked()
-	setNeedChangePassword(false)
-	return nil
-}
-
 // saveTokenValue 职责：写入 token 配置；使用：持有会话锁的替换或续期流程；边界：不变更会话代次。
 func saveTokenValue(token string) error {
 	if sessionMutationState.stopping || !sessionReady() {
@@ -214,21 +198,6 @@ func saveTokenValue(token string) error {
 	sessionMutationState.tokenOwner = core.GLOBAL.Configure
 	sessionMutationState.cachedToken, sessionMutationState.tokenLoaded = token, true
 	return nil
-}
-
-// ClearSession 清除本地账号会话。
-// 职责：删除已保存 token 并重置强制改密状态。
-// 使用：注销、收到 401、切换服务器地址时调用。
-// 边界：只清除客户端状态，不通知服务端作废 token。
-func ClearSession() error {
-	sessionMutationState.Lock()
-	err := clearSessionLocked()
-	sessionMutationState.Unlock()
-	if err == nil {
-		emitSessionChange(systemConstant.AccountSessionChangeCleared, "本地账号会话已清除。")
-		notifySessionCleared()
-	}
-	return err
 }
 
 // clearSessionLocked 职责：提交清除后换代；使用：持锁退出、失效、登录和切服；边界：落库失败时保留原作用域并返回错误。
@@ -321,8 +290,8 @@ func needPasswordLocked() bool {
 
 // sessionClearedHooks 保存会话清除后的回调。
 // 职责：让依赖账号会话的长连接（联机控制链路）在注销、401、切换服务器时主动断开。
-// 使用：OnSessionCleared 注册，ClearSession 调用。
-// 边界：回调不得再调用 ClearSession；只在本进程内有效。
+// 使用：OnSessionCleared 注册，notifySessionCleared 在会话锁外调用。
+// 边界：回调不得再次清除会话；只在本进程内有效。
 var sessionClearedHooks struct {
 	sync.Mutex
 	list []func()

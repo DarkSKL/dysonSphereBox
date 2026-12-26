@@ -130,11 +130,6 @@ func fetchThunderstoreJSON(ctx context.Context, endpoint string, timeout time.Du
 // frameworkArchives 职责：协调同版框架 ZIP 的复用和发布。使用：同一个缓存目录的重复下载。边界：等待方可以主动取消。
 var frameworkArchives cachelease.Group
 
-// DownloadPackage 职责：下载或复用已验证的框架 ZIP。使用：框架安装。边界：损坏缓存只在新归档完整验证后被替换。
-func DownloadPackage(bufferDir string, pkg *contract.BepInExPackage) (string, error) {
-	return DownloadPackageWithContext(context.Background(), bufferDir, pkg)
-}
-
 // DownloadPackageWithContext 职责：验证和下载框架 ZIP，并保留可取消语义。使用：可取消的前置安装。
 // 边界：只发布完整归档；下载或写入失败时回收半成品，保留原状态供重试。
 // 逻辑流：1. 确认缓存路径并取得许可 => 2. 校验缓存内容和布局 => 3. 下载到同卷私有文件 => 4. 校验并替换。

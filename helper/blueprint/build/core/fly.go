@@ -275,11 +275,6 @@ func (b *builder) flyBlocks(l *line, mode, begin int) (err error) {
 	return nil
 }
 
-// fly 职责：创建一个物品的箱体/配送器/桥接带；使用：行末连接；边界：生成后容量和运力由上层提示。
-func (b *builder) fly(item int, link *placed, input bool, x, y float64, mode, begin int) (*flyTransportEndpoint, error) {
-	return b.flyAtRate(item, link, input, x, y, mode, begin, exact.Zero())
-}
-
 // flyAtRate 职责：按计划份额装配有限真实并联臂的配送设施；使用：完整机器行端点；边界：不拆分或增加计划流量，有界槽位不足仍由本地能力诊断诚实告警。
 func (b *builder) flyAtRate(item int, link *placed, input bool, x, y float64, mode, begin int, rate materialRate) (*flyTransportEndpoint, error) {
 	return b.flyAtRateApproach(item, link, input, x, y, mode, begin, rate, input)

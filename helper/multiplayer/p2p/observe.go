@@ -248,3 +248,36 @@ func (h *Host) dialObserver(ctx context.Context, info peer.AddrInfo) (network.Co
 	report.Connected = conn.RemoteMultiaddr()
 	return conn, report
 }
+
+// observerID 职责：解析已选观测入口的对端身份；使用：断线事件与周期检查；边界：沿用上报入口原文，非法地址不触发重建。
+func observerID(raw string) (peer.ID, bool) {
+	addr, err := ma.NewMultiaddr(raw)
+	if err != nil {
+		return "", false
+	}
+	info, err := peer.AddrInfoFromP2pAddr(addr)
+	if err != nil {
+		return "", false
+	}
+	return info.ID, true
+}
+
+// ObserverPeer 职责：确认断线事件是否属于已选观测节点；使用：控制器地址循环；边界：非法入口忽略，不影响游戏成员连接。
+func ObserverPeer(observers []string, id peer.ID) bool {
+	for _, raw := range FirstObserverAddrs(observers) {
+		if candidate, ok := observerID(raw); ok && candidate == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ObserverDisconnected 职责：检查是否还有原生观测连接；使用：地址循环周期检查；边界：只检查已选节点的第一个入口，无合法入口时不触发重试。
+func ObserverDisconnected(h *Host, observers []string) bool {
+	selected := FirstObserverAddrs(observers)
+	if len(selected) == 0 {
+		return false
+	}
+	id, ok := observerID(selected[0])
+	return ok && h.Network().Connectedness(id) != network.Connected
+}

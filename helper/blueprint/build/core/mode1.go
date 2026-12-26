@@ -18,14 +18,6 @@ import (
 // betterTransportCandidate 职责：把直连及局部排布比较交给共同形状规则；使用：两侧设施数无差异时；边界：不修改实体或物料。
 func betterTransportCandidate(a, b LayoutMetrics) bool { return BetterLayoutCandidate(a, 0, b, 0) }
 
-// assembleConnectedVariant 职责：在不改变机器、端口和规范 lane 的前提下装配一种空间候选；使用：基线与轮廓靠拢对比；边界：所有候选仍须完成寻路和 finish 的严格规则检查。
-func (b *builder) assembleConnectedVariant(ctx context.Context, req Request, dataset *quant.Dataset, heightLimit float64, compact bool) error {
-	if err := b.prepareConnectedRows(ctx, req, dataset, heightLimit, compact); err != nil {
-		return err
-	}
-	return b.completePreparedConnected(ctx, req)
-}
-
 // completePreparedConnected 职责：在已完成排布的真实端口图上接线并补齐附件；使用：直连及复用该装配能力的模式。
 // 边界：不重新装箱；集中或就近入口的差异只在这一阶段生效，之后仍须完整几何与物理规则。
 func (b *builder) completePreparedConnected(ctx context.Context, req Request) error {

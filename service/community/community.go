@@ -18,7 +18,7 @@ import (
 
 // CommunityService 暴露社区首页相关的 Wails 业务方法。
 // 职责：向前端提供社区首页轮播与活动详情读取能力，并隔离底层请求细节。
-// 使用：由 service/community/enter.go 注册给 Wails，供 frontend/src/services/community.ts 调用。
+// 使用：由 service/community/enter.go 注册给 Wails，供 frontend/src/services/community/community.ts 调用。
 // 边界：不缓存账号凭据或用户状态；可见性与排期裁剪以应用服务器裁定为准。
 type CommunityService struct{}
 

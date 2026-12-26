@@ -1,7 +1,7 @@
 package registry
 
-// 文件职责：提供已安装 Mod 包摘要和安装器托管插件目录的只读查询。
-// 使用：InstallerService.ListInstalledPackages 返回资源页市场模组列表；环境管理服务识别安装器托管目录，避免重复纳管或误删。
+// 文件职责：查询已安装 Mod 包的组件、文件与插件目录摘要。
+// 使用：InstallerService.ListInstalledPackages 返回资源页市场模组列表。
 // 边界：只读取 installed 模型，不修改安装记录、不扫描磁盘、不访问远端市场。
 
 import (
@@ -98,28 +98,6 @@ func ListInstalledPackageSummaries() ([]contract.InstalledPackageSummary, error)
 	return summaries, nil
 }
 
-// ListManagedPluginDirNames 返回安装器托管的 BepInEx/plugins 一级目录名集合。
-// 职责：从安装文件记录提取插件目录名，供环境管理识别由模组市场接管的目录。
-// 使用：环境管理在扫描、首次纳管、启用和禁用 Mod 前调用。
-// 边界：目录名统一转小写；包含安装中或冲突中包已写入的文件，宁可多保护也不误删。
-func ListManagedPluginDirNames() (map[string]struct{}, error) {
-	db, err := shared.RequireDatabase()
-	if err != nil {
-		return nil, err
-	}
-	relativePaths, err := currentManagedPaths(db)
-	if err != nil {
-		return nil, err
-	}
-	dirNames := make(map[string]struct{})
-	for _, relativePath := range relativePaths {
-		if dirName := pluginDirName(relativePath); dirName != "" {
-			dirNames[strings.ToLower(dirName)] = struct{}{}
-		}
-	}
-	return dirNames, nil
-}
-
 // buildInstalledPackageSummary 组装单个安装包摘要。
 // 职责：统计包文件数量、大小、插件目录和组件明细。
 // 使用：ListInstalledPackageSummaries 遍历安装包时调用。
@@ -182,7 +160,7 @@ func buildInstalledPackageSummary(record modDependenceModel.ModInstalledPackage,
 
 // pluginDirName 从安装记录相对路径提取 BepInEx/plugins 下的一级目录名。
 // 职责：兼容 Windows 反斜杠和正斜杠两种记录格式。
-// 使用：插件目录集合和包摘要统计调用。
+// 使用：构造包摘要时按目录汇总已登记文件。
 // 边界：不位于 plugins 子目录的文件返回空字符串，保留原始大小写。
 func pluginDirName(relativePath string) string {
 	normalized := path.Clean(strings.ReplaceAll(strings.TrimSpace(relativePath), "\\", "/"))

@@ -174,6 +174,35 @@ func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, inp
 	return nil
 }
 
+// validatePackedColliderBoundary 职责：核对集装设备的物料边界；使用：逐机终检；边界：塔口或本地产铁链必须具有真实同物料有向路径。
+func (b *builder) validatePackedColliderBoundary(head *placed, item int, input bool, graph map[*placed][]finalMaterialEdge) error {
+	for _, link := range b.stationLinks {
+		if link.item != item || link.output == input {
+			continue
+		}
+		if input && finalMaterialReaches(graph, link.head, head, item) ||
+			!input && finalMaterialReaches(graph, head, link.head, item) {
+			return nil
+		}
+	}
+	// 铁块只有局部机器出铁带，两个方向都需要实际有向链。
+	if item == packedIron {
+		for _, candidate := range b.machineLines {
+			if input && candidate.info.MachineID == 2319 && finalMaterialReaches(graph, candidate.outputs[0][0], head, item) {
+				return nil
+			}
+			if !input && candidate.info.MachineID == 2310 {
+				for i, ingredient := range candidate.recipe.Items {
+					if ingredient == item && finalMaterialReaches(graph, head, candidate.inputs[i][0], item) {
+						return nil
+					}
+				}
+			}
+		}
+	}
+	return packedColliderError("机器端点没有连接到同物料的实体供给或回收")
+}
+
 // finalCoaterBelts 职责：按局部坐标格索引真实带；使用：同一实体视图的逐行供剂证明；边界：坐标仅用于寻找实体，匹配仍按原始容差判定。
 type finalCoaterBelts map[[3]int][]*placed
 
@@ -188,18 +217,6 @@ func indexFinalCoaterBelts(entities []*placed) finalCoaterBelts {
 		}
 	}
 	return index
-}
-
-// validateFinalLineCoaters 职责：证明每个实际喷涂机的供剂槽均从本行已登记入口可达；使用：喷涂顺序之外的补充核验；边界：一台有供剂不能代表整行所有喷涂机均可用。
-func validateFinalLineCoaters(l *line, entities []*placed, graph map[*placed][]finalMaterialEdge) error {
-	if len(l.coaters) == 0 {
-		return nil
-	}
-	alive := make(map[*placed]bool, len(entities))
-	for _, entity := range entities {
-		alive[entity] = true
-	}
-	return validateIndexedFinalLineCoaters(l, alive, indexFinalCoaterBelts(entities), graph)
 }
 
 // validateIndexedFinalLineCoaters 职责：按共享索引核对本行全部真实供剂槽；使用：批量喷涂核验；边界：必须持有当前实体视图的存活表和坐标索引。

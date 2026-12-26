@@ -1,7 +1,7 @@
 package service
 
-// 文件职责：聚合系统、Mod 依赖、环境管理与联机领域的 Wails 绑定服务。
-// 使用：main.go 启动时调用 RegisterServices，把返回对象交给 Wails Bind。
+// 文件职责：汇总各业务领域注册的 Wails 服务实例。
+// 使用：桌面启动和绑定生成共用 App.bindings，由它把根对象与 RegisterServices 的结果合并。
 // 边界：只负责服务实例注册，不执行业务流程、不访问数据库、不生成前端绑定文件。
 
 import (
@@ -20,13 +20,13 @@ import (
 
 // ServiceGroupApp 是 Wails 绑定服务的全局聚合实例。
 // 职责：保存所有领域服务组的单例聚合实例。
-// 使用：main.go 通过 RegisterServices 一次性取得全部服务绑定对象。
-// 边界：只用于服务注册，不保存请求状态或页面状态。
+// 使用：RegisterServices 读取各领域的服务实例，桌面入口为需要等待数据库的服务设置就绪信号。
+// 边界：聚合层不管理请求或页面状态，各服务自行维护运行时依赖。
 var ServiceGroupApp = new(ServiceGroup)
 
 // ServiceGroup 聚合各业务域暴露给前端调用的服务。
-// 职责：组合系统领域和 Mod 依赖领域的服务组。
-// 使用：RegisterServices 遍历各领域服务组时读取。
+// 职责：为各领域服务组提供统一的注册入口。
+// 使用：RegisterServices 按声明的注册顺序收集各组返回的绑定对象。
 // 边界：这里只组合服务组，不放业务流程或 helper 函数。
 type ServiceGroup struct {
 	// MarketServiceGroup 职责：聚合资源市场；使用：注册桌面绑定；边界：启动时不联网。

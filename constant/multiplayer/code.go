@@ -41,7 +41,7 @@ const (
 const (
 	// CodePrepareFailed 职责：before 准备失败；使用：房主无法放行成员等；边界：只用于 before。
 	CodePrepareFailed = 20501
-	// CodeApplyFailed 职责：after 应用失败；使用：随后发 room.snapshot 纠正；边界：只用于 after。
+	// CodeApplyFailed 职责：标记事件数据无效或应用失败；使用：向服务器回复处理结果；边界：该回复码本身不触发 room.snapshot 请求。
 	CodeApplyFailed = 20502
 )
 
@@ -50,11 +50,11 @@ const (
 const (
 	// LinkErrIPFamily 职责：双方 IP 协议族不匹配；使用：失败分类；边界：仅诊断提示。
 	LinkErrIPFamily = 20401
-	// LinkErrNATInconsistent 职责：NAT 映射随目标变化；使用：失败分类；边界：仅诊断提示。
+	// LinkErrNATInconsistent 职责：保留 NAT 映射不一致的诊断码；使用：解释历史链路报告；边界：当前本地分类器不再推断此原因。
 	LinkErrNATInconsistent = 20402
 	// LinkErrCGNAT 职责：运营商级 NAT；使用：失败分类；边界：仅诊断提示。
 	LinkErrCGNAT = 20403
-	// LinkErrPunchTimeout 职责：打洞超时；使用：其他失败的兜底分类；边界：仅诊断提示。
+	// LinkErrPunchTimeout 职责：保留打洞超时的协议码；使用：当前链路分类器仍将其作为兜底值；边界：不能据此断定旧版打洞流程实际运行过。
 	LinkErrPunchTimeout = 20404
 	// LinkErrHostFirewall 职责：房主防火墙拦截；使用：房主 firewallRule=false 时；边界：依赖 HostEndpoint.net。
 	LinkErrHostFirewall = 20405

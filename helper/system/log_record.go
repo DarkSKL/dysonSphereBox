@@ -8,9 +8,6 @@ import (
 	"errors"
 )
 
-// RecordLog 职责：写入统一日志并返回落盘错误；使用：主动诊断；边界：错误内容归入 data.error。
-func RecordLog(entry LogEntry) error { return diagnostics.Default.Write(toEntry(entry)) }
-
 // toEntry 职责：转换业务日志为统一契约；使用：内部写入；边界：不丢弃原始错误。
 func toEntry(entry LogEntry) logging.Entry {
 	data := diagnostics.CleanData(entry.Data)

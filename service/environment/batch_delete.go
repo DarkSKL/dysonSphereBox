@@ -11,6 +11,7 @@ import (
 	"time"
 
 	environmentHelper "DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/environment/blueprintlib"
 )
 
 // BatchDeleteMods 批量删除客户端 Mod 资源库项目。
@@ -149,16 +150,12 @@ func (service *EnvironmentManagerService) BatchDeleteBlueprints(parentId string,
 // 使用：BatchDeleteBlueprints 调用。
 // 边界：不创建或结束 operation 记录；单项失败不影响其余项继续执行。
 func (service *EnvironmentManagerService) batchDeleteBlueprintsWithoutOperation(parentId string, ids []string) (EnvironmentBatchDeleteResult, error) {
-	resolver := environmentHelper.Resolver{}
-	libraryRoot, err := resolver.LibraryRoot("blueprints")
-	if err != nil {
-		return EnvironmentBatchDeleteResult{}, err
-	}
-	resources, err := environmentHelper.ScanBlueprints(libraryRoot)
+	libraryRoot, resources, err := blueprintlib.Scan()
 	if err != nil {
 		return EnvironmentBatchDeleteResult{}, err
 	}
 	topLevelIDs := environmentHelper.FilterTopLevelBlueprintIDs(resources, ids)
+	tree := blueprintlib.Index(resources)
 	states, err := service.loadItemStates("blueprint")
 	if err != nil {
 		return EnvironmentBatchDeleteResult{}, err
@@ -167,7 +164,7 @@ func (service *EnvironmentManagerService) batchDeleteBlueprintsWithoutOperation(
 	deletedCount := 0
 	failures := make([]EnvironmentBatchDeleteFailure, 0)
 	for _, itemID := range topLevelIDs {
-		selected, ok := findBlueprintResource(resources, itemID)
+		selected, ok := tree.Find(itemID)
 		if !ok {
 			failures = append(failures, EnvironmentBatchDeleteFailure{
 				ItemID: itemID,
@@ -176,10 +173,7 @@ func (service *EnvironmentManagerService) batchDeleteBlueprintsWithoutOperation(
 			})
 			continue
 		}
-		blueprintIDs := blueprintDescendantFileIDs(resources, itemID)
-		if selected.Type == "blueprint" {
-			blueprintIDs = []string{selected.ID}
-		}
+		blueprintIDs := tree.FileIDs(selected)
 
 		var disableErr error
 		for _, blueprintID := range blueprintIDs {
@@ -200,28 +194,8 @@ func (service *EnvironmentManagerService) batchDeleteBlueprintsWithoutOperation(
 			continue
 		}
 
-		targetPath := filepath.Join(libraryRoot, filepath.FromSlash(selected.RelativePath))
-		if err := environmentHelper.RemovePathWithinRootSafely(libraryRoot, targetPath); err != nil {
-			failures = append(failures, EnvironmentBatchDeleteFailure{
-				ItemID: itemID,
-				Name:   selected.Name,
-				Reason: err.Error(),
-			})
-			continue
-		}
-		var dbErr error
-		for _, blueprintID := range blueprintIDs {
-			if err := service.deleteEnvItemAndSyncedFiles(blueprintID, "blueprint"); err != nil {
-				dbErr = err
-				break
-			}
-		}
-		if dbErr != nil {
-			failures = append(failures, EnvironmentBatchDeleteFailure{
-				ItemID: itemID,
-				Name:   selected.Name,
-				Reason: dbErr.Error(),
-			})
+		if err := service.removeBlueprintNode(libraryRoot, selected.RelativePath, blueprintIDs); err != nil {
+			failures = append(failures, EnvironmentBatchDeleteFailure{ItemID: itemID, Name: selected.Name, Reason: err.Error()})
 			continue
 		}
 		deletedCount++

@@ -51,7 +51,7 @@ type denseStreetAssembly struct {
 
 // buildDenseStreetAccessories 职责：保留真实喷涂/监测配置构建核心和独立附件；使用：无附件时也可裁剪单容量组；边界：至少两台机器，返回时内部链尚待真实接驳。
 func (b *builder) buildDenseStreetAccessories(ctx context.Context, p productionLine, r quant.Recipe, counts []int) (*denseStreetAssembly, error) {
-	street, err := b.selectDenseStreet(ctx, p, r, counts, true)
+	street, err := b.selectDenseStreet(ctx, p, r, counts)
 	if err != nil {
 		return nil, err
 	}

@@ -382,14 +382,6 @@ func CreateDownloadTempDir(prefix string) (string, error) {
 	return dir, nil
 }
 
-// StageDroppedImage 将无法直接解析磁盘路径的拖入图片安全暂存到便携版临时目录并执行统一图片校验。
-// 职责：按当前生效单图体积上限解码并落盘为普通本地文件，供预览和流式上传复用。
-// 使用：StageAndRegisterDroppedImages 在前端回退提交 File 二进制时调用。
-// 边界：仅接受 JPEG/PNG/GIF/WebP 且体积不超过当前生效单图上限；校验失败自动清理临时目录。
-func StageDroppedImage(rawName, contentBase64 string) (InspectedFile, error) {
-	return StageDroppedImageWithLimits(rawName, contentBase64, ActiveLimits(""))
-}
-
 // StageDroppedImageWithLimits 按指定生效论坛限制暂存并校验拖入的 Base64 图片。
 // 逻辑流：1. 清洗并限制 Base64 长度 => 2. 解码并检测 MIME 魔数 => 3. 归一化安全文件名并写入 appData/forum/tmp => 4. 按同一单图上限复核。
 func StageDroppedImageWithLimits(rawName, contentBase64 string, limits api.ForumLimits) (InspectedFile, error) {
@@ -453,7 +445,7 @@ func stageDroppedImage(rawName, contentBase64 string, limits api.FileLimits, che
 
 // imageExtForMIME 将受支持的图片 MIME 类型映射为规范扩展名。
 // 职责：为无扩展名或非标准扩展名的拖入图片补全与魔数一致的扩展名。
-// 使用：StageDroppedImage 落盘前调用。
+// 使用：StageDroppedImageWithLimits 落盘前调用。
 // 边界：仅支持 JPEG、PNG、GIF、WebP，其余类型返回空串。
 func imageExtForMIME(mimeType string) string {
 	switch mimeType {

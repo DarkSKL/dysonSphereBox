@@ -33,7 +33,7 @@ type ExactItemNumbers struct {
 	Space string `json:"space,omitempty"`
 	// WorkEnergyPerTick 职责：每 tick 工作能耗原始十进制文本；使用：ItemWorkEnergyRat；边界：缺省表示未提供。
 	WorkEnergyPerTick string `json:"workEnergyPerTick,omitempty"`
-	// IdleEnergyPerTick 职责：每 tick 待机能耗原始十进制文本；使用：ItemIdleEnergyRat；边界：缺省表示未提供。
+	// IdleEnergyPerTick 职责：每 tick 待机能耗原始十进制文本；使用：随原型数值快照保留输入精度；边界：缺省表示未提供。
 	IdleEnergyPerTick string `json:"idleEnergyPerTick,omitempty"`
 }
 
@@ -145,16 +145,6 @@ func (d *Dataset) ItemWorkEnergyRat(itemID int) (*big.Rat, error) {
 		}
 	}
 	return ratFromFloat(d.ByID[itemID].WorkEnergyPerTick)
-}
-
-// ItemIdleEnergyRat 职责：按原始词法精确读取设施每 tick 待机能耗；使用：精确待机功率计算；边界：合成数据集缺省时回退有限浮点解析。
-func (d *Dataset) ItemIdleEnergyRat(itemID int) (*big.Rat, error) {
-	if d != nil && d.ExactItems != nil {
-		if ex, ok := d.ExactItems[itemID]; ok && strings.TrimSpace(ex.IdleEnergyPerTick) != "" {
-			return parseExactRat(ex.IdleEnergyPerTick)
-		}
-	}
-	return ratFromFloat(d.ByID[itemID].IdleEnergyPerTick)
 }
 
 // RecipeTimeSpendRat 职责：按原始词法精确读取配方耗时 tick；使用：单机执行速率与蓝图反算；边界：合成数据集缺省时回退有限浮点解析。

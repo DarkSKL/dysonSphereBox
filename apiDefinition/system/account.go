@@ -4,8 +4,6 @@ package system
 // 使用：helper/system/account 通过 core.GLOBAL.ServerClient 请求这些接口；service/system/AccountService 把响应 DTO 返回给前端。
 // 边界：只描述接口形状，不发起 HTTP 请求、不处理 token；字段与行为以 docs/ex/auth-account-api.md 为准。
 
-import "encoding/json"
-
 // 账号服务接口路径常量组。
 // 职责：集中保存账号服务相对路径，避免在 helper/service 中出现魔法字符串。
 // 使用：helper/system/account 构造请求时引用，由 GLOBAL.ServerClient 拼接服务器基础地址。
@@ -104,19 +102,6 @@ const (
 	// AccountSessionStatusOffline 职责：token 仍保留但本次验证因网络或服务器失败未完成；使用：保留登录态并允许重试；边界：不得据此清除 token。
 	AccountSessionStatusOffline = "offline"
 )
-
-// AccountResponse 是账号服务统一响应外壳 `{code,data,msg}`。
-// 职责：承载业务状态码、原始数据与提示消息。
-// 使用：helper/system/account 解码响应后按 code 判断成功，再把 Data 解码到具体 DTO。
-// 边界：Data 保持原始 JSON，失败响应（如 401 的 null、409 的改密标志）不按成功结构解码。
-type AccountResponse struct {
-	// Code 职责：业务状态码；使用：0 表示成功；边界：HTTP 200 但 code 非 0 仍为失败。
-	Code int `json:"code"`
-	// Data 职责：业务数据原文；使用：成功时解码为具体 DTO；边界：失败或无数据接口可能为 null。
-	Data json.RawMessage `json:"data"`
-	// Msg 职责：描述协议的提示字段；使用：识别响应外壳；边界：账号错误由本地文案提供。
-	Msg string `json:"msg"`
-}
 
 // AccountCaptcha 是验证码接口返回的数据。
 // 职责：描述验证码图片、ID、位数与登录是否需要验证码。

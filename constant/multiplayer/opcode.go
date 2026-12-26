@@ -15,7 +15,7 @@ const (
 	OpLobbyList = 1101
 	// OpLobbyWatch 职责：lobby.watch 订阅大厅变化；使用：大厅页激活/停用；边界：socket 断开即取消。
 	OpLobbyWatch = 1102
-	// OpRoomSnapshot 职责：room.snapshot 拉取房间快照；使用：事件应用失败后自行纠正；边界：只读。
+	// OpRoomSnapshot 职责：保留 room.snapshot 只读请求编号；使用：对照协议中的房间快照回复；边界：当前客户端不会在事件应用失败后自动发起该请求。
 	OpRoomSnapshot = 1201
 	// OpRoomCreate 职责：room.create 创建房间；使用：创建表单提交；边界：结果只经 after 事件下发。
 	OpRoomCreate = 1202
@@ -31,7 +31,7 @@ const (
 	OpRoomClose = 1207
 	// OpRoomKick 职责：room.kick 踢出成员；使用：房主点击踢人；边界：不能踢自己。
 	OpRoomKick = 1208
-	// OpLinkPunch 职责：link.punch 请求打洞协调；使用：成员直连失败后；边界：每成员每分钟 10 次。
+	// OpLinkPunch 职责：保留旧版 link.punch 协调请求编号；使用：核对历史协议；边界：当前成员建链不发送此请求。
 	OpLinkPunch = 1301
 	// OpLinkReport 职责：link.report 上报链路状态；使用：成员链路状态变化与 RTT 节流上报；边界：只由成员发送。
 	OpLinkReport = 1302
@@ -62,7 +62,7 @@ const (
 	EvMemberLinkBefore = 2213
 	// EvHostAddrsBefore 职责：room.host.addrs before；使用：无需准备；边界：不改变 revision。
 	EvHostAddrsBefore = 2221
-	// EvLinkPunchBefore 职责：link.punch before；使用：确认 host 就绪；边界：服务器等双方回复。
+	// EvLinkPunchBefore 职责：保留旧版 link.punch 准备事件编号；使用：核对历史协商流程；边界：当前客户端不通过该事件确认拨号准备。
 	EvLinkPunchBefore = 2301
 
 	// EvSessionTerminateAfter 职责：session.terminate after；使用：按 reason 决定是否自动重连；边界：之后连接被关闭。
@@ -85,6 +85,6 @@ const (
 	EvMemberLinkAfter = 3213
 	// EvHostAddrsAfter 职责：room.host.addrs after；使用：重连中的成员改用新地址；边界：不改变 revision。
 	EvHostAddrsAfter = 3221
-	// EvLinkPunchAfter 职责：link.punch after；使用：双方在 atMs 同时拨号；边界：按接收者区分 data。
+	// EvLinkPunchAfter 职责：保留旧版 link.punch 提交事件编号；使用：核对历史事件中的 atMs；边界：当前客户端不按该时间安排同时拨号。
 	EvLinkPunchAfter = 3301
 )

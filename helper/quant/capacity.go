@@ -4,25 +4,11 @@ package quant
 
 import (
 	"fmt"
-	"math/big"
 	"slices"
 )
 
 // ProductionCapacityBasisConfiguredFullLoad 职责：标识能力来自原版配置推导；使用：前后端能力来源说明；边界：不等于实测产量或整线已验证吞吐。
 const ProductionCapacityBasisConfiguredFullLoad = "configured-full-load"
-
-// exactRequiredMachineCount 职责：由精确需求净产出与单机精确净产出计算无损精确台数与向上取整台数；使用：测试与兼容路径；边界：全链路使用 *big.Rat，不经由 float64 除算。
-func exactRequiredMachineCount(amount, singleOutput *big.Rat) (*big.Rat, int, error) {
-	if amount == nil || amount.Sign() <= 0 || singleOutput == nil || singleOutput.Sign() <= 0 {
-		return nil, 0, qerror("Q_E_BAD_REQUEST", "设备配置满负荷速率超出计算范围")
-	}
-	exact := ratQuo(amount, singleOutput)
-	count, err := ceilMachineCount(exact)
-	if err != nil {
-		return nil, 0, err
-	}
-	return exact, count, nil
-}
 
 // configuredRecipeFactForProduction 职责：由 Production 原型字段独立重建唯一精确配方事实；使用：capacity_verify 与统计回退；边界：仅依赖原版原型数据，不读取请求中可伪造的流量或能力字段。
 func configuredRecipeFactForProduction(d *Dataset, p Production) (*recipeFact, error) {

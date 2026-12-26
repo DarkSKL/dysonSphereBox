@@ -11,6 +11,7 @@ import (
 
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/environment"
+	envpath "DysonSphereBox/helper/environment/pathops"
 	bepinexStatus "DysonSphereBox/helper/modDependence/bepinex/status"
 	"DysonSphereBox/helper/modDependence/engine/paths"
 	"DysonSphereBox/helper/modDependence/engine/registry"
@@ -54,14 +55,14 @@ func (service *EnvironmentManagerService) CheckModDependencies(required string, 
 	root := resolver.ResolveModRoot()
 	report := ModDependencyReport{BepInExRequired: required, Items: []ModDependencyItem{}}
 	if root.Path != "" {
-		status := bepinexStatus.CheckBepInExStatus(filepath.Dir(normalizeBepInExRoot(root.Path)))
+		status := bepinexStatus.CheckBepInExStatus(filepath.Dir(envpath.BepInExRoot(root.Path)))
 		report.BepInExInstalled, report.BepInExVersion = status.Installed, status.InstalledVersion
 	}
 	if len(dependencies) == 0 {
 		return report, nil
 	}
 
-	bepRoot := normalizeBepInExRoot(root.Path)
+	bepRoot := envpath.BepInExRoot(root.Path)
 	status, err := modownership.ReadStatus(core.GLOBAL.DB)
 	if err != nil {
 		return report, err
@@ -202,7 +203,7 @@ func (service *EnvironmentManagerService) currentDependencyFiles(root string) (d
 			continue
 		}
 		service.markDependencyManaged(root, file.TargetPath, files.managed)
-		valid := err == nil && service.syncedRecordTargetMatchesCurrentRoot(file, root) &&
+		valid := err == nil && envpath.MatchesSyncTarget(file, root) &&
 			service.dependencyDigestMatches(file.TargetPath, file.SHA256, hashes)
 		service.recordDependencyCheck(files.local, file.ItemID, valid)
 		if valid && libraryErr == nil && modownership.CheckLibraryFile(library, file.SourcePath) == nil {

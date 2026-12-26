@@ -1,8 +1,8 @@
 package forum
 
-// 文件职责：提供社区论坛作者首页、我的帖子、配额概览与作品管理的 Wails 业务服务方法。
-// 使用：由前端社区论坛服务封装通过生成的 ForumService 绑定调用。
-// 边界：本文件仅包含 ForumService 方法，不定义包级自由函数；网络传输、校验、缓存失效与日志构造委托给 helper/forum。
+// 文件职责：提供作者资料、作品管理及本人回复撤回能力。
+// 使用：论坛个人主页、作者编辑器和回复操作共用同一 ForumService 绑定。
+// 边界：只编排作者操作，版务撤回由 moderation.go 处理，身份与权限由服务端复核。
 
 import (
 	"strconv"
@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	api "DysonSphereBox/apiDefinition/forum"
+	"DysonSphereBox/core/request"
 	forumHelper "DysonSphereBox/helper/forum"
 )
 
@@ -220,6 +221,30 @@ func (service *ForumService) DeletePost(input api.DeletePostRequest) (api.IDResu
 	if err == nil {
 		forumHelper.RecordAction("deletePost", "删除论坛帖子", "论坛服务确认帖子已删除并归还配额", map[string]interface{}{
 			"postId": input.PostID,
+		})
+	}
+	return result, err
+}
+
+// DeleteReply 撤回当前登录作者本人发布的单条可见评论（顶层主楼或二级子回复）。
+// 职责：校验帖子与评论 ID，调用 DELETE /client/forum/posts/:id/replies/:replyId 并在成功后记录审计日志。
+// 使用：帖子详情页评论作者点击「撤回」并确认后调用。
+// 边界：仅评论作者本人可操作已公开可见回复；重复撤回由服务端幂等返回相同结果，成功后立即失效同帖及统计视图缓存。
+func (service *ForumService) DeleteReply(input api.DeleteReplyRequest) (api.DeleteReplyResult, error) {
+	if input.PostID == 0 || input.ReplyID == 0 {
+		return api.DeleteReplyResult{}, forumHelper.InvalidInput("缺少有效的帖子或评论 ID")
+	}
+	call := request.Input{
+		SessionKey: input.SessionKey,
+		PathParams: api.ReplyPathParams{PostID: input.PostID, ReplyID: input.ReplyID},
+		Target:     strconv.FormatUint(uint64(input.PostID), 10),
+	}
+	result, err := forumHelper.DoJSON[api.DeleteReplyResult](service.callerContext(), api.DeleteReplyAPI, call)
+	if err == nil {
+		forumHelper.RecordAction("deleteReply", "撤回论坛评论", "论坛服务确认评论已撤回", map[string]interface{}{
+			"postId":      input.PostID,
+			"replyId":     input.ReplyID,
+			"rootReplyId": result.RootReplyID,
 		})
 	}
 	return result, err

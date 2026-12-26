@@ -1,12 +1,12 @@
 package system
 
 // 文件职责：定义系统日志写入入口使用的 LogEntry 契约。
-// 使用：service/system、helper/system 和各业务审计 helper 构造 LogEntry 后交给 RecordLog。
+// 使用：service/system、helper/system 和各业务审计 helper 构造 LogEntry 后交给 RecordLogSilently。
 // 边界：只描述日志内容，不直接决定是否写入，也不访问数据库。
 
 // LogEntry 描述一次需要持久化的重要操作。
 // 职责：承载系统日志入库所需的维度、正文、扩展信息和错误详情。
-// 使用：服务层或 helper 层把业务语义转换成 LogEntry，再交给 RecordLog 统一入库。
+// 使用：服务层或 helper 层把业务语义转换成 LogEntry，再由 RecordLogSilently 提交统一诊断采集。
 // 边界：只描述日志内容，不直接决定是否写入；是否记录由调用方业务流程判断。
 type LogEntry struct {
 	// Action 职责：保存行为描述；使用：日志列表；边界：不猜测根因。

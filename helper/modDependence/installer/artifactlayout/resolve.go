@@ -1,7 +1,7 @@
 package artifactlayout
 
 // 文件职责：按 r2modman 为戴森球计划定义的安装规则，把 artifact 包内相对路径解析为游戏目录下的目标相对路径。
-// 使用：installer 安装规划遍历解压文件时调用 ResolveTargetRelativePath；历史迁移修复裸露插件文件时调用 ResolveScopedBepInExRelativePath。
+// 使用：installer 安装规划遍历解压文件时调用 ResolveTarget；历史迁移修复裸露插件文件时调用 ResolveScopedBepInExRelativePath。
 // 边界：只处理路径计算，不访问数据库、不读写文件、不决定安装冲突策略。
 // 规则来源：r2modmanPlus ecosystem.json 中 dyson-sphere-program 的 installRules，与 InstallRulePluginInstaller 的匹配方式一致。
 
@@ -12,7 +12,7 @@ import (
 
 // InstallRule 描述一条 BepInEx 安装规则。
 // 职责：声明规则目录、按扩展名归属的文件类型，以及是否按 Mod 名建立子目录。
-// 使用：ResolveTargetRelativePath 匹配目录名或文件扩展名后生成目标路径。
+// 使用：ResolveTarget 匹配目录名或文件扩展名后生成目标路径。
 // 边界：Subdir 为 false 的规则对应 R2 的 none 方式，文件直接落到规则目录且不纳入受管文件清单。
 type InstallRule struct {
 	// Route 职责：规则在游戏目录下的相对目录；使用：拼接目标路径；边界：使用 / 分隔。
@@ -79,14 +79,6 @@ func resolveEntry(relativePath string, keepFolders bool) (InstallRule, []string)
 	return rule, segments[last:]
 }
 
-// ResolveTargetRelativePath 返回包内文件的目标相对路径。
-// 职责：兼容只需要路径的历史调用方。
-// 使用：迁移和其它只处理路径的辅助流程调用。
-// 边界：丢弃 Tracked 标记，返回值仍需由调用方做越界校验。
-func ResolveTargetRelativePath(relativePath string, artifact ArtifactDescriptor) string {
-	return ResolveTarget(relativePath, artifact).RelativePath
-}
-
 // ResolveScopedBepInExRelativePath 将 plugins 或 patchers 下的路径归入 Mod 子目录。
 // 职责：为直接落在规则目录根部的文件补上 Mod 作用域。
 // 使用：历史迁移修复早期裸露在 plugins/patchers 根目录的文件时调用。
@@ -101,7 +93,7 @@ func ResolveScopedBepInExRelativePath(root string, rest string, artifact Artifac
 
 // ruleForDirectory 按目录名查找规则。
 // 职责：对齐 R2 按规则目录 basename 匹配包内目录的方式。
-// 使用：ResolveTargetRelativePath 逐级匹配目录时调用。
+// 使用：ResolveTarget 逐级匹配目录时调用。
 // 边界：大小写不敏感；戴森球规则的 basename 互不重复，无需 R2 的最佳匹配计算。
 func ruleForDirectory(directoryName string) (InstallRule, bool) {
 	for _, rule := range installRules {
@@ -114,7 +106,7 @@ func ruleForDirectory(directoryName string) (InstallRule, bool) {
 
 // ruleForFile 按扩展名查找规则。
 // 职责：选择后缀匹配最长的规则，没有匹配时返回默认规则。
-// 使用：ResolveTargetRelativePath 处理散落文件时调用。
+// 使用：ResolveTarget 处理散落文件时调用。
 // 边界：后缀比较大小写不敏感。
 func ruleForFile(fileName string) InstallRule {
 	lowerName := strings.ToLower(fileName)
@@ -141,7 +133,7 @@ func ruleForFile(fileName string) InstallRule {
 
 // target 拼接规则目录、Mod 子目录与剩余路径。
 // 职责：生成最终目标相对路径。
-// 使用：ResolveTargetRelativePath 命中规则后调用。
+// 使用：ResolveTarget 命中规则后调用。
 // 边界：rest 为包内规则目录以下的相对片段。
 func (rule InstallRule) target(artifact ArtifactDescriptor, rest []string) Target {
 	parts := []string{filepath.FromSlash(rule.Route)}

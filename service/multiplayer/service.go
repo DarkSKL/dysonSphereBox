@@ -1,55 +1,13 @@
 package multiplayer
 
-// 文件职责：暴露联机意图方法给 Wails 前端，并装配生产环境的控制器依赖（服务器地址、账号 token、状态推送）。
-// 使用：前端联机页面通过生成绑定调用 Connect/LobbyList/CreateRoom 等方法，并监听 multiplayer:state。
-// 边界：只做参数转发与结果返回；token 只在 Go 后端使用，永远不返回给前端；构造时不访问数据库与网络。
+// 文件职责：向 Wails 暴露联机操作与状态读取。
+// 使用：联机页面通过已注册的 MultiplayerService 调用，状态通过原事件通道推送。
+// 边界：仅转交意图和结果，注册时不读取账号、不建立控制链路。
 
 import (
-	"strings"
-	"sync"
-
 	mpAPI "DysonSphereBox/apiDefinition/multiplayer"
 	mpConstant "DysonSphereBox/constant/multiplayer"
-	"DysonSphereBox/core"
-	accountHelper "DysonSphereBox/helper/system/account"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
-
-var (
-	defaultControllerOnce sync.Once
-	defaultControllerRef  *controller
-)
-
-// defaultController 返回进程内唯一的生产控制器。
-// 职责：延迟创建并注册账号会话清除回调；使用：MultiplayerService 每个方法；边界：首次调用时才读取配置。
-func defaultController() *controller {
-	defaultControllerOnce.Do(func() {
-		defaultControllerRef = newController(options{
-			socketURL: func() (string, error) {
-				return mpAPI.SocketURL(accountHelper.CurrentServerBaseURL())
-			},
-			token: accountHelper.Token,
-			dialTarget: func() (string, string, error) {
-				baseURL, token := accountHelper.CurrentServerDialCredentials()
-				socketURL, err := mpAPI.SocketURL(baseURL)
-				if err != nil {
-					return "", "", err
-				}
-				return socketURL, token, nil
-			},
-			emit: func(state State) {
-				if core.GLOBAL.RuntimeContext != nil {
-					runtime.EventsEmit(core.GLOBAL.RuntimeContext, mpConstant.StateEventName, state)
-				}
-			},
-			clientVersion: strings.TrimPrefix(core.Version, "v"),
-		})
-		// 退出登录、401、切换服务器地址都会清除会话：控制链路必须随之主动断开
-		accountHelper.OnSessionCleared(func() { go defaultControllerRef.disconnect() })
-	})
-	return defaultControllerRef
-}
 
 // MultiplayerService 提供联机意图方法。
 // 职责：把前端意图转交控制器；使用：联机页面；边界：结果码 0 成功，变更类请求的状态变化经 multiplayer:state 推送。
