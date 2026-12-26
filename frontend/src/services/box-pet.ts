@@ -16,14 +16,19 @@ export type PetCommand =
 // 每次启动盒子时默认睡眠。切换页面或主题沿用当前选择，任务完成不会擅自唤醒。
 const awake = shallowRef(false)
 const requestedState = shallowRef<PetState | null>(null)
-export const petState = computed<PetState | null>(() => awake.value ? requestedState.value : 'sleeping')
+// 页面临时表情仅在激活期间覆盖日常状态，退出后恢复外部指令。
+export const controlExpression = shallowRef<PetState | null>(null)
+export const petState = computed<PetState | null>(() => awake.value ? controlExpression.value ?? requestedState.value : 'sleeping')
 
 /** 这里只切换视觉状态。来自桌面端的未知指令忽略，避免意外打断当前动作。 */
 export function dispatchPetCommand(command: PetCommand): void {
   switch (command?.type) {
     case 'wake':
       if (requestedState.value === 'sleeping') requestedState.value = null
-      awake.value = true
+      if (!awake.value) {
+        awake.value = true
+        eventBus.emit('pet:action:before', 'bounce')
+      }
       break
     case 'sleep':
       awake.value = false

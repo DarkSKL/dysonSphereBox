@@ -100,9 +100,16 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '/dysonSphere/control': RouteRecordInfo<
+    '/dysonSphere/control/': RouteRecordInfo<
+      '/dysonSphere/control/',
       '/dysonSphere/control',
-      '/dysonSphere/control',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/dysonSphere/control/chat': RouteRecordInfo<
+      '/dysonSphere/control/chat',
+      '/dysonSphere/control/chat',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -263,9 +270,15 @@ declare module 'vue-router/auto-routes' {
       views:
         | never
     }
-    'src/pages/dysonSphere/control.vue': {
+    'src/pages/dysonSphere/control/index.vue': {
       routes:
-        | '/dysonSphere/control'
+        | '/dysonSphere/control/'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/control/chat.vue': {
+      routes:
+        | '/dysonSphere/control/chat'
       views:
         | never
     }

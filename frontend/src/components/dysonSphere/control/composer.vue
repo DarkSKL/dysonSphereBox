@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import {ArrowUp, ChevronDown, LoaderCircle, MessageCircle, Blocks} from '@lucide/vue'
 import type {InputInst} from 'naive-ui'
-import {h, nextTick, onDeactivated, ref, watch} from 'vue'
+import {h, nextTick, onDeactivated, reactive, ref, toRefs} from 'vue'
 import {examples, type ExampleKey} from './examples'
 
 // =============== 对话输入与工具选择 ===============
 // 说明：工具菜单仅切换预设演示，缓存页保留未发送的草稿。中文输入法确认候选项时不触发发送。
-const props = defineProps<{busy: boolean; initial: boolean}>()
-const emit = defineEmits<{send: [question: string, tool?: ExampleKey]}>()
+const props = defineProps<{busy: boolean; initial: boolean; buffer?: {draft: string; tool: ExampleKey | undefined}}>()
+const emit = defineEmits<{focus: []; typing: []; send: [question: string, tool?: ExampleKey]}>()
 const input = ref<InputInst>()
-const draft = ref('')
-const tool = ref<ExampleKey>()
+const {draft, tool} = toRefs(props.buffer ?? reactive({draft: '', tool: undefined as ExampleKey | undefined}))
 const open = ref(false)
 const options = [
   {key: 'chat', label: '普通对话', icon: () => h(MessageCircle, {size: 15})},
@@ -38,13 +37,8 @@ function handleKey(event: KeyboardEvent): void {
   if (!event.repeat) submit()
 }
 
-// 只有开始新对话才重置输入栏，切页再回来仍保留草稿。
-watch(() => props.initial, initial => {
-  if (!initial) return
-  draft.value = ''
-  tool.value = undefined
-  open.value = false
-})
+// 历史栏选取工具与输入框菜单共用同一套草稿保护规则。
+defineExpose({selectTool})
 onDeactivated(() => { open.value = false })
 </script>
 
@@ -63,6 +57,8 @@ onDeactivated(() => { open.value = false })
       :placeholder="initial ? '想聊点什么？' : '继续对话…'"
       :input-props="{'aria-label': '对话内容', spellcheck: false}"
       :autosize="{minRows: 2, maxRows: 4}"
+      @focus="emit('focus')"
+      @input="emit('typing')"
       @keydown="handleKey"
     />
     <div class="composer-actions">
