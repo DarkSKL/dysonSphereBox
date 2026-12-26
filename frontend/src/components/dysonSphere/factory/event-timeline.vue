@@ -3,7 +3,8 @@ import {Activity, Copy, Download, PanelRightClose, PanelRightOpen, Pause, Play, 
 import {useMessage} from 'naive-ui'
 import {computed, ref} from 'vue'
 import {ClipboardSetText} from '../../../../wailsjs/runtime/runtime'
-import {generationDebugOptions, useGenerationTimeline, type GenerationTimelineEntry} from '../../../composables/dysonSphere/useGenerationTimeline'
+import {generationDebugOptions} from '../../../composables/dysonSphere/generation-options'
+import {useGenerationTimeline, type GenerationTimelineEntry} from '../../../composables/dysonSphere/useGenerationTimeline'
 import type {BlueprintPreviewFeed, BlueprintPreviewFeedState} from '../../../composables/dysonSphere/useBlueprintPreviewFeed'
 import {downloadJson} from '../../../utils/download-json'
 
@@ -26,7 +27,6 @@ const phaseText = computed(() => phaseLabels[props.feed.state.phase] ?? props.fe
 // 说明：为当前方案发起一次明确启用 preview-delta 的生成，避免仅打开开关却没有新请求。
 // 边界：没有可用量化方案或正在生成时禁用；暂停的记录先恢复，确保测试事件可见。
 const generateWithDeltas = (): void => {
-  // 禁用差量采集开关，避免重复请求
   if (!props.canGenerate || props.generating) return
   // 启用差量采集开关
   generationDebugOptions.emitPreviewDeltas = true

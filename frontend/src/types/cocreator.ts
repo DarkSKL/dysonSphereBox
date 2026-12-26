@@ -1,5 +1,3 @@
-import type {ForumPostSummary} from './forum'
-
 // =============== 作者资料与社区治理枚举 ===============
 // 说明：表单选项和输入范围与客户端接口契约一致，可直接作为选择器选项。
 
@@ -62,7 +60,7 @@ export type CoCreatorAccentTheme = (typeof COCREATOR_ACCENT_THEMES)[number]['val
 export type CoCreatorMembershipStatus = 'active' | 'revoked'
 export type ForumModerationTargetType = 'post' | 'reply'
 
-// =============== 共创计划及作者主页 ===============
+// =============== 共创计划与个人资料 ===============
 
 export interface CoCreatorAssignedRole {
   authorityId: number
@@ -111,14 +109,6 @@ export interface CoCreatorState {
   profile: CoCreatorProfile | null
   governanceCapabilities?: GovernanceCapabilities
   muteStatus?: MuteStatus
-}
-
-export interface AuthorCoCreator {
-  active: boolean
-  directions: CoCreatorDirection[]
-  grantedAt: string
-  profile: CoCreatorProfile | null
-  pinnedPosts: ForumPostSummary[]
 }
 
 // =============== 社区治理投影与操作参数 ===============

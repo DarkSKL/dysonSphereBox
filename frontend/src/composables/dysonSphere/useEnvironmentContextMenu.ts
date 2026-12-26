@@ -1,7 +1,7 @@
 import type {DropdownOption} from 'naive-ui'
 import {computed, nextTick, ref} from 'vue'
 import {contract, environment} from '../../../wailsjs/go/models'
-import {isBackedUpPackage} from '../../services/installed-mod-repository'
+import {isBackedUpPackage} from '../../services/dysonSphere/mod/installed-mod-repository'
 import type {useEnvironmentDialogs} from './useEnvironmentDialogs'
 import type {useEnvironmentState} from './useEnvironmentState'
 import type {useInstalledModState} from './useInstalledModState'

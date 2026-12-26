@@ -275,11 +275,6 @@ func (plan ImportPlan) CheckTargets() error {
 	return nil
 }
 
-// PrepareImport 职责：仅为新资源预检来源并选定空位。使用：没有旧记录的独立预检。边界：市场实际提交需使用持锁索引的 PrepareImport。
-func PrepareImport(r api.ResourceSummaryDTO, code string, file *forum.VerifiedDownload) (ImportPlan, error) {
-	return (&ImportIndex{}).PrepareImport(r, code, file)
-}
-
 // PrepareImport 职责：按版本、当前目录和独占指纹确定复用、更新或另存。使用：服务拿到已核验下载后调用。
 // 边界：不因内容相同认领未登记的本机资源，不移走旧根文件或他人持有的目标。
 // 逻辑流：拒绝过期响应 => 校验来源和当前根 => 完整同版复用 => 仅允许独占且由市场创建的旧目标原位更新 => 统一选名。

@@ -15,6 +15,7 @@ import (
 
 	"DysonSphereBox/core"
 	eh "DysonSphereBox/helper/environment"
+	envpath "DysonSphereBox/helper/environment/pathops"
 	"DysonSphereBox/helper/modDependence/engine/paths"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/modownership"
@@ -205,7 +206,7 @@ func (service *EnvironmentManagerService) prepareModDelete(id, libraryPath strin
 // verifyLocalSyncRoot 职责：阻止切换游戏根后无意清掉旧同步记录；使用：禁用和删除前；边界：历史 plugins 根按现有兼容规则核对。
 func (service *EnvironmentManagerService) verifyLocalSyncRoot(root string, files []em.EnvSyncedFile) error {
 	for _, file := range files {
-		if !service.syncedRecordTargetMatchesCurrentRoot(file, root) {
+		if !envpath.MatchesSyncTarget(file, root) {
 			return fmt.Errorf("当前游戏目录与模组同步记录不一致（%s），请切回原目录，或在环境管理中解除同步记录以保留旧目录文件", file.RelativePath)
 		}
 	}

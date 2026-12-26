@@ -320,14 +320,6 @@ func CloneRational(e *Rational) *Rational {
 	return &cp
 }
 
-// EqualRational 职责：按值比较两个 Rational 是否完全相等（避免直接比较指针地址）；使用：结构体相等核对与缓存比较；边界：均 nil 返回 true，仅一侧 nil 返回 false。
-func EqualRational(a, b *Rational) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Numerator == b.Numerator && a.Denominator == b.Denominator && a.Decimal == b.Decimal
-}
-
 // CanonicalKey 职责：生成不依赖浮点位模式的规范最简分数键（形如 "num/den"）；使用：缓存键、哈希摘要与整行匹配 map 键；边界：nil 与 0 均返回 "0/1"。
 func CanonicalKey(r *big.Rat) string {
 	if r == nil || r.Sign() == 0 {

@@ -14,6 +14,7 @@ import (
 	logStore "DysonSphereBox/helper/system/logging"
 	appUpdater "DysonSphereBox/helper/updater"
 	"DysonSphereBox/service"
+	"DysonSphereBox/service/system/petoverlay"
 	"context"
 	_ "embed"
 	"errors"
@@ -49,6 +50,8 @@ var databaseTemplate []byte
 // 使用：main.go 将 App 与业务服务一起绑定给 Wails，前端只调用这里的窗口级能力。
 // 边界：业务服务通过 service 包注册，App 只保留生命周期和系统对话框这类运行时胶水。
 type App struct {
+	// pet 职责：托管悬浮协调器；使用：数据库就绪后启动；边界：只在真正退出时回收。
+	pet petoverlay.Lifecycle
 	// stopCommunityWarmup 职责：回收社区观察者；使用：shutdown；边界：初始化失败时为空。
 	stopCommunityWarmup func()
 	resourceSyncDone    chan struct{}
@@ -116,6 +119,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	if err == nil {
 		service.ServiceGroupApp.SystemServiceGroup.ApplyStartupDisplayScale(ctx)
+		a.pet.Start(ctx, assets)
 	}
 	close(a.databaseReady)
 	if err == nil {
@@ -270,6 +274,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 // 使用：Wails 框架在应用退出时自动调用。
 // 边界：多人联机断开限时等待避免阻塞退出；关闭失败只记录诊断日志，避免退出流程二次 panic。
 func (a *App) shutdown(ctx context.Context) {
+	a.pet.Stop()
 	accountHelper.ConfigureCacheUpdates(nil)
 	service.ServiceGroupApp.SystemServiceGroup.StopNotifications()
 	disconnectDone := make(chan struct{})

@@ -2,7 +2,7 @@ import {HelpCircle} from '@lucide/vue'
 import {NTooltip} from 'naive-ui'
 import {h, type CSSProperties} from 'vue'
 import type {contract} from '../../../../wailsjs/go/models'
-import {modConflictOverwriteBlockedReason, modConflictTargetKind} from '../../../services/mod-operation-progress'
+import {modConflictOverwriteBlockedReason, modConflictTargetKind} from '../../../services/dysonSphere/mod/mod-operation-progress'
 
 // =============== 模组冲突详情 ===============
 // 市场与资源页展示同一份目标证据，标题和操作由调用方提供。

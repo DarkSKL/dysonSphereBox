@@ -1,10 +1,10 @@
 import {isCancelledError} from '@tanstack/vue-query'
 import {computed, ref, watch, type Ref} from 'vue'
-import {accountSessionKey} from '../../pages/services/account'
-import {feedbackRepository} from '../../services/feedback-repository'
+import {accountSessionKey} from '../../services/system/account'
+import {feedbackRepository} from '../../services/community/feedback-repository'
 import type {MyStar, Page} from '../../types/feedback'
 
-export const PERSONAL_PAGE_SIZE = 12
+const PERSONAL_PAGE_SIZE = 12
 
 function emptyPage<T>(page: number): Page<T> {
   return {page, pageSize: PERSONAL_PAGE_SIZE, total: 0, list: []}

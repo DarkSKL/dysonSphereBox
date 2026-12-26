@@ -5,7 +5,9 @@ package build
 
 import (
 	"context"
+	"math"
 	"reflect"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
@@ -43,6 +45,20 @@ func newRuleEnvironment(ctx context.Context, g GeometrySnapshot, kind RuleKind, 
 		}
 	}
 	return e
+}
+
+// copyRuleSurface 职责：只复制正式记录校验依赖的坐标状态；使用：newRuleEnvironment；边界：建筑到区域的装配指针表、旧重定位源记录和寻锚候选不进入终检视图，仍保留在完整几何快照中。
+func copyRuleSurface(c *finalizationCloner, source *surfaceEncoding) *surfaceEncoding {
+	if source == nil {
+		return newPlanarRuleEncoding()
+	}
+	view := *source
+	view.byBuilding = nil
+	view.anchorCandidates = nil
+	view.relocation = nil
+	view.positionSnapshot = nil
+	copy := c.buildSurfaceEncoding(view)
+	return &copy
 }
 
 // ruleRequestInput 职责：仅向无量化依赖的规则传递需求元数据；使用：建立和核对规则独占副本；边界：读取方案或规范产线的规则保留完整请求。
@@ -99,6 +115,39 @@ func (e *ruleEnvironment) checkUnchanged() error {
 		return ruleProofError("单项规则意外修改冻结实体或需求")
 	}
 	return nil
+}
+
+// sameRuleDocument 职责：快速比较大量编码建筑及其余文档字段；使用：规则执行后的独占文档；边界：区分空数组和缺失数组，保留建筑数组顺序。
+func sameRuleDocument(left, right blueprint.Document) bool {
+	leftBuildings, rightBuildings := left.Buildings, right.Buildings
+	left.Buildings, right.Buildings = nil, nil
+	return (leftBuildings == nil) == (rightBuildings == nil) &&
+		slices.EqualFunc(leftBuildings, rightBuildings, sameRuleBuilding) &&
+		reflect.DeepEqual(left, right)
+}
+
+// sameRuleBuilding 职责：核对单个编码建筑的全部已定义字段；使用：文档批量比较；边界：浮点比较保留负零，参数和未知尾部以内容比较。
+func sameRuleBuilding(a, b blueprint.Building) bool {
+	return a.Num == b.Num && a.RecordLayout == b.RecordLayout && a.Index == b.Index &&
+		a.ItemID == b.ItemID && a.ModelIndex == b.ModelIndex && a.AreaIndex == b.AreaIndex &&
+		sameRulePoint(a.LocalOffset, b.LocalOffset) && sameRulePoint(a.LocalOffset2, b.LocalOffset2) &&
+		math.Float32bits(a.Yaw) == math.Float32bits(b.Yaw) && math.Float32bits(a.Yaw2) == math.Float32bits(b.Yaw2) &&
+		math.Float32bits(a.Tilt) == math.Float32bits(b.Tilt) && math.Float32bits(a.Tilt2) == math.Float32bits(b.Tilt2) &&
+		math.Float32bits(a.Pitch) == math.Float32bits(b.Pitch) && math.Float32bits(a.Pitch2) == math.Float32bits(b.Pitch2) &&
+		a.InputObjIdx == b.InputObjIdx && a.OutputObjIdx == b.OutputObjIdx &&
+		a.InputFromSlot == b.InputFromSlot && a.InputToSlot == b.InputToSlot &&
+		a.OutputFromSlot == b.OutputFromSlot && a.OutputToSlot == b.OutputToSlot &&
+		a.InputOffset == b.InputOffset && a.OutputOffset == b.OutputOffset &&
+		a.RecipeID == b.RecipeID && a.FilterID == b.FilterID && a.Content == b.Content &&
+		(a.Parameters == nil) == (b.Parameters == nil) && slices.Equal(a.Parameters, b.Parameters) &&
+		slices.Equal(a.RawTail, b.RawTail)
+}
+
+// sameRulePoint 职责：比较编码首端或次端的三个分量；使用：建筑内容核对；边界：按 IEEE 754 位模式区分包括负零在内的值。
+func sameRulePoint(a, b blueprint.Point) bool {
+	return math.Float32bits(a.X) == math.Float32bits(b.X) &&
+		math.Float32bits(a.Y) == math.Float32bits(b.Y) &&
+		math.Float32bits(a.Z) == math.Float32bits(b.Z)
 }
 
 // execute 职责：把一个固定ID交给同职责真实实现；使用：CheckRule；边界：一次只运行一项，不循环补齐其它证明。

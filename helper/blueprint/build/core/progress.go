@@ -124,3 +124,51 @@ func hasProgressObserver(ctx context.Context) bool {
 	observer, ok := ctx.Value(progressKey{}).(*progressObserver)
 	return ok && observer != nil && observer.callback != nil
 }
+
+// progressPresentation 职责：为候选比较提供不重复计数的简短文案；使用：普通阶段事件；边界：未知阶段沿用原文，原始诊断原样保留供展开查看。
+func progressPresentation(stage, original string) (message, detail string) {
+	switch stage {
+	case "flow-layout":
+		message = "正在比较传送带布局"
+	case "fly-layout":
+		message = "正在比较物流配送布局"
+	case "layout-rejected":
+		message = "当前候选未通过检查，正在比较其他布局"
+	case "polar-rejected":
+		message = "当前球面候选未通过检查，正在尝试其他排布"
+	default:
+		return original, ""
+	}
+	if message != original {
+		detail = original
+	}
+	return
+}
+
+// ruleProgressMessage 职责：描述当前规则正在检查的实体关系；使用：真实规则调用前；边界：未知规则只显示通用校验状态。
+func ruleProgressMessage(kind RuleKind) string {
+	switch kind {
+	case RuleReferences, RulePastedSlots:
+		return "正在核验最终建筑与端口连接"
+	case RuleLatitude:
+		return "正在核验最终建筑的纬带范围"
+	case RuleBeltDistance, RuleBeltCrossings, RuleBeltBuildingOccupancy:
+		return "正在核验传送带间距与占位"
+	case RuleStaticColliders, RuleSplitterClearance, RuleStorageRoof:
+		return "正在核验建筑净空与碰撞"
+	case RuleInserterGeometry:
+		return "正在核验分拣器跨度与动态占位"
+	case RuleTankPorts, RuleStationPorts, RuleStationSpacing:
+		return "正在核验物流设施间距与接驳"
+	case RulePowerSpacing, RulePowerNetwork:
+		return "正在核验供电覆盖与电网连通"
+	case RuleMachines, RuleSprayChannels, RuleSelfSpray:
+		return "正在核验生产设备与喷涂供给"
+	case RuleLayoutMetrics, RuleDensityReport:
+		return "正在测量最终布局形状与密度"
+	case RuleTransportTopology, RuleByproductPriority, RuleBuffers, RuleDeliveries, RuleProducerSplits, RuleMaterialNetworks, RuleRoutes, RuleRecycles, RuleLeftovers, RuleSharedCapacity, RuleConservation, RuleBoundaries, RuleMonitors:
+		return "正在核验物料路径、容量与守恒"
+	default:
+		return "正在核验最终蓝图"
+	}
+}

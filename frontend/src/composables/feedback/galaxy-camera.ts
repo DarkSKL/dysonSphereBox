@@ -1,9 +1,9 @@
 import type {Bounds, Coordinates, DisplayStar, GalaxyPosition} from '../../types/feedback'
 
 export const GALAXY_EDGE = 100000
-export const GALAXY_HEIGHT = 10000
+const GALAXY_HEIGHT = 10000
 export const DISK_RADIUS = 96000
-export const MAX_ZOOM = 64
+const MAX_ZOOM = 64
 const MAX_INCLINATION = 80 * Math.PI / 180
 
 export interface ViewSize {width: number; height: number}
@@ -13,7 +13,7 @@ export const HOME_CAMERA: Camera = {zoom: 1, yaw: -.55, inclination: .51}
 
 // =============== 正交观测相机 ===============
 // 世界原点（银心）始终投影到画布中心。相机只有朝向与倍率，星核、光尘和查询共用此投影。
-export function galaxyScale(size: ViewSize, zoom: number): number {
+function galaxyScale(size: ViewSize, zoom: number): number {
   // 用包含整个厚星盘的球定全景尺度，回正或转到侧面都能把外缘留在画布内。
   const fitDiameter = Math.max(1, Math.min(size.width, size.height) - 24)
   return fitDiameter * zoom / (2 * Math.hypot(DISK_RADIUS, GALAXY_HEIGHT))
@@ -45,7 +45,7 @@ export function project(point: GalaxyPosition, camera: Camera, size: ViewSize, f
  * 屏幕点附近的星，按距离由近到远；距离相同时前面的星（depth 大）在前，再按编号稳定排序。
  * 用于点击命中：只有一颗明显最近的星时直接打开，两颗以上难以分辨时交给「附近的星」列表选择。
  */
-export function starsNear(stars: readonly ProjectedStar[], screen: Coordinates, radius: number): {star: ProjectedStar; distance: number}[] {
+function starsNear(stars: readonly ProjectedStar[], screen: Coordinates, radius: number): {star: ProjectedStar; distance: number}[] {
   const near: {star: ProjectedStar; distance: number}[] = []
   for (const star of stars) {
     const distance = Math.hypot(star.x - screen.x, star.y - screen.y)
@@ -56,7 +56,7 @@ export function starsNear(stars: readonly ProjectedStar[], screen: Coordinates, 
 }
 
 /** 两颗最近的星相差不足该像素数时，视为点击落在拥挤处，不替用户猜测目标。 */
-export const AMBIGUOUS_GAP = 4
+const AMBIGUOUS_GAP = 4
 
 /**
  * 点击命中：只有一颗明显最近的星时直接打开；最近两颗相差不足 AMBIGUOUS_GAP 像素时返回命中半径内的全部星，
@@ -144,7 +144,7 @@ export function usefulZoomLimit(points: readonly DisplayStar[], size: ViewSize):
   return Math.max(1, Math.min(MAX_ZOOM, space / (galaxyScale(size, 1) * Math.max(1, radius))))
 }
 
-export function viewportBounds(camera: Camera, size: ViewSize): Bounds | null {
+function viewportBounds(camera: Camera, size: ViewSize): Bounds | null {
   if (!size.width || !size.height || camera.zoom === 1) return null
   const scale = galaxyScale(size, camera.zoom)
   const c = Math.cos(camera.yaw), s = Math.sin(camera.yaw)

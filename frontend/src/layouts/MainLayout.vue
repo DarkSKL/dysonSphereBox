@@ -33,13 +33,13 @@ import {usePreloadedAvatar} from '../composables/usePreloadedAvatar'
 import {useThemeMode} from '../composables/useThemeMode'
 import {formatErrorMessage} from '../utils/format'
 import RailPet from '../components/layout/rail-pet.vue'
-import AccountModal from '../components/layout/account-modal.vue'
-import AnnouncementDetailModal from '../components/layout/announcement-detail-modal.vue'
-import AnnouncementModal from '../components/layout/announcement-modal.vue'
+import AccountModal from '../components/system/account/account-modal.vue'
+import AnnouncementDetailModal from '../components/system/notifications/announcement-detail-modal.vue'
+import AnnouncementModal from '../components/system/notifications/announcement-modal.vue'
 import CosmicBackdrop from '../components/layout/cosmic-backdrop.vue'
 import OrbitalLoader from '../components/common/orbital-loader.vue'
-import NotificationCenter from '../components/layout/notification-center.vue'
-import SponsorModal from '../components/layout/sponsor-modal.vue'
+import NotificationCenter from '../components/system/notifications/notification-center.vue'
+import SponsorModal from '../components/system/sponsor/sponsor-modal.vue'
 import TutorialLauncher from '../components/tutorial/launcher.vue'
 import {findWorkspace, findWorkspaceNavIndex, globalNavigationEntries, workspaceNavigationRegistry} from '../navigation/registry'
 import {
@@ -58,9 +58,9 @@ import {
   notifyAccountModalClosed,
   resolveAvatarUrl,
   verifiedAccountSession,
-} from '../pages/services/account'
+} from '../services/system/account'
 import {useAnnouncements} from '../composables/useAnnouncements'
-import {serverAddressReady, serverEffectiveAddress} from '../pages/services/server'
+import {serverAddressReady, serverEffectiveAddress} from '../services/system/server'
 
 const route = useRoute()
 providePetDock()

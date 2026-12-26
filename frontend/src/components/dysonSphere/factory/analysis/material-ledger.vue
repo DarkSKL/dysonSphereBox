@@ -4,10 +4,10 @@ import AnalysisPage from './analysis-page.vue'
 import ItemIcon from '../item-icon.vue'
 import type {FactoryStatistics} from '../../../../types/factory-statistics'
 import {mixHex, rampAt, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
-import {ensureFactoryIcons} from '../../../../pages/services/dysonSphere/factory-icons'
-import {buildBoundaryRows, formatPower, formatShare, formatValue} from '../../../../pages/services/dysonSphere/factory-analysis'
-import {BOUNDARY_FLOWS, boundaryExactOf, boundaryRateOf, boundarySegments, treemapLayout, waffleLayout, type BlockRect, type BoundaryFlow} from '../../../../pages/services/dysonSphere/analysis/boundary-layout'
-import {ZERO_RAT, addRat, divRat, formatExactDecimalDisplay, isPositiveExactValue, parseExactOrNumber, ratToExactNumberLike, ratToNumber, type BigRat} from '../../../../pages/services/dysonSphere/factory-exact'
+import {ensureFactoryIcons} from '../../../../services/dysonSphere/factory-icons'
+import {buildBoundaryRows, formatPower, formatShare, formatValue} from '../../../../utils/dysonSphere/factory-analysis'
+import {BOUNDARY_FLOWS, boundaryExactOf, boundaryRateOf, boundarySegments, treemapLayout, waffleLayout, type BlockRect, type BoundaryFlow} from '../../../../utils/dysonSphere/analysis/boundary-layout'
+import {ZERO_RAT, addRat, divRat, formatExactDecimalDisplay, isPositiveExactValue, parseExactOrNumber, ratToExactNumberLike, ratToNumber, type BigRat} from '../../../../utils/dysonSphere/factory-exact'
 
 // =============== 物料统计 ===============
 // 说明：工厂每分钟吃进与吐出的物料。外部输入、目标交付、持续剩余三种流向各一种颜色，每个方块里是对应物品的图标。

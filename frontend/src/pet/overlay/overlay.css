@@ -1,0 +1,180 @@
+:root {
+  color-scheme: dark;
+  font-family: "Source Han Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --focus: #ffc95a;
+  --pet-scale: 1;
+  --pet-motion: 180ms cubic-bezier(.2, .75, .28, 1);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: transparent;
+}
+
+button { font: inherit; }
+
+.field {
+  position: fixed;
+  inset: 0;
+  overflow: clip;
+}
+
+.pet-anchor {
+  position: absolute;
+  left: var(--pet-x);
+  top: var(--pet-y);
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  transition: left var(--pet-motion), top var(--pet-motion);
+}
+
+.pet-anchor[data-dragging], .pet-anchor[data-dragging] > * { transition: none; }
+
+.pet-ring, .pet-canvas, .pet-button {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translate(-50%, -50%);
+}
+
+.pet-ring {
+  z-index: 1;
+  width: var(--ring-size);
+  height: var(--ring-size);
+  pointer-events: none;
+}
+
+.pet-canvas {
+  z-index: 2;
+  width: var(--canvas-size);
+  height: var(--canvas-size);
+  pointer-events: none;
+  filter: drop-shadow(0 3px 5px #02070ba8);
+}
+
+.pet-anchor[data-state="open"] .pet-canvas { filter: none; }
+
+.pet-button {
+  z-index: 3;
+  display: grid;
+  width: var(--ball-size);
+  height: var(--ball-size);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pet-button:focus-visible { outline: 1px solid var(--focus); outline-offset: -2px; }
+.pet-anchor[data-state="open"] .pet-button { cursor: pointer; }
+.pet-anchor[data-dragging] .pet-button { cursor: grabbing; }
+
+.pet-management {
+  position: fixed;
+  transform-origin: top left;
+  transform: scale(var(--pet-scale));
+  z-index: 4;
+  width: 222px;
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 12px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: 4px;
+  border: 1px solid #604b30;
+  border-radius: 4px;
+  background: #11151c;
+  color: #f2f4f7;
+  box-shadow: 0 4px 18px #0008;
+  font-size: max(13px, calc(10px / var(--pet-scale)));
+}
+
+.pet-management button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  width: 100%;
+  min-height: max(32px, calc(24px / var(--pet-scale)));
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+
+.pet-management button:disabled { color: #818b97; cursor: default; }
+.pet-management button:enabled:hover, .pet-management button:focus-visible {
+  outline: none;
+  background: #ffb83026;
+  color: #ffdc9e;
+}
+
+.pet-management [role="menuitemcheckbox"][aria-checked="true"]::after {
+  content: "✓";
+  margin-inline-start: auto;
+  color: #ffca61;
+}
+
+/* 两组档位分别就地选择，窄屏可换行，不再打开一个可能跨屏的浮层。 */
+.size-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-block: 2px;
+  padding: 4px 0 4px 8px;
+  border-block: 1px solid #ffffff16;
+}
+
+.size-presets span { margin-right: auto; white-space: nowrap; color: #c1cbd7; }
+.size-presets button { justify-content: center; width: auto; min-width: 40px; min-height: max(28px, calc(22px / var(--pet-scale))); padding-inline: 7px; }
+.pet-sizes:has(+ .card-sizes:not([hidden])) { margin-bottom: 0; border-bottom: 0; padding-bottom: 0; }
+.card-sizes { margin-top: 0; border-top: 0; }
+.size-presets [aria-checked="true"] { color: #ffca61; background: #ffb8301a; }
+.size-presets button:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+
+.pet-management kbd {
+  margin-inline-start: auto;
+  color: #b6bfcb;
+  font: calc(7.5px + 3.5px / var(--pet-scale)) "JetBrains Mono", Consolas, monospace;
+  white-space: normal;
+}
+
+#shortcut-hint {
+  margin: 2px 8px 6px;
+  padding-top: 6px;
+  border-top: 1px solid #ffffff16;
+  font-size: max(12px, calc(10px / var(--pet-scale)));
+  line-height: 1.6;
+  color: #ffcf78;
+}
+
+.tool-shell:focus-visible .shell-face { stroke: var(--focus); }
+
+/* 宿主停用动效或交互时，环盘、卡片和焦点反馈同时静止。 */
+[data-still] .field :is(.pet-anchor, .tool-shell, .shell-tip, .shell-size-mark, .orbit-wheel *),
+[data-layout] :is(.pet-anchor, .tool-shell, .shell-tip) {
+  transition: none !important;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-anchor { transition: none; }
+}

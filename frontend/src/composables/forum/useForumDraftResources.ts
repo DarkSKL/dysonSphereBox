@@ -1,8 +1,8 @@
 import {computed} from 'vue'
-import {coverJpegBytes} from '../../services/forum-auto-cover'
-import {releaseForumLocalPreviews, type PublishForumPostPayload, type PublishForumReplyPayload} from '../../services/forum'
+import {coverJpegBytes} from '../../services/forum/forum-auto-cover'
+import {releaseForumLocalPreviews, type PublishForumPostPayload, type PublishForumReplyPayload} from '../../services/forum/forum'
 import type {ForumCoverAction, ForumCoverTheme, ForumResolvedCoverState, ForumDraftBindings, ForumModDraft, ForumMyQuota, ForumQuotaPreflight, ForumResource, ForumSelectedLocalFile} from '../../types/forum'
-import {buildThunderstorePackageUrl, extractReferencedResourceSlots, inspectForumRichMarkdown, forumBindingKeys, forumResourceKinds, isSlotBound, isTakenDownSlot, resourceKindForSlot} from '../../utils/forum-markdown'
+import {buildThunderstorePackageUrl, extractReferencedResourceSlots, inspectForumRichMarkdown, forumBindingKeys, forumResourceKinds, isSlotBound, isTakenDownSlot, resourceKindForSlot} from '../../utils/forum/forum-markdown'
 import {validatePostRichBindings} from './useForumRichBindings'
 import {formatForumByteLimit, forumLimits, forumQuota} from './useForumLimits'
 

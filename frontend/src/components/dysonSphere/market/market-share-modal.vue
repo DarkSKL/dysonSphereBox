@@ -4,7 +4,7 @@ import {useMessage} from 'naive-ui'
 import {computed, ref, shallowRef, watch} from 'vue'
 import {useThemeMode} from '../../../composables/useThemeMode'
 import type {MarketShare, ResourceDetail, ResourceSummary} from '../../../types/market'
-import {shareCardCanvasToBlob} from '../../../utils/forum-share-card'
+import {shareCardCanvasToBlob} from '../../../utils/forum/forum-share-card'
 import {formatErrorMessage} from '../../../utils/format'
 import OrbitalLoader from '../../common/orbital-loader.vue'
 import {

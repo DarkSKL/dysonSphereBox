@@ -1,8 +1,8 @@
 import {isCancelledError} from '@tanstack/vue-query'
 import {computed} from 'vue'
-import {accountSessionKey, verifiedAccountSession} from '../../pages/services/account'
-import {SponsorError} from '../../services/sponsor'
-import {sponsorRepository} from '../../services/sponsor-repository'
+import {accountSessionKey, verifiedAccountSession} from '../../services/system/account'
+import {SponsorError} from '../../services/system/sponsor'
+import {sponsorRepository} from '../../services/system/sponsor-repository'
 import type {SponsorVerification} from '../../types/sponsor'
 
 // 赞助入口订阅同一权益查询。只有仍在有效期内的已核验权益可以直接用于放行。

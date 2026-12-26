@@ -1,14 +1,14 @@
 import {useMessage} from 'naive-ui'
 import {checkForumPostPrecheck, parseModerationFeedback, readAuthorReviewFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 import {computed, onBeforeUnmount, reactive, ref, watch} from 'vue'
-import type {ForumPostDraftModel} from '../../components/forum/forum-editor-types'
-import {accountSessionKey} from '../../pages/services/account'
+import type {ForumPostDraftModel} from '../../types/forum-editor'
+import {accountSessionKey} from '../../services/system/account'
 import {
   createForumRequestId,
   ForumError,
   getForumLocalDraft,
-} from '../../services/forum'
-import {forumActions, forumRepository as repo} from '../../services/forum-repository'
+} from '../../services/forum/forum'
+import {forumActions, forumRepository as repo} from '../../services/forum/forum-repository'
 import type {
   ForumCoverTheme,
   ForumMyPostDetail,
@@ -19,9 +19,9 @@ import {
   countForumEmojis,
   extractMentionedUserIds,
   summarizeDraftResources,
-} from '../../utils/forum-markdown'
+} from '../../utils/forum/forum-markdown'
 import {formatErrorMessage} from '../../utils/format'
-import {countForumStyles} from '../../utils/forum-text-style'
+import {countForumStyles} from '../../utils/forum/forum-source-style'
 import {pruneAndReleaseUnreferencedBindings} from '../forum/useForumBindingSync'
 import {resetForumPostCover, useForumPostCover} from '../forum/useForumPostCover'
 import {buildPostRichAttachments, restorePostRichBindings} from '../forum/useForumRichBindings'

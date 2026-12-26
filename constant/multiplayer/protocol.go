@@ -26,15 +26,15 @@ const (
 )
 
 // 数据链路时长与限额。
-// 职责：直连、打洞、重连、UDP 会话与资源上限；使用：helper/multiplayer/forward、link 与控制器；边界：按方案第 7 节取值。
+// 职责：集中记录拨号、重连与转发限制；使用：联机控制器和转发层读取现行参数；边界：旧版分轮打洞参数仅用于核对历史协议。
 const (
 	// DirectDialTimeout 职责：直连超时；使用：成员直连房主；边界：5 秒。
 	DirectDialTimeout = 5 * time.Second
-	// PunchRoundTimeout 职责：每轮打洞超时；使用：同时拨号；边界：5 秒。
+	// PunchRoundTimeout 职责：保留旧版单轮打洞超时；使用：核对历史同时拨号流程；边界：当前 DCUtR 升级等待使用 DCUtRUpgradeTimeout。
 	PunchRoundTimeout = 5 * time.Second
-	// PunchRoundInterval 职责：打洞轮间隔；使用：成员发起下一轮前等待；边界：1 秒。
+	// PunchRoundInterval 职责：保留旧版打洞轮次间隔；使用：解释历史重试时序；边界：当前客户端不按此间隔调度拨号。
 	PunchRoundInterval = time.Second
-	// DefaultPunchRounds 职责：打洞轮数默认值；使用：session.open 未下发 limits 时；边界：以服务器 limits.punchRounds 为准。
+	// DefaultPunchRounds 职责：保留历史默认打洞轮数；使用：核对旧版 limits.punchRounds 缺省值；边界：当前客户端不以此限制原生 DCUtR。
 	DefaultPunchRounds = 3
 	// ReconnectGiveUp 职责：数据链路重连放弃时限；使用：reconnecting 超过后进入 failed；边界：3 分钟。
 	ReconnectGiveUp = 3 * time.Minute
@@ -110,7 +110,7 @@ const (
 	// ProtoBoth 职责：TCP 与 UDP 同时声明；使用：PortDecl.proto；边界：本地端口展示拆为 tcp/udp 两条。
 	ProtoBoth = "both"
 
-	// LinkConnecting 职责：首次建链中；使用：LinkState.state；边界：内部依次直连、打洞。
+	// LinkConnecting 职责：标识首次建链中；使用：LinkState.state；边界：先尝试直连，失败后是否尝试中继取决于会话能力。
 	LinkConnecting = "connecting"
 	// LinkConnected 职责：已连通；使用：LinkState.state；边界：可携带 rttMs。
 	LinkConnected = "connected"
@@ -125,7 +125,7 @@ const (
 	PathDirect = "direct"
 	// PathUPnP 职责：UPnP 映射直连；使用：LinkState.path；边界：房主 net.upnp=true 的公网 IPv4。
 	PathUPnP = "upnp"
-	// PathPunch 职责：打洞连通；使用：LinkState.path；边界：同时拨号成功。
+	// PathPunch 职责：保留旧版同时拨号成功的路径名；使用：解释历史 LinkState.path；边界：当前链路按实际连接路径上报。
 	PathPunch = "punch"
 	// PathRelay 职责：当前使用原生中继；使用：链路投影；边界：地址族不按中继服务器分类。
 	PathRelay = "relay"
@@ -151,9 +151,9 @@ const (
 	TraceRelayDial = "relay_dial"
 	// TraceDCUtR 职责：库原生事件；使用：双方；边界：不通过定时拨号推断。
 	TraceDCUtR = "dcutr"
-	// TracePunchRequest 职责：link.punch 请求结束；使用：成员；边界：detail 写回复码；房主对称 NAT 跳过打洞时 ok=false、detail 为 "skipped: host_symmetric" 或 "skipped: both_symmetric"。
+	// TracePunchRequest 职责：保留旧版 link.punch 请求阶段名；使用：解释历史协商记录；边界：当前客户端不再上报该阶段。
 	TracePunchRequest = "punch_request"
-	// TracePunchDial 职责：按 atMs 同时拨号结束；使用：双方。
+	// TracePunchDial 职责：保留旧版定时拨号阶段名；使用：解释历史 atMs 拨号记录；边界：当前原生打洞事件使用 TraceDCUtR。
 	TracePunchDial = "punch_dial"
 	// TraceConnected 职责：链路连通；使用：成员。
 	TraceConnected = "connected"

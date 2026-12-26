@@ -4,7 +4,7 @@ import {computed} from 'vue'
 import type {StudioRevisionFeedback} from '../../../composables/community/useCreatorStudio'
 import type {MuteStatus} from '../../../types/cocreator'
 import type {MarketAttachmentHints} from '../../../types/market'
-import {formatMuteDeadline} from '../../../utils/forum-moderation'
+import {formatMuteDeadline} from '../../../utils/forum/forum-moderation'
 import {moderationIssueTagLabel, type ModerationFeedback} from '../../../utils/moderation-feedback'
 
 // =============== 发布检查抽屉内的平铺提醒行 ===============

@@ -1,7 +1,7 @@
 import {NInput} from 'naive-ui'
 import {computed, defineComponent, h, onBeforeUnmount, type PropType} from 'vue'
 import type {WorkspaceTarget} from '../../../composables/dysonSphere/useQuantWorkspace'
-import {addRat, makeRat, parseTargetRateText, ratToExactInputText, toExactInputText} from '../../../pages/services/dysonSphere/factory-exact'
+import {addRat, makeRat, parseTargetRateText, ratToExactInputText, toExactInputText} from '../../../utils/dysonSphere/factory-exact'
 
 // =============== 目标产量输入 ===============
 // 说明：工作区实时读取文本，离焦或回车提交一笔修改。上下键仍可按 1/min 微调。

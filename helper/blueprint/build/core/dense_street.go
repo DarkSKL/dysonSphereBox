@@ -1,7 +1,7 @@
 package build
 
 // 文件职责：构建与运输容量分组解耦的双排机器街道原型，保留独立低轨、真实采样和逐组容量。
-// 使用：密铺适配器在全场接线前调用；边界：裸入口不包含喷涂/监测，显式附件入口独立保留这些设备；外围接驳和供电完成前不能作为整厂结果。
+// 使用：密铺适配器在全场接线前调用；边界：喷涂和监测作为独立附件保留；外围接驳和供电完成前不能作为整厂结果。
 
 import (
 	"context"
@@ -70,20 +70,15 @@ type denseStreet struct {
 	streetCount int
 	// checks 职责：保留被选中参考装配的真实局部间距证据；使用：scratch接管时转移诊断；边界：不复用试探过程的cargo成功日志。
 	checks []LogisticsCheck
-	// accessories 职责：保存显式附件入口拆出的独立模块；使用：构造assembly；边界：裸入口为空，附件不属于核心all。
+	// accessories 职责：保存各容量组拆出的喷涂和监测模块；使用：组装完整街道；边界：附件不计入核心实体集合。
 	accessories []*denseStreetAccessory
 }
 
-// buildDenseStreet 职责：在独立候选中创建连续机器周期与断开的容量段；使用：无喷涂/监测的参考机器街道；边界：成功前不改变调用方，最终仍需全场路由、供电和球面验收。
-func (b *builder) buildDenseStreet(ctx context.Context, p productionLine, r quant.Recipe, counts []int) (*denseStreet, error) {
-	return b.selectDenseStreet(ctx, p, r, counts, false)
-}
-
-// selectDenseStreet 职责：在明确构造阶段中比较矩形核心；使用：裸街道和附件入口；边界：阶段标志不改变可信生产数据或完整终检。
-func (b *builder) selectDenseStreet(ctx context.Context, p productionLine, r quant.Recipe, counts []int, attachments bool) (*denseStreet, error) {
+// selectDenseStreet 职责：比较双排矩形核心；使用：构建带独立附件的街道；边界：保留原容量分组、候选顺序及完整终检。
+func (b *builder) selectDenseStreet(ctx context.Context, p productionLine, r quant.Recipe, counts []int) (*denseStreet, error) {
 	limits := []int{1, 2, 3, len(counts)}
 	adaptive := true
-	if attachments && b.denseStreetGroupLimit != 0 {
+	if b.denseStreetGroupLimit != 0 {
 		adaptive = false
 		limit := b.denseStreetGroupLimit
 		if limit < 0 {
@@ -104,7 +99,7 @@ func (b *builder) selectDenseStreet(ctx context.Context, p productionLine, r qua
 			continue
 		}
 		seen[limit] = true
-		candidate, err := b.memoDenseStreet(ctx, p, r, counts, limit, attachments)
+		candidate, err := b.memoDenseStreet(ctx, p, r, counts, limit)
 		if err != nil {
 			lastError = err
 			continue
@@ -139,7 +134,7 @@ func (b *builder) selectDenseStreet(ctx context.Context, p productionLine, r qua
 }
 
 // buildDenseStreetRows 职责：按指定容量段数折排连续街道；使用：矩形候选比较；边界：折排间距来自实际机器盒，不使用普通区块外包尺寸。
-func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r quant.Recipe, counts []int, perStreet int, accessoryStage ...bool) (*denseStreet, error) {
+func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r quant.Recipe, counts []int, perStreet int) (*denseStreet, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -151,13 +146,8 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r 
 		}
 		foldClearance = value
 	}
-	attachments := len(accessoryStage) > 0 && accessoryStage[0]
-	if b.policy == nil || b.policy.density != densityDense || !referenceLowRecipe(p, r) || !referenceSingleArmsSufficient(p, r, b.setting.InserterLv) || !attachments && (p.IncreasePoints > 0 || b.setting.EnableFlowMonitor || len(counts) < 2) || len(counts) < 1 || p.MachineCount < 2 || perStreet < 1 || perStreet > len(counts) {
-		message := "裸街道需要至少两个参考容量组，无喷涂/监测且所选分拣器能力充足"
-		if attachments {
-			message = "附件街道需要有效参考容量组、至少两台实际机器，并满足所选分拣器的真实能力"
-		}
-		return nil, &blueprint.Error{Code: "GEN_E_DENSITY_STREET_SCOPE", Message: message}
+	if b.policy == nil || b.policy.density != densityDense || !referenceLowRecipe(p, r) || !referenceSingleArmsSufficient(p, r, b.setting.InserterLv) || len(counts) < 1 || p.MachineCount < 2 || perStreet < 1 || perStreet > len(counts) {
+		return nil, &blueprint.Error{Code: "GEN_E_DENSITY_STREET_SCOPE", Message: "附件街道需要有效参考容量组、至少两台实际机器，并满足所选分拣器的真实能力"}
 	}
 	ratesIn, ratesOut, err := machineInserterRates(p, r)
 	if err != nil {
@@ -244,14 +234,11 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r 
 				street.beltNodesBefore++
 			}
 		}
-		var modules []*denseStreetAccessory
-		if attachments {
-			modules, err = work.detachDenseStreetAccessories(l, group)
-			if err != nil {
-				return nil, err
-			}
-			street.accessories = append(street.accessories, modules...)
+		modules, err := work.detachDenseStreetAccessories(l, group)
+		if err != nil {
+			return nil, err
 		}
+		street.accessories = append(street.accessories, modules...)
 		if err := work.trimDenseStreetTracks(l); err != nil {
 			return nil, fmt.Errorf("街道容量组%d：%w", group, err)
 		}
@@ -350,7 +337,7 @@ func (b *builder) buildDenseStreetRows(ctx context.Context, p productionLine, r 
 					if lastError != nil {
 						continue
 					}
-					lastError = work.validateDenseStreetCore(ctx, attachments)
+					lastError = work.validateDenseStreetCore(ctx)
 					if lastError == nil {
 						accepted = true
 						seam.gap, seam.phase = gap, phase
@@ -572,18 +559,13 @@ func shiftDenseStreetBelts(l *line, dx float64) {
 }
 
 // validateDenseStreetCore 职责：运行最终出口同源的静态、动态、带长和货物采样检查；使用：每个接续候选；边界：没有外围路线与供电，不宣称完整工厂验收。
-func (b *builder) validateDenseStreetCore(ctx context.Context, accessoryStage ...bool) error {
+func (b *builder) validateDenseStreetCore(ctx context.Context) error {
 	records, _, _, err := b.records()
 	if err != nil {
 		return err
 	}
 	encoding := newPlanarRuleEncoding()
-	if len(accessoryStage) > 0 && accessoryStage[0] {
-		err = b.rebindDetachedStreetCargo(ctx, records)
-	} else {
-		err = b.rebindReferenceCargo(ctx, encoding, records)
-	}
-	if err != nil {
+	if err = b.rebindDetachedStreetCargo(ctx, records); err != nil {
 		return err
 	}
 	// 货物重绑完成后，所有本地规则读取同一次平面投影。

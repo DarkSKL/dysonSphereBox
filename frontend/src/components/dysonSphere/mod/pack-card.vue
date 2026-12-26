@@ -2,7 +2,7 @@
 import {AlertCircle, CheckCircle2, Download, Heart, PackageOpen, Trash2, Wrench, X} from '@lucide/vue'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
 import type {MarketCategory} from '../../../types/market'
-import {backupHint} from '../../../services/installed-mod-repository'
+import {backupHint} from '../../../services/dysonSphere/mod/installed-mod-repository'
 import OrbitalLoader from '../../common/orbital-loader.vue'
 
 // =============== 模组市场高密度方卡 ===============

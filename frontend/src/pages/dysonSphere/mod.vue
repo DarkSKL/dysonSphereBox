@@ -8,20 +8,21 @@ import {
   Search,
 } from '@lucide/vue'
 import {useMessage} from 'naive-ui'
-import {computed, onActivated, onMounted, watch} from 'vue'
+import {computed, onActivated, onMounted, ref, watch} from 'vue'
 import {useRoute} from 'vue-router'
-import {verifiedAccountSession} from '../services/account'
-import {requestModLibrary} from '../services/dysonSphere/blueprint-navigation'
+import {verifiedAccountSession} from '../../services/system/account'
+import {requestModLibrary} from '../../services/dysonSphere/blueprint-navigation'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import MarketModalsHost from '../../components/dysonSphere/market/market-modals-host.vue'
 import MarketResourceGrid from '../../components/dysonSphere/market/market-resource-grid.vue'
 import ModPackCard from '../../components/dysonSphere/mod/pack-card.vue'
 import ModPackDialog from '../../components/dysonSphere/mod/pack-dialog.vue'
-import {backupHint} from '../../services/installed-mod-repository'
+import {backupHint} from '../../services/dysonSphere/mod/installed-mod-repository'
 import {useModPageState} from '../../composables/dysonSphere/useModPageState'
 
 definePage({ meta: { layout: 'main', title: '模组', keepAlive: true } })
 
+const loadMoreTarget = ref<HTMLElement | null>(null)
 const {
   activeMarketTab,
   modCategories,
@@ -58,7 +59,6 @@ const {
   canOpenModPage,
   isBepInExInstalled,
   packageList,
-  loadMoreTarget,
   installedPackageKeys,
   backedUpPackageKeys,
   installingPackageKeys,
@@ -87,7 +87,7 @@ const {
   handleSourceChange,
   installBepInExFromModPage,
   resolveCoverUrl,
-} = useModPageState()
+} = useModPageState(loadMoreTarget)
 
 const message = useMessage()
 const route = useRoute()

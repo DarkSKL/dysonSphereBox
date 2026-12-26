@@ -386,35 +386,6 @@ func (row storedImport) matchesModCopy(paths []string) bool {
 	return row.CheckIntegrity() == nil
 }
 
-// SaveImportRecord 职责：兼容旧版单独登记已存在副本。使用：只有真实导入计划通过 Commit 才可授予替换权。
-// 边界：独立登记不认领已有文件，不接受缺失或内容不同的副本。
-func SaveImportRecord(record LocalImportRecord) error {
-	if !ValidKind(record.ResourceType) || len(record.TargetPaths) == 0 {
-		return fmt.Errorf("市场导入记录无效")
-	}
-	return WithImportIndex(record.ServerURL, record.ResourceID, func(idx *ImportIndex) error {
-		paths, err := recordPaths(record, filepath.Dir(filepath.Dir(idx.path)))
-		if err != nil {
-			return err
-		}
-		record.TargetPaths = paths
-		if record.directory() {
-			if record.TreeSHA256 == "" {
-				record.TreeSHA256, err = HashImportTree(paths[0])
-			}
-		} else if record.SHA256 == "" {
-			record.SHA256, err = FileSHA256(paths[0])
-		}
-		if err != nil {
-			return err
-		}
-		if err := record.CheckIntegrity(); err != nil {
-			return err
-		}
-		return idx.save(record, nil, "", "")
-	})
-}
-
 // SyncAllImportRecords 职责：启动时同步全服索引。使用：静默剔除全部副本均已移除的记录。边界：不移动或删除资源。
 func SyncAllImportRecords() error {
 	_, err := syncRecords("")

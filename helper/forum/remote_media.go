@@ -1,7 +1,7 @@
 package forum
 
-// 文件职责：代理已验证会话的远端媒体，供 WebView 和社区预热共同读取。
-// 使用：媒体中间件与预热协调器。边界：仅缓存完整鉴权图片，既有视频及 Range 响应保持流式转发。
+// 文件职责：为已验证会话代理远端媒体，合并可缓存的图片请求。
+// 使用：论坛媒体中间件和市场图片代理。边界：仅缓存完整鉴权图片，既有视频及 Range 响应保持流式转发。
 
 import (
 	"bytes"
@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	boxAPI "DysonSphereBox/apiDefinition"
 	feedbackAPI "DysonSphereBox/apiDefinition/feedback"
@@ -29,7 +28,7 @@ import (
 
 // 媒体端点身份用于持久键与写后失效。
 const (
-	// mediaKind 职责：标识托管媒体；使用：代理与预热；边界：资源 ID 独立于作者 ID。
+	// mediaKind 职责：标识托管媒体；使用：解析媒体代理路径；边界：资源 ID 独立于作者 ID。
 	mediaKind = "media"
 	// feedbackImageKind 职责：标识反馈附件；使用：代理和两级缓存；边界：不与论坛同号图片共用缓存。
 	feedbackImageKind = "feedback-image"
@@ -207,17 +206,14 @@ func serveRemoteMedia(writer http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// loadImage 职责：只合流并保存完整的小图片；使用：带代次的 GET 和后台预热；边界：无法缓存的正文由原调用方直通或丢弃。
+// loadImage 职责：只合流并保存完整的小图片；使用：论坛或市场图片请求须提供直通回调；边界：无法缓存时先解除请求合并，再由该回调交付正文。
 func (media remoteMedia) loadImage(ctx context.Context, session request.Session, pass func(*http.Response) error) (*mediacache.Image, error) {
 	return sharedMediaCache().Load(ctx, session.Scope.Context, media.cacheKey(session), func(unshare func()) (*mediacache.Image, error) {
 		var image *mediacache.Image
 		err := streamForumResource(ctx, account.ServerRequests(), media.endpoint(http.MethodGet), media.input(&session), func(resp *http.Response, _ http.Header) error {
 			passThrough := func() error {
 				unshare()
-				if pass != nil {
-					return pass(resp)
-				}
-				return nil
+				return pass(resp)
 			}
 			mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 			if media.kind == marketImageKind && !isMarketImage(mediaType) {
@@ -250,17 +246,6 @@ func (media remoteMedia) loadImage(ctx context.Context, session request.Session,
 		}
 		return image, nil
 	})
-}
-
-// WarmMedia 职责：为已验证会话预拉一张帖子图片；使用：社区 L2 队列；边界：超时、视频和其他失败静默结束。
-func WarmMedia(ctx context.Context, sessionKey string, id uint) {
-	media := remoteMedia{kind: mediaKind, id: uint64(id)}
-	session, err := account.ServerRequests().Capture(api.MediaAPI, sessionKey)
-	if err == nil {
-		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		_, _ = media.loadImage(ctx, session, nil)
-	}
 }
 
 // writeImage 职责：输出缓存中的完整图片或 HEAD 元数据；使用：交付前已核对会话；边界：不可修改共享图片。

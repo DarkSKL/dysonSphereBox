@@ -2,7 +2,7 @@
 import {AlertCircle, ZoomIn} from '@lucide/vue'
 import {computed, reactive, ref, type CSSProperties} from 'vue'
 
-import ForumMediaImage from '../forum/forum-media-image.vue'
+import ForumMediaImage from '../forum/media/forum-media-image.vue'
 import CommunityImageLightbox from './community-image-lightbox.vue'
 
 // =============== 社区多图缩略图网格与大图灯箱 ===============

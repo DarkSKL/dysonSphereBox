@@ -4,7 +4,6 @@ import type {
   AboutContactItem,
   AboutCreditGroup,
   AboutDeveloperProfile,
-  AboutLinkItem,
 } from '../types/about'
 
 // =============== 项目档案基础信息 ===============
@@ -12,15 +11,7 @@ import type {
 // 使用：由 pages/system/about.vue、utils/about-chronicle.ts 与子组件读取。
 // 边界：时间线提交记录不再在此写死，改由 Gitee 主分支打包快照 + 运行期在线同步双层机制驱动；
 //       运行期版本号由 useAppVersion 从后端读取。
-export const ABOUT_PROJECT_URL = 'https://gitee.com/Dark-Skl/dyson-sphere-box'
-
 export const ABOUT_DISCLAIMER = '本工具仅提供模组安装与工程辅助，模组版权归原作者所有。使用模组可能影响游戏稳定性，请提前备份存档并自行承担风险。'
-
-export const ABOUT_PROJECT_LINKS: readonly AboutLinkItem[] = [
-  { label: '项目主页', shortLabel: '主页', url: ABOUT_PROJECT_URL },
-  { label: 'Gitee Issues', shortLabel: '反馈', url: `${ABOUT_PROJECT_URL}/issues` },
-  { label: '更新日志', shortLabel: '日志', url: `${ABOUT_PROJECT_URL}/releases` },
-]
 
 export const ABOUT_CONTACTS: readonly AboutContactItem[] = [
   { label: '微信', value: 'DarkSKL' },

@@ -4,7 +4,8 @@ import {ChevronsRight, Crosshair, Eye, EyeOff, Pause, Play, RefreshCw, RotateCcw
 import {createAlgorithmViz, type AlgorithmVizController, type AlgoVizBuilding, type AlgoVizIcon, type AlgoVizIconGroup, type AlgoVizProgress, type AlgoVizScreenAnchor, type AlgoVizSelection} from '../../../packages/algorithm-viz/src'
 import {recordAlgorithmActivity, resetAlgorithmActivity} from '../../../composables/dysonSphere/useAlgorithmActivity'
 import {useThemeMode} from '../../../composables/useThemeMode'
-import {algorithmFollow, algorithmFollowKey, useAlgorithmFeed} from '../../../composables/dysonSphere/useAlgorithmFeed'
+import {algorithmFollow, algorithmFollowKey} from '../../../composables/dysonSphere/generation-options'
+import {useAlgorithmFeed} from '../../../composables/dysonSphere/useAlgorithmFeed'
 import {useBuildingPanel} from '../../../composables/dysonSphere/useBuildingPanel'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
 import {
@@ -14,8 +15,8 @@ import {
   algorithmVizTranscoderUrls,
   readAlgorithmVizIconPrefs,
   saveAlgorithmVizIconPrefs,
-} from '../../../pages/services/dysonSphere/algorithm-viz-assets'
-import {ensureFactoryIcons, factoryIconCell, factoryIconsReady} from '../../../pages/services/dysonSphere/factory-icons'
+} from '../../../services/dysonSphere/algorithm-viz-assets'
+import {ensureFactoryIcons, factoryIconCell, factoryIconsReady} from '../../../services/dysonSphere/factory-icons'
 import {eventBus} from '../../../utils/event-bus'
 import BriefCard from './panel/brief-card.vue'
 import LabWindow from './panel/lab-window.vue'

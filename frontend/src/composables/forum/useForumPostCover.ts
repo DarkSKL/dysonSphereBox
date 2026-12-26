@@ -1,13 +1,13 @@
 import {computed, onScopeDispose, shallowRef, watch} from 'vue'
-import type {ForumPostDraftModel} from '../../components/forum/forum-editor-types'
-import {accountSessionKey} from '../../pages/services/account'
-import {buildForumMediaUrl} from '../../services/forum'
+import type {ForumPostDraftModel} from '../../types/forum-editor'
+import {accountSessionKey} from '../../services/system/account'
+import {buildForumMediaUrl} from '../../services/forum/forum'
 import {
   blueprintSourceKey, coverJpegBytes, generateForumBlueprintCover,
   type ForumBlueprintCover, type ForumCoverBlueprint,
-} from '../../services/forum-auto-cover'
+} from '../../services/forum/forum-auto-cover'
 import type {ForumCategory, ForumMyPostDetail, ForumResolvedCoverState} from '../../types/forum'
-import {extractReferencedResourceSlots, resourceKindForSlot} from '../../utils/forum-markdown'
+import {extractReferencedResourceSlots, resourceKindForSlot} from '../../utils/forum/forum-markdown'
 import {inferAutoCoverPreset, useForumPresetUrl} from './useForumCoverPresets'
 
 // =============== 编辑原封面与手动操作 ===============

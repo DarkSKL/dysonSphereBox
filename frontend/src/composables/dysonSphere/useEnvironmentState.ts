@@ -9,8 +9,8 @@ import {
 } from '../../../wailsjs/go/environment/EnvironmentManagerService'
 import {ClipboardSetText, EventsOn} from '../../../wailsjs/runtime/runtime'
 import {useAppEvent} from '../useAppEvent'
-import {isBackedUpPackage, localBackupHint, refreshModResources} from '../../services/installed-mod-repository'
-import {marketRepository} from '../../services/market'
+import {isBackedUpPackage, localBackupHint, refreshModResources} from '../../services/dysonSphere/mod/installed-mod-repository'
+import {marketRepository} from '../../services/community/market'
 import {
   batchDeleteEnvironmentBlueprints,
   batchDeleteEnvironmentMods,
@@ -29,7 +29,6 @@ import {
   getEnvironmentBlueprintDetail,
   getEnvironmentModDetail,
   getEnvironmentOverview,
-  inspectModPackage,
   checkModDependencies,
   importEnvironmentBlueprintFiles,
   importEnvironmentMod,
@@ -64,7 +63,7 @@ import {
   setEnvironmentRootDirectory,
   unlinkEnvironmentSyncRecord,
   updateEnvironmentClientMirrorFromGame,
-} from '../../pages/services/dysonSphere/environment'
+} from '../../services/dysonSphere/environment'
 
 export type EnvironmentTabId = 'mods' | 'blueprints' | 'saves' | 'mechas' | 'shells'
 
@@ -79,10 +78,6 @@ export function useEnvironmentState() {
   const mods = ref<environment.EnvironmentModItem[]>([])
   const selectedModDetail = ref<environment.EnvironmentModDetail | null>(null)
 
-  // =============== 模组包校验桥接 ===============
-  // 说明：供视觉层在选择包或查看依赖时复用后端只读检查。
-  const inspectSelectedModPackage = inspectModPackage
-  const checkSelectedModDependencies = checkModDependencies
   const selectedBlueprintDetail = ref<environment.EnvironmentBlueprintDetail | null>(null)
   const loadingBlueprintItem = ref<environment.EnvironmentBlueprintItem | null>(null)
   // 关闭/失活后使晚到的详情请求失效，避免后台缓存页误弹或覆盖已关闭的详情窗口。
@@ -1234,8 +1229,7 @@ export function useEnvironmentState() {
     overview,
     mods,
     selectedModDetail,
-    inspectSelectedModPackage,
-    checkSelectedModDependencies,
+    checkSelectedModDependencies: checkModDependencies,
     selectedBlueprintDetail,
     loadingBlueprintItem,
     blueprintPage,

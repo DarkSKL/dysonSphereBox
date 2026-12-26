@@ -4,9 +4,9 @@ import {useRouter} from 'vue-router';
 
 import {ConsumePendingDeepLink} from '../../../wailsjs/go/main/App';
 import {EventsOn} from '../../../wailsjs/runtime/runtime';
-import {accountSessionKey, accountSessionReady, requestOpenAccountModal} from '../../pages/services/account';
-import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server';
-import {marketError, pendingMarketTarget, resolveMarketShare} from '../../services/market';
+import {accountSessionKey, accountSessionReady, requestOpenAccountModal} from '../../services/system/account';
+import {serverAddressReady, serverEffectiveAddress} from '../../services/system/server';
+import {marketError, pendingMarketTarget, resolveMarketShare} from '../../services/community/market';
 import type {MarketTarget} from '../../types/market';
 
 // =============== 市场公开分享 ===============

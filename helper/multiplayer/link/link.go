@@ -136,7 +136,7 @@ type ClassifyInput struct {
 	TargetRefused bool
 	// SelfAddrs 职责：成员最近一次上报的地址；使用：地址族交集；边界：multiaddr 字符串。
 	SelfAddrs []string
-	// SelfNet 职责：成员网络诊断；使用：20402；边界：只读。
+	// SelfNet 职责：成员网络诊断；使用：保留既有分类输入；边界：当前不根据旧双观测映射推断失败。
 	SelfNet mpAPI.NetInfo
 	// SelfObserved 职责：成员 observed 地址；使用：20403；边界：可为空。
 	SelfObserved []string
@@ -144,12 +144,9 @@ type ClassifyInput struct {
 	SelfUPnP []string
 	// HostAddrs 职责：房主地址；使用：地址族交集与 CGNAT；边界：multiaddr 字符串。
 	HostAddrs []string
-	// HostNet 职责：房主网络诊断（HostEndpoint.net）；使用：20405/20402；边界：可为 nil。
+	// HostNet 职责：房主网络诊断（HostEndpoint.net）；使用：20405；边界：可为 nil。
 	HostNet *mpAPI.NetInfo
 }
-
-// cgnatNet 是运营商级 NAT 共享地址段。
-var cgnatNet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
 // Classify 返回链路失败码。
 // 职责：按 20407 > 20406 > 20401 > 20405 > 20403 > 20404 的优先级归类；使用：链路进入 failed 或 TARGET_REFUSED 时；边界：只是诊断提示，不根据旧双观测映射推断打洞失败。
@@ -195,7 +192,7 @@ func families(addrs []string) (v4 bool, v6 bool) {
 // anyCGNAT 判断是否有地址落在 100.64.0.0/10。
 func anyCGNAT(addrs []string) bool {
 	for _, ip := range ips(addrs) {
-		if cgnatNet.Contains(ip) {
+		if p2p.IsCGNAT(ip) {
 			return true
 		}
 	}

@@ -284,3 +284,56 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 	}
 	return path, bestGoal, steps
 }
+
+// transportHeuristicGoals 职责：保留足以计算相同代价及长度下界的目标下标；使用：大量不同高度接驳点共享平面坐标时；边界：同一平面格的势能相同，垂直松弛距离为 1.5 倍高度差，严格比较不添加容差。
+func transportHeuristicGoals(goals []transportDestination) []int {
+	indices := make([]int, 0, len(goals))
+	columns := make(map[[2]float64][]int)
+	for i, goal := range goals {
+		column := [2]float64{goal.point.x, goal.point.y}
+		columns[column] = append(columns[column], i)
+	}
+	for i, candidate := range goals {
+		dominated := false
+		for _, j := range columns[[2]float64{candidate.point.x, candidate.point.y}] {
+			if i == j {
+				continue
+			}
+			other := goals[j]
+			height := math.Abs(candidate.point.z - other.point.z)
+			if other.cost+1.5*height <= candidate.cost && other.length <= candidate.length-int(math.Ceil(height)) {
+				// 完全相等时保留原来的第一项，避免相互支配导致集合为空。
+				if height != 0 || other.cost < candidate.cost || other.length < candidate.length || j < i {
+					dominated = true
+					break
+				}
+			}
+		}
+		if !dominated {
+			indices = append(indices, i)
+		}
+	}
+	return indices
+}
+
+// integerTransportCell 职责：复用已为整数的原始坐标；使用：整数 A* 的邻格占位；边界：不用于任意候选端口。
+func integerTransportCell(p vector) vector { return p }
+
+// destinationStepCost 职责：对精确整数邻边简化恒为0或1的水平长度；使用：多终点展开；边界：横向权重与原浮点累加顺序一致，分数路径保留通用成本。
+func (env *transportEnvironment) destinationStepCost(from, to vector, integer, dense bool) float64 {
+	if !integer {
+		return env.transportStepCost(from, to)
+	}
+	if from.z != to.z {
+		return 1.5
+	}
+	weight := 1.
+	if env.preferCorridor && !(env.isTransportBeltColumn(int(from.x), int(from.y)) && env.isTransportBeltColumn(int(to.x), int(to.y))) {
+		weight = 1.25
+	}
+	if dense {
+		weight += denseRouteHeightPenalty * max(0, from.z)
+		weight += denseRouteOuterPenalty * (env.transportFootprintOverflow(from) + env.transportFootprintOverflow(to)) / 2
+	}
+	return weight
+}

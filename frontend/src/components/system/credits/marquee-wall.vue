@@ -2,8 +2,8 @@
 import {ExternalLink, Pause, Play, RefreshCw, UserRound} from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
 import {ABOUT_CREDIT_GROUPS} from '../../../data/about-dossier'
-import {defaultAvatarUrl, resolveAvatarUrl} from '../../../pages/services/account'
-import {serverAddressReady, serverEffectiveAddress} from '../../../pages/services/server'
+import {defaultAvatarUrl, resolveAvatarUrl} from '../../../services/system/account'
+import {serverAddressReady, serverEffectiveAddress} from '../../../services/system/server'
 import type {SponsorAcknowledgmentTierGroup} from '../../../types/sponsor'
 
 // =============== 致谢页 · 全幅多行横向滚动致谢墙 ===============

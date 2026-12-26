@@ -156,11 +156,6 @@ func (b *builder) routeTransport(ctx context.Context) error {
 	return b.routeTransportRoutes(ctx, positions, b.busFabric == nil, routes)
 }
 
-// routeTransportWithInputs 职责：从给定西侧边界端口完成所有真实物料路线；使用：就近入口、环路基线和同输入回归比较；边界：端口数必须匹配全部外供 lane，之后仍执行同一占位、容量和最终规则。
-func (b *builder) routeTransportWithInputs(ctx context.Context, inputPositions []vector) error {
-	return b.routeTransportWithStrategy(ctx, inputPositions, b.busFabric == nil)
-}
-
 // routeTransportWithStrategy 职责：以相同实体端点选择走廊软代价；使用：公开默认策略与同布局回归比较；边界：仅改变寻路目标，不改变物料图、硬约束或预算，不新增用户配置。
 func (b *builder) routeTransportWithStrategy(ctx context.Context, inputPositions []vector, preferCorridor bool) error {
 	return b.routeTransportRoutes(ctx, inputPositions, preferCorridor, b.transportRoutingRoutes())
@@ -779,7 +774,12 @@ func (env *transportEnvironment) advanceRouteOccupancy() {
 
 // reservedByOther 职责：在路径终点筛选前排除未来端口的垂直净空；使用：同物品 lane 寻路；边界：仅放行当前 route 自己拥有的端点柱。
 func (env *transportEnvironment) reservedByOther(v vector, source, target *placed) bool {
-	for owner := range env.reserved[beltCell(v)] {
+	return env.transportCellReserved(beltCell(v), source, target)
+}
+
+// transportCellReserved 职责：读取已对齐格点的预留权限；使用：邻格占位查询；边界：仅源和宿保留原豁免。
+func (env *transportEnvironment) transportCellReserved(cell vector, source, target *placed) bool {
+	for owner := range env.reserved[cell] {
 		if owner != source && owner != target {
 			return true
 		}

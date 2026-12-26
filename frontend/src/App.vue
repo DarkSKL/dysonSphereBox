@@ -9,6 +9,7 @@ import BlankLayout from './layouts/BlankLayout.vue'
 import MainLayout from './layouts/MainLayout.vue'
 import { useDisplayScale } from './composables/useDisplayScale'
 import { usePageAnimations } from './composables/usePageAnimations'
+import { usePetOverlaySync } from './composables/usePetOverlaySync'
 import { useThemeMode } from './composables/useThemeMode'
 import { findWorkspace } from './navigation/registry'
 
@@ -16,6 +17,8 @@ const route = useRoute()
 const { isDarkMode, loadThemeMode } = useThemeMode()
 const { pageAnimationsEnabled, loadPageAnimations } = usePageAnimations()
 const { loadDisplayScale } = useDisplayScale()
+// 悬浮状态跟随应用壳订阅，切换布局或缓存页面时继续接收原生显隐回执。
+usePetOverlaySync()
 
 const layouts = {
   main: MainLayout,

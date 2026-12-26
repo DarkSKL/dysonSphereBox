@@ -28,13 +28,8 @@ import (
 // oldStates 职责：定位旧安装器的待处理状态；使用：恢复与写入检查；边界：稳定和已迁移记录不参与。
 var oldStates = []string{string(state.StateRunning), string(state.StateFailed), string(state.StateConflict)}
 
-// Recover 职责：逐包撤销旧会话并迁移冲突或失败状态。使用：新写锁内、来源备份恢复之前。边界：错误按包汇总；失败会话保留原始证据。
-// 逻辑流：识别待处理会话 => 预检当前根、磁盘和归属 => 回滚本次写入 => 原子提交旧登记恢复、任务及完成标记。
-func Recover(db *gorm.DB) error {
-	return RecoverWithGameGuard(db, nil)
-}
-
-// RecoverWithGameGuard 职责：允许恢复服务暂缓可能与框架重叠的旧会话；使用：与 Recover 相同，但追加当前根门禁；边界：独立、无写入的旧记录照常迁移。
+// RecoverWithGameGuard 职责：逐包撤销旧会话并迁移冲突或失败状态；使用：持有写锁时由恢复服务检查当前游戏目录；边界：门禁只阻止涉及游戏写入的恢复，独立旧记录照常迁移。
+// 逻辑流：识别待处理会话，核对目录和文件归属，回滚未提交写入，再原子恢复登记和任务。
 func RecoverWithGameGuard(db *gorm.DB, gameGuard func() error) error {
 	if db == nil {
 		return errors.New("模组数据库尚未就绪")

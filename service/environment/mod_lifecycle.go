@@ -12,6 +12,7 @@ import (
 
 	"DysonSphereBox/core"
 	environmentHelper "DysonSphereBox/helper/environment"
+	envpath "DysonSphereBox/helper/environment/pathops"
 	"DysonSphereBox/helper/modDependence/engine/tree"
 	"DysonSphereBox/helper/modDependence/fileops"
 	environmentModel "DysonSphereBox/model/environment"
@@ -37,7 +38,7 @@ func (service *EnvironmentManagerService) EnableMod(itemId string) (EnvironmentO
 
 // enableModWithoutOperation 执行 Mod 启用的真实同步逻辑。
 // 职责：复制目录、校验目标文件并保存同步记录。
-// 使用：EnableMod 的 operation wrapper 调用。
+// 使用：EnableMod 登记操作后调用。
 // 边界：不创建 operation 记录，不发 Wails 事件。
 // 逻辑流：1. 解析库源和 BepInEx 根 => 2. 核验安装归属及目标冲突 => 3. 按桶复制并保存受管文件证据。
 func (service *EnvironmentManagerService) enableModWithoutOperation(itemId string) (EnvironmentOperationResult, error) {
@@ -71,7 +72,7 @@ func (service *EnvironmentManagerService) enableModWithoutOperation(itemId strin
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
-	bepRoot := normalizeBepInExRoot(modRoot.Path)
+	bepRoot := envpath.BepInExRoot(modRoot.Path)
 	if err := service.checkPendingModDelete(itemId); err != nil {
 		return EnvironmentOperationResult{}, err
 	}
@@ -139,7 +140,7 @@ func (service *EnvironmentManagerService) DisableMod(itemId string) (Environment
 
 // disableModWithoutOperation 执行 Mod 禁用的真实文件删除逻辑。
 // 职责：按同步记录安全删除目标文件并刷新列表。
-// 使用：DisableMod 的 operation wrapper 调用。
+// 使用：DisableMod 登记操作后调用。
 // 边界：不创建 operation 记录，不发 Wails 事件。
 func (service *EnvironmentManagerService) disableModWithoutOperation(itemId string) (EnvironmentOperationResult, error) {
 	if err := service.disableOwnedMod(itemId); err != nil {
@@ -167,7 +168,7 @@ func (service *EnvironmentManagerService) DeleteMod(itemId string) (EnvironmentO
 
 // deleteModWithoutOperation 执行 Mod 删除的真实资源库清理逻辑。
 // 职责：退出当前归属，再删除客户端镜像和数据库记录，并告知保留的游戏侧文件数。
-// 使用：DeleteMod 的 operation wrapper 调用。
+// 使用：DeleteMod 登记操作后调用。
 // 边界：不创建 operation 记录；禁用失败直接返回。
 // 逻辑流：1. 定位库源 => 2. 核对归属并按需禁用 => 3. 删除镜像和索引。
 func (service *EnvironmentManagerService) deleteModWithoutOperation(itemId string) (EnvironmentOperationResult, error) {

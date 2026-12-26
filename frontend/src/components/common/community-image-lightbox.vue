@@ -4,7 +4,7 @@ import {computed, nextTick, onBeforeUnmount, onDeactivated, reactive, ref, watch
 
 import {usePageAnimations} from '../../composables/usePageAnimations'
 import {formatFileSize} from '../../utils/format'
-import ForumMediaImage, {type ForumMediaImageSize} from '../forum/forum-media-image.vue'
+import ForumMediaImage, {type ForumMediaImageSize} from '../forum/media/forum-media-image.vue'
 
 // =============== 社区通用全屏可缩放图片灯箱 ===============
 // 说明：统一承接论坛帖子正文图片、评论图片、帖子封面、编辑器内嵌图与反馈/评价多图的放大预览；

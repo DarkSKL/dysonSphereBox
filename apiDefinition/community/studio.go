@@ -34,9 +34,8 @@ const (
 	// MarketRestoreResourceID 职责：标识作者重新上架资源；使用：市场与创作台缓存；边界：不解除版务处置。
 	MarketRestoreResourceID = "market:POST:/client/market/resources/{{ID}}/restore"
 	// MarketDeleteResourceID 职责：标识作者删除资源；使用：市场与创作台缓存；边界：不可用于临时下架。
+	// 历史缓存沿用同一 DELETE 标识，作者临时下架使用 MarketWithdrawResourceID。
 	MarketDeleteResourceID = "market:DELETE:/client/market/resources/{{ID}}"
-	// MarketTakeDownResourceID 职责：保留旧路由标识；使用：兼容历史缓存引用；边界：DELETE 现表示彻底删除。
-	MarketTakeDownResourceID = MarketDeleteResourceID
 )
 
 // StudioOverviewAPI 职责：声明同会话的创作台快照；使用：创作台总览及筛选分页；边界：关联写入使该会话下的所有分页与概览组合失效。

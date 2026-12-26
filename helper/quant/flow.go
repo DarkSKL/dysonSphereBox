@@ -83,11 +83,6 @@ type flowProduction struct {
 	outputs []flowRateItem
 }
 
-// BuildFlowGraph 职责：重建并校验规范物料图；使用：旧快照恢复和纯数据调用；边界：无副作用，需要取消的生成任务应调用 BuildFlowGraphContext。
-func BuildFlowGraph(plan Result) (FlowGraph, error) {
-	return BuildFlowGraphContext(context.Background(), plan)
-}
-
 // BuildFlowGraphContext 职责：可取消地按精确有理数重建守恒流图；使用：量化和所有蓝图模式；边界：无效速率、物品或真实供需缺口硬失败，不接受请求提供的任意边。
 func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) {
 	out := FlowGraph{Nodes: []FlowNode{}, Edges: []FlowEdge{}, Components: []FlowComponent{}, ProductionOrder: []int{}, Balances: []FlowBalance{}}

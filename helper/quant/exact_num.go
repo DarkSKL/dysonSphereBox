@@ -18,14 +18,6 @@ const (
 	maxExactTextLength = exact.MaxTextLength
 	// maxExactStoredDigits 职责：限制已序列化 ExactNumber 分子分母十进制最大位数；使用：ratFromExact 回读校验；边界：对齐 exact.MaxStoredDigits。
 	maxExactStoredDigits = exact.MaxStoredDigits
-	// maxExactExponent 职责：限制科学计数法指数绝对值上限；使用：parseExactRat 预检；边界：对齐 exact.MaxExponent。
-	maxExactExponent = exact.MaxExponent
-	// maxExactBitLen 职责：限制输入或中间有理数分子分母最大位宽；使用：输入校验与有理数单纯形保护；边界：对齐 exact.MaxBitLen。
-	maxExactBitLen = exact.MaxBitLen
-	// exactDecimalDisplayScale 职责：定义无限循环小数展示时的十进制四舍五入精度位数；使用：formatExactDecimal；边界：对齐 exact.DecimalDisplayScale。
-	exactDecimalDisplayScale = exact.DecimalDisplayScale
-	// maxTerminatingDecimalScale 职责：定义有限小数完整精确输出的最大小数位数；使用：formatExactDecimal；边界：对齐 exact.MaxTerminatingDecimalScale。
-	maxTerminatingDecimalScale = exact.MaxTerminatingDecimalScale
 	// maxAllowedMachineCount 职责：限制单条产线允许的最大整数机器数；使用：ceilMachineCount 与锁定台数校验；边界：超过 100 万台报错。
 	maxAllowedMachineCount = 1000000
 )
@@ -56,9 +48,6 @@ func ratQuo(a, b *big.Rat) *big.Rat { return exact.MustQuo(a, b) }
 
 // ratNeg 职责：返回 -a 的新有理数；使用：约束翻转与净耗表达；边界：委托 exact.Neg。
 func ratNeg(a *big.Rat) *big.Rat { return exact.Neg(a) }
-
-// ratAbs 职责：返回 |a| 的新有理数；使用：残差与大小比较；边界：委托 exact.Abs。
-func ratAbs(a *big.Rat) *big.Rat { return exact.Abs(a) }
 
 // ratMin 职责：返回两者中较小的有理数副本；使用：精确流图贪心配对与自循环抵消；边界：委托 exact.Min。
 func ratMin(a, b *big.Rat) *big.Rat { return exact.Min(a, b) }
@@ -183,17 +172,9 @@ func exactFromRat(r *big.Rat) *ExactNumber {
 	return &out
 }
 
-// formatExactDecimal 职责：把有理数格式化为无损有限十进制或半进高精度十进制文本；使用：ExactNumber.Decimal 及诊断消息；边界：委托 exact.FormatDecimal。
-func formatExactDecimal(r *big.Rat, maxScale int) string {
-	return exact.FormatDecimal(r, maxScale)
-}
-
 // =============== 跨包导出精确桥接工具 ===============
 // 职责：供 helper/blueprint/build、helper/factory 等下游包统一读写 ExactNumber、ItemRate 与 FlowEdge，避免各包重复解析或误用指针相等比较。
 // 边界：所有导出函数均为纯无副作用值转换或校验，不修改入参。
-
-// ToExactNumber 职责：将 *big.Rat 封装为规范约分的 *ExactNumber；使用：蓝图诊断 DTO 与反算输出构造；边界：nil 视为 0/1。
-func ToExactNumber(r *big.Rat) *ExactNumber { return exactFromRat(r) }
 
 // ToExactNumberChecked 职责：校验有理数位宽与有限浮点投影后返回 *ExactNumber 与兼容 float64；使用：蓝图所有报告统一投影出口；边界：溢出或位宽超限返回错误。
 func ToExactNumberChecked(r *big.Rat) (*ExactNumber, float64, error) {
@@ -225,11 +206,6 @@ func CloneExactNumber(e *ExactNumber) *ExactNumber {
 	}
 	cp := *e
 	return &cp
-}
-
-// EqualExactNumber 职责：按值比较两个 *ExactNumber（不比较指针地址）；使用：跨克隆/序列化结构体比对；边界：同为 nil 返回 true。
-func EqualExactNumber(a, b *ExactNumber) bool {
-	return exact.EqualRational((*exact.Rational)(a), (*exact.Rational)(b))
 }
 
 // ItemRateExact 职责：读取 ItemRate 的精确每分钟速率（有 Exact 时防篡改核验，否则从有限浮点恢复）；使用：蓝图消费端读取物料列表；边界：非法或负值时由调用方决定是否拒绝。
@@ -279,9 +255,6 @@ func EqualFlowEdge(a, b FlowEdge) bool {
 
 // ResultHasAnyExact 职责：判定整份量化快照是否属于携带精确字段的新快照；使用：蓝图消费端区分精确快照与纯旧快照（不得仅凭单条 FlowEdge.Exact 判定）；边界：纯只读检查。
 func ResultHasAnyExact(plan Result) bool { return resultHasAnyExact(plan) }
-
-// ProductionHasAnyExact 职责：判定单条产线快照是否包含任意精确字段；使用：产线级别精度身份识别；边界：纯只读检查。
-func ProductionHasAnyExact(p Production) bool { return productionHasAnyExact(p) }
 
 // ceilMachineCount 职责：对正有理数精确台数执行无损整数向上取整；使用：Solve 机器数计算；边界：不经过 float64，超过 100 万台或非正值报错。
 func ceilMachineCount(val *big.Rat) (int, error) {

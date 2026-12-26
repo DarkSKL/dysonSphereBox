@@ -96,6 +96,23 @@ func (resolver Resolver) LibraryRoot(resourceParts ...string) (string, error) {
 	return filepath.Join(parts...), nil
 }
 
+// ManualRootSetting 归一化可手动配置的环境根目录类型。
+// 职责：把前端传入的目录类型转换为稳定 kind 和配置键。
+// 使用：SetEnvironmentRootDirectory 保存配置前调用。
+// 边界：拒绝 mod/all 等非手动目录类型，游戏目录仍由设置页维护。
+func ManualRootSetting(kind string) (string, string, error) {
+	switch kind {
+	case "blueprint", "blueprints":
+		return "blueprint", ConfigKeyBlueprintDirPath, nil
+	case "save", "saves":
+		return "save", ConfigKeySaveDirPath, nil
+	case "mecha", "mechas":
+		return "mecha", ConfigKeyMechaDirPath, nil
+	default:
+		return "", "", fmt.Errorf("不支持的环境目录类型: %s", kind)
+	}
+}
+
 // LibrarySubdir 职责：将资源类型映射到便携库固定子目录。
 // 使用：库路径解析、市场导入选址时调用；边界：游戏存档和未知类型不属于便携库。
 func (resolver Resolver) LibrarySubdir(kind string) (string, bool) {

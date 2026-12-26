@@ -21,16 +21,6 @@ const (
 	APIURLClientNoticeMarkRead = "/clientNotice/markRead"
 )
 
-// ClientNoticeEnvelope承载公告统一响应外壳。
-// 职责：保留data原文以便严格解码必需字段。
-// 使用：公告请求解析HTTP响应。
-// 边界：业务错误码由调用流程判断。
-type ClientNoticeEnvelope struct {
-	Code int             `json:"code"`
-	Data json.RawMessage `json:"data"`
-	Msg  string          `json:"msg"`
-}
-
 // ClientNoticeLatestData承载最新查询主体与server时间。
 // 职责：描述一次查询的身份及可选唯一公告。
 // 使用：GET成功响应解码。

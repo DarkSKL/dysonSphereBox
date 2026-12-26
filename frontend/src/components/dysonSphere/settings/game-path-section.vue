@@ -10,7 +10,7 @@ import {
   loadGameDirectory,
   saveGameDirectory,
   selectGameDirectory,
-} from '../../../pages/services/dysonSphere/game'
+} from '../../../services/dysonSphere/game'
 import {formatErrorMessage} from '../../../utils/format'
 import SettingsSection, {type SettingsHintTone} from '../../system/settings/section.vue'
 

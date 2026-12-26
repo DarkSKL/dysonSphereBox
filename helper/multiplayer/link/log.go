@@ -1,19 +1,20 @@
 package link
 
-// 文件职责：把数据链路的每次直连 / 打洞结果（含目标地址列表、实际连上的地址与逐地址错误）写入盒子系统日志。
-// 使用：service/multiplayer 成员链路每次直连或指定中继拨号结束时构造 DialRecord 并调用 RecordDial。
+// 文件职责：组装联机会话状态日志和拨号诊断，统一写入本地系统日志。
+// 使用：联机服务在状态改变时调用 RecordState，成员拨号结束后调用 RecordDial。
 // 边界：只写本地日志，不上报服务器；日志写入失败静默忽略，不影响链路状态机。
 
 import (
 	"fmt"
 	"strings"
+	"time"
 
-	systemModel "DysonSphereBox/constant/logging"
+	loggingConstant "DysonSphereBox/constant/logging"
 	"DysonSphereBox/helper/multiplayer/p2p"
 	systemHelper "DysonSphereBox/helper/system"
 )
 
-// 拨号记录的角色取值。
+// 职责：标记拨号所在一侧；使用：日志和原有详情展示；边界：不参与网络授权。
 const (
 	// DialRoleMember 职责：成员拨房主；使用：DialRecord.Role；边界：默认值。
 	DialRoleMember = "member"
@@ -26,7 +27,7 @@ const (
 type DialRecord struct {
 	// Role 职责：member / host；使用：区分谁在拨号；边界：空视为 member。
 	Role string
-	// Path 职责：direct / punch；使用：区分直连与打洞；边界：小写。
+	// Path 职责：direct / relay / punch；使用：区分直连与打洞；边界：小写。
 	Path string
 	// Round 职责：打洞轮次；使用：定位第几轮；边界：直连为 0。
 	Round int
@@ -91,10 +92,9 @@ func (record DialRecord) Text() string {
 }
 
 // RecordDial 记录一次拨号结果。
-// 职责：失败写 warn（event dialFailure），成功写 info（event dialSuccess），namespace multiplayer、module link；content 为 Text，metadata 为结构化字段；
+// 职责：仅为失败写入 dialFailure，成功由状态日志反映；正文使用 Text，详情保存结构化字段。
 // 使用：成员链路与房主回拨；边界：静默写入，调用方可放到独立 goroutine。
 func RecordDial(record DialRecord) {
-	level, event := systemModel.Warn, "dialFailure"
 	if record.OK {
 		// 单次成功拨号是连接建立过程的一部分；后续断线与最终链路状态负责反馈结果。
 		return
@@ -104,11 +104,11 @@ func RecordDial(record DialRecord) {
 		role = DialRoleMember
 	}
 	systemHelper.RecordLogSilently(systemHelper.LogEntry{
-		Namespace: "multiplayer.link." + event,
+		Namespace: "multiplayer.link.dialFailure",
 		Source:    "backend.link",
 		Reason:    "联机链路状态机执行直连或指定中继后的实际拨号结果",
-		Handler:   "System",
-		Level:     level,
+		Handler:   loggingConstant.System,
+		Level:     loggingConstant.Warn,
 		Action:    record.Text(),
 		Error:     strings.Join(append([]string{record.Err}, record.AddrErrors...), "\n"),
 		Data: map[string]interface{}{
@@ -124,4 +124,26 @@ func RecordDial(record DialRecord) {
 			"addrErrors": record.AddrErrors,
 		},
 	})
+}
+
+// RecordState 写入一条联机状态事实。
+// 职责：统一 namespace 前缀、来源与触发者；使用：服务层自行选择同步记录或异步投递；边界：落盘失败不改变业务流程。
+func RecordState(level, namespace, action, reason string, data map[string]interface{}) {
+	systemHelper.RecordLogSilently(systemHelper.LogEntry{
+		Namespace: "multiplayer." + namespace,
+		Source:    "backend.multiplayer",
+		Reason:    reason,
+		Action:    action,
+		Level:     level,
+		Handler:   loggingConstant.System,
+		Data:      data,
+	})
+}
+
+// DurationMs 返回非负毫秒数；职责：日志时长字段；使用：会话关闭与延迟探测；边界：负值归零。
+func DurationMs(start time.Time) int64 {
+	if start.IsZero() {
+		return 0
+	}
+	return max(time.Since(start).Milliseconds(), 0)
 }

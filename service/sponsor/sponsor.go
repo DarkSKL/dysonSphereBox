@@ -14,7 +14,7 @@ import (
 
 // SponsorService 暴露赞助相关的 Wails 业务方法。
 // 职责：向前端提供赞助档位与权益查询、爱发电付款跳链创建以及手动订单认领能力。
-// 使用：由 service/sponsor/enter.go 注册给 Wails，供 frontend/src/services/sponsor.ts 调用。
+// 使用：由 service/sponsor/enter.go 注册给 Wails，供 frontend/src/services/system/sponsor.ts 调用。
 // 边界：不持有账号凭据或用户缓存，不在服务端之外自行推算权益结果。
 type SponsorService struct{}
 

@@ -43,15 +43,6 @@ func WithContentDefaults(limits api.LimitsDTO) api.LimitsDTO {
 	return limits
 }
 
-// LogicalTextLength 职责：计算轻量文本逻辑长度；使用：发布版本更新日志预检；边界：合法表情各计一个字。
-func LogicalTextLength(text string) int {
-	length := utf8.RuneCountInString(text)
-	for _, token := range emojiToken.FindAllStringIndex(text, -1) {
-		length -= token[1] - token[0] - 1
-	}
-	return length
-}
-
 // ValidLightText 职责：同时检查逻辑长度、原始长度和表情个数；使用：简介、更新日志、评价和作者回复；边界：合法表情计为一个字，不允许正文图片占位。
 func ValidLightText(text string, logical, raw, emojis int) bool {
 	length := utf8.RuneCountInString(text)

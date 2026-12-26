@@ -1,0 +1,1036 @@
+.inbox-panel {
+  --inbox-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  display: flex;
+  min-height: 0;
+  flex: 1 1 0;
+  flex-direction: column;
+}
+
+// =============== 吸顶批量选择操作栏 ===============
+// 说明：贴合页签底缘的紧凑工具条，统一承载全选已读、选中计数、批量删除与退出。
+.inbox-batch-bar {
+  display: flex;
+  min-height: 42px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 14px 0 20px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+}
+
+.inbox-batch-bar-enter-active,
+.inbox-batch-bar-leave-active {
+  overflow: hidden;
+  transition:
+    opacity 160ms var(--inbox-ease-out),
+    transform 160ms var(--inbox-ease-out);
+}
+
+.inbox-batch-bar-enter-from,
+.inbox-batch-bar-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.inbox-batch-bar-left {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.inbox-batch-toggle-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 4px 4px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 140ms ease, opacity 140ms ease;
+}
+
+.inbox-batch-toggle-all:disabled {
+  color: var(--ds-text-disabled);
+  cursor: default;
+}
+
+.inbox-batch-toggle-all:focus-visible {
+  outline: 2px solid var(--ds-brand);
+  outline-offset: 2px;
+}
+
+.inbox-batch-count {
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+
+  strong {
+    color: var(--ds-text-primary);
+    font-weight: 700;
+  }
+}
+
+.inbox-batch-bar-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.inbox-batch-btn {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease,
+    transform 120ms var(--inbox-ease-out);
+}
+
+.inbox-batch-btn.is-danger {
+  border: 1px solid var(--ds-error-border);
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inbox-batch-btn.is-danger:hover:not(:disabled) {
+    border-color: var(--ds-error);
+    background: color-mix(in srgb, var(--ds-error) 16%, transparent);
+  }
+}
+
+.inbox-batch-btn.is-cancel {
+  border: 1px solid var(--ds-border-default);
+  background: transparent;
+  color: var(--ds-text-secondary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inbox-batch-btn.is-cancel:hover:not(:disabled) {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+}
+
+.inbox-batch-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.inbox-batch-btn:disabled {
+  opacity: 0.44;
+  cursor: default;
+}
+
+.inbox-batch-btn:focus-visible {
+  outline: 2px solid var(--ds-brand);
+  outline-offset: 1px;
+}
+
+// =============== 精致复选框 ===============
+// 说明：用于批量操作栏全选框与列表行首勾选框，保持 16×16、4px 圆角与昼夜高对比。
+.inbox-select-box {
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  border: 1.5px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-brand-contrast-text);
+  transition:
+    background-color 140ms var(--inbox-ease-out),
+    border-color 140ms var(--inbox-ease-out),
+    opacity 140ms ease,
+    transform 140ms var(--inbox-ease-out);
+}
+
+.inbox-select-box.is-checked {
+  border-color: var(--ds-brand);
+  background: var(--ds-brand);
+  color: var(--ds-brand-contrast-text);
+}
+
+.inbox-select-box.is-disabled {
+  border-color: var(--ds-border-default);
+  border-style: dashed;
+  background: var(--ds-hover-bg);
+  opacity: 0.56;
+}
+
+.inbox-row-checkbox {
+  margin-top: 12px;
+}
+
+.inbox-item {
+  --inbox-accent: var(--ds-brand);
+  --inbox-accent-border: var(--ds-border-default);
+  --inbox-accent-bg: var(--ds-active-bg);
+  --inbox-row-wash: var(--ds-hover-bg);
+  position: relative;
+}
+
+.inbox-item.is-tone-rejected {
+  --inbox-accent: var(--ds-error);
+  --inbox-accent-border: var(--ds-error-border);
+  --inbox-accent-bg: var(--ds-error-bg);
+  --inbox-row-wash: color-mix(in srgb, var(--ds-error-bg) 52%, transparent);
+}
+
+// 待完善暖琥珀色系：与警示红「未通过」与青绿「已通过」形成清晰三元区分，日间偏暖铜琥珀、夜间偏恒星琥珀金。
+.inbox-item.is-tone-revision {
+  --inbox-accent: #b26b14;
+  --inbox-accent-border: rgb(176 104 14 / 0.42);
+  --inbox-accent-bg: rgb(186 116 20 / 0.11);
+  --inbox-row-wash: rgb(186 116 20 / 0.065);
+}
+
+:root[data-theme='dark'] .inbox-item.is-tone-revision {
+  --inbox-accent: #ffb84d;
+  --inbox-accent-border: rgb(255 184 77 / 0.44);
+  --inbox-accent-bg: rgb(255 184 77 / 0.14);
+  --inbox-row-wash: rgb(255 184 77 / 0.075);
+}
+
+.inbox-item.is-tone-approved {
+  --inbox-accent: var(--ds-success);
+  --inbox-accent-border: var(--ds-success-border);
+  --inbox-accent-bg: var(--ds-success-bg);
+  --inbox-row-wash: color-mix(in srgb, var(--ds-success-bg) 50%, transparent);
+}
+
+.inbox-item.is-tone-pending {
+  --inbox-accent: var(--ds-warning);
+  --inbox-accent-border: var(--ds-warning-border);
+  --inbox-accent-bg: var(--ds-warning-bg);
+  --inbox-row-wash: color-mix(in srgb, var(--ds-warning-bg) 50%, transparent);
+}
+
+.inbox-item.is-tone-feedback {
+  --inbox-accent: var(--ds-brand);
+  --inbox-accent-border: var(--ds-border-strong);
+  --inbox-accent-bg: var(--ds-active-bg);
+  --inbox-row-wash: var(--ds-hover-bg);
+}
+
+.inbox-panel .inbox-item .inbox-row-trigger {
+  align-items: flex-start;
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+
+.inbox-panel.is-batch-mode .inbox-item .inbox-row-trigger {
+  grid-template-columns: 16px var(--notification-icon-size) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.inbox-panel .inbox-item .inbox-row-trigger.is-row-disabled {
+  color: var(--ds-text-secondary);
+  cursor: default;
+}
+
+.inbox-panel .inbox-item .inbox-row-trigger.is-row-disabled:hover,
+.inbox-panel .inbox-item .inbox-row-trigger.is-row-disabled:active {
+  background: transparent;
+}
+
+.inbox-panel.is-batch-mode .inbox-item.is-batch-disabled .inbox-row-trigger {
+  cursor: not-allowed;
+}
+
+.inbox-panel.is-batch-mode .inbox-item.is-batch-disabled .inbox-row-icon,
+.inbox-panel.is-batch-mode .inbox-item.is-batch-disabled .notification-row-content {
+  opacity: 0.56;
+}
+
+.inbox-panel.is-batch-mode .inbox-item.is-selected .inbox-row-trigger {
+  background: var(--ds-active-bg);
+}
+
+.inbox-panel .inbox-item.is-deleting {
+  opacity: 0.48;
+  pointer-events: none;
+}
+
+// 右键菜单打开期间突出当前目标条目，避免多条相近消息混淆。
+.inbox-panel .inbox-item.is-context-target > .inbox-row-trigger {
+  background: var(--ds-active-bg);
+  box-shadow: inset 0 0 0 1px var(--ds-border-strong);
+}
+
+// 展开态保持行头通透无色块隔断，让图标外环与下方节点星轨自然衔接。
+.inbox-panel .inbox-item.is-expanded .inbox-row-trigger {
+  background: transparent;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inbox-panel .inbox-item.is-expanded .inbox-row-trigger:hover:not(.is-row-disabled) {
+    background: var(--ds-hover-bg);
+  }
+
+  .inbox-panel:not(.is-batch-mode) .inbox-item.is-toned .inbox-row-trigger:hover:not(.is-row-disabled) {
+    background: var(--inbox-row-wash);
+  }
+
+  .inbox-panel:not(.is-batch-mode) .inbox-item.is-toned .inbox-row-trigger:hover:not(.is-row-disabled) .inbox-row-chevron {
+    color: var(--inbox-accent);
+  }
+
+  .inbox-panel.is-batch-mode .inbox-item.is-selected .inbox-row-trigger:hover:not(.is-row-disabled) {
+    background: color-mix(in srgb, var(--ds-active-bg) 82%, var(--ds-brand) 8%);
+  }
+
+  .inbox-panel.is-batch-mode .inbox-item:not(.is-batch-disabled) .inbox-row-trigger:hover:not(.is-row-disabled) .inbox-select-box:not(.is-checked) {
+    border-color: var(--ds-brand);
+  }
+}
+
+.inbox-panel .inbox-item .inbox-row-icon {
+  margin-top: 1px;
+}
+
+// 展开时在圆形图标外缘浮现 1px 极细同心星环，作为节点星轨的起点锚定。
+.inbox-panel .inbox-item .inbox-row-icon::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 50%, transparent);
+  border-radius: 50%;
+  opacity: 0;
+  transform: scale(0.88);
+  pointer-events: none;
+  transition:
+    opacity 200ms var(--inbox-ease-out),
+    transform 220ms var(--inbox-ease-out),
+    border-color 200ms ease;
+}
+
+.inbox-panel .inbox-item.is-expanded .inbox-row-icon::after {
+  opacity: 1;
+  transform: scale(1);
+}
+
+// 展开前即呈现对应业务/审核色系；已读收起态略微收敛边框对比，未读或展开态保持清晰高亮。
+.inbox-panel .inbox-item.is-toned .inbox-row-icon {
+  border-color: color-mix(in srgb, var(--inbox-accent-border) 72%, transparent);
+  background: color-mix(in srgb, var(--inbox-accent-bg) 78%, transparent);
+  color: var(--inbox-accent);
+}
+
+.inbox-panel .inbox-item.is-toned.is-unread .inbox-row-icon,
+.inbox-panel .inbox-item.is-expanded .inbox-row-icon {
+  border-color: var(--inbox-accent-border);
+  background: var(--inbox-accent-bg);
+  color: var(--inbox-accent);
+}
+
+.inbox-panel .inbox-item .inbox-row-dot {
+  transform: scale(1);
+  opacity: 1;
+  transition:
+    transform 180ms var(--inbox-ease-out),
+    opacity 160ms ease,
+    background-color 180ms ease;
+}
+
+.inbox-panel .inbox-item.is-toned .inbox-row-dot {
+  background: var(--inbox-accent);
+}
+
+.inbox-panel .inbox-item .inbox-row-dot.is-hidden {
+  transform: scale(0.5);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.inbox-panel .inbox-item.is-toned .inbox-biz-label {
+  color: var(--inbox-accent);
+  font-weight: 600;
+}
+
+.inbox-panel .notification-row-heading .notification-row-time {
+  margin-inline-start: auto;
+}
+
+.inbox-row-chevron {
+  flex: none;
+  align-self: center;
+  margin-inline-start: auto;
+  color: var(--ds-text-muted);
+  transition:
+    transform 200ms var(--inbox-ease-out),
+    color 160ms ease;
+}
+
+.inbox-panel .notification-row-heading .notification-row-time + .inbox-row-chevron {
+  margin-inline-start: 0;
+}
+
+.inbox-item.is-expanded .inbox-row-chevron {
+  color: var(--inbox-accent);
+  transform: rotate(180deg);
+}
+
+.inbox-panel .inbox-item.is-expanded .notification-row-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+// 摘要与展开元信息共享同一网格单元，避免行头在切换瞬间发生高度抖动。
+.inbox-row-subline {
+  display: grid;
+  min-width: 0;
+}
+
+.inbox-row-snippet,
+.inbox-row-expanded-meta {
+  grid-area: 1 / 1;
+  min-width: 0;
+  transition: opacity 150ms ease;
+}
+
+.inbox-row-snippet {
+  opacity: 1;
+}
+
+.inbox-row-expanded-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.inbox-row-expanded-meta time {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inbox-meta-sep {
+  opacity: 0.45;
+}
+
+.inbox-item.is-expanded .inbox-row-snippet {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.inbox-item.is-expanded .inbox-row-expanded-meta {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+// CSS Grid 高度展开：自动适应异步审核详情高度变化，且快速切换条目时可中断过渡。
+.inbox-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms var(--inbox-ease-out);
+}
+
+.inbox-item.is-expanded .inbox-collapse {
+  grid-template-rows: 1fr;
+}
+
+.inbox-collapse-inner {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.inbox-detail {
+  padding: 6px 14px 16px calc(var(--notification-row-padding) + var(--notification-icon-size) + var(--notification-row-gap));
+  transform: translateY(-4px);
+  opacity: 0;
+  transition:
+    opacity 120ms var(--inbox-ease-out),
+    transform 180ms var(--inbox-ease-out);
+}
+
+.inbox-item.is-expanded .inbox-detail {
+  transform: translateY(0);
+  opacity: 1;
+  transition:
+    opacity 190ms var(--inbox-ease-out) 30ms,
+    transform 210ms var(--inbox-ease-out);
+}
+
+// =============== 节点星轨 ===============
+// 说明：沿 38px 圆形图标圆心向下延展 1px 星轨，按节点类型挂靠实心点、菱形节点与终端环节点；
+//       仅非末节点绘制向下连线，确保轨道精确收束于最后一个节点圆心而不产生悬空拖尾。
+.inbox-orbit-timeline {
+  --orbit-x: calc(-1 * (var(--notification-icon-size) / 2 + var(--notification-row-gap)));
+  --orbit-gap: 11px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--orbit-gap);
+}
+
+// 顶段桥接线：从图标外环下方衔接至首节点顶部。
+.inbox-orbit-timeline::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: var(--orbit-x);
+  width: 1px;
+  height: 6px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--inbox-accent-border) 84%, transparent);
+  pointer-events: none;
+}
+
+.inbox-orbit-node {
+  --orbit-node-y: 11px;
+  position: relative;
+}
+
+.inbox-orbit-node.is-target,
+.inbox-orbit-node.is-reason,
+.inbox-orbit-node.is-suggestions {
+  --orbit-node-y: 7px;
+}
+
+.inbox-orbit-node.is-signoff {
+  --orbit-node-y: 10px;
+}
+
+.inbox-orbit-node.is-signoff.has-actor-title {
+  --orbit-node-y: 12px;
+}
+
+.inbox-orbit-node.is-signoff.has-title-ornament {
+  --orbit-node-y: 14px;
+}
+
+.inbox-orbit-node.is-review {
+  --orbit-node-y: 16px;
+}
+
+// 节点星轨连线：非末节点贯通整段高度与间距，末节点精确收束于自身几何圆心。
+.inbox-orbit-node::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: var(--orbit-x);
+  z-index: 0;
+  width: 1px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--inbox-accent-border) 64%, transparent);
+  pointer-events: none;
+}
+
+.inbox-orbit-node:not(:last-child)::after {
+  bottom: calc(-1 * var(--orbit-gap));
+}
+
+.inbox-orbit-node:last-child::after {
+  height: var(--orbit-node-y);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--inbox-accent-border) 64%, transparent) 0%,
+    color-mix(in srgb, var(--inbox-accent-border) 42%, transparent) 100%
+  );
+}
+
+// 节点几何标记：通过背景同色外描边在轨道上留出细微呼吸间隙。
+.inbox-orbit-node::before {
+  content: '';
+  position: absolute;
+  top: var(--orbit-node-y);
+  left: var(--orbit-x);
+  z-index: 1;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%) scale(0.65);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 200ms var(--inbox-ease-out) 45ms,
+    opacity 160ms ease 45ms,
+    border-color 200ms ease,
+    background-color 200ms ease;
+}
+
+.inbox-item.is-expanded .inbox-orbit-node::before {
+  transform: translate(-50%, -50%) scale(1);
+  opacity: 1;
+}
+
+.inbox-orbit-node.is-lead::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--inbox-accent);
+  box-shadow: 0 0 0 3px var(--ds-bg-panel-elevated);
+}
+
+// 仅有单段正文的历史/简单站内信以空心终端环收尾，延续星轨完整性。
+.inbox-orbit-node.is-lead:last-child::before {
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--inbox-accent-border);
+  background: var(--ds-bg-panel-elevated);
+}
+
+.inbox-orbit-node.is-target::before {
+  width: 5px;
+  height: 5px;
+  border: 1.5px solid var(--inbox-accent-border);
+  border-radius: 1px;
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 0 0 2.5px var(--ds-bg-panel-elevated);
+}
+
+.inbox-orbit-node.is-reason::before {
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--inbox-accent-border);
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 0 0 2px var(--ds-bg-panel-elevated);
+  transform: translate(-50%, -50%) rotate(45deg) scale(0.65);
+}
+
+.inbox-item.is-expanded .inbox-orbit-node.is-reason::before {
+  transform: translate(-50%, -50%) rotate(45deg) scale(1);
+}
+
+// 修正建议独立星轨节点：实心核心 + 轻描边光环，引导作者直接扫视可执行条目。
+.inbox-orbit-node.is-suggestions::before {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--inbox-accent);
+  border-radius: 2px;
+  background: var(--inbox-accent-bg);
+  box-shadow: 0 0 0 2.5px var(--ds-bg-panel-elevated);
+}
+
+.inbox-orbit-node.is-signoff::before {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--inbox-accent);
+  border-radius: 50%;
+  background: var(--inbox-accent-bg);
+  box-shadow: 0 0 0 3px var(--ds-bg-panel-elevated);
+}
+
+.inbox-orbit-node.is-review::before {
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--inbox-accent-border);
+  border-radius: 50%;
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 0 0 2.5px var(--ds-bg-panel-elevated);
+}
+
+.inbox-entry-body {
+  margin: 0;
+  color: var(--ds-text-primary);
+  font-size: 13px;
+  line-height: 1.68;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.inbox-orbit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inbox-orbit-label {
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  line-height: 1.35;
+  user-select: none;
+}
+
+.inbox-orbit-target-text,
+.inbox-orbit-reason-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.inbox-orbit-target-text {
+  color: var(--ds-text-primary);
+  font-weight: 700;
+}
+
+.inbox-orbit-reason-text {
+  color: var(--ds-text-secondary);
+}
+
+.inbox-orbit-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.inbox-issue-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 70%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--inbox-accent-bg) 82%, transparent);
+  color: var(--inbox-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.inbox-orbit-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inbox-orbit-suggestion-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--ds-text-primary);
+  font-size: 12.5px;
+  line-height: 1.58;
+}
+
+.inbox-suggestion-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 78%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--inbox-accent-bg) 88%, transparent);
+  color: var(--inbox-accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.inbox-suggestion-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.inbox-orbit-signoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.inbox-orbit-node.is-signoff.has-actor-title .inbox-orbit-signoff {
+  padding-top: 2px;
+}
+
+.inbox-orbit-node.is-signoff.has-title-ornament .inbox-orbit-signoff {
+  padding-top: 4px;
+}
+
+.inbox-orbit-actor {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.inbox-orbit-node.is-signoff.has-title-ornament .inbox-orbit-actor {
+  row-gap: 7px;
+}
+
+// 执行人头像：与论坛作者头像共用 4px 轻圆角，附极细语义描边并在加载失败时回退盒子默认头像。
+.inbox-orbit-avatar {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 55%, var(--ds-border-subtle));
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  object-fit: cover;
+  user-select: none;
+}
+
+// 系统自动审核品牌图标：以曜石黑底色承接 appicon.png 透明圆角，消除浅色主题四角透白发虚并保持昼夜锐利边缘。
+.inbox-orbit-avatar.is-brand-icon {
+  border-color: color-mix(in srgb, var(--inbox-accent-border) 48%, rgb(15 20 28 / 0.24));
+  background: #0a0d12;
+  object-fit: cover;
+}
+
+:root[data-theme='dark'] .inbox-orbit-avatar.is-brand-icon {
+  border-color: color-mix(in srgb, var(--inbox-accent-border) 62%, rgb(255 255 255 / 0.14));
+  background: #0a0d12;
+}
+
+.inbox-orbit-actor-name {
+  min-width: 0;
+  color: var(--ds-text-primary);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.inbox-orbit-actor-role {
+  flex: none;
+  color: var(--ds-text-muted);
+  font-size: 11px;
+}
+
+.inbox-orbit-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--inbox-accent-border) 52%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--inbox-accent-bg) 72%, transparent);
+  color: var(--inbox-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.inbox-orbit-chip.is-danger {
+  border-color: var(--ds-error-border);
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+  font-weight: 700;
+}
+
+.inbox-entry-actions:first-child {
+  margin-top: 0;
+}
+
+.inbox-review-panel {
+  margin-top: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  font-size: 12px;
+  line-height: 1.65;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.inbox-review-panel.is-rejected {
+  border-color: var(--ds-error-border);
+  background: var(--ds-error-bg);
+}
+
+.inbox-review-panel.is-revision {
+  border-color: rgb(176 104 14 / 0.42);
+  background: rgb(186 116 20 / 0.11);
+}
+
+:root[data-theme='dark'] .inbox-review-panel.is-revision {
+  border-color: rgb(255 184 77 / 0.44);
+  background: rgb(255 184 77 / 0.14);
+}
+
+.inbox-review-panel.is-approved {
+  border-color: var(--ds-success-border);
+  background: var(--ds-success-bg);
+}
+
+.inbox-review-panel.is-pending {
+  border-color: var(--ds-warning-border);
+  background: var(--ds-warning-bg);
+}
+
+.inbox-review-loading,
+.inbox-review-head,
+.inbox-review-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inbox-review-loading {
+  color: var(--ds-text-muted);
+}
+
+.inbox-review-icon {
+  flex: none;
+}
+
+.inbox-review-head {
+  font-weight: 700;
+  color: var(--ds-text-primary);
+}
+
+.inbox-review-panel.is-rejected .inbox-review-head {
+  color: var(--ds-error);
+}
+
+.inbox-review-panel.is-revision .inbox-review-head {
+  color: #b26b14;
+}
+
+:root[data-theme='dark'] .inbox-review-panel.is-revision .inbox-review-head {
+  color: #ffb84d;
+}
+
+.inbox-review-panel.is-approved .inbox-review-head {
+  color: var(--ds-success);
+}
+
+.inbox-review-panel.is-pending .inbox-review-head {
+  color: var(--ds-warning);
+}
+
+.inbox-review-reason {
+  margin: 4px 0 0;
+  color: var(--ds-text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.inbox-review-reason.is-muted {
+  color: var(--ds-text-secondary);
+}
+
+.inbox-review-error {
+  color: var(--ds-error);
+  align-items: flex-start;
+}
+
+.inbox-review-error-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.inbox-inline-retry {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--ds-error-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-error);
+  font: inherit;
+  font-size: 11px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 140ms var(--inbox-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inbox-inline-retry:hover {
+    background: var(--ds-error-bg);
+  }
+}
+
+.inbox-inline-retry:active {
+  transform: scale(0.97);
+}
+
+.inbox-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.inbox-action-btn {
+  transition: transform 150ms var(--inbox-ease-out);
+}
+
+.inbox-action-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.inbox-action-error {
+  margin: 0;
+  padding: 8px 20px;
+  border-top: 1px solid var(--ds-border-subtle);
+  color: var(--ds-error);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ds-page-animations-off .inbox-collapse,
+.ds-page-animations-off .inbox-detail,
+.ds-page-animations-off .inbox-row-icon::after,
+.ds-page-animations-off .inbox-orbit-node::before,
+.ds-page-animations-off .inbox-row-chevron,
+.ds-page-animations-off .inbox-row-dot,
+.ds-page-animations-off .inbox-batch-bar-enter-active,
+.ds-page-animations-off .inbox-batch-bar-leave-active,
+.ds-page-animations-off .inbox-select-box,
+.ds-page-animations-off .inbox-batch-btn {
+  transition-duration: 0.01ms !important;
+  transition-delay: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inbox-collapse,
+  .inbox-row-icon::after,
+  .inbox-orbit-node::before,
+  .inbox-row-chevron,
+  .inbox-row-dot,
+  .inbox-batch-bar-enter-active,
+  .inbox-batch-bar-leave-active,
+  .inbox-select-box,
+  .inbox-batch-btn {
+    transition-duration: 0.01ms;
+    transition-delay: 0ms;
+  }
+
+  .inbox-batch-bar-enter-from,
+  .inbox-batch-bar-leave-to {
+    transform: none;
+  }
+
+  .inbox-detail {
+    transform: none;
+    transition: opacity 120ms ease;
+  }
+}

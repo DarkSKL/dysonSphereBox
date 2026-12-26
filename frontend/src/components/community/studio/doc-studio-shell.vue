@@ -11,7 +11,7 @@ import {
   X,
 } from '@lucide/vue'
 import {computed, onBeforeUnmount, onMounted, ref} from 'vue'
-import type {DocWidthMode} from '../../forum/forum-editor-types'
+import type {DocWidthMode} from '../../../types/forum-editor'
 
 // =============== 社区创作工作台共用三栏文档编辑壳 ===============
 // 说明：统一承接论坛帖子（文档）与 5 类社区资源的宽屏三栏创作布局（顶栏控制 + 居中工具条 + 左可折叠大纲/插图栏

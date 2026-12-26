@@ -1,5 +1,5 @@
 import { onBeforeUnmount, reactive, watch } from 'vue'
-import { observeFactoryGenerationEvents } from '../../pages/services/dysonSphere/factory-progress'
+import { observeFactoryGenerationEvents } from '../../services/dysonSphere/factory-progress'
 import type { FactoryGenerationProgress, FactoryPreviewOperation } from '../../types/factory-progress'
 import type { QuantWorkspace } from './useQuantWorkspace'
 

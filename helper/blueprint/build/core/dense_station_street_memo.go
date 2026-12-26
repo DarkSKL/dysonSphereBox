@@ -31,9 +31,9 @@ type denseStreetInputs struct {
 
 // memoDenseStreet 职责：合并相同物理输入的在途试摆，向每个叶返回独占实体图；
 // 使用：短带换位与原搜索共享街道子装配；边界：缓存量有限，失败和取消不保留，完整终检继续独立执行。
-func (b *builder) memoDenseStreet(ctx context.Context, p productionLine, r quant.Recipe, counts []int, groups int, attachments bool) (*denseStreet, error) {
-	work := func() (*denseStreet, error) { return b.buildDenseStreetRows(ctx, p, r, counts, groups, attachments) }
-	if ctx == nil || !attachments {
+func (b *builder) memoDenseStreet(ctx context.Context, p productionLine, r quant.Recipe, counts []int, groups int) (*denseStreet, error) {
+	work := func() (*denseStreet, error) { return b.buildDenseStreetRows(ctx, p, r, counts, groups) }
+	if ctx == nil {
 		return work()
 	}
 	registry, _ := ctx.Value(candidateRegistryKey{}).(*candidateRegistry)

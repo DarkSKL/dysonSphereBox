@@ -441,14 +441,6 @@ func fallbackFileName(name, fallback string) string {
 	return fallback
 }
 
-// ValidateDraftTextLengths 校验草稿标题与正文是否满足当前生效论坛字符数上限。
-// 职责：为 SaveLocalDraft 提供与发帖一致的动态文本长度边界校验。
-// 使用：ForumService.SaveLocalDraft 调用。
-// 边界：允许草稿标题或正文为空（方便写作中途暂存），仅拦截超长。
-func ValidateDraftTextLengths(title, body string) error {
-	return ValidateDraftTextLengthsWithLimits(title, body, ActiveLimits(""))
-}
-
 // ValidateDraftTextLengthsWithLimits 按指定生效论坛限制校验草稿标题与正文长度。
 func ValidateDraftTextLengthsWithLimits(title, body string, limits api.ForumLimits) error {
 	limits = NormalizeLimits(limits)

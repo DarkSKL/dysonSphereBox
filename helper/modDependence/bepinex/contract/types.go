@@ -47,7 +47,7 @@ type BepInExPackage struct {
 	FullName string `json:"fullName"`
 	// Version 职责：记录可安装版本号；使用：构造下载缓存和展示版本；边界：不在此处比较语义版本。
 	Version string `json:"version"`
-	// DownloadURL 职责：记录 zip 下载地址；使用：remote.DownloadPackage 发起 HTTP 下载；边界：为空或不可访问时由下载阶段返回错误。
+	// DownloadURL 职责：记录 zip 下载地址；使用：remote.DownloadPackageWithContext 发起 HTTP 下载；边界：为空或不可访问时由下载阶段返回错误。
 	DownloadURL string `json:"downloadUrl"`
 	// Dependencies 职责：保留远端声明的依赖列表；使用：前端或日志展示包元数据；边界：BepInEx 安装流程不会递归安装这些依赖。
 	Dependencies []string `json:"dependencies"`

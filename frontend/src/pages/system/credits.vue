@@ -13,7 +13,7 @@ import {useSponsorModal} from '../../composables/system/useSponsorModal'
 import {usePageAnimations} from '../../composables/usePageAnimations'
 import {useThemeMode} from '../../composables/useThemeMode'
 import {ABOUT_DISCLAIMER} from '../../data/about-dossier'
-import {loadServerAddress} from '../services/server'
+import {loadServerAddress} from '../../services/system/server'
 import type {SponsorAcknowledgmentVisibility} from '../../types/sponsor'
 
 definePage({meta: {layout: 'main', title: '致谢', fullBleed: true}})

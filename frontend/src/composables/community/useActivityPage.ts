@@ -1,7 +1,7 @@
 import {computed, onActivated, onBeforeUnmount, onDeactivated, ref} from 'vue'
-import {accountNeedsPasswordChange, accountSessionKey, accountSessionReady} from '../../pages/services/account'
-import {ActivityError} from '../../services/activity'
-import {activityRepository} from '../../services/activity-repository'
+import {accountNeedsPasswordChange, accountSessionKey, accountSessionReady} from '../../services/system/account'
+import {ActivityError} from '../../services/community/activity'
+import {activityRepository} from '../../services/community/activity-repository'
 import {queryClient} from '../../services/query'
 import {isValidActivitySlug} from '../../types/activity'
 

@@ -9,7 +9,7 @@ import {
   selectR2ModmanProfileDirectory,
   setR2ModmanModEnabled,
   syncR2ModmanProfiles,
-} from '../../services/r2modman'
+} from '../../services/dysonSphere/mod/r2modman'
 import {formatErrorMessage} from '../../utils/format'
 
 // =============== 页面间快照复用 ===============

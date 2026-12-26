@@ -23,7 +23,7 @@ import {
   exportFactoryReportPNG,
   finishFactoryReportStitch,
   hasDesktopReportStitchBridge,
-} from '../../pages/services/dysonSphere/factory'
+} from '../../services/dysonSphere/factory'
 import {useThemeMode} from '../useThemeMode'
 
 // =============== 蓝图工程报告预设与常量 ===============

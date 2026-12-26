@@ -21,12 +21,6 @@ type Snapshot struct {
 // Reporter 职责：接收下载快照；使用：服务注入事件广播；边界：同步调用，不能阻塞下载或修改下载内容。
 type Reporter func(Snapshot)
 
-// contentLengthReader 职责：识别带有真实响应长度的下载流；使用：Copy 优先采用该长度；边界：不要求普通 Reader 实现，未知时回退发布元数据。
-type contentLengthReader interface {
-	// ContentLength 职责：返回响应的实际字节总量；使用：初始化下载快照；边界：非正数表示长度不可用。
-	ContentLength() int64
-}
-
 // copyBufferBytes 职责：固定流式下载使用的拷贝缓冲区大小；使用：Tracker.CopyFrom 拷贝更新包到本地临时文件与摘要计算器；边界：保持恒定 64KB 内存占用，不随包体（如 300MB/3GB）线性增长。
 const copyBufferBytes = 64 * 1024
 
@@ -138,18 +132,4 @@ func (reader *trackerReader) Read(buffer []byte) (int, error) {
 		}
 	}
 	return n, err
-}
-
-// Copy 职责：以恒定内存将主更新包从单次下载流拷贝至目标写入器并持续报告真实进度；使用：单次非续传流拷贝调用；边界：无回调时直接流式拷贝，失败不报告校验阶段。
-// 逻辑流：1. 优先读取响应头长度并创建 Tracker => 2. 用 64KB 固定缓冲区流式拷贝 => 3. 成功后报告校验阶段，失败原样返回错误。
-func Copy(dst io.Writer, src io.Reader, totalBytes int64, report Reporter) (int64, error) {
-	if sized, ok := src.(contentLengthReader); ok && sized.ContentLength() > 0 {
-		totalBytes = sized.ContentLength()
-	}
-	tracker := NewTracker(totalBytes, report)
-	written, err := tracker.CopyFrom(dst, src)
-	if err == nil {
-		tracker.MarkVerifying()
-	}
-	return written, err
 }

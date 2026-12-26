@@ -2,8 +2,8 @@ import {useMessage} from 'naive-ui'
 import {checkForumPostPrecheck, parseModerationFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, onScopeDispose, reactive, ref, shallowRef, watch} from 'vue'
 import {useRouter} from 'vue-router'
-import {accountSessionKey, accountUser, verifiedAccountSession} from '../../pages/services/account'
-import {serverAddressReady} from '../../pages/services/server'
+import {accountSessionKey, accountUser, verifiedAccountSession} from '../../services/system/account'
+import {serverAddressReady} from '../../services/system/server'
 import {
   createForumRequestId,
   fetchForumBlueprintCode,
@@ -20,10 +20,11 @@ import {
   setPendingForumModTarget,
   submitForumSurveyResponse,
   verifyForumResource,
-} from '../../services/forum'
+} from '../../services/forum/forum'
 import {isCancelledError, replaceEqualDeep} from '@tanstack/vue-query'
-import {findCachedForumPost, forgetForumDetail, forumActions, forumInteractionPending, forumInteractions, forumRepository as repo, loadForumPostBundle, loadForumProfileOverview, matchesForumPage, refreshForumContent, useForumAttribution, useForumAuthor, useRetainedForumDetail, writeForumSurvey, type MyFavoritesKey, type MyPostsKey, type PostBundleKey, type RepliesKey} from '../../services/forum-repository'
+import {findCachedForumPost, forgetForumDetail, forumActions, forumInteractionPending, forumInteractions, forumRepository as repo, loadForumPostBundle, loadForumProfileOverview, matchesForumPage, refreshForumContent, useForumAttribution, useForumAuthor, useRetainedForumDetail, writeForumSurvey, type MyFavoritesKey, type MyPostsKey, type PostBundleKey, type RepliesKey} from '../../services/forum/forum-repository'
 import type {
+  ForumAuthorSort,
   ForumCategory,
   ForumCoverAction,
   ForumCoverTheme,
@@ -45,12 +46,12 @@ import {
   countForumEmojis,
   extractMentionedUserIds,
   summarizeDraftResources,
-} from '../../utils/forum-markdown'
+} from '../../utils/forum/forum-markdown'
 import {formatErrorMessage} from '../../utils/format'
-import {extractForumShareCode} from '../../utils/forum-share'
-import {countForumStyles} from '../../utils/forum-text-style'
+import {extractForumShareCode} from '../../utils/forum/forum-share'
+import {countForumStyles} from '../../utils/forum/forum-source-style'
 import {pendingShareCode, requestForumShare} from './useForumDeepLink'
-import {resolveForumPostShare} from '../../services/forum'
+import {resolveForumPostShare} from '../../services/forum/forum'
 import {resetForumPostCover, useForumPostCover} from './useForumPostCover'
 import {buildPostRichAttachments, restorePostRichBindings} from './useForumRichBindings'
 import {buildPostAttachments, buildPostDraftSignature, buildReplyAttachments, clearBindings, createEmptyBindings, restoreLocalBindings, serializeLocalBindings, useForumDraftResources} from './useForumDraftResources'
@@ -59,7 +60,7 @@ import {useForumRecentPosts, type ForumRecentPostTab} from './useForumRecentPost
 import {useForumTitleStylesheet} from './useForumTitleStylesheet'
 import {useForumListMotion} from './useForumListMotion'
 import {pruneAndReleaseUnreferencedBindings} from './useForumBindingSync'
-import {onCommunityCacheUpdate, type CommunityCacheUpdate} from '../../services/community-cache-updates'
+import {onCommunityCacheUpdate, type CommunityCacheUpdate} from '../../services/community/community-cache-updates'
 import {useForegroundRefresh} from '../community/useForegroundRefresh'
 import {closeStudioTabByTarget} from '../community/useCreatorStudio'
 
@@ -68,8 +69,6 @@ import {closeStudioTabByTarget} from '../community/useCreatorStudio'
 // 边界：所有远端请求与本地草稿读写均绑定当前已验证账号会话；账号切换或注销时自动清理全部状态并释放本地预览令牌。
 
 export type ForumViewMode = 'list' | 'detail' | 'compose' | 'author'
-export type {ForumMySection} from '../../types/forum'
-export type ForumAuthorSort = 'latest' | 'likes' | 'replies' | 'views'
 export type ForumEntryMode = 'forum' | 'profile'
 
 export interface ForumDetailPrivateMeta {

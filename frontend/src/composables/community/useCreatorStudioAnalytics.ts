@@ -1,10 +1,10 @@
 import {computed, onScopeDispose, ref, shallowRef, watch, type Ref} from 'vue'
-import {accountSessionKey} from '../../pages/services/account'
-import {onCommunityCacheUpdate} from '../../services/community-cache-updates'
-import {deleteForumLocalDraft} from '../../services/forum'
-import {forumActions, forumRepository} from '../../services/forum-repository'
-import {marketActions} from '../../services/market'
-import {studioRepository} from '../../services/studio-repository'
+import {accountSessionKey} from '../../services/system/account'
+import {onCommunityCacheUpdate} from '../../services/community/community-cache-updates'
+import {deleteForumLocalDraft} from '../../services/forum/forum'
+import {forumActions, forumRepository} from '../../services/forum/forum-repository'
+import {marketActions} from '../../services/community/market'
+import {studioRepository} from '../../services/community/studio-repository'
 import type {
   StudioAuditSegment, StudioKindFilter, StudioLevelProgress, StudioOverviewQuery, StudioQuotaRow, StudioTypeMetric, StudioWorkItem,
 } from '../../types/studio'

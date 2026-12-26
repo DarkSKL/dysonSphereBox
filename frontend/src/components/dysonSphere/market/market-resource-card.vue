@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {Download, Heart, Star} from '@lucide/vue'
 import {computed} from 'vue'
-import {isBlueprintPack} from '../../../services/market'
+import {isBlueprintPack} from '../../../services/community/market'
 import type {ResourceSummary} from '../../../types/market'
 import CommunityEmojiText from '../../common/community-emoji-text.vue'
 import MarketCover from './market-cover.vue'

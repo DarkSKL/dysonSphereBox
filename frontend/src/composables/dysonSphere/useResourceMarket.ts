@@ -3,17 +3,16 @@ import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, s
 import {useRouter} from 'vue-router'
 import {EventsOn} from '../../../wailsjs/runtime/runtime'
 import {candidateDefaultTitle} from '../../components/dysonSphere/market/market-helpers'
-import {accountSessionKey} from '../../pages/services/account'
-import {serverEffectiveAddress} from '../../pages/services/server'
+import {accountSessionKey} from '../../services/system/account'
+import {serverEffectiveAddress} from '../../services/system/server'
 import {
   buildMarketMediaUrl, copyMarketShare, createMarketDraft, existingMarketImage, isBlueprintPack,
   localMarketImage, marketActions, marketAttachmentLimit, marketContentLimit, marketError, marketImageSlot, marketPreviewKey, marketRepository as repo, marketScope,
   pendingMarketTarget, releaseMarketImages,
   requireMarketLogin, saveMarketShareCard, selectMarketImages,
-} from '../../services/market'
-import {releaseForumLocalPreviews} from '../../services/forum'
-import {forumRepository} from '../../services/forum-repository'
-import {checkModDependencies, inspectModPackage} from '../../pages/services/dysonSphere/environment'
+} from '../../services/community/market'
+import {releaseForumLocalPreviews} from '../../services/forum/forum'
+import {forumRepository} from '../../services/forum/forum-repository'
 import type {ForumSelectedLocalFile} from '../../types/forum'
 import type {
   AllResourceFilter, DeleteResourceResult, LibraryCandidate, MarketDraft, MarketDraftImage, MarketLocalImage, MarketReviewImageDraft,
@@ -21,7 +20,7 @@ import type {
   MarketShare, PublishResult, ResourceDetail, ResourceMarketMode, ResourceQuery, ResourceSort,
   ResourceState, ResourceSummary, ResourceType, ReviewSort,
 } from '../../types/market'
-import {extractReferencedResourceSlots, parseForumMarkdown} from '../../utils/forum-markdown'
+import {extractReferencedResourceSlots, parseForumMarkdown} from '../../utils/forum/forum-markdown'
 import {
   MAX_CREATOR_STUDIO_TABS,
   closeStudioTabByTarget,
@@ -30,7 +29,7 @@ import {
 } from '../community/useCreatorStudio'
 import {requestMarketShare} from '../forum/useForumDeepLink'
 import {useAppEvent} from '../useAppEvent'
-import {refreshModResources} from '../../services/installed-mod-repository'
+import {refreshModResources} from '../../services/dysonSphere/mod/installed-mod-repository'
 import {isModSourceSwitchCancelled} from './useModSourceSwitch'
 import {useMarketLocalDraft} from './useMarketLocalDraft'
 
@@ -716,6 +715,5 @@ export function useResourceMarket(options: {
     importRecords, importSyncError, syncImportRecords, getImportRecord, getImportStatus,
     importResource, saveResourceFile, share, createShare, copyShare, saveShareCardImage,
     openShare: requestMarketShare, consumePendingMarketTarget,
-    inspectModPackage, checkModDependencies,
   }
 }

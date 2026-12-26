@@ -1,7 +1,7 @@
 package artifactlayout
 
 // 文件职责：为 artifact 选择稳定的安装目录名（对齐 r2modman 的 Owner-Name 命名）。
-// 使用：ResolveTargetRelativePath、安装会话清理和历史路径迁移共享这些命名规则。
+// 使用：ResolveTarget、安装会话清理和历史路径迁移共享这些命名规则。
 // 边界：只处理目录名候选和片段比较，不拼接完整目标路径、不访问文件系统。
 
 import (

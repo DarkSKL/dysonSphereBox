@@ -489,12 +489,6 @@ func (index *connectedPowerIndex) add(entity *placed) error {
 	return nil
 }
 
-// covered 职责：仅查询耗电中心覆盖半径内的已登记电塔；使用：全局共享覆盖及末次复核；边界：保留三维距离和 1e-4 米余量，高层设施不能借用平面半径。
-func (index *connectedPowerIndex) covered(center vector) bool {
-	world, err := index.world(center)
-	return err == nil && index.coveredWorld(world)
-}
-
 // coveredWorld 职责：查询真实球面耗电中心附近的已登记感应塔；使用：候选求解和末次覆盖复核；边界：桶只作宽相位，命中必须满足三维米制供电半径。
 func (index *connectedPowerIndex) coveredWorld(world placement.Vector) bool {
 	minimum := connectedPowerCell(world[0]-index.coverRadius, world[2]-index.coverRadius)

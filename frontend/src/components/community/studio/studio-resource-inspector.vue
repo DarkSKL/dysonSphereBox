@@ -26,7 +26,7 @@ import {
   type InspectorAnchorItem,
 } from '../../../composables/community/useInspectorSectionNav'
 import type {EnvironmentTabId} from '../../../composables/dysonSphere/useEnvironmentState'
-import type {MarketVersionEvaluation} from '../../../services/market'
+import type {MarketVersionEvaluation} from '../../../services/community/market'
 import {claimDomFileDrop, hasDraggedFiles} from '../../../services/wails-file-drop'
 import type {
   MarketAttachmentHints,
@@ -47,7 +47,7 @@ import {
   resourceTypeMeta,
 } from '../../dysonSphere/market/market-helpers'
 import type {ForumCoverPresetItem} from '../../../types/forum'
-import type {DocPublishCheckItem} from '../../forum/forum-editor-types'
+import type {DocPublishCheckItem} from '../../../types/forum-editor'
 import StudioCheckAlertRows from './studio-check-alert-rows.vue'
 import StudioCoverCarousel from './studio-cover-carousel.vue'
 import StudioInspectorAnchorRail from './studio-inspector-anchor-rail.vue'

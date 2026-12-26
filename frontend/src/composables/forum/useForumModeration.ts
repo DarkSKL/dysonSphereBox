@@ -1,10 +1,10 @@
 import {computed, ref, shallowRef, watch} from 'vue'
 
-import {accountSessionKey} from '../../pages/services/account'
-import {CoCreatorError, coCreatorErrorMessage, isCoCreatorUnsupported} from '../../services/cocreator'
-import {coCreatorActions, coCreatorRepository} from '../../services/cocreator-repository'
-import {ForumError} from '../../services/forum'
-import {forumActions, forumRepository} from '../../services/forum-repository'
+import {accountSessionKey} from '../../services/system/account'
+import {CoCreatorError, coCreatorErrorMessage, isCoCreatorUnsupported} from '../../services/community/cocreator'
+import {coCreatorActions, coCreatorRepository} from '../../services/community/cocreator-repository'
+import {ForumError} from '../../services/forum/forum'
+import {forumActions, forumRepository} from '../../services/forum/forum-repository'
 import type {ForumModerationTargetType, UserGovernanceStatus} from '../../types/cocreator'
 
 type ForumModerationAction =

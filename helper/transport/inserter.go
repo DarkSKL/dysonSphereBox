@@ -154,15 +154,6 @@ func InserterCapacityRat(level, distance int) (*big.Rat, error) {
 	return nil, fmt.Errorf("分拣器等级 %d 未覆盖，支持 1 到 4", level)
 }
 
-// InserterCapacityExact 职责：以无损 Rational 返回单臂零科技非堆叠额定吞吐上限；使用：诊断与导出边界；边界：仅等级 1..4、跨度 1..3。
-func InserterCapacityExact(level, distance int) (*exact.Rational, error) {
-	r, err := InserterCapacityRat(level, distance)
-	if err != nil {
-		return nil, err
-	}
-	return exact.FromRat(r), nil
-}
-
 // InserterCapacityPerMinute 职责：返回单臂零科技非堆叠额定吞吐上限的兼容浮点投影；使用：历史接口与最终 DTO 兼容边界；边界：内部业务核验请使用 InserterCapacityRat。
 func InserterCapacityPerMinute(level, distance int) (float64, error) {
 	r, err := InserterCapacityRat(level, distance)

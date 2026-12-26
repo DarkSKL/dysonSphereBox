@@ -20,8 +20,6 @@ const (
 	ChronicleRepoCommitsPath = "/repos/{{Owner}}/{{Repo}}/commits"
 	// ChronicleRepoTagsPath 是 远端仓库标签列表接口模板。
 	ChronicleRepoTagsPath = "/repos/{{Owner}}/{{Repo}}/tags"
-	// GiteeRepoContributorsPath 是 Gitee 仓库贡献者统计接口模板。
-	GiteeRepoContributorsPath = "/repos/{{Owner}}/{{Repo}}/contributors"
 	// ChronicleUserProfilePath 是 平台用户公开资料接口模板。
 	ChronicleUserProfilePath = "/users/{{Login}}"
 	// GiteeGitBaseURL 是 Gitee 公开 Git Smart HTTP 根地址。
@@ -48,7 +46,7 @@ const (
 
 // ChronicleRepoPathParams 用于解析 Gitee 仓库路径模板中的占位符。
 // 职责：向 utils.ResolveAPIPath 提供 Owner 与 Repo 导出字段。
-// 使用：helper/system/chronicle 构造 commits、tags 与 contributors URL 时传入。
+// 使用：helper/system/chronicle 构造提交、标签和 Git Smart HTTP 请求路径时传入。
 // 边界：只承载路径占位符参数，不包含查询参数。
 type ChronicleRepoPathParams struct {
 	Owner string
@@ -104,16 +102,6 @@ type ChronicleUserProfileResponse struct {
 	AvatarURL string `json:"avatar_url"`
 	HTMLURL   string `json:"html_url"`
 	Bio       string `json:"bio"`
-}
-
-// GiteeContributorResponse 描述 Gitee/GitHub REST API 仓库贡献者列表条目。
-// 职责：反序列化 `/repos/{owner}/{repo}/contributors` 返回数组元素。
-// 使用：helper/system/chronicle 交叉补全贡献者邮箱与提交次数。
-// 边界：不同邮箱可能被 Gitee 返回为多条记录，需由 helper 归并去重。
-type GiteeContributorResponse struct {
-	Email         string `json:"email"`
-	Name          string `json:"name"`
-	Contributions int    `json:"contributions"`
 }
 
 // ChronicleCommitParent 描述提交的父节点引用。

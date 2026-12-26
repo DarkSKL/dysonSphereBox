@@ -4,7 +4,7 @@ import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, sh
 
 import {canSupplement} from '../../composables/feedback/useFeedbackEditor'
 import {useGalaxyTheme} from '../../composables/feedback/useGalaxyTheme'
-import {accountUser} from '../../pages/services/account'
+import {accountUser} from '../../services/system/account'
 import {
   formatFeedbackTime,
   progressLabels,

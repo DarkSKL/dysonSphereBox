@@ -1,0 +1,416 @@
+@use '../../../styles/announcement-body';
+
+.notification-trigger {
+  --wails-draggable: no-drag;
+  position: relative;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+}
+
+.notification-trigger:hover:not(:disabled),
+.notification-trigger[aria-expanded='true'] {
+  border-color: var(--ds-border-default);
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+}
+
+.notification-trigger:disabled {
+  color: var(--ds-text-disabled);
+  cursor: default;
+}
+
+.notification-trigger:disabled .notification-trigger-badge,
+.notification-trigger:disabled .notification-trigger-dot {
+  opacity: 0.48;
+}
+
+.notification-trigger-badge {
+  position: absolute;
+  top: -2px;
+  left: 13px;
+  display: inline-flex;
+  min-width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5px 3px 0;
+  border-radius: 999px;
+  background: var(--ds-error);
+  box-shadow: 0 0 0 1.5px var(--ds-bg-shell);
+  color: var(--ds-brand-contrast-text);
+  font-family: var(--ds-font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.notification-trigger-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--ds-bg-shell);
+  border-radius: 50%;
+  background: var(--ds-error);
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .notification-trigger-badge {
+    right: -1px;
+    left: auto;
+  }
+}
+
+.notification-drawer {
+  position: absolute;
+  inset: 8px 0 10px auto;
+  display: flex;
+  width: clamp(370px, 34vw, 416px);
+  max-width: calc(100% - 12px);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-default);
+  border-right: 0;
+  border-radius: 8px 0 0 8px;
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: -8px 3px 24px rgb(0 0 0 / 16%);
+  color: var(--ds-text-primary);
+  pointer-events: auto;
+}
+
+.notification-drawer:focus {
+  outline: none;
+}
+
+.notification-drawer[inert] {
+  pointer-events: none;
+}
+
+.notification-drawer-enter-active,
+.notification-drawer-leave-active {
+  transition:
+    transform 240ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 180ms ease;
+}
+
+.notification-drawer-enter-from,
+.notification-drawer-leave-to {
+  transform: translateX(100%);
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notification-drawer-enter-active,
+  .notification-drawer-leave-active {
+    transition: opacity 120ms ease;
+  }
+
+  .notification-drawer-enter-from,
+  .notification-drawer-leave-to {
+    transform: none;
+  }
+}
+
+.notification-drawer-header {
+  display: flex;
+  min-height: 56px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px 0 20px;
+}
+
+.notification-drawer-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.notification-drawer-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.notification-drawer-actions button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.notification-drawer-actions button:hover:not(:disabled) {
+  background: var(--ds-hover-bg);
+  color: var(--ds-text-primary);
+}
+
+.notification-drawer-actions button:active:not(:disabled) {
+  background: var(--ds-active-bg);
+}
+
+.notification-drawer-actions button.is-active {
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+}
+
+.notification-drawer-actions button.is-active:hover:not(:disabled) {
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+}
+
+.notification-drawer-actions button:disabled {
+  color: var(--ds-text-disabled);
+  cursor: default;
+}
+
+.notification-action-spin {
+  animation: notification-action-spin 0.9s linear infinite;
+}
+
+@keyframes notification-action-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ds-page-animations-off .notification-action-spin {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notification-action-spin {
+    animation: none;
+  }
+}
+
+// =============== 抽屉内嵌二次确认层 ===============
+// 说明：覆盖消息中心抽屉主体，以柔和遮罩与轻边框卡片承载不可逆删除确认。
+.notification-confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--ds-bg-app) 68%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.notification-confirm-card {
+  width: 100%;
+  max-width: 336px;
+  padding: 16px 18px 14px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 6px;
+  background: var(--ds-bg-panel-elevated);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 24%);
+  color: var(--ds-text-primary);
+}
+
+.notification-confirm-card:focus {
+  outline: none;
+}
+
+.notification-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.notification-confirm-icon {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--ds-error-border);
+  border-radius: 6px;
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+}
+
+.notification-confirm-title {
+  margin: 0;
+  color: var(--ds-text-primary);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.notification-confirm-desc {
+  margin: 10px 0 16px;
+  color: var(--ds-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.notification-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.notification-confirm-enter-active,
+.notification-confirm-leave-active {
+  transition: opacity 150ms ease;
+
+  .notification-confirm-card {
+    transition:
+      transform 170ms cubic-bezier(0.23, 1, 0.32, 1),
+      opacity 150ms ease;
+  }
+}
+
+.notification-confirm-enter-from,
+.notification-confirm-leave-to {
+  opacity: 0;
+
+  .notification-confirm-card {
+    transform: translateY(6px) scale(0.98);
+    opacity: 0;
+  }
+}
+
+.ds-page-animations-off .notification-confirm-enter-active,
+.ds-page-animations-off .notification-confirm-leave-active,
+.ds-page-animations-off .notification-confirm-enter-active .notification-confirm-card,
+.ds-page-animations-off .notification-confirm-leave-active .notification-confirm-card,
+.ds-page-animations-off .notification-drawer-enter-active,
+.ds-page-animations-off .notification-drawer-leave-active {
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notification-confirm-enter-active,
+  .notification-confirm-leave-active,
+  .notification-confirm-enter-active .notification-confirm-card,
+  .notification-confirm-leave-active .notification-confirm-card {
+    transition-duration: 0.01ms;
+  }
+
+  .notification-confirm-enter-from .notification-confirm-card,
+  .notification-confirm-leave-to .notification-confirm-card {
+    transform: none;
+  }
+}
+
+.notification-tabs {
+  display: flex;
+  min-height: 42px;
+  flex: 0 0 auto;
+  gap: 23px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.notification-tab {
+  position: relative;
+  display: flex;
+  min-width: 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.notification-tab:hover,
+.notification-tab[aria-selected='true'] {
+  color: var(--ds-text-primary);
+}
+
+.notification-tab[aria-selected='true'] {
+  font-weight: 700;
+}
+
+.notification-tab[aria-selected='true']::after {
+  position: absolute;
+  right: 2px;
+  bottom: -1px;
+  left: 2px;
+  height: 2px;
+  border-radius: 1px 1px 0 0;
+  background: var(--ds-brand);
+  content: '';
+}
+
+.notification-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  text-align: center;
+}
+
+.notification-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ds-brand);
+}
+
+.notification-trigger:focus-visible,
+.notification-drawer-actions button:focus-visible,
+.notification-tab:focus-visible {
+  outline: 2px solid var(--ds-brand);
+  outline-offset: -2px;
+}
+
+.announcement-history-detail-meta {
+  display: grid;
+  gap: 3px;
+  margin-bottom: 12px;
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.announcement-history-state {
+  display: grid;
+  min-height: 130px;
+  place-items: center;
+  padding: 18px;
+  color: var(--ds-text-secondary);
+  font-size: 13px;
+}
+
+.announcement-history-expired {
+  margin-top: 12px;
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+}

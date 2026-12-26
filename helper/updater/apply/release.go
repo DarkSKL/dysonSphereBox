@@ -66,7 +66,7 @@ func PrepareRelease(ctx context.Context, source selfupdate.Source, release *self
 
 // sizedReader 职责：识别携带 HTTP ContentLength 的下载流；使用：idleTimeoutReader 透传真实总大小；边界：未实现时返回负数。
 type sizedReader interface {
-	// ContentLength 职责：返回响应总字节数；使用：progress.Copy 计算百分比；边界：负数表示未知。
+	// ContentLength 职责：返回响应总字节数；使用：续传流程计算百分比；边界：负数表示未知。
 	ContentLength() int64
 }
 
@@ -95,7 +95,7 @@ func newIdleTimeoutReader(reader io.ReadCloser, timeout time.Duration, cancel co
 	return wrapped
 }
 
-// Read 职责：读取底层字节并在有进展时重置停滞计时器；使用：progress.Copy 驱动；边界：若由看门狗触发中止则返回包含 context.DeadlineExceeded 的错误。
+// Read 职责：读取底层字节并在有进展时重置停滞计时器；使用：进度跟踪器的 CopyFrom 驱动；边界：若由看门狗触发中止则返回包含 context.DeadlineExceeded 的错误。
 func (reader *idleTimeoutReader) Read(buffer []byte) (int, error) {
 	n, err := reader.reader.Read(buffer)
 	if n > 0 {
@@ -107,7 +107,7 @@ func (reader *idleTimeoutReader) Read(buffer []byte) (int, error) {
 	return n, err
 }
 
-// ContentLength 职责：透传底层下载流的真实响应长度；使用：progress.Copy 获取进度分母；边界：底层未暴露长度时返回 -1。
+// ContentLength 职责：透传底层下载流的真实响应长度；使用：续传流程获取进度分母；边界：底层未暴露长度时返回 -1。
 func (reader *idleTimeoutReader) ContentLength() int64 {
 	if sized, ok := reader.reader.(sizedReader); ok {
 		return sized.ContentLength()
@@ -115,7 +115,7 @@ func (reader *idleTimeoutReader) ContentLength() int64 {
 	return -1
 }
 
-// stop 职责：停止看门狗定时器，避免下载结束后在校验或解压阶段误触发；使用：progress.Copy 返回后立即调用；边界：可重复安全调用。
+// stop 职责：停止看门狗定时器，避免下载结束后在校验或解压阶段误触发；使用：进度跟踪器的 CopyFrom 返回后立即调用；边界：可重复安全调用。
 func (reader *idleTimeoutReader) stop() {
 	if reader.timer != nil {
 		reader.timer.Stop()

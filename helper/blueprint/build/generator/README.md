@@ -49,4 +49,4 @@ go run ./cmd/blueprint-workflow-schema -out helper/blueprint/build/generator/sch
 
 现有算法实体预览保持独立。新增后台跟踪提供当前方案图、任务实际图和增量节点事件，通过已生成的Wails服务`DescribeWorkflow`、`GetWorkflowTask`、`ReadWorkflowEvents`调用。参数是JSON对象，时间是RFC3339字符串；跟踪不可用不阻断生成，丢失/淘汰与游标缺口明确报告。详见[后台接口](../../../factory/workflowjournal/README.md)。
 
-完整方案、模块节点映射、验收与清理记录见[工作区方案目录](../../../../../docs/量化计算器重构方案/README.md)。测试在验收后按用户要求清理；验收记录保留准确输入、命令、结果和源码身份。离线检查不表示游戏内放置实测。
+当前工作流配置和校验规则保存在 [schemes](schemes/) 目录。用[命令行工具](../../../../cmd/blueprint-workflow-schema/main.go)重新导出 Schema 时，应同时比对现有配置和代表性蓝图的结果。游戏内放置需要单独验证。

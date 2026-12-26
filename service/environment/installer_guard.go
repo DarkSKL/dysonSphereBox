@@ -14,6 +14,7 @@ import (
 
 	"DysonSphereBox/core"
 	environmentHelper "DysonSphereBox/helper/environment"
+	envpath "DysonSphereBox/helper/environment/pathops"
 	"DysonSphereBox/helper/market"
 	"DysonSphereBox/helper/modDependence/bepinex/mutation"
 	"DysonSphereBox/helper/modDependence/engine/legacy"
@@ -179,9 +180,9 @@ func (service *EnvironmentManagerService) checkModEvidenceRoots(id string) error
 	checked := make(map[string]bool)
 	unknown := len(files) == 0
 	for _, file := range files {
-		root := normalizeBepInExRoot(file.TargetRootPath)
+		root := envpath.BepInExRoot(file.TargetRootPath)
 		if !filepath.IsAbs(root) || !paths.Equal(filepath.Base(root), "BepInEx") ||
-			!service.syncedRecordTargetMatchesCurrentRoot(file, root) {
+			!envpath.MatchesSyncTarget(file, root) {
 			unknown = true
 			continue
 		}

@@ -1,11 +1,15 @@
 package forum
 
-// 职责：提供发布审核详情桥接；使用：桌面站内信通知；边界：访问权限由论坛服务器校验。
+// 文件职责：桥接用户举报和投稿审核结果查询。
+// 使用：帖子、回复和资源入口提交举报，通知中心按审核记录 ID 读取详情。
+// 边界：访问权限由服务端校验，版务执行操作由 moderation.go 提供。
 
 import (
 	"strconv"
+	"strings"
 
 	api "DysonSphereBox/apiDefinition/forum"
+	"DysonSphereBox/core/request"
 	forumHelper "DysonSphereBox/helper/forum"
 )
 
@@ -22,6 +26,43 @@ func (service *ForumService) PublicationReview(sessionKey, reviewID string) (api
 	result, err := forumHelper.DoJSON[api.PublicationReview](service.callerContext(), api.ReviewAPI, call)
 	if err == nil && (uint64(result.ID) != id || result.Status == "") {
 		return api.PublicationReview{}, forumHelper.InvalidInput("审核详情响应无效")
+	}
+	return result, err
+}
+
+// Report 提交针对帖子、回复或资源的举报。
+// 职责：校验目标类型、ID 和举报理由后调用 POST /client/forum/reports。
+// 使用：帖子详情页、回复项或资源卡点击举报后调用。
+// 边界：TargetType 仅接受 post、reply、resource。
+func (service *ForumService) Report(input api.ReportRequest) (api.IDResult, error) {
+	targetType := strings.TrimSpace(input.TargetType)
+	reason := strings.TrimSpace(input.Reason)
+	switch targetType {
+	case "post", "reply", "resource":
+	default:
+		return api.IDResult{}, forumHelper.InvalidInput("无效的举报目标类型")
+	}
+	if input.TargetID == 0 || reason == "" {
+		return api.IDResult{}, forumHelper.InvalidInput("请填写举报理由")
+	}
+	payload := struct {
+		TargetType string `json:"targetType"`
+		TargetID   uint   `json:"targetId"`
+		Reason     string `json:"reason"`
+	}{
+		TargetType: targetType,
+		TargetID:   input.TargetID,
+		Reason:     reason,
+	}
+	result, err := forumHelper.DoJSON[api.IDResult](service.callerContext(), api.ReportAPI, request.Input{
+		SessionKey: input.SessionKey, Payload: payload,
+	})
+	if err == nil {
+		forumHelper.RecordAction("report", "提交论坛举报", "论坛服务已受理举报", map[string]interface{}{
+			"reportId":   result.ID,
+			"targetType": targetType,
+			"targetId":   input.TargetID,
+		})
 	}
 	return result, err
 }

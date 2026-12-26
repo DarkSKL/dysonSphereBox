@@ -1,6 +1,6 @@
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
-import {type ForumImageSelector, prepareForumDroppedImages, releaseForumLocalPreviews, stageForumDroppedImages} from '../../services/forum'
+import {type ForumImageSelector, prepareForumDroppedImages, releaseForumLocalPreviews, stageForumDroppedImages} from '../../services/forum/forum'
 import {
   claimDomFileDrop,
   hasDraggedFiles,

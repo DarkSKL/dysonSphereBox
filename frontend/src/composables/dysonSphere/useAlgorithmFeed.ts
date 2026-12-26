@@ -1,13 +1,13 @@
-import {onBeforeUnmount, reactive, ref, watch} from 'vue'
+import {onBeforeUnmount, ref, watch} from 'vue'
 import type {blueprint} from '../../../wailsjs/go/models'
-import type {AlgorithmVizController, AlgoVizArea, AlgoVizBatch, AlgoVizBuilding, AlgoVizCoordinates, AlgoVizOperation} from '../../packages/algorithm-viz/src'
-import {decodeFactoryBlueprint} from '../../pages/services/dysonSphere/factory'
-import {observeFactoryGenerationEvents} from '../../pages/services/dysonSphere/factory-progress'
+import type {AlgorithmVizController, AlgoVizArea, AlgoVizBatch, AlgoVizCoordinates, AlgoVizOperation} from '../../packages/algorithm-viz/src'
+import {decodeFactoryBlueprint} from '../../services/dysonSphere/factory'
+import {observeFactoryGenerationEvents} from '../../services/dysonSphere/factory-progress'
 import type {FactoryPreviewArea, FactoryPreviewOperation} from '../../types/factory-progress'
-import {isFactoryGenerationProgressEvent} from '../../utils/factory-preview-protocol'
+import {isFactoryGenerationProgressEvent} from '../../utils/dysonSphere/factory-preview-protocol'
 import {createFrameCoalescer} from '../../utils/frame-coalescer'
-import {SnapshotContents, sameSnapshotAreas} from '../../utils/algorithm-snapshot'
-import {ALGORITHM_REPLAY_CHUNK as CHUNK, prepareAlgorithmReplay, yieldAlgorithmReplay, type AlgorithmMirrorEntry} from '../../utils/algorithm-replay'
+import {SnapshotContents, sameSnapshotAreas} from '../../utils/dysonSphere/algorithm-snapshot'
+import {ALGORITHM_REPLAY_CHUNK as CHUNK, prepareAlgorithmReplay, yieldAlgorithmReplay, type AlgorithmMirrorEntry} from '../../utils/dysonSphere/algorithm-replay'
 import type {QuantWorkspace} from './useQuantWorkspace'
 
 // =============== 算法可视化数据源 ===============
@@ -19,16 +19,6 @@ import type {QuantWorkspace} from './useQuantWorkspace'
 //   2. 结果回放：打开前已生成的结果、导入的蓝图，或无法提供完整过程快照的模式，解码蓝图后与当前场景比较得到
 //      撤销 / 替换 / 新增，首次显示按记录顺序（即算法装配顺序）逐个落位。
 // 边界：只读旁路，不改变生成成败、任务过滤或工作区状态；解码失败只提示，不影响蓝图预览与导出。
-
-// =============== 实时跟随开关 ===============
-// 说明：模块级共享。算法可视化可见时 active 为 true，useQuantWorkspace 据此在生成请求中开启 emitPreviewDeltas；
-//       不进入生成签名，切换不会触发重新生成。
-// 边界：某个「模式 | 密度」组合以 GEN_E_PROGRESS_PREVIEW 失败时记入 unsupported，工作区改为普通生成重试一次，
-//       之后该组合不再请求过程差量，避免可视化影响生成结果。
-export const algorithmFollow = reactive({active: false, unsupported: new Set<string>()})
-
-/** 实时跟随不可用组合的键 */
-export const algorithmFollowKey = (mode: number, density: string): string => `${mode}|${density}`
 
 /** 算法当前阶段：来自生成过程的阶段事件，实时显示，与播放进度无关 */
 export interface AlgorithmPhase {

@@ -2,7 +2,7 @@ package quant
 
 // 文件职责：定义与几何无关的规范物料图契约（含无损精确流量字段）；使用：量化、画板和所有蓝图模式共享；边界：每分钟是唯一速率单位，节点顺序不是蓝图坐标。
 
-// FlowGraph 职责：保存守恒物料边、确定性 SCC 和生产顺序；使用：BuildFlowGraph 及其消费者；边界：ProductionIndex 只用于映射原快照，不参与规范摘要。
+// FlowGraph 职责：保存守恒物料边、确定性 SCC 和生产顺序；使用：BuildFlowGraphContext 及其消费者；边界：ProductionIndex 只用于映射原快照，不参与规范摘要。
 type FlowGraph struct {
 	// Nodes 职责：列举稳定节点；使用：按 ID 查找生产者和边界；边界：每个生产实例独立，不按主产物合并。
 	Nodes []FlowNode `json:"nodes"`

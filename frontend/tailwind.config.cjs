@@ -1,10 +1,14 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
-  content: [
-    './index.html',
-    './src/**/*.{vue,js,ts,jsx,tsx}',
-    '!./src/packages/dsp-blueprint-editor/**',
-  ],
+  content: {
+    // 所有扫描与排除路径相对本配置文件解析。
+    relative: true,
+    files: [
+      './index.html',
+      './src/**/*.{vue,js,ts,jsx,tsx}',
+      '!./src/packages/dsp-blueprint-editor/**',
+    ],
+  },
   theme: {
     extend: {
       fontFamily: {

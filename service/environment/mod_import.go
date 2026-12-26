@@ -15,6 +15,7 @@ import (
 
 	"DysonSphereBox/core"
 	environmentHelper "DysonSphereBox/helper/environment"
+	envpath "DysonSphereBox/helper/environment/pathops"
 	"DysonSphereBox/helper/modDependence/engine/paths"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/helper/modDependence/modownership"
@@ -221,7 +222,7 @@ func (service *EnvironmentManagerService) syncExistingMods(resolver environmentH
 	if modRoot.Path == "" || !modRoot.Exists {
 		return 0, []string{}
 	}
-	bepRoot := normalizeBepInExRoot(modRoot.Path)
+	bepRoot := envpath.BepInExRoot(modRoot.Path)
 	if err := service.checkModFramework(bepRoot); err != nil {
 		return 0, []string{err.Error()}
 	}
@@ -286,7 +287,7 @@ func (service *EnvironmentManagerService) syncExistingMods(resolver environmentH
 					return fmt.Errorf("无法纳管模组: %s", mod.Warning)
 				}
 				item := modProjection(mod).record(environmentHelper.EnvironmentStateEnabled, "detected")
-				plans := retargetPlans(imported[0].Files, filepath.Join(libraryRoot, imported[0].Name), source.Directory)
+				plans := environmentHelper.RetargetModPlans(imported[0].Files, filepath.Join(libraryRoot, imported[0].Name), source.Directory)
 				var commitErr error
 				if imported[0].Created {
 					commitErr = service.commitDetectedMod(item, bepRoot, plans, func(tx *gorm.DB) error {

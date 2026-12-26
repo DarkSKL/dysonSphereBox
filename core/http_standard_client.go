@@ -33,12 +33,6 @@ func NewHTTPStandardClient(timeout time.Duration) *http.Client {
 	return NewHTTPClientWithTimeouts(timeout, HTTPTransportTimeouts{})
 }
 
-// NewHTTPDownloadClient 职责：为大文件下载配置总时限和响应头时限；使用：外部资源下载适配器调用。
-// 边界：沿用标准客户端的 TLS 兼容和诊断配置；非正响应头时限保留默认传输配置。
-func NewHTTPDownloadClient(timeout time.Duration, responseHeaderTimeout time.Duration) *http.Client {
-	return NewHTTPClientWithTimeouts(timeout, HTTPTransportTimeouts{ResponseHeader: responseHeaderTimeout})
-}
-
 // NewHTTPClientWithTimeouts 职责：构造具备独立建连、握手与响应头时限的标准 HTTP 客户端；使用：需要快速失败切换但保留长传输窗口的下载与元数据适配器调用。
 // 边界：沿用标准 TLS 兼容与诊断包装；不处理重试、限流或业务状态码判断。
 func NewHTTPClientWithTimeouts(timeout time.Duration, timeouts HTTPTransportTimeouts) *http.Client {

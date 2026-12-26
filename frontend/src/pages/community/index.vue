@@ -6,7 +6,7 @@ import CommunityPostCard from '../../components/community/community-post-card.vu
 import CommunityPostCardSkeleton from '../../components/community/community-post-card-skeleton.vue'
 import {useBlockScrollRail} from '../../composables/community/useBlockScrollRail'
 import {useCommunityHome} from '../../composables/community/useCommunityHome'
-import {accountSessionKey} from '../../pages/services/account'
+import {accountSessionKey} from '../../services/system/account'
 
 definePage({meta: {layout: 'main', title: '首页', keepAlive: true}})
 

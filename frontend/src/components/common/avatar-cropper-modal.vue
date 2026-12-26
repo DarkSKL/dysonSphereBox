@@ -2,7 +2,7 @@
 import {ImagePlus, RotateCcw} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {nextTick, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
-import {cropImageTypes} from '../../services/forum'
+import {cropImageTypes} from '../../services/forum/forum'
 
 // =============== 头像 1:1 裁剪弹窗 ===============
 // 说明：接收用户选择或拖入的图片，在 512×512 正方形画布上支持拖拽取景、滚轮与滑块缩放，

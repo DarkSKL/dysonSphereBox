@@ -10,6 +10,7 @@ import (
 
 	"DysonSphereBox/core"
 	env "DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/environment/desktop"
 	"DysonSphereBox/helper/sphereblueprint"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -201,14 +202,10 @@ func (s *EnvironmentManagerService) OpenMechaDirectory() error {
 	if err != nil {
 		return err
 	}
-	return openDirectory(root.Path)
+	return desktop.OpenDirectory(root.Path)
 }
 
 // OpenShellDirectory 职责：打开球壳托管库；使用：本机资源工具栏；边界：仅创建便携库目录。
 func (s *EnvironmentManagerService) OpenShellDirectory() error {
-	root, err := (env.Resolver{}).LibraryRoot("shells")
-	if err != nil {
-		return err
-	}
-	return openDirectory(root)
+	return desktop.OpenLibraryDirectory("shells")
 }

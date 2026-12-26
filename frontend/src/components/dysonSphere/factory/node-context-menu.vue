@@ -2,8 +2,8 @@
 import {Trash2} from '@lucide/vue'
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
-import {ceilBigRat, divRat, exactSpareRate, exactToInputText, formatRatDisplay, isPositiveExactValue, makeRat, mulRat, ONE_RAT, parseExactOrNumber, parseExactText, ratToExactInputText, ratToNumber, subRat, type BigRat, type DownstreamRecipeOption} from '../../../pages/services/dysonSphere/factory-exact'
-import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
+import {ceilBigRat, divRat, exactSpareRate, exactToInputText, formatRatDisplay, isPositiveExactValue, makeRat, mulRat, ONE_RAT, parseExactOrNumber, parseExactText, ratToExactInputText, ratToNumber, subRat, type BigRat, type DownstreamRecipeOption} from '../../../utils/dysonSphere/factory-exact'
+import type {FlowNodeData} from '../../../utils/dysonSphere/factory-graph'
 import ItemIcon from './item-icon.vue'
 
 // =============== 画布卡片向后扩展面板 ===============

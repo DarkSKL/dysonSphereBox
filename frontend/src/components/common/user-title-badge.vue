@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
-import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
+import {serverAddressReady, serverEffectiveAddress} from '../../services/system/server'
 import type {
   ForumTitleBadge,
   ForumTitleIcon,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ArrowUp, RotateCw, Store, Wrench, X} from '@lucide/vue'
 import {computed} from 'vue'
-import {backupHint} from '../../../services/installed-mod-repository'
+import {backupHint} from '../../../services/dysonSphere/mod/installed-mod-repository'
 import ResourceCard from './resource-card.vue'
 
 // =============== 市场资源展示契约 ===============

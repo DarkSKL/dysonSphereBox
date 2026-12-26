@@ -5,7 +5,7 @@
 // * 边界：这里只做 props / emit 映射与布局；不直接调用 dsp-blueprint-editor，也不触碰 html[data-theme]。
 import {ref} from 'vue'
 import OrbitalLoader from '../../common/orbital-loader.vue'
-import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../../pages/services/dysonSphere/blueprint-preview-host'
+import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../../services/dysonSphere/blueprint-preview-host'
 import {useBlueprintViewer, type UseBlueprintViewerEmit} from '../../../composables/useBlueprintViewer'
 
 interface BlueprintViewerPanelProps {

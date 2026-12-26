@@ -78,35 +78,30 @@ func (s *Store) initialize() {
 
 // Start 职责：冻结图并登记唯一任务；使用：实际计划装载后；边界：同 ID 冲突和活动容量不足返回错误，不覆盖已有任务。
 func (s *Store) Start(taskID string, graph workflow.PlanDescription) (*Writer, error) {
-	return s.start(taskID, graph, "", "", "")
+	return s.start(taskID, graph, true, "", "")
 }
 
-// FailBeforeStart 职责：记录尚未成功装载计划的真实启动失败；使用：服务校验或配置装载失败；边界：无冻结图、不伪造引擎事件，同 ID 仍拒绝。
-func (s *Store) FailBeforeStart(taskID, code, message string) error {
-	_, err := s.start(taskID, workflow.PlanDescription{}, "failed-before-start", code, message)
-	return err
-}
-
-// StartUnavailable 职责：在旁路资源不足时保留可查询业务状态；使用：服务对 Start 的容量失败降级；边界：无图无事件，仍拒绝身份冲突和活动任务满员，不阻止调用方继续生成。
+// StartUnavailable 职责：在旁路资源不足时保留可查询业务状态；使用：直接登记时处理 Start 的容量失败；边界：无图无事件，仍拒绝身份冲突和活动任务满员，不阻止调用方继续生成。
 func (s *Store) StartUnavailable(taskID, fingerprint, code, message string) (*Writer, error) {
 	if fingerprint == "" {
 		return nil, fault("invalid_argument", "冻结图指纹为空")
 	}
-	return s.start(taskID, workflow.PlanDescription{Fingerprint: fingerprint}, "running", code, message)
+	return s.start(taskID, workflow.PlanDescription{Fingerprint: fingerprint}, false, code, message)
 }
 
-// start 职责：统一准入并冻结任务元数据；使用：Start/FailBeforeStart；边界：提前失败没有图，不接受成功图缺少指纹。
-func (s *Store) start(taskID string, graph workflow.PlanDescription, state, code, message string) (*Writer, error) {
-	if !validID(taskID) || (state == "" && graph.Fingerprint == "") || len(graph.Fingerprint) > 256 {
+// start 职责：统一准入并冻结任务元数据；使用：预留任务、直接绑定计划或登记跟踪降级；边界：预留及降级任务不保存图，直接绑定的计划必须带指纹。
+func (s *Store) start(taskID string, graph workflow.PlanDescription, bindGraph bool, code, message string) (*Writer, error) {
+	if !validID(taskID) || (bindGraph && graph.Fingerprint == "") || len(graph.Fingerprint) > 256 {
 		return nil, fault("invalid_argument", "任务身份或冻结图指纹无效")
 	}
 	taskID = strings.Clone(taskID)
-	raw, err := json.Marshal(graph)
-	if err != nil {
-		return nil, fault("invalid_argument", "冻结图无法序列化")
-	}
-	if state != "" {
-		raw = nil
+	var raw []byte
+	if bindGraph {
+		var err error
+		raw, err = json.Marshal(graph)
+		if err != nil {
+			return nil, fault("invalid_argument", "冻结图无法序列化")
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,16 +142,9 @@ func (s *Store) start(taskID string, graph workflow.PlanDescription, state, code
 		}
 	}
 	entry := &record{id: taskID, fingerprint: bounded(graph.Fingerprint, 256), state: "running", graph: raw, bytes: len(raw), started: s.now()}
-	if state != "" {
-		entry.state = state
-		if state == "running" {
-			entry.trackingCode = bounded(code, 128)
-			entry.trackingMessage = bounded(message, 2048)
-		} else {
-			entry.finished = entry.started
-			entry.code = bounded(code, 128)
-			entry.message = bounded(message, 2048)
-		}
+	if !bindGraph {
+		entry.trackingCode = bounded(code, 128)
+		entry.trackingMessage = bounded(message, 2048)
 	}
 	s.entries[taskID] = entry
 	s.order = append(s.order, taskID)
@@ -221,11 +209,6 @@ func (w *Writer) Append(event workflow.ExecutionEvent) error {
 	entry.bytes += len(raw)
 	s.bytes += len(raw)
 	return nil
-}
-
-// Finish 职责：将任务不可逆地标记终态；使用：Generate 成功、失败或取消收尾；边界：不把候选成功当主任务成功，重复完成返回 finished。
-func (w *Writer) Finish(state, code, message string) error {
-	return w.FinishWithLost(state, code, message, 0)
 }
 
 // FinishWithLost 职责：保存终态及引擎最终丢失兜底；使用：真实 Generate 返回后；边界：重复完成拒绝，引擎丢失和归档失败可能重叠。

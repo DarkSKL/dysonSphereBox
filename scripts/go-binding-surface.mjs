@@ -6,8 +6,6 @@ import {basename, join, relative} from 'node:path';
 // 使用：由 scripts/dev-launch.mjs 在启动判断与运行期热监听阶段调用；新模块仅在被注册/引入到主程序依赖图后才触发热更新。
 // 边界：只做只读词法扫描，不修改任何 Go 文件；对 Wails 入口与所有 enter.go 采用去注释全量指纹以覆盖 RegisterServices/Bind 变更。
 
-export const BACKEND_ROOT_FILES = ['main.go', 'app.go', 'go.mod'];
-
 // 顶层非 Go 业务/产物目录黑名单；其余非点号顶层目录自动纳入文件监听，实际是否触发重编译由 package main 的 import 可达图决定。
 const IGNORED_TOP_LEVEL_DIRS = new Set([
   'build',
@@ -111,9 +109,8 @@ function stripGoComments(source) {
 }
 
 /** 解析单个 Go 文件顶层 import 声明中的本仓库子包相对路径（忽略函数体/常量中的普通字符串）。 */
-export function extractLocalGoImports(source, modulePrefix) {
+function extractLocalGoImports(clean, modulePrefix) {
   if (!modulePrefix) return [];
-  const clean = stripGoComments(source);
   const n = clean.length;
   const imports = new Set();
 
@@ -232,19 +229,9 @@ export function extractLocalGoImports(source, modulePrefix) {
   return Array.from(imports).sort();
 }
 
-/**
- * 提取单个 Go 文件中可能影响 Wails bindings 的接口面文本：
- * - main.go、main_bindings.go、enter.go、go.mod：保留去注释全量内容（覆盖 Bind 与 RegisterServices 注册逻辑）
- * - 其余 .go 文件：保留 //go:build 指令、顶层 package/import/type/const/var 与顶层 func 签名，跳过函数体 { ... }
- */
-export function extractGoBindingSurface(source, relPath) {
-  const normalizedRel = relPath.replaceAll('\\', '/');
-  if (normalizedRel === 'go.mod') {
-    return source.replace(/\s+/g, ' ').trim();
-  }
-  const clean = stripGoComments(source);
-  const base = basename(normalizedRel);
-  if (normalizedRel === 'main.go' || normalizedRel === 'main_bindings.go' || base === 'enter.go') {
+/** 提取影响绑定的声明。入口和注册文件保留完整逻辑，go.mod 只折叠空白，其余文件跳过函数体。 */
+function extractGoBindingSurface(clean, relPath) {
+  if (relPath === 'go.mod' || relPath === 'main.go' || relPath === 'main_bindings.go' || basename(relPath) === 'enter.go') {
     return clean.replace(/\s+/g, ' ').trim();
   }
 
@@ -254,7 +241,6 @@ export function extractGoBindingSurface(source, relPath) {
   let parenDepth = 0;
   let bracketDepth = 0;
   let skippingFuncBody = false;
-  let funcBodyStartDepth = 0;
   let inTopLevelFuncSig = false;
   let atTopLevelStmtStart = true;
   let lastIdent = '';
@@ -326,7 +312,6 @@ export function extractGoBindingSurface(source, relPath) {
         lastIdent !== 'struct';
       if (isFuncBodyStart) {
         skippingFuncBody = true;
-        funcBodyStartDepth = 0;
         inTopLevelFuncSig = false;
         braceDepth = 1;
         lastIdent = '';
@@ -348,7 +333,7 @@ export function extractGoBindingSurface(source, relPath) {
     if (ch === '}') {
       braceDepth = Math.max(0, braceDepth - 1);
       if (skippingFuncBody) {
-        if (braceDepth === funcBodyStartDepth) {
+        if (braceDepth === 0) {
           skippingFuncBody = false;
           atTopLevelStmtStart = true;
         }
@@ -444,9 +429,11 @@ export function computeBackendFingerprints(rootDir, fileCache = null) {
     if (!surfaceDigest || !rawDigest || localImports === null) {
       const source = readFileSync(fullPath, 'utf8');
       rawDigest = createHash('sha256').update(source).digest('hex');
-      const surface = extractGoBindingSurface(source, relPath);
+      // 两次分析共用去注释后的 Go 源码，go.mod 保持原文参与指纹计算。
+      const clean = parseImports ? stripGoComments(source) : source;
+      const surface = extractGoBindingSurface(clean, relPath);
       surfaceDigest = createHash('sha256').update(surface).digest('hex');
-      localImports = parseImports ? extractLocalGoImports(source, modulePrefix) : [];
+      localImports = parseImports ? extractLocalGoImports(clean, modulePrefix) : [];
     }
 
     if (nextCache) {
@@ -498,7 +485,7 @@ export function computeBackendFingerprints(rootDir, fileCache = null) {
     sourceHash.update(`${item.relPath}\0${item.rawDigest}\n`);
   }
 
-  if (fileCache && nextCache) {
+  if (nextCache) {
     for (const key of Object.keys(fileCache)) {
       if (!(key in nextCache)) delete fileCache[key];
     }
@@ -508,17 +495,5 @@ export function computeBackendFingerprints(rootDir, fileCache = null) {
   return {
     bindingFingerprint: bindingHash.digest('hex'),
     sourceFingerprint: sourceHash.digest('hex'),
-    reachableFiles: reachableEntries.map(item => item.relPath),
-    reachablePackageCount: visitedPkgs.size,
   };
-}
-
-/** 收集从 package main 通过本地 import 可达的全部非测试 Go 源码（含 go.mod）。 */
-export function collectBackendGoFiles(rootDir) {
-  return computeBackendFingerprints(rootDir, null).reachableFiles.map(relPath => join(rootDir, relPath));
-}
-
-/** 计算全仓库可达包的 Wails 绑定接口面 SHA-256 指纹；可传入按文件 mtime+size 缓存表加速热检查。 */
-export function computeBindingSurfaceFingerprint(rootDir, fileCache = null) {
-  return computeBackendFingerprints(rootDir, fileCache).bindingFingerprint;
 }

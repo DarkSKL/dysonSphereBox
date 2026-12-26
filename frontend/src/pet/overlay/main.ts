@@ -1,0 +1,406 @@
+import { createPet } from '../renderer'
+import { petSizes } from '../size'
+import { captureOrb } from './capture'
+import { connect, sendAction, type HostState, type Point, type WorkArea } from './host'
+import { createManagement } from './management'
+import { bindOrbPointer } from './orb-pointer'
+import { circleFor, createRegionReporter, menuOutline } from './regions'
+import { createRing } from './ring'
+import { defaultPosition, readSnapshot, writeSnapshot, type Snapshot } from './snapshot'
+import { createToolShell } from './tool-shell'
+import { clamp, nearestArea, normalizedAreas, placePet } from './work-areas'
+import './overlay.css'
+
+// =============== 悬浮视图状态 ===============
+// Go 控制显隐、大小和穿透；页面管理临时菜单及工具卡片，无需访问本地存储。
+const field = document.querySelector<HTMLElement>('#playfield')!
+const anchor = document.querySelector<HTMLElement>('#pet-anchor')!
+const ringHost = document.querySelector<HTMLElement>('#pet-ring')!
+const petButton = document.querySelector<HTMLButtonElement>('#pet-button')!
+const canvas = document.querySelector<HTMLCanvasElement>('#pet-canvas')!
+const shellRoot = document.querySelector<HTMLElement>('#tool-shell')!
+const management = document.querySelector<HTMLElement>('#pet-management')!
+
+const sphereCanvasRatio = .8
+const defaultSize = petSizes[1]
+let dimensions: typeof petSizes[number] = defaultSize
+let state: { visible: boolean; interactive: boolean; animated: boolean } | undefined
+let layout: Snapshot = { position: defaultPosition, tool: null, sizes: {} }
+let workAreas = normalizedAreas()
+let laidOutScreen = ''
+let open = false
+let resizingCenter: Partial<Point> | undefined
+let lastSnapshot = ''
+let snapshotTimer: number | undefined
+
+anchor.hidden = true
+const pet = createPet(canvas, {
+  instrument: true, theme: 'dark', motionEnabled: false, initialState: null,
+  // 渲染器按球半径做上下悬停。抵消画布内的位移，避免圆形窗口裁到球面或球窝偏心。
+  onFrame(_power, lift) {
+    canvas.style.translate = '0 ' + (lift * sphereCanvasRatio * 50) + '%'
+  },
+})
+pet.setPaused(true)
+const ring = createRing(ringHost, trackSector, chooseSector, () => regions.sample())
+const shell = createToolShell(shellRoot, {
+  close: closeTool,
+  start() {
+    if (!state?.interactive || pointer.active) return false
+    menu.close()
+    anchor.dataset.dragging = ''
+    showRing(false)
+    return true
+  },
+  resize(center) {
+    resizingCenter = center
+    renderLayout()
+  },
+  finish(cancelled) {
+    if (!cancelled && resizingCenter) setPreferred(resizingCenter)
+    resizingCenter = undefined
+    if (!cancelled) saveSnapshot()
+    renderLayout()
+    delete anchor.dataset.dragging
+  },
+  recall(id) {
+    return layout.sizes[id] ?? {}
+  },
+  remember(id, size) {
+    // 外壳已在拖动入口换回大档坐标，不在档位切换或临时限幅时重算、取整。
+    layout.sizes[id] = size
+    scheduleSnapshot()
+  },
+})
+
+const regions = createRegionReporter(field, [anchor, shellRoot], () => {
+  const circles = [circleFor(petButton)]
+  if (ring.radiusRatio) {
+    const disc = circleFor(ringHost)
+    circles.push({ ...disc, r: disc.r * ring.radiusRatio + .5 })
+  }
+  const polygons: Point[][] = []
+  const card = shell.hitPolygon()
+  if (card.length >= 3) polygons.push(card)
+  if (!management.hidden) {
+    polygons.push(menuOutline(management.getBoundingClientRect(), dimensions.scale))
+  }
+  return { circles, polygons }
+})
+
+function focusPet(): void {
+  if (state?.interactive) petButton.focus({ preventScroll: true })
+}
+
+// =============== 尺寸与记忆 ===============
+// 球心按视口百分比投影；环盘展开时临时向屏内收，收拢后回到玩家的位置。
+function areaAt(point: Point): WorkArea {
+  return nearestArea(point, workAreas, field.clientWidth, field.clientHeight)
+}
+
+// 调整近边只移动受影响的轴，另一轴仍记住展开前的贴边位置。
+function setPreferred(point: Partial<Point>): void {
+  if (!field.clientWidth || !field.clientHeight) return
+  layout.position = {
+    x: point.x === undefined ? layout.position.x : clamp(point.x / field.clientWidth, 0, 1),
+    y: point.y === undefined ? layout.position.y : clamp(point.y / field.clientHeight, 0, 1),
+  }
+}
+
+function renderLayout(preview: Point | undefined = pointer.preview): Point | undefined {
+  if (!state?.visible) return
+  const width = field.clientWidth
+  const height = field.clientHeight
+  // 拖动预览和已确认位置分开，延迟保存、Esc 与焦点丢失都不写入半途位置。
+  const target = preview ?? { x: layout.position.x * width, y: layout.position.y * height }
+  const area = areaAt(target)
+  const placement = placePet(target, area, dimensions, open || (state.interactive && layout.tool !== null), resizingCenter)
+  if (!placement) return
+  const { center, floating, space } = placement
+
+  const screenKey = [area.left, area.top, area.right, area.bottom].join(',')
+  const crossing = laidOutScreen !== screenKey && !('layout' in field.dataset)
+  if (crossing) field.dataset.layout = ''
+  laidOutScreen = screenKey
+  anchor.style.setProperty('--pet-x', center.x + 'px')
+  anchor.style.setProperty('--pet-y', center.y + 'px')
+  anchor.style.setProperty('--ring-size', space.orbit * 2 + 'px')
+  anchor.style.setProperty('--ball-size', space.ball + 'px')
+  anchor.style.setProperty('--canvas-size', space.ball / sphereCanvasRatio + 'px')
+  ring.setSize(space.orbit * 2, space.ball, space.scale)
+  shell.place(center, floating, space, !!preview)
+  if (crossing) {
+    anchor.getBoundingClientRect()
+    delete field.dataset.layout
+  }
+  regions.queue()
+  return floating
+}
+
+/** 连续调整卡片或用方向键移动时合并保存，明确提交和关闭窗口时立即写回。 */
+function scheduleSnapshot(): void {
+  window.clearTimeout(snapshotTimer)
+  snapshotTimer = window.setTimeout(saveSnapshot, 180)
+}
+
+function saveSnapshot(): void {
+  window.clearTimeout(snapshotTimer)
+  snapshotTimer = undefined
+  const value = writeSnapshot(layout.position, layout.tool, layout.sizes)
+  if (lastSnapshot === value) return
+  lastSnapshot = value
+  sendAction('snapshot', value)
+}
+
+// =============== 环盘与卡片 ===============
+function showRing(next: boolean, keyboard = false): void {
+  if (open === next || (next && !state?.interactive)) return
+  const returnFocus = !next && ringHost.contains(document.activeElement)
+  open = next
+  anchor.dataset.state = open ? 'open' : 'floating'
+  pet.clearGaze()
+  if (open) {
+    pet.setState('idle')
+  } else {
+    pet.setExcitation(false)
+    if (layout.tool === null) pet.setState(null)
+  }
+  if (returnFocus) focusPet()
+  petButton.setAttribute('aria-expanded', String(open))
+  petButton.setAttribute('aria-label', open ? '收起环形菜单' : '展开环形菜单')
+  renderLayout()
+  ring.setOpen(open, layout.tool)
+  if (open && keyboard) ring.focus()
+}
+
+function trackSector(index: number | null): void {
+  if (!open || !state?.interactive) return
+  pet.setExcitation(index !== null)
+  const angle = (index ?? 0) * Math.PI / 3
+  if (index === null) pet.setGaze(0, 0)
+  else pet.setGaze(.64 * Math.sin(angle), -.66 * Math.cos(angle))
+}
+
+function chooseSector(index: number): void {
+  if (!open || !state?.interactive || pointer.active || shell.resizing) return
+  const keyboard = ringHost.contains(document.activeElement)
+  layout.tool = index
+  shell.show(index)
+  showRing(false)
+  pet.trigger('blink')
+  saveSnapshot()
+  if (keyboard) shellRoot.focus({ preventScroll: true })
+}
+
+function closeTool(): void {
+  if (layout.tool === null || !state?.interactive || pointer.active || shell.resizing) return
+  layout.tool = null
+  focusPet()
+  shell.show(null)
+  showRing(false)
+  pet.setState(null)
+  renderLayout()
+  saveSnapshot()
+}
+
+// =============== 宠物管理菜单 ===============
+// 球和已打开的卡片共用菜单，切换预设时立即保存该工具的宽高。
+const menu = createManagement(management, {
+  focusPet,
+  onLayout: regions.queue,
+  applyPreset(preset) {
+    shell.applyPreset(preset)
+    saveSnapshot()
+  },
+})
+
+function showManagement(point?: Point): void {
+  if (!state?.interactive || shell.resizing || pointer.blocksMenu) return
+  showRing(false)
+  const orb = circleFor(petButton)
+  menu.show(point ?? { x: orb.x + orb.r, y: orb.y }, areaAt(orb), layout.tool !== null, shell.preset)
+}
+
+// =============== 球体手势与菜单 ===============
+// 说明：只有松手确认后才持久化位置；拖动预览、焦点丢失和触摸长按由手势模块区分。
+const pointer = bindOrbPointer(petButton, anchor, {
+  enabled: () => !!state?.interactive && !shell.resizing,
+  toggle(keyboard) {
+    menu.close()
+    showRing(!open, keyboard)
+  },
+  hold: showManagement,
+  beginDrag() {
+    menu.close()
+    showRing(false)
+    pet.clearGaze()
+  },
+  place: renderLayout,
+  commit(point) {
+    shell.unlock()
+    setPreferred(point)
+    saveSnapshot()
+  },
+})
+
+document.addEventListener('contextmenu', event => {
+  event.preventDefault()
+  if (event.target instanceof Node && (petButton.contains(event.target) || shellRoot.contains(event.target))) {
+    showManagement({ x: event.clientX, y: event.clientY })
+  }
+})
+
+anchor.addEventListener('keydown', event => {
+  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+  event.preventDefault()
+  showManagement()
+})
+
+field.addEventListener('pointermove', event => {
+  if (!state?.animated || !event.isPrimary || event.pointerType === 'touch' || pointer.active || shell.resizing || open) return
+  const { left, top, width, height } = canvas.getBoundingClientRect()
+  if (!width || !height) return
+  const x = (event.clientX - left - width / 2) / width
+  const y = (event.clientY - top - height / 2) / height
+  if (Math.hypot(x, y) > 1.25) pet.clearGaze()
+  else pet.setGaze(clamp(x * 1.8, -1, 1), clamp(y * 1.8, -1, 1))
+})
+field.addEventListener('pointerleave', () => { if (!open) pet.clearGaze() })
+
+const keySteps: Record<string, Point> = {
+  ArrowLeft: { x: -12, y: 0 }, ArrowRight: { x: 12, y: 0 },
+  ArrowUp: { x: 0, y: -12 }, ArrowDown: { x: 0, y: 12 },
+}
+
+document.addEventListener('keydown', event => {
+  if (!state?.interactive) return
+  if (event.key === 'Escape' && !event.repeat) {
+    if (!management.hidden) menu.close(true)
+    else if (shell.resizing) shell.cancelResize()
+    else if (pointer.active) pointer.cancel()
+    else if (open) showRing(false)
+    else if (layout.tool !== null) closeTool()
+    else return
+    event.preventDefault()
+    return
+  }
+  const step = keySteps[event.key]
+  if (!step || pointer.active || shell.resizing || open || !management.hidden || event.altKey || event.ctrlKey || event.metaKey) return
+  if (event.shiftKey && shellRoot.contains(document.activeElement)) {
+    event.preventDefault()
+    shell.resizeByKey(step.x, step.y)
+  } else if (document.activeElement === petButton) {
+    event.preventDefault()
+    shell.unlock()
+    const center = circleFor(petButton)
+    setPreferred({ x: step.x ? center.x + step.x : undefined, y: step.y ? center.y + step.y : undefined })
+    renderLayout()
+    scheduleSnapshot()
+  }
+})
+
+document.addEventListener('click', event => {
+  // 球的点击由自身判定是否为长按或拖动，捕获阶段不能提前收掉刚打开的菜单。
+  if (!(event.target instanceof Node) || petButton.contains(event.target)) return
+  if (!management.contains(event.target)) menu.close()
+  if (!anchor.contains(event.target) || shellRoot.contains(event.target)) showRing(false)
+}, { capture: true })
+document.addEventListener('focusin', event => {
+  if (event.target instanceof Node && !management.contains(event.target)) menu.close()
+})
+
+window.addEventListener('blur', () => {
+  pointer.cancel()
+  menu.close()
+  showRing(false)
+  pet.clearGaze()
+})
+
+// =============== 接收宿主状态 ===============
+// 首次消息只还原快照。随后应用宿主设定并停止不可交互节点的动画与命中采样。
+function receive(next: HostState): void {
+  const previous = state
+  // 未知或缺失的档位回到中档，菜单勾选和显示尺寸必须一致。
+  const size = petSizes.find(item => item.value === next.size) ?? defaultSize
+  const sizeChanged = size !== dimensions
+  dimensions = size
+  const areas = normalizedAreas(next.workAreas)
+  const topologyChanged = JSON.stringify(areas) !== JSON.stringify(workAreas)
+  workAreas = areas
+  if (!previous) {
+    const first = workAreas[0]
+    layout = readSnapshot(next.snapshot, {
+      x: first.left + (first.right - first.left) * defaultPosition.x,
+      y: first.top + (first.bottom - first.top) * defaultPosition.y,
+    })
+    if (layout.tool !== null) pet.setState('idle')
+  }
+  const canInteract = next.visible && !next.passthrough
+  const animated = canInteract && next.motion
+  state = { visible: next.visible, interactive: canInteract, animated }
+  document.documentElement.style.setProperty('--pet-scale', String(size.scale))
+  document.documentElement.toggleAttribute('data-still', !animated)
+  ring.setMotionEnabled(animated)
+  pet.setMotionEnabled(animated)
+  pet.setPaused(!canInteract)
+  menu.sync({ ...next, size: size.value }, size.scale)
+  if (!canInteract || sizeChanged || topologyChanged) {
+    pointer.cancel()
+    shell.cancelResize()
+    menu.close()
+    showRing(false)
+  }
+  if (!canInteract) {
+    if (snapshotTimer !== undefined) saveSnapshot()
+    if (document.activeElement instanceof HTMLElement || document.activeElement instanceof SVGElement) {
+      if (anchor.contains(document.activeElement) || management.contains(document.activeElement)) document.activeElement.blur()
+    }
+    pet.clearGaze()
+  }
+  petButton.inert = !canInteract
+  if (sizeChanged || topologyChanged) shell.unlock()
+
+  // 显隐切换直接定位，避免暂停期间恢复上一次的展开或拖拽过渡。
+  if (previous?.visible !== state.visible || previous?.interactive !== canInteract || sizeChanged || topologyChanged) field.dataset.layout = ''
+  anchor.hidden = !state.visible
+  shell.show(canInteract ? layout.tool : null)
+  renderLayout()
+  regions.setEnabled(state.visible)
+  // 工作区整体移动时归一化坐标可能不变，宿主清空轮廓后仍需要这一帧。
+  if (previous?.visible && state.visible) regions.refresh()
+  if ('layout' in field.dataset) {
+    anchor.getBoundingClientRect()
+    delete field.dataset.layout
+  }
+}
+
+const viewport = new ResizeObserver(() => {
+  if (!state?.visible) return
+  field.dataset.layout = ''
+  pointer.cancel()
+  shell.cancelResize()
+  shell.unlock()
+  menu.close()
+  renderLayout()
+  anchor.getBoundingClientRect()
+  delete field.dataset.layout
+})
+viewport.observe(field)
+
+// 宿主只能在穿透状态取一帧球面，不暴露画布、卡片内容或整页截图。
+const disconnect = connect(receive, (width, height) =>
+  state?.visible && !state.interactive ? captureOrb(canvas, petButton, width, height) : null)
+
+window.addEventListener('pagehide', event => {
+  if (event.persisted) return
+  pointer.cancel()
+  shell.cancelResize()
+  if (snapshotTimer !== undefined) saveSnapshot()
+  disconnect()
+  viewport.disconnect()
+  window.clearTimeout(snapshotTimer)
+  regions.destroy()
+  shell.destroy()
+  ring.destroy()
+  pet.destroy()
+})

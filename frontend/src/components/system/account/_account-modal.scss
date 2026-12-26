@@ -1,0 +1,1491 @@
+:global(body.account-modal-open) {
+  overflow: hidden;
+}
+
+.account-modal-backdrop {
+  position: fixed;
+  z-index: 2500;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(1 4 12 / 0.62);
+  backdrop-filter: blur(10px);
+}
+
+// =============== 弹窗卡片与品牌区配色 ===============
+// 说明：品牌区配色随主题切换；日间沿用石墨黑无彩色基调，夜间使用深空蓝底与炫蓝脉冲。
+// 布局：各模式保留卡片尺寸；编辑资料隐藏品牌区、将表单居中，窄窗口单独处理滚动。
+.account-modal-card {
+  --account-motion: 620ms cubic-bezier(0.65, 0, 0.35, 1);
+  // 品牌区斜边的水平跨度
+  --account-slant: 56px;
+  --account-art-bg:
+    radial-gradient(ellipse 80% 55% at 18% 12%, rgb(255 255 255 / 0.07), transparent 70%),
+    linear-gradient(160deg, #2c2c2f 0%, #1c1c1e 55%, #111113 100%);
+  --account-art-line: rgb(255 255 255 / 0.09);
+  --account-art-pulse: rgb(245 245 245 / 0.75);
+  --account-art-pulse-glow: rgb(255 255 255 / 0.35);
+  --account-art-kicker: rgb(245 245 245 / 0.62);
+  --account-art-text: #f5f5f5;
+  // 真透明底官方头像日间哑光圆盘衬底：去重内阴影，保留克制的柔雾白层次，清晰托出人物线稿
+  --account-avatar-well-bg: radial-gradient(circle at 50% 36%, #f6f7f9 0%, #e5e7ec 100%);
+  --account-avatar-well-ring: rgb(0 0 0 / 0.1);
+  --account-avatar-spinner-color: rgb(28 28 30 / 0.56);
+  --account-avatar-spinner-glow: none;
+  --account-avatar-overlay-bg: rgb(246 247 249 / 0.52);
+
+  position: relative;
+  width: min(760px, calc(100vw - 32px));
+  // 常规高度按包含官方默认头像选盘与邮箱验证步骤的注册表单确定，1080p 桌面一屏完整呈现；低窗口缩到可视区内由表单面板承接滚动。
+  height: min(654px, calc(100vh - 40px));
+  overflow: hidden;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 8px;
+  background: var(--ds-bg-panel);
+  box-shadow: 0 28px 80px rgb(0 0 0 / 0.36);
+  isolation: isolate;
+  // 作为尺寸容器，子元素用 cqw 按卡片宽度定位
+  container-type: inline-size;
+}
+
+.account-modal-view {
+  position: absolute;
+  inset: 0;
+}
+
+:root[data-theme='dark'] .account-modal-card {
+  --account-art-bg:
+    radial-gradient(ellipse 80% 55% at 18% 12%, rgb(76 194 255 / 0.14), transparent 70%),
+    radial-gradient(ellipse 70% 50% at 90% 95%, rgb(122 108 255 / 0.12), transparent 70%),
+    linear-gradient(160deg, #0b1a33 0%, #071225 55%, #050b17 100%);
+  --account-art-line: rgb(125 212 255 / 0.13);
+  --account-art-pulse: rgb(125 212 255 / 0.9);
+  --account-art-pulse-glow: rgb(76 194 255 / 0.6);
+  --account-art-kicker: var(--ds-brand);
+  --account-art-text: #f3f6ff;
+  // 真透明底官方头像夜间哑光圆盘衬底：温润深空蓝灰微光衬底，确保人物边缘通透不沉底
+  --account-avatar-well-bg: radial-gradient(circle at 50% 34%, #223250 0%, #131d31 100%);
+  --account-avatar-well-ring: rgb(156 190 245 / 0.18);
+  --account-avatar-spinner-color: var(--ds-brand);
+  --account-avatar-spinner-glow: drop-shadow(0 0 4px rgb(76 194 255 / 0.36));
+  --account-avatar-overlay-bg: rgb(10 15 26 / 0.46);
+}
+
+.account-close {
+  position: absolute;
+  z-index: 6;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-primary);
+  cursor: pointer;
+  transition: color var(--account-motion), border-color var(--account-motion), background-color 160ms ease, transform 160ms ease;
+}
+
+.account-close:hover {
+  border-color: var(--ds-border-strong);
+  background: var(--ds-hover-bg);
+  transform: rotate(4deg);
+}
+
+// 注册模式下关闭按钮位于品牌区之上，改用品牌区文字色
+.is-register .account-close {
+  border-color: rgb(255 255 255 / 0.16);
+  color: var(--account-art-text);
+}
+
+.is-register .account-close:hover {
+  border-color: rgb(255 255 255 / 0.36);
+  background: rgb(255 255 255 / 0.08);
+}
+
+.account-art,
+.account-form-panel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.account-form-panel {
+  transition: transform var(--account-motion);
+}
+
+// =============== 品牌区 ===============
+// 说明：品牌区是固定形状的平行四边形（两条斜边同向），比可见槽位宽一个斜边跨度；
+//       登录时左斜边伸出卡片左侧，注册时右斜边伸出卡片右侧，被卡片 overflow 裁掉。
+//       切换时只做整体平移，clip-path 不变，靠近表单的斜边始终保持同一方向。
+// 边界：斜边只裁掉品牌区自身，露出的三角区域为卡片底色，不侵入表单区。
+.account-art {
+  z-index: 2;
+  left: calc(var(--account-slant) * -1);
+  width: calc(42cqw + var(--account-slant));
+  overflow: hidden;
+  background: var(--account-art-bg);
+  clip-path: polygon(var(--account-slant) 0, 100% 0, calc(100% - var(--account-slant)) 100%, 0 100%);
+}
+
+.is-register .account-art {
+  transform: translateX(calc(58cqw + var(--account-slant)));
+}
+
+// 换位动画：先沿切换方向移出卡片，再从卡片另一侧移入到新槽位，不从表单区上方横穿
+// 位置：-42cqw 为完全移出左侧，100cqw + 斜边跨度为完全移出右侧
+.account-art.is-moving-to-register {
+  animation: account-art-to-register 760ms both;
+}
+
+.account-art.is-moving-to-login {
+  animation: account-art-to-login 760ms both;
+}
+
+.account-circuit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  mask-image: linear-gradient(180deg, #000 0%, #000 45%, transparent 78%);
+}
+
+// 一条走线的时间轴（占单个周期的百分比）：0–34% 生长，34–68% 脉冲沿线抵达并点亮终点，88–100% 整体淡出。
+// 周期时长与起始延迟由走线元素上的 --circuit-cycle / --circuit-delay 提供，子元素共用同一时序。
+// 周期只播放一次，结束后由脚本在同一分带重新生成走线。
+.account-circuit-line {
+  animation: account-circuit-life var(--circuit-cycle) linear var(--circuit-delay) 1 both;
+}
+
+// 底线：pathLength 归一化为 100，用 dashoffset 从起点向终点“长出”，生长完成后保持完整
+.account-circuit-trace {
+  stroke: var(--account-art-line);
+  stroke-width: 1;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 0;
+  animation: account-circuit-grow var(--circuit-cycle) cubic-bezier(0.3, 0.1, 0.4, 1) var(--circuit-delay) 1 both;
+}
+
+// 生长尖端：沿同一路径与同一缓动前进，与底线生长前沿对齐；不支持 offset-path 时不显示
+.account-circuit-tip {
+  display: none;
+  fill: var(--account-art-pulse);
+  opacity: 0;
+}
+
+@supports (offset-path: path('M 0 0 L 1 1')) {
+  .account-circuit-tip {
+    display: block;
+    animation:
+      account-circuit-tip-move var(--circuit-cycle) cubic-bezier(0.3, 0.1, 0.4, 1) var(--circuit-delay) 1 both,
+      account-circuit-tip-fade var(--circuit-cycle) linear var(--circuit-delay) 1 both;
+  }
+}
+
+// 脉冲：pathLength 归一化为 100，短划在生长完成后从起点走到终点，其余时间静止，形成间歇信号。
+// 行进用缓入缓出曲线（起步加速、抵达前减速落入节点），透明度独立动画让短划在两端淡入淡出，不在边缘突然出现或消失。
+.account-circuit-pulse {
+  stroke: var(--account-art-pulse);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-dasharray: 14 100;
+  stroke-dashoffset: 14;
+  opacity: 0;
+  animation-name: account-circuit-travel, account-circuit-fade;
+  animation-duration: var(--circuit-cycle);
+  animation-delay: var(--circuit-delay);
+  animation-timing-function: cubic-bezier(0.55, 0, 0.25, 1), linear;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+
+.account-circuit-pulse.is-glow {
+  stroke: var(--account-art-pulse-glow);
+  stroke-width: 5;
+  stroke-opacity: 0.5;
+}
+
+.account-circuit-node,
+.account-circuit-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation-duration: var(--circuit-cycle);
+  animation-delay: var(--circuit-delay);
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+
+// 节点与对应脉冲同周期：生长完成后浮现，脉冲抵达时快速点亮并轻微放大，随后缓慢回落
+.account-circuit-node {
+  fill: var(--account-art-pulse);
+  opacity: 0.28;
+  animation-name: account-circuit-node;
+}
+
+// 抵达时向外扩散一圈涟漪，强调信号落点
+.account-circuit-ring {
+  fill: none;
+  stroke: var(--account-art-pulse);
+  stroke-width: 1;
+  opacity: 0;
+  animation-name: account-circuit-ring;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+// 文案始终对齐卡片内的可见槽位：登录时槽位在品牌区内偏移一个斜边跨度，注册时偏移为 0
+.account-art-copy {
+  position: absolute;
+  z-index: 1;
+  bottom: 44px;
+  left: 32px;
+  display: grid;
+  // 右侧额外让出一个斜边跨度，文案底部不会碰到斜边
+  width: calc(42cqw - 64px - var(--account-slant));
+  gap: 10px;
+  color: var(--account-art-text);
+  transform: translateX(var(--account-slant));
+  // 在品牌区完全移出卡片的瞬间（换位动画 46% ≈ 350ms）切换偏移，移入时文案已在新位置
+  transition: transform 0s 350ms;
+}
+
+.is-register .account-art-copy {
+  transform: translateX(0);
+}
+
+.account-art-kicker {
+  color: var(--account-art-kicker);
+  font-family: var(--ds-font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+}
+
+.account-art-copy strong {
+  font-size: 21px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+}
+
+// =============== 表单区 ===============
+// 说明：新旧表单内容叠放在同一网格单元内交叉过渡，离场内容不占位，避免切换时跳动。
+// 边界：显式约束网格轨道与子项最小宽度，避免 WebView 按输入框固有宽度撑开表单；低窗口允许纵向滚动。
+.account-form-panel {
+  z-index: 1;
+  left: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 58cqw;
+  align-items: safe center;
+  justify-items: center;
+  padding: 20px 44px 18px;
+  overflow: hidden;
+  overflow-y: auto;
+  transform: translateX(42cqw);
+}
+
+.is-register .account-form-panel {
+  transform: translateX(0);
+}
+
+.account-form-inner {
+  grid-area: 1 / 1;
+  min-width: 0;
+  width: 100%;
+  max-width: 326px;
+}
+
+.account-form-heading h2 {
+  margin: 0 0 4px;
+  color: var(--ds-text-primary);
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
+}
+
+.account-form-heading p {
+  margin: 0;
+  color: var(--ds-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+// 会话过期提示沿用警告色，无独立背景与圆角，避免在登录表单顶部增加卡片层级。
+.account-form-heading .account-session-expired {
+  margin-top: 6px;
+  color: var(--ds-warning);
+}
+
+.account-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.account-form.is-dense {
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.account-form.is-dense .account-field {
+  gap: 3px;
+}
+
+.account-form.is-dense .account-input-wrap,
+.account-form.is-dense .account-captcha-image,
+.account-form.is-dense .account-code-send {
+  height: 33px;
+}
+
+.account-form.is-dense .account-submit {
+  min-height: 38px;
+  margin-top: 2px;
+}
+
+.account-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  color: var(--ds-text-secondary);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.account-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.account-field-note {
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.account-input-wrap {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-muted);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.account-input-wrap.is-readonly {
+  background: var(--ds-bg-panel);
+  border-color: var(--ds-border-subtle);
+}
+
+.account-input-wrap.is-readonly:focus-within {
+  border-color: var(--ds-border-default);
+  box-shadow: none;
+}
+
+.account-readonly-value {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ds-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-readonly-value.is-muted {
+  color: var(--ds-text-muted);
+  font-weight: 400;
+}
+
+.account-verified-icon {
+  color: var(--ds-success);
+}
+
+.account-verified-badge,
+.account-unbound-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.account-verified-badge {
+  border: 1px solid color-mix(in srgb, var(--ds-success) 34%, transparent);
+  background: color-mix(in srgb, var(--ds-success) 12%, transparent);
+  color: var(--ds-success);
+}
+
+.account-unbound-badge {
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-muted);
+}
+
+.account-inline-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.account-inline-action:hover:not(:disabled) {
+  border-color: var(--ds-brand);
+  background: var(--ds-hover-bg);
+  color: var(--ds-brand);
+}
+
+.account-inline-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.account-input-wrap:focus-within {
+  border-color: var(--ds-brand);
+  box-shadow: 0 0 0 3px var(--ds-brand-glow);
+}
+
+.account-input-wrap.is-invalid {
+  border-color: var(--ds-error);
+}
+
+.account-identity-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.account-avatar-review-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid rgb(176 104 14 / 0.4);
+  border-radius: 3px;
+  background: rgb(186 116 20 / 0.11);
+  color: #b26b14;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .account-avatar-review-pill {
+  border-color: rgb(255 184 77 / 0.42);
+  background: rgb(255 184 77 / 0.13);
+  color: #ffb84d;
+}
+
+.account-avatar-pending-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgb(176 104 14 / 0.34);
+  border-left: 2.5px solid #b26b14;
+  border-radius: 4px;
+  background: rgb(186 116 20 / 0.08);
+}
+
+:root[data-theme='dark'] .account-avatar-pending-strip {
+  border-color: rgb(255 184 77 / 0.34);
+  border-left-color: #ffb84d;
+  background: rgb(255 184 77 / 0.1);
+}
+
+.account-pending-thumb {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: 1px solid rgb(176 104 14 / 0.42);
+  border-radius: 50%;
+  background: var(--ds-bg-panel-elevated);
+  object-fit: cover;
+}
+
+:root[data-theme='dark'] .account-pending-thumb {
+  border-color: rgb(255 184 77 / 0.45);
+}
+
+.account-pending-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+
+  strong {
+    color: #b26b14;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.35;
+  }
+
+  span {
+    color: var(--ds-text-secondary);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+}
+
+:root[data-theme='dark'] .account-pending-copy strong {
+  color: #ffb84d;
+}
+
+.account-input-wrap input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ds-text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.account-input-wrap input.account-code-input {
+  font-family: var(--ds-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.account-input-wrap > svg {
+  flex: 0 0 16px;
+}
+
+// 登录单框前缀图标槽位：固定 16px 方形占位，通过纯 CSS 透明度与缩放实现用户名/邮箱图标平滑切换且零抖动。
+.account-input-prefix {
+  position: relative;
+  display: grid;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  place-items: center;
+  transition: color 160ms ease;
+}
+
+.account-input-prefix.is-email {
+  color: var(--ds-brand);
+}
+
+.account-input-prefix-icon {
+  grid-area: 1 / 1;
+  transition: opacity 150ms ease, transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.account-input-prefix-icon.is-mail,
+.account-input-prefix.is-email .account-input-prefix-icon.is-user {
+  opacity: 0;
+  transform: scale(0.84);
+}
+
+.account-input-prefix.is-email .account-input-prefix-icon.is-mail {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.account-input-wrap input::placeholder {
+  color: var(--ds-text-muted);
+  opacity: 0.8;
+}
+
+.account-input-action,
+.account-text-button,
+.account-switch-button,
+.account-forgot-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.account-forgot-button {
+  color: var(--ds-text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.account-input-action:hover,
+.account-text-button:hover,
+.account-switch-button:hover,
+.account-forgot-button:hover {
+  color: var(--ds-brand);
+}
+
+.account-captcha-row,
+.account-code-row {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+}
+
+.account-captcha-field,
+.account-code-field {
+  flex: 1 1 0;
+}
+
+.account-code-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  height: 36px;
+  flex: 0 0 112px;
+  padding: 0 10px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.account-code-send:hover:not(:disabled) {
+  border-color: var(--ds-brand);
+  background: var(--ds-hover-bg);
+  color: var(--ds-brand);
+}
+
+.account-code-send:focus-visible,
+.account-inline-action:focus-visible,
+.account-forgot-button:focus-visible {
+  outline: 2px solid var(--ds-focus-ring);
+  outline-offset: 2px;
+}
+
+.account-code-send:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.account-sent-hint {
+  color: var(--ds-success);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.account-email-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+}
+
+.account-email-banner.is-verified {
+  border-color: color-mix(in srgb, var(--ds-success) 26%, var(--ds-border-default));
+}
+
+.account-email-banner-icon {
+  flex: 0 0 15px;
+  color: var(--ds-text-muted);
+}
+
+.account-email-banner-icon.is-verified {
+  color: var(--ds-success);
+}
+
+.account-email-banner-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.account-email-banner-value {
+  display: block;
+  overflow: hidden;
+  color: var(--ds-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-email-banner-value.is-unbound {
+  color: var(--ds-text-muted);
+  font-weight: 400;
+}
+
+.account-captcha-image {
+  display: grid;
+  width: 112px;
+  height: 36px;
+  flex: 0 0 112px;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-muted);
+  cursor: pointer;
+}
+
+.account-captcha-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.account-captcha-image:disabled,
+.account-submit:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+// =============== 账号信息与资料编辑 ===============
+// 说明：概览仅展示身份与操作；编辑模式使用单栏表单与头像草稿预览，低窗口允许滚动。
+.account-profile {
+  display: grid;
+  gap: 14px;
+  margin-top: 22px;
+}
+
+.account-profile-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.account-avatar {
+  position: relative;
+  display: grid;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  place-items: center;
+  overflow: hidden;
+  border: 0;
+  border-radius: 50%;
+  background: var(--account-avatar-well-bg);
+  box-shadow: inset 0 0 0 1px var(--account-avatar-well-ring);
+  color: var(--ds-text-muted);
+}
+
+.account-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 160ms ease;
+}
+
+.account-avatar img.is-switching {
+  opacity: 0.45;
+}
+
+.account-avatar-media {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 50%;
+}
+
+.account-avatar-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  color: var(--account-avatar-spinner-color);
+  pointer-events: none;
+}
+
+.account-avatar-loader.is-overlay {
+  background: var(--account-avatar-overlay-bg);
+}
+
+.account-avatar-spinner {
+  display: block;
+  width: 20px;
+  height: 20px;
+  filter: var(--account-avatar-spinner-glow);
+  transform-origin: center;
+  animation: account-spin 880ms linear infinite;
+}
+
+.account-avatar-spinner.is-large {
+  width: 22px;
+  height: 22px;
+}
+
+.account-avatar-spinner-track {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-opacity: 0.2;
+}
+
+.account-avatar-spinner-arc {
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.account-avatar-swap-enter-active,
+.account-avatar-swap-leave-active {
+  transition: opacity 130ms ease-out, transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.account-avatar-swap-enter-from {
+  opacity: 0;
+  transform: scale(0.95);
+}
+
+.account-avatar-swap-leave-to {
+  opacity: 0;
+  transform: scale(1.03);
+}
+
+.account-profile-identity {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.account-profile-identity strong {
+  overflow: hidden;
+  color: var(--ds-text-primary);
+  font-size: 15px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-profile-identity span {
+  overflow: hidden;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.account-avatar-editor {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ds-border-default);
+}
+
+.account-avatar-editor.has-default-picker {
+  padding-bottom: 2px;
+  border-bottom: 0;
+}
+
+.account-profile-form {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  margin-top: 14px;
+}
+
+.account-profile-form > .account-field {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.account-profile-form > .account-form-actions {
+  padding-top: 12px;
+  border-top: 1px solid var(--ds-border-default);
+}
+
+.account-avatar-edit {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex-basis: 64px;
+  overflow: visible;
+  padding: 0;
+  cursor: pointer;
+}
+
+.account-avatar-edit-hint {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border: 2px solid var(--ds-bg-panel);
+  border-radius: 50%;
+  background: var(--ds-brand);
+  color: var(--ds-brand-contrast-text);
+}
+
+.account-avatar-editor-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.account-avatar-editor-title {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.account-avatar-editor-title strong {
+  overflow: hidden;
+  color: var(--ds-text-primary);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-avatar-draft-state {
+  flex: 0 0 auto;
+  color: var(--ds-brand);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.account-avatar-editor button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.account-avatar-editor button:focus-visible {
+  outline: 2px solid var(--ds-brand);
+  outline-offset: 3px;
+}
+
+.account-avatar-editor-copy p {
+  margin: 0;
+  color: var(--ds-text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.account-profile-actions,
+.account-form-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.account-form-actions {
+  grid-template-columns: auto 1fr;
+}
+
+// =============== 弹窗按钮 ===============
+// 说明：主按钮（提交）与次按钮（返回、编辑、改密、退出）共用高度、圆角、字号与焦点环，只以填充区分层级。
+// 交互：悬停变色，按下轻微下沉；禁用时降低不透明度，提交中显示等待光标。
+.account-secondary,
+.account-submit {
+  display: flex;
+  width: 100%;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 120ms ease;
+}
+
+.account-secondary:focus-visible,
+.account-submit:focus-visible {
+  outline: 2px solid var(--ds-focus-ring);
+  outline-offset: 2px;
+}
+
+.account-secondary:active:not(:disabled),
+.account-submit:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.account-secondary {
+  border-color: var(--ds-border-default);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-primary);
+}
+
+.account-secondary:hover:not(:disabled) {
+  border-color: var(--ds-border-strong);
+  background: var(--ds-hover-bg);
+}
+
+.account-secondary:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+// 退出登录为次按钮，悬停时以错误色提示这是离开会话的操作。
+.account-signout:hover:not(:disabled) {
+  border-color: var(--ds-error-border);
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+}
+
+.account-form-actions .account-secondary {
+  width: auto;
+  min-width: 88px;
+}
+
+.is-spinning {
+  animation: account-spin 900ms linear infinite;
+}
+
+@keyframes account-spin {
+  to { transform: rotate(360deg); }
+}
+
+.account-form-meta,
+.account-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.account-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.account-check input {
+  accent-color: var(--ds-brand);
+}
+
+.account-terms {
+  max-width: 280px;
+  line-height: 1.45;
+}
+
+.account-submit {
+  border-color: var(--ds-brand);
+  background: var(--ds-brand);
+  color: var(--ds-brand-contrast-text);
+  font-weight: 700;
+}
+
+.account-submit:hover:not(:disabled) {
+  border-color: var(--ds-brand-hover);
+  background: var(--ds-brand-hover);
+}
+
+// 箭头图标随悬停向右轻移，提示“继续”方向。
+.account-submit svg {
+  transition: transform 160ms ease;
+}
+
+.account-submit:hover:not(:disabled) svg {
+  transform: translateX(2px);
+}
+
+.account-switch {
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.is-register .account-switch {
+  margin-top: 10px;
+}
+
+.account-switch-button {
+  color: var(--ds-brand);
+  font-weight: 700;
+}
+
+// =============== 过渡动画 ===============
+.account-edit-open-enter-active,
+.account-edit-open-leave-active,
+.account-edit-return-enter-active,
+.account-edit-return-leave-active {
+  pointer-events: none;
+  transition: transform 260ms cubic-bezier(0.23, 1, 0.32, 1), opacity 260ms ease;
+}
+
+.account-edit-open-leave-active,
+.account-edit-return-leave-active {
+  transition-duration: 200ms;
+}
+
+.account-edit-open-leave-to,
+.account-edit-return-enter-from {
+  opacity: 0;
+  transform: translateX(-24px);
+}
+
+.account-edit-open-enter-from,
+.account-edit-return-leave-to {
+  opacity: 0;
+  transform: translateX(24px);
+}
+
+.account-modal-enter-active,
+.account-modal-leave-active {
+  transition: opacity 260ms ease;
+}
+
+.account-modal-enter-from,
+.account-modal-leave-to {
+  opacity: 0;
+}
+
+// 表单内容：旧内容先快速离场，新内容在面板平移过半后进场
+.account-form-forward-leave-active,
+.account-form-backward-leave-active {
+  transition: opacity 220ms ease-in, transform 220ms ease-in;
+}
+
+.account-form-forward-enter-active,
+.account-form-backward-enter-active {
+  transition: opacity 340ms ease-out 240ms, transform 340ms cubic-bezier(0.22, 1, 0.36, 1) 240ms;
+}
+
+.account-form-forward-leave-to,
+.account-form-backward-enter-from {
+  opacity: 0;
+  transform: translateX(-24px);
+}
+
+.account-form-forward-enter-from,
+.account-form-backward-leave-to {
+  opacity: 0;
+  transform: translateX(24px);
+}
+
+// 前半程加速移出，后半程在卡片另一侧外瞬移后减速移入
+@keyframes account-art-to-register {
+  0% {
+    transform: translateX(0);
+    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
+  }
+  46% { transform: translateX(-42cqw); }
+  46.01% {
+    transform: translateX(calc(100cqw + var(--account-slant)));
+    animation-timing-function: cubic-bezier(0.1, 0.55, 0.3, 1);
+  }
+  100% { transform: translateX(calc(58cqw + var(--account-slant))); }
+}
+
+@keyframes account-art-to-login {
+  0% {
+    transform: translateX(calc(58cqw + var(--account-slant)));
+    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
+  }
+  46% { transform: translateX(calc(100cqw + var(--account-slant))); }
+  46.01% {
+    transform: translateX(-42cqw);
+    animation-timing-function: cubic-bezier(0.1, 0.55, 0.3, 1);
+  }
+  100% { transform: translateX(0); }
+}
+
+@keyframes account-circuit-life {
+  0%,
+  88% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes account-circuit-grow {
+  0% { stroke-dashoffset: 100; }
+  34%,
+  100% { stroke-dashoffset: 0; }
+}
+
+@keyframes account-circuit-tip-move {
+  0% { offset-distance: 0%; }
+  34%,
+  100% { offset-distance: 100%; }
+}
+
+@keyframes account-circuit-tip-fade {
+  0% { opacity: 0; }
+  3%,
+  32% { opacity: 1; }
+  38%,
+  100% { opacity: 0; }
+}
+
+// 短划头部在 66% 到达终点（dashoffset 0 时短划尾端位于起点，-86 时头部位于终点）
+@keyframes account-circuit-travel {
+  0%,
+  38% { stroke-dashoffset: 14; }
+  66%,
+  100% { stroke-dashoffset: -86; }
+}
+
+@keyframes account-circuit-fade {
+  0%,
+  38% { opacity: 0; }
+  42%,
+  62% { opacity: 1; }
+  68%,
+  100% { opacity: 0; }
+}
+
+@keyframes account-circuit-node {
+  0%,
+  28% {
+    opacity: 0;
+    transform: scale(1);
+  }
+  34%,
+  62% {
+    opacity: 0.28;
+    transform: scale(1);
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  67% {
+    opacity: 0.95;
+    transform: scale(1.5);
+    animation-timing-function: ease-out;
+  }
+  86%,
+  100% {
+    opacity: 0.28;
+    transform: scale(1);
+  }
+}
+
+@keyframes account-circuit-ring {
+  0%,
+  64% {
+    opacity: 0;
+    transform: scale(1);
+  }
+  66% { opacity: 0.6; }
+  86%,
+  100% {
+    opacity: 0;
+    transform: scale(4);
+  }
+}
+
+@media (max-width: 700px) {
+  .account-modal-backdrop {
+    padding: 12px;
+  }
+
+  .account-modal-card {
+    height: min(760px, calc(100vh - 24px));
+  }
+
+  .account-art,
+  .is-register .account-art,
+  .account-art.is-moving-to-register,
+  .account-art.is-moving-to-login {
+    right: 0;
+    left: 0;
+    animation: none;
+    bottom: auto;
+    width: 100%;
+    height: 170px;
+    transform: none;
+    clip-path: polygon(0 0, 100% 0, 100% 78%, 0 100%);
+  }
+
+  .account-form-panel,
+  .is-register .account-form-panel {
+    top: 170px;
+    right: 0;
+    width: 100%;
+    align-items: start;
+    padding: 24px;
+    transform: none;
+  }
+
+  .account-art-copy,
+  .is-register .account-art-copy {
+    right: 28px;
+    bottom: 40px;
+    left: 28px;
+    width: auto;
+    transform: none;
+  }
+
+  .account-art-copy strong {
+    font-size: 18px;
+  }
+
+  .account-close,
+  .is-register .account-close {
+    border-color: rgb(255 255 255 / 0.16);
+    color: var(--account-art-text);
+  }
+}
+
+// 编辑时使用完整面板居中表单；覆盖窄窗口品牌区占位，滚动只作用于表单内容。
+.is-edit-profile .account-form-panel {
+  inset: 0;
+  width: 100%;
+  align-items: safe center;
+  padding: 28px 24px;
+  overflow-y: auto;
+  transform: none;
+}
+
+.is-edit-profile .account-form-inner {
+  max-width: 400px;
+}
+
+.account-close.is-edit-profile-close {
+  border-color: var(--ds-border-default);
+  color: var(--ds-text-primary);
+}
+
+:global(.ds-page-animations-off) .account-avatar-spinner {
+  animation: none;
+}
+
+:global(.ds-page-animations-off) .account-input-prefix,
+:global(.ds-page-animations-off) .account-input-prefix-icon {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-art,
+  .account-art-copy,
+  .account-form-panel,
+  .account-close,
+  .account-secondary,
+  .account-submit,
+  .account-submit svg,
+  .account-code-send,
+  .account-inline-action,
+  .account-input-prefix {
+    transition: none;
+  }
+
+  .account-input-prefix-icon {
+    transition: opacity 120ms ease;
+  }
+
+  .account-input-prefix-icon.is-mail,
+  .account-input-prefix.is-email .account-input-prefix-icon.is-user {
+    transform: none;
+  }
+
+  .account-art.is-moving-to-register,
+  .account-art.is-moving-to-login {
+    animation: none;
+  }
+
+  .account-circuit-pulse,
+  .account-circuit-ring,
+  .account-circuit-tip {
+    display: none;
+    animation: none;
+  }
+
+  .account-circuit-line,
+  .account-circuit-trace,
+  .account-circuit-node,
+  .is-spinning,
+  .account-avatar-spinner {
+    animation: none;
+  }
+
+  .account-form-forward-enter-active,
+  .account-form-forward-leave-active,
+  .account-form-backward-enter-active,
+  .account-form-backward-leave-active {
+    transition: opacity 160ms ease;
+  }
+
+  .account-edit-open-enter-active,
+  .account-edit-open-leave-active,
+  .account-edit-return-enter-active,
+  .account-edit-return-leave-active {
+    transition: opacity 160ms ease;
+  }
+
+  .account-edit-open-enter-from,
+  .account-edit-open-leave-to,
+  .account-edit-return-enter-from,
+  .account-edit-return-leave-to {
+    transform: none;
+  }
+
+  .account-form-forward-leave-to,
+  .account-form-forward-enter-from,
+  .account-form-backward-leave-to,
+  .account-form-backward-enter-from,
+  .account-avatar-swap-enter-from,
+  .account-avatar-swap-leave-to {
+    transform: none;
+  }
+
+  .account-avatar-swap-enter-active,
+  .account-avatar-swap-leave-active {
+    transition: opacity 120ms ease;
+  }
+}

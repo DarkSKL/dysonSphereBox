@@ -1,17 +1,17 @@
 import { NButton, useDialog, useMessage } from 'naive-ui'
-import { computed, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { GetRemotePackageList, RefreshRemotePackageList, ResolveThunderstorePackage } from '../../../wailsjs/go/modDependence/MarketplaceService'
 import type { contract, modDependence } from '../../../wailsjs/go/models'
-import { gameDirectory, getBepInExStatus, installBepInEx, isSameGameDirectory, loadGameDirectory } from '../../pages/services/dysonSphere/game'
-import { installedMods, isBackedUpPackage, modOperations } from '../../services/installed-mod-repository'
-import { consumePendingForumModTarget, pendingForumModTarget } from '../../services/forum'
+import { gameDirectory, getBepInExStatus, installBepInEx, isSameGameDirectory, loadGameDirectory } from '../../services/dysonSphere/game'
+import { installedMods, isBackedUpPackage, modOperations } from '../../services/dysonSphere/mod/installed-mod-repository'
+import { consumePendingForumModTarget, pendingForumModTarget } from '../../services/forum/forum'
 import type { InstallConflictAction } from '../../types/mod'
 import { formatErrorMessage } from '../../utils/format'
 import { useModDescriptionTranslation } from './useModDescriptionTranslation'
-import { classifyMod, marketActions, marketError, marketRepository, modKey } from '../../services/market'
+import { classifyMod, marketActions, marketError, marketRepository, modKey } from '../../services/community/market'
 import type { MarketTab, ModMetaItem, ModPack, ModSort } from '../../types/market'
-import { modConflictActions, modConflictKey, modPackageKeyTitle, showsModFailure } from '../../services/mod-operation-progress'
+import { modConflictActions, modConflictKey, modPackageKeyTitle, showsModFailure } from '../../services/dysonSphere/mod/mod-operation-progress'
 import { modConflictPresentation } from '../../components/dysonSphere/mod/mod-conflict-details'
 import { useModOperations } from './useModOperations'
 import { useResourceMarket } from './useResourceMarket'
@@ -19,7 +19,7 @@ import { useResourceMarket } from './useResourceMarket'
 // =============== 模组页面状态组合 ===============
 // 说明：集中维护模组市场页的远端列表、安装进度、冲突处理与前置框架状态。
 // 使用：页面只负责模板渲染，所有 Wails 调用和 KeepAlive 生命周期都在这里收敛。
-export const useModPageState = () => {
+export const useModPageState = (loadMoreTarget: Readonly<Ref<HTMLElement | null>>) => {
   const pageSize = 20
   const sourceOptions = [
   {label: 'Thunderstore', value: 'thunderstore'},
@@ -45,7 +45,6 @@ export const useModPageState = () => {
   const reachedPackageEnd = ref(false)
   const isLoadingPackages = ref(false)
   const packageLoadError = ref('')
-  const loadMoreTarget = ref<HTMLElement | null>(null)
   const installedQuery = installedMods.use(() => true)
   const installedPackageKeys = computed<Record<string, boolean>>(() =>
     Object.fromEntries((installedQuery.data.value ?? []).map(pack => [pack.packageKey, !isBackedUpPackage(pack)])),
@@ -744,7 +743,6 @@ export const useModPageState = () => {
     canOpenModPage,
     isBepInExInstalled,
     packageList,
-    loadMoreTarget,
     installedPackageKeys,
     backedUpPackageKeys,
     installingPackageKeys,

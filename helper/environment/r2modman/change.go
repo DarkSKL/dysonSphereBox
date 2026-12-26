@@ -6,11 +6,6 @@ package r2modman
 
 import "errors"
 
-// SetEnabled 职责：启用模组或独立禁用。使用：无需联动确认的旧入口。边界：联动禁用由 SetEnabledWithPlan 接收完整确认清单。
-func SetEnabled(path, name string, enabled bool) error {
-	return SetEnabledWithPlan(path, name, enabled, nil)
-}
-
 // SetEnabledWithPlan 职责：执行启用或已确认的联动禁用。使用：所选 Profile 的 Wails 启停入口。边界：根据最新清单重算影响范围。
 func SetEnabledWithPlan(path, name string, enabled bool, confirmedNames []string) error {
 	return changeProfile(path, name, enabled, false, confirmedNames)

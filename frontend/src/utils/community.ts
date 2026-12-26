@@ -119,17 +119,6 @@ export function communityCategoryToneClass(category?: ForumCategory | null): str
   return categoryTonePalette[index]
 }
 
-/** 为无封面帖子的默认深空排版生成简短英文标号。 */
-export function communityCategoryKicker(category?: ForumCategory | null): string {
-  const code = (category?.code || '').trim().toUpperCase()
-  if (code && /^[A-Z0-9_-]{2,16}$/.test(code)) return code
-  const name = category?.name || ''
-  if (name.includes('攻略') || name.includes('教程')) return 'GUIDE'
-  if (name.includes('作品') || name.includes('蓝图')) return 'SHOWCASE'
-  if (name.includes('闲聊') || name.includes('交流')) return 'DISCUSSION'
-  return 'COMMUNITY'
-}
-
 /** 紧凑自适应时间格式：当天显示「今天 HH:mm」，当年显示「MM/DD HH:mm」，跨年显示「YYYY/MM/DD」。 */
 export function formatCompactPostTime(raw: string): string {
   if (!raw) return '—'

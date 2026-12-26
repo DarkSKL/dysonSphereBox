@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {BaseEdge, EdgeLabelRenderer, getBezierPath, Position} from '@vue-flow/core'
 import {computed} from 'vue'
-import {consumptionTierMeta} from '../../../pages/services/dysonSphere/factory-oil-cycle'
+import {consumptionTierMeta} from '../../../utils/dysonSphere/factory-oil-cycle'
 
 // 连线渲染为片段（路径 + 标签），Vue Flow 透传的属性不落到 DOM 上。
 defineOptions({inheritAttrs: false})

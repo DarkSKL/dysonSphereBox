@@ -1,8 +1,8 @@
 import {computed, onScopeDispose, shallowRef, watch, type Ref} from 'vue'
 
-import {accountSessionKey} from '../../pages/services/account'
-import {feedbackCall, FeedbackError} from '../../services/feedback'
-import {feedbackRepository} from '../../services/feedback-repository'
+import {accountSessionKey} from '../../services/system/account'
+import {feedbackCall, FeedbackError} from '../../services/community/feedback'
+import {feedbackRepository} from '../../services/community/feedback-repository'
 import {feedbackPreview, type Coordinates, type DisplayStar, type MyStar, type StarDetail, type StarPreview} from '../../types/feedback'
 
 interface Hover {id: string; anchor?: Coordinates}

@@ -18,19 +18,18 @@ import {
   Store,
   Upload,
 } from '@lucide/vue'
-import {type DropdownOption, useMessage} from 'naive-ui'
-import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
+import {useMessage} from 'naive-ui'
+import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
-import {consumeLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
-import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
-import {subscribeWailsFileDrop} from '../../services/wails-file-drop'
+import {consumeLibraryRequest} from '../../services/dysonSphere/blueprint-navigation'
+import type {environment, r2modman} from '../../../wailsjs/go/models'
 import SpherePreviewPanel from '../../components/dysonSphere/blueprint/sphere-preview-panel.vue'
 import CommunityEmojiText from '../../components/common/community-emoji-text.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import BlueprintIconGroup from '../../components/dysonSphere/environment/blueprint-icon-group.vue'
 import MechaCard from '../../components/dysonSphere/environment/mecha-card.vue'
 import MechaPreviewModal from '../../components/dysonSphere/environment/mecha-preview-modal.vue'
-import ResourceCard, {type ResourceCardBadge} from '../../components/dysonSphere/environment/resource-card.vue'
+import ResourceCard from '../../components/dysonSphere/environment/resource-card.vue'
 import ResourceTabIcon from '../../components/dysonSphere/environment/resource-tab-icon.vue'
 import MarketResourceCard from '../../components/dysonSphere/environment/market-resource-card.vue'
 import R2ModmanPanel from '../../components/dysonSphere/environment/r2modman-panel.vue'
@@ -38,26 +37,26 @@ import SelectionBar from '../../components/dysonSphere/environment/selection-bar
 import ShellPreviewDrawer from '../../components/dysonSphere/environment/shell-preview-drawer.vue'
 import ModCompatSection from '../../components/dysonSphere/mod/mod-compat-section.vue'
 import PageTransition from '../../components/layout/page-transition.vue'
-import type {ResourceCardTone} from '../../types/environment'
-import {backupHint, isBackedUpPackage, localBackupHint} from '../../services/installed-mod-repository'
+import {
+  formatCompactAssetDate, modCardBadges, modCardTitle, modStatus, modTone, packTitle, stateLabel, stateTone,
+} from '../../components/dysonSphere/environment/resource-presentation'
+import {backupHint, isBackedUpPackage, localBackupHint} from '../../services/dysonSphere/mod/installed-mod-repository'
 import {eventBus} from '../../utils/event-bus'
-import {canRecoverMissingModMirror, missingModMirrorHint, useEnvironmentContextMenu} from '../../composables/dysonSphere/useEnvironmentContextMenu'
+import {useEnvironmentAssets} from '../../composables/dysonSphere/useEnvironmentAssets'
+import {canRecoverMissingModMirror, useEnvironmentContextMenu} from '../../composables/dysonSphere/useEnvironmentContextMenu'
+import {useEnvironmentDetails} from '../../composables/dysonSphere/useEnvironmentDetails'
 import {useEnvironmentDialogs} from '../../composables/dysonSphere/useEnvironmentDialogs'
+import {useEnvironmentDragDrop} from '../../composables/dysonSphere/useEnvironmentDragDrop'
+import {useEnvironmentSelection} from '../../composables/dysonSphere/useEnvironmentSelection'
 import {type EnvironmentTabId, useEnvironmentState} from '../../composables/dysonSphere/useEnvironmentState'
 import {useInstalledModState} from '../../composables/dysonSphere/useInstalledModState'
-import {getBepInExStatus} from '../services/dysonSphere/game'
+import {getBepInExStatus} from '../../services/dysonSphere/game'
 import {defineResilientAsyncComponent} from '../../utils/async-component'
 import {formatDate, formatFileSize} from '../../utils/format'
-import {
-  FORUM_EMOJI_KEY_PATTERN,
-  FORUM_EMOJI_UNKNOWN_FALLBACK,
-  getForumEmojiByKey,
-} from '../../utils/forum-emojis'
 
 definePage({ meta: { layout: 'main', title: '资源', keepAlive: true } })
 
 const BlueprintReportModal = defineResilientAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
-const blueprintReportMounted = ref(false)
 
 const router = useRouter()
 const message = useMessage()
@@ -67,6 +66,7 @@ const installed = useInstalledModState(async () => {
   await env.loadOverview()
 })
 const dialogs = useEnvironmentDialogs()
+const isPageActive = ref(false)
 
 // =============== 外部 Profile 托管入口 ===============
 // 说明：Profile 面板读取盒子持久快照，显式同步才扫描 R2；工具栏直接下拉切换，摘要单列 R2 数量。
@@ -86,15 +86,12 @@ const selectR2Profile = async (path: string): Promise<void> => {
   if (path === '__manual_profile__') await r2Panel.value?.selectDirectory()
   else await r2Panel.value?.selectProfile(path)
 }
-const openModSync = async (): Promise<void> => { await syncLocalMods() }
 
 const {
   activeTab,
   overview,
   mods,
-  selectedModDetail,
   selectedBlueprintDetail,
-  loadingBlueprintItem,
   blueprintPage,
   saves,
   mechas,
@@ -125,6 +122,35 @@ const {installedPackages, isLoadingInstalledPackages, uninstallingPackageKeys, s
 const {packageUpdates, updateTasks, isCheckingUpdates, hasActiveOperation} = installed
 const {textDialog, confirmDialog, quickImportDialog} = dialogs
 
+// =============== 资源页交互 ===============
+// 各模块复用同一份资源、安装和确认状态。页面负责协调菜单互斥、前台快捷键和缓存生命周期。
+const {
+  renderedModDetail, detailModRawDeps, modDetailDepReport, modDetailDepLoading, modManifestExpanded, modManifestCopied,
+  copyModManifest, clearManifestCopyTimer, modDetailVisible, handleModDetailAfterLeave,
+  renderedInstalledPackage, renderedPackageUpdateTask, packDetailVisible, handlePackDetailAfterLeave,
+  blueprintReportMounted, blueprintDetailVisible, isSphereBlueprintDetail, sphereBlueprintDetailVisible,
+  factoryBlueprintReportVisible, factoryBlueprintReportCode, factoryBlueprintReportTitle, blueprintDetailSummary,
+} = useEnvironmentDetails(env, installed)
+const {
+  blueprintItems, blueprintFolders, blueprintFiles, canSelectMod, isSelectionMode, activeSelectableIds,
+  selectedCount, isCardSelected, selectionBarHint, selectionHooks, handleSelectionClick, applySelectionShortcut,
+  resetSelectionState, exitSelectionMode, toggleSelectionMode, toggleSelectAll, invertSelection, confirmBatchDelete,
+} = useEnvironmentSelection(env, dialogs)
+const contextMenu = useEnvironmentContextMenu(env, dialogs, installed, openModSync, selectionHooks)
+const {menu: envContextMenu, options: envContextMenuOptions} = contextMenu
+const {
+  assetContextMenu, assetContextMenuOptions, openAssetContextMenu, closeAssetContextMenu, handleAssetContextMenuSelect,
+  mechaPreviewVisible, mechaPreviewAsset, openMechaPreview, handleMechaPreviewAfterLeave, confirmDeleteMecha,
+  shellPreviewVisible, shellPreviewAsset, shellPreviewExpandCode, openShellPreview, handleShellPreviewAfterLeave,
+  confirmDeleteShell, shellQuickImport, openShellQuickImport, submitShellQuickImport, resetAssetPreviews,
+} = useEnvironmentAssets(env, dialogs, contextMenu.close)
+const {
+  isModDragActive, isImportingDroppedMod, handleModDragEnter, handleModDragOver, handleModDragLeave, handleModDrop,
+  registerFileDrop, unregisterFileDrop, resetModDrag,
+  draggedBlueprintId, startBlueprintDrag, clearBlueprintDrag, markBlueprintDropTarget, clearBlueprintDropTarget,
+  isBlueprintDropTarget, dropBlueprint,
+} = useEnvironmentDragDrop(env, isPageActive)
+
 // =============== 标签与摘要 ===============
 // 说明：本机资源严格 5 标签（模组 / 蓝图 / 存档 / 机甲 / 球壳）；模组摘要把市场安装的包计入启用与总计。
 const tabs: ReadonlyArray<{readonly id: EnvironmentTabId; readonly label: string}> = [
@@ -134,10 +160,6 @@ const tabs: ReadonlyArray<{readonly id: EnvironmentTabId; readonly label: string
   {id: 'mechas', label: '机甲'},
   {id: 'shells', label: '球壳'},
 ]
-
-const blueprintItems = computed(() => blueprintPage.value?.items ?? [])
-const blueprintFolders = computed(() => blueprintItems.value.filter((item) => item.type === 'folder'))
-const blueprintFiles = computed(() => blueprintItems.value.filter((item) => item.type === 'blueprint'))
 
 const filteredInstalledPackages = computed(() => {
   const keyword = modSearch.value.trim().toLowerCase()
@@ -199,192 +221,6 @@ const refreshBepInExReady = async (isCurrent: () => boolean): Promise<void> => {
   if (isCurrent()) isBepInExReady.value = ready
 }
 
-// =============== 卡片状态 ===============
-// 说明：把后端状态映射为卡片色调和状态文案。
-const stateLabels: Record<string, string> = {
-  enabled: '已启用',
-  disabled: '已禁用',
-  conflict: '冲突',
-  missing: '不可用',
-}
-const stateLabel = (state: string): string => stateLabels[state] || '未启用'
-
-const stateTone = (state: string): ResourceCardTone => {
-  if (state === 'enabled' || state === 'disabled' || state === 'missing' || state === 'conflict') {
-    return state
-  }
-  return 'default'
-}
-
-const isOperating = (resourceId: string): boolean => operatingEnvResourceIds.value.includes(resourceId)
-const canSelectMod = (mod: environment.EnvironmentModItem): boolean => !isBackedUpPackage(mod) && !canRecoverMissingModMirror(mod)
-const canClickMod = (mod: environment.EnvironmentModItem): boolean => (
-  (mod.supported || mod.state === 'missing' || mod.state === 'conflict') && !isBackedUpPackage(mod) && !isOperating(mod.id)
-)
-const modTone = (mod: environment.EnvironmentModItem): ResourceCardTone => {
-  if (isBackedUpPackage(mod)) return 'disabled'
-  if (mod.state === 'missing' || mod.state === 'conflict') return mod.state
-  if (!mod.supported) {
-    return 'unsupported'
-  }
-  return mod.installerManaged ? 'market' : stateTone(mod.state)
-}
-const modStatus = (mod: environment.EnvironmentModItem): string => {
-  if (isBackedUpPackage(mod)) return '已备份'
-  if (canRecoverMissingModMirror(mod)) return '待恢复'
-  if (mod.state === 'missing' || mod.state === 'conflict') return stateLabel(mod.state)
-  if (!mod.supported) {
-    return '不支持'
-  }
-  return mod.installerManaged ? '可切换' : stateLabel(mod.state)
-}
-
-// =============== 模组 BepInEx 5 落位微标与本机依赖检测 ===============
-// 说明：仅在模组含多模组合集或非默认落位桶（patchers/monomod/core/config）时在卡片右上角展示极轻 4px 微标；
-//       详情和启用前都使用本机只读检测，不会自动安装前置。
-const MOD_EXTRA_BUCKETS = ['patchers', 'monomod', 'core', 'config'] as const
-
-const modCardBadges = (mod: environment.EnvironmentModItem): ResourceCardBadge[] => {
-  const pkg = mod.modPackage
-  if (!pkg) return []
-  const badges: ResourceCardBadge[] = []
-  if (pkg.isMultiMod) {
-    badges.push({label: '合集', tone: 'brand'})
-  }
-  const bucketSet = new Set(pkg.buckets ?? [])
-  for (const [key, count] of Object.entries(pkg.bucketCounts ?? {})) {
-    if (count > 0) bucketSet.add(key)
-  }
-  for (const bucket of MOD_EXTRA_BUCKETS) {
-    if (!bucketSet.has(bucket)) continue
-    badges.push({label: bucket, tone: bucket === 'config' ? 'warn' : 'info'})
-  }
-  return badges
-}
-
-// 说明：将资源市场卡片简介中的 [[emoji:<pack>:<id>]] 短码转换为纯文本标签，供卡片原生 title / aria-label 安全展示。
-// 边界：已收录表情转 [<label>]，未收录回退 FORUM_EMOJI_UNKNOWN_FALLBACK，避免悬停气泡露出原始短码。
-const MOD_DESCRIPTION_EMOJI_PATTERN = new RegExp(
-  '\\[\\[emoji:(' + FORUM_EMOJI_KEY_PATTERN.source.slice(1, -1) + ')\\]\\]',
-  'g',
-)
-
-const formatPlainModDescription = (raw?: string): string => {
-  if (!raw) return ''
-  return raw.replace(MOD_DESCRIPTION_EMOJI_PATTERN, (_match, key: string) => {
-    const emoji = getForumEmojiByKey(key)
-    return emoji ? `[${emoji.label}]` : FORUM_EMOJI_UNKNOWN_FALLBACK
-  })
-}
-
-const modCardTitle = (mod: environment.EnvironmentModItem): string => {
-  if (isBackedUpPackage(mod)) return localBackupHint
-  if (canRecoverMissingModMirror(mod)) return `客户端镜像已丢失。点击从原游戏目录恢复。${missingModMirrorHint}`
-  if (mod.state === 'missing' || mod.state === 'conflict') {
-    return [mod.warning, '点击查看同步修复和禁用选项。'].filter(Boolean).join('\n')
-  }
-  const base = mod.installerManaged && mod.supported
-    ? '当前由模组市场管理。点击可确认备份并切换到本机资源。'
-    : mod.warning || formatPlainModDescription(mod.description).trim() || mod.name
-  const pkg = mod.modPackage
-  if (!pkg) return base
-  const tags: string[] = []
-  if (pkg.isMultiMod) tags.push(`多模组合集 (${pkg.subModCount || 0} 项)`)
-  if (pkg.buckets?.length) tags.push(`落位: ${pkg.buckets.join(', ')}`)
-  return tags.length > 0 ? `${base}\n${tags.join(' · ')}` : base
-}
-
-const extractModRawDeps = (detail: environment.EnvironmentModDetail | null): string[] => {
-  if (!detail) return []
-  const fromPkg = (detail.modPackage?.dependencies ?? []).map((item) => item.trim()).filter(Boolean)
-  if (fromPkg.length > 0) return fromPkg
-  return (detail.dependencies ?? [])
-    .map((dep) => (dep.version ? `${dep.name}-${dep.version}` : dep.name).trim())
-    .filter(Boolean)
-}
-
-// =============== 详情弹窗展示快照解耦（防关闭退场塌陷变形） ===============
-// 说明：关闭弹窗时 selectedModDetail / selectedInstalledPackage 会立刻置空以驱动 v-model:show 为 false；
-//       内容渲染改由快照 ref 承接，直至 n-modal 触发 @after-leave 后再清空，避免退场动画中内容瞬间消失导致弹窗缩扁跳动。
-const renderedModDetail = ref<environment.EnvironmentModDetail | null>(null)
-const renderedInstalledPackage = ref<contract.InstalledPackageSummary | null>(null)
-
-const detailModRawDeps = computed<string[]>(() => extractModRawDeps(renderedModDetail.value))
-
-const modDetailDepReport = ref<environment.ModDependencyReport | null>(null)
-const modDetailDepLoading = ref(false)
-const modManifestExpanded = ref(false)
-const modManifestCopied = ref(false)
-let modManifestCopyTimer: number | undefined
-let modDetailDepSeq = 0
-
-const copyModManifest = async (): Promise<void> => {
-  const content = renderedModDetail.value?.rawManifest || '{}'
-  try {
-    await navigator.clipboard.writeText(content)
-    modManifestCopied.value = true
-    window.clearTimeout(modManifestCopyTimer)
-    modManifestCopyTimer = window.setTimeout(() => {
-      modManifestCopied.value = false
-    }, 1800)
-  } catch {
-    message.error('复制 Manifest 失败')
-  }
-}
-
-watch(selectedModDetail, (detail) => {
-  modDetailDepSeq += 1
-  if (!detail) {
-    modDetailDepLoading.value = false
-    return
-  }
-  const switched = renderedModDetail.value?.id !== detail.id
-  renderedModDetail.value = detail
-  if (switched) {
-    modManifestExpanded.value = false
-    modManifestCopied.value = false
-  }
-  const required = detail.modPackage?.bepinexRequired?.trim() || ''
-  const deps = extractModRawDeps(detail)
-  if (!required && deps.length === 0) {
-    modDetailDepReport.value = null
-    modDetailDepLoading.value = false
-    return
-  }
-  const seq = modDetailDepSeq
-  modDetailDepLoading.value = true
-  modDetailDepReport.value = null
-  void env.checkSelectedModDependencies(required, deps)
-    .then((report) => {
-      if (seq !== modDetailDepSeq) return
-      modDetailDepReport.value = report
-    })
-    .catch(() => {
-      if (seq !== modDetailDepSeq) return
-      modDetailDepReport.value = null
-    })
-    .finally(() => {
-      if (seq === modDetailDepSeq) {
-        modDetailDepLoading.value = false
-      }
-    })
-}, {immediate: true, flush: 'sync'})
-
-watch(selectedInstalledPackage, (pack) => {
-  if (pack) {
-    renderedInstalledPackage.value = pack
-  }
-}, {immediate: true, flush: 'sync'})
-
-const searchDependencyInModPage = (query: string): void => {
-  const trimmed = query.trim()
-  if (!trimmed) return
-  env.closeModDetail()
-  void router.push({path: '/dysonSphere/mod', query: {q: trimmed}})
-}
-
-const packTitle = (pack: contract.InstalledPackageSummary): string => pack.displayName || pack.name || pack.packageKey
-
 // =============== 市场更新冲突恢复入口 ===============
 // 说明：分区顶部和详情保留处理或放弃入口，暂缓单个模组更新不影响其它包。
 const conflictedUpdateTasks = computed(() => (
@@ -394,441 +230,29 @@ const conflictedUpdateTitle = (key: string): string => {
   const pack = installedPackages.value.find(item => item.packageKey === key)
   return pack ? packTitle(pack) : key
 }
-const renderedPackageUpdateTask = computed(() => (
-  renderedInstalledPackage.value ? updateTasks[renderedInstalledPackage.value.packageKey] ?? null : null
-))
 
-// =============== 多选与批量删除 ===============
-// 说明：支持工具栏按钮、右键菜单及 Ctrl/Cmd+点击 进入多选，Shift+点击 连续框选；仅作用于模组、蓝图、存档当前可见列表。
-// 边界：切换标签、切换蓝图目录或页面失活时自动退出多选；批量删除前统一经过二次确认弹窗。
-const isSelectionMode = ref(false)
-const selectedIds = ref<Set<string>>(new Set())
-const lastSelectedId = ref('')
-
-const selectableIdsForTab = (tab: EnvironmentTabId): string[] => {
-  if (tab === 'mods') {
-    return mods.value.filter(canSelectMod).map(item => item.id)
-  }
-  if (tab === 'blueprints') {
-    return [
-      ...blueprintFolders.value.map((item) => item.id),
-      ...blueprintFiles.value.map((item) => item.id),
-    ]
-  }
-  if (tab === 'saves') {
-    return saves.value.map((item) => item.id)
-  }
-  return []
-}
-
-const activeSelectableIds = computed(() => selectableIdsForTab(activeTab.value))
-const selectedCount = computed(() => selectedIds.value.size)
-const isCardSelected = (id: string): boolean => isSelectionMode.value && selectedIds.value.has(id)
-
-const resetSelectionState = (): void => {
-  isSelectionMode.value = false
-  selectedIds.value = new Set()
-  lastSelectedId.value = ''
-}
-
-const enterSelectionMode = (initialId?: string): void => {
-  if (isBatchDeleting.value) {
-    return
-  }
-  if (initialId && activeTab.value === 'mods' && !activeSelectableIds.value.includes(initialId)) return
-  if (!initialId && activeSelectableIds.value.length === 0) {
-    return
-  }
-  isSelectionMode.value = true
-  if (initialId) {
-    const next = new Set(selectedIds.value)
-    next.add(initialId)
-    selectedIds.value = next
-    lastSelectedId.value = initialId
-  }
-}
-
-const exitSelectionMode = (): void => {
-  if (isBatchDeleting.value) {
-    return
-  }
-  resetSelectionState()
-}
-
-const toggleSelectionMode = (): void => {
-  if (isSelectionMode.value) {
-    exitSelectionMode()
-  } else {
-    enterSelectionMode()
-  }
-}
-
-const toggleSelectItem = (id: string, event?: MouseEvent): void => {
-  if (isBatchDeleting.value) {
-    return
-  }
-  const ordered = activeSelectableIds.value
-  const next = new Set(selectedIds.value)
-  if (event?.shiftKey && lastSelectedId.value) {
-    const anchorIdx = ordered.indexOf(lastSelectedId.value)
-    const targetIdx = ordered.indexOf(id)
-    if (anchorIdx >= 0 && targetIdx >= 0) {
-      const [start, end] = anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx]
-      for (let idx = start; idx <= end; idx++) {
-        next.add(ordered[idx])
-      }
-      selectedIds.value = next
-      lastSelectedId.value = id
-      return
-    }
-  }
-  if (next.has(id)) {
-    next.delete(id)
-  } else {
-    next.add(id)
-  }
-  selectedIds.value = next
-  lastSelectedId.value = id
-}
-
-const toggleSelectAll = (checked: boolean): void => {
-  if (isBatchDeleting.value) {
-    return
-  }
-  selectedIds.value = checked ? new Set(activeSelectableIds.value) : new Set()
-}
-
-const invertSelection = (): void => {
-  if (isBatchDeleting.value) {
-    return
-  }
-  const current = selectedIds.value
-  selectedIds.value = new Set(activeSelectableIds.value.filter((id) => !current.has(id)))
-}
-
-const selectionBarHint = computed(() => {
-  if (activeTab.value === 'mods') {
-    if (localBackupIds.value.size) return '已备份的本机模组不参与多选，卸载对应市场版本后恢复'
-    const hasManaged = mods.value.some((item) => selectedIds.value.has(item.id) && item.installerManaged)
-    return hasManaged
-      ? '市场托管项仅删除客户端资源库副本，不影响游戏侧插件'
-      : '仅作用于上方资源库模组，支持 Shift 连续选择'
-  }
-  if (activeTab.value === 'blueprints') {
-    const folderCount = blueprintFolders.value.filter((item) => selectedIds.value.has(item.id)).length
-    const fileCount = blueprintFiles.value.filter((item) => selectedIds.value.has(item.id)).length
-    if (folderCount > 0) {
-      return `含 ${folderCount} 个文件夹${fileCount > 0 ? `、${fileCount} 个蓝图` : ''}（文件夹内蓝图将一并删除）`
-    }
-    return '支持 Shift 连续选择，已启用蓝图会先安全禁用'
-  }
-  return '删除后将连同同名联机附加数据移入应用快照目录'
-})
-
-const confirmBatchDelete = (): void => {
-  const ids = activeSelectableIds.value.filter((id) => selectedIds.value.has(id))
-  if (ids.length === 0 || isBatchDeleting.value) {
-    return
-  }
-  const tab = activeTab.value
-  if (tab !== 'mods' && tab !== 'blueprints' && tab !== 'saves') {
-    return
-  }
-  let title = '批量删除'
-  let content = ''
-
-  if (tab === 'mods') {
-    const managedCount = mods.value.filter((item) => selectedIds.value.has(item.id) && item.installerManaged).length
-    title = `删除所选 ${ids.length} 个模组`
-    content = managedCount > 0
-      ? `确认删除所选的 ${ids.length} 个资源库模组？已启用模组会先安全禁用；其中 ${managedCount} 个由模组市场托管的项仅删除资源库副本，不影响游戏侧文件。`
-      : `确认删除所选的 ${ids.length} 个资源库模组？已启用的模组会先安全禁用。`
-  } else if (tab === 'blueprints') {
-    const folderCount = blueprintFolders.value.filter((item) => selectedIds.value.has(item.id)).length
-    const fileCount = blueprintFiles.value.filter((item) => selectedIds.value.has(item.id)).length
-    const parts = [
-      ...(folderCount > 0 ? [`${folderCount} 个文件夹`] : []),
-      ...(fileCount > 0 ? [`${fileCount} 个蓝图`] : []),
-    ]
-    title = `删除所选 ${ids.length} 项蓝图资源`
-    content = folderCount > 0
-      ? `确认删除所选的 ${parts.join('和')}？文件夹内的全部子目录与蓝图会一并移除，已启用蓝图会先安全禁用。`
-      : `确认删除所选的 ${fileCount} 个蓝图？已启用的蓝图会先安全禁用。`
-  } else {
-    title = `删除所选 ${ids.length} 个存档`
-    content = `确认删除所选的 ${ids.length} 个存档？存档文件及同名联机附加数据会一起移入应用快照目录。`
-  }
-
-  dialogs.openConfirmDialog({
-    title,
-    content,
-    positiveText: `删除 (${ids.length})`,
-    isDanger: true,
-    submit: async () => {
-      const result = tab === 'mods'
-        ? await env.batchDeleteMods(ids)
-        : tab === 'blueprints'
-          ? await env.batchDeleteBlueprints(ids)
-          : await env.batchDeleteSaves(ids)
-      if (!result) {
-        return
-      }
-      if (result.failedCount === 0) {
-        resetSelectionState()
-      } else {
-        selectedIds.value = new Set((result.failedItems ?? []).map((failure) => failure.itemId))
-      }
-    },
-  })
-}
-
-watch(activeSelectableIds, (ids) => {
-  if (!isSelectionMode.value || selectedIds.value.size === 0) {
-    return
-  }
-  const available = new Set(ids)
-  let changed = false
-  const pruned = new Set<string>()
-  for (const id of selectedIds.value) {
-    if (available.has(id)) {
-      pruned.add(id)
-    } else {
-      changed = true
-    }
-  }
-  if (changed) {
-    selectedIds.value = pruned
-  }
-})
-
-watch(currentBlueprintParentId, () => {
-  if (isSelectionMode.value) {
-    resetSelectionState()
-  }
-})
-
-const contextMenu = useEnvironmentContextMenu(env, dialogs, installed, openModSync, {
-  enterSelection: enterSelectionMode,
-  canEnterSelection: (tab) => selectableIdsForTab(tab).length > 0,
-})
-const {menu: envContextMenu, options: envContextMenuOptions} = contextMenu
-
-// =============== 机甲与球壳本地交互（右键菜单 / 即时预览器 / 快速粘贴球壳码） ===============
-// 说明：复用现有 confirmDialog 进行删除确认，不触动通用 composable；机甲左键打开高清预览器，球壳左键打开 3D 预览抽屉。
-type AssetMenuTarget =
-  | {kind: 'mecha-space'}
-  | {kind: 'mecha'; item: environment.ManagedAsset}
-  | {kind: 'shell-space'}
-  | {kind: 'shell'; item: environment.ManagedAsset}
-
-const assetContextMenu = ref<{visible: boolean; x: number; y: number; target: AssetMenuTarget | null}>({
-  visible: false,
-  x: 0,
-  y: 0,
-  target: null,
-})
-
-const mechaPreviewVisible = ref(false)
-const mechaPreviewAsset = ref<environment.ManagedAsset | null>(null)
-
-const shellPreviewVisible = ref(false)
-const shellPreviewAsset = ref<environment.ManagedAsset | null>(null)
-const shellPreviewExpandCode = ref(false)
-
-function openMechaPreview(item: environment.ManagedAsset): void {
-  mechaPreviewAsset.value = item
-  mechaPreviewVisible.value = true
-}
-
-function handleMechaPreviewAfterLeave(): void {
-  if (!mechaPreviewVisible.value) {
-    mechaPreviewAsset.value = null
-  }
-}
-
-function openShellPreview(item: environment.ManagedAsset, expandCode = false): void {
-  shellPreviewAsset.value = item
-  shellPreviewExpandCode.value = expandCode
-  shellPreviewVisible.value = true
-}
-
-function handleShellPreviewAfterLeave(): void {
-  if (!shellPreviewVisible.value) {
-    shellPreviewAsset.value = null
-    shellPreviewExpandCode.value = false
-  }
-}
-
-const shellQuickImport = ref({visible: false, name: '', code: '', isSubmitting: false})
-
-const assetContextMenuOptions = computed<DropdownOption[]>(() => {
-  const target = assetContextMenu.value.target
-  if (!target) return []
-  switch (target.kind) {
-    case 'mecha-space':
-      return [
-        {label: '导入机甲文件 (.mecha)', key: 'mecha-import'},
-        {type: 'divider', key: 'mecha-space-div'},
-        {label: '重新扫描机甲', key: 'mecha-sync'},
-        {label: '打开机甲目录', key: 'mecha-open-dir'},
-        {label: '选择机甲目录', key: 'mecha-select-dir'},
-      ]
-    case 'mecha':
-      return [
-        {label: '预览机甲', key: 'mecha-preview'},
-        {label: '打开机甲目录', key: 'mecha-open-dir'},
-        {type: 'divider', key: 'mecha-danger-div'},
-        {label: '删除机甲', key: 'mecha-delete', props: {style: 'color: var(--ds-error);'}},
-      ]
-    case 'shell-space':
-      return [
-        {label: '导入球壳文件 (.txt)', key: 'shell-import'},
-        {label: '粘贴球壳码 (DYBP:)', key: 'shell-quick-import'},
-        {type: 'divider', key: 'shell-space-div'},
-        {label: '重新扫描球壳', key: 'shell-sync'},
-        {label: '打开球壳目录', key: 'shell-open-dir'},
-      ]
-    case 'shell':
-      return [
-        {label: '3D 预览球壳', key: 'shell-preview'},
-        {label: '复制球壳码', key: 'shell-copy'},
-        {label: '查看球壳码原文', key: 'shell-view-code'},
-        {label: '打开球壳目录', key: 'shell-open-dir'},
-        {type: 'divider', key: 'shell-danger-div'},
-        {label: '删除球壳', key: 'shell-delete', props: {style: 'color: var(--ds-error);'}},
-      ]
-  }
-})
-
-function openAssetContextMenu(event: MouseEvent, target: AssetMenuTarget): void {
-  event.preventDefault()
-  event.stopPropagation()
-  contextMenu.close()
-  assetContextMenu.value = {visible: false, x: event.clientX, y: event.clientY, target}
-  void nextTick(() => { assetContextMenu.value.visible = true })
-}
-
-function closeAssetContextMenu(): void {
-  assetContextMenu.value.visible = false
-}
-
-function openShellQuickImport(): void {
-  shellQuickImport.value = {visible: true, name: '', code: '', isSubmitting: false}
-}
-
-async function submitShellQuickImport(): Promise<boolean> {
-  const name = shellQuickImport.value.name.trim()
-  const code = shellQuickImport.value.code.trim()
-  if (!name) {
-    message.warning('请输入球壳名称')
-    return false
-  }
-  if (!code) {
-    message.warning('请粘贴 DYBP: 戴森球壳编码')
-    return false
-  }
-  shellQuickImport.value.isSubmitting = true
-  try {
-    await env.quickImportShell(name, code)
-    shellQuickImport.value.visible = false
-    return true
-  } catch {
-    return false
-  } finally {
-    shellQuickImport.value.isSubmitting = false
-  }
-}
-
-function confirmDeleteMecha(item: environment.ManagedAsset): void {
-  dialogs.openConfirmDialog({
-    title: '删除机甲',
-    content: `确定删除机甲「${item.name}」（${item.fileName}）？文件将从机甲目录中移除。`,
-    positiveText: '删除机甲',
-    isDanger: true,
-    submit: async () => {
-      await env.deleteMecha(item.id)
-      if (mechaPreviewAsset.value?.id === item.id) mechaPreviewVisible.value = false
-    },
-  })
-}
-
-function confirmDeleteShell(item: environment.ManagedAsset): void {
-  dialogs.openConfirmDialog({
-    title: '删除球壳',
-    content: `确定删除球壳「${item.name}」（${item.fileName}）？该球壳文件将从本机球壳库移除。`,
-    positiveText: '删除球壳',
-    isDanger: true,
-    submit: async () => {
-      await env.deleteShell(item.id)
-      if (shellPreviewAsset.value?.id === item.id) {
-        shellPreviewVisible.value = false
-      }
-    },
-  })
-}
-
-async function handleAssetContextMenuSelect(key: string | number): Promise<void> {
-  const action = String(key)
-  const target = assetContextMenu.value.target
-  closeAssetContextMenu()
-  if (!target) return
-  switch (action) {
-    case 'mecha-import':
-      return env.selectAndImportMechas()
-    case 'mecha-sync':
-      return env.syncEnvironmentResources('mecha')
-    case 'mecha-open-dir':
-      return env.openMechaDirectory()
-    case 'mecha-select-dir':
-      return env.selectAndSetEnvironmentRootDirectory('mecha')
-    case 'mecha-preview':
-      if (target.kind === 'mecha') openMechaPreview(target.item)
-      return
-    case 'mecha-delete':
-      if (target.kind === 'mecha') confirmDeleteMecha(target.item)
-      return
-    case 'shell-import':
-      return env.selectAndImportShellFiles()
-    case 'shell-quick-import':
-      openShellQuickImport()
-      return
-    case 'shell-sync':
-      return env.syncEnvironmentResources('shell')
-    case 'shell-open-dir':
-      return env.openShellDirectory()
-    case 'shell-preview':
-      if (target.kind === 'shell') openShellPreview(target.item, false)
-      return
-    case 'shell-copy':
-      if (target.kind === 'shell') return env.copyShellCode(target.item.id)
-      return
-    case 'shell-view-code':
-      if (target.kind === 'shell') openShellPreview(target.item, true)
-      return
-    case 'shell-delete':
-      if (target.kind === 'shell') confirmDeleteShell(target.item)
-      return
+const uninstallSelectedPackage = (): void => {
+  const pack = selectedInstalledPackage.value
+  if (pack) {
+    contextMenu.openMarketUninstall(pack)
   }
 }
 
 // =============== 卡片点击 ===============
-// 说明：普通模式下资源库模组和蓝图左键切换启用、文件夹进入目录、存档重命名、机甲查看详情、球壳一键复制编码；多选模式下左键勾选。
+// 说明：多选优先消费点击；普通模式按资源类型切换启用、进入目录、重命名或预览。
 // 边界：业务错误已由组合函数提示，这里只吞掉重复的 Promise 拒绝。
 const ignoreReported = (): void => undefined
+const isOperating = (resourceId: string): boolean => operatingEnvResourceIds.value.includes(resourceId)
+const canClickMod = (mod: environment.EnvironmentModItem): boolean => (
+  (mod.supported || mod.state === 'missing' || mod.state === 'conflict') && !isBackedUpPackage(mod) && !isOperating(mod.id)
+)
 
 const handleModClick = (mod: environment.EnvironmentModItem, event: MouseEvent): void => {
   if (isBackedUpPackage(mod)) {
     message.info(localBackupHint)
     return
   }
-  if (isSelectionMode.value) {
-    if (canSelectMod(mod)) toggleSelectItem(mod.id, event)
-    return
-  }
-  if (event.ctrlKey || event.metaKey) {
-    enterSelectionMode(mod.id)
-    return
-  }
+  if (handleSelectionClick(mod.id, event, canSelectMod(mod))) return
   if (!canClickMod(mod) || contextMenu.openMissingModRepair(mod)) return
   if (mod.state === 'missing' || mod.state === 'conflict') {
     contextMenu.open(event, {kind: 'mod', mod})
@@ -838,26 +262,12 @@ const handleModClick = (mod: environment.EnvironmentModItem, event: MouseEvent):
 }
 
 const handleBlueprintFolderClick = (folder: environment.EnvironmentBlueprintItem, event: MouseEvent): void => {
-  if (isSelectionMode.value) {
-    toggleSelectItem(folder.id, event)
-    return
-  }
-  if (event.ctrlKey || event.metaKey) {
-    enterSelectionMode(folder.id)
-    return
-  }
+  if (handleSelectionClick(folder.id, event)) return
   void env.enterBlueprintFolder(folder.id)
 }
 
 const handleBlueprintClick = (blueprint: environment.EnvironmentBlueprintItem, event: MouseEvent): void => {
-  if (isSelectionMode.value) {
-    toggleSelectItem(blueprint.id, event)
-    return
-  }
-  if (event.ctrlKey || event.metaKey) {
-    enterSelectionMode(blueprint.id)
-    return
-  }
+  if (handleSelectionClick(blueprint.id, event)) return
   if (isOperating(blueprint.id)) {
     return
   }
@@ -865,14 +275,7 @@ const handleBlueprintClick = (blueprint: environment.EnvironmentBlueprintItem, e
 }
 
 const handleSaveClick = (save: environment.EnvironmentSaveItem, event: MouseEvent): void => {
-  if (isSelectionMode.value) {
-    toggleSelectItem(save.id, event)
-    return
-  }
-  if (event.ctrlKey || event.metaKey) {
-    enterSelectionMode(save.id)
-    return
-  }
+  if (handleSelectionClick(save.id, event)) return
   if (!isOperating(save.id)) {
     contextMenu.openSaveRename(save)
   }
@@ -885,15 +288,7 @@ const handleMechaClick = (mecha: environment.ManagedAsset): void => {
 
 const handleShellClick = (shell: environment.ManagedAsset): void => {
   if (isOperating(shell.id)) return
-  openShellPreview(shell, false)
-}
-
-const formatCompactAssetDate = (raw?: string): string => {
-  if (!raw) return ''
-  const parsed = new Date(raw)
-  if (Number.isNaN(parsed.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`
+  openShellPreview(shell)
 }
 
 const handleContextMenuSelect = (key: string | number): void => {
@@ -915,13 +310,12 @@ const scheduleSearch = (loader: () => Promise<void>): void => {
 // =============== 工具栏同步 ===============
 // 说明：模组同步纳管游戏目录并更新 R2 持久快照；蓝图纳管真实目录，存档/机甲/球壳重新扫描。
 // 边界：Profile 与本机资源分别操作，不向游戏目录复制 R2 模组。
-const syncKindByTab: Record<EnvironmentTabId, 'mod' | 'blueprint' | 'save' | 'mecha' | 'shell'> = {
-  mods: 'mod',
+const syncKindByTab = {
   blueprints: 'blueprint',
   saves: 'save',
   mechas: 'mecha',
   shells: 'shell',
-}
+} as const
 const syncLabelByTab: Record<EnvironmentTabId, string> = {
   mods: '同步模组 / r2modman Profile',
   blueprints: '同步本机蓝图',
@@ -930,14 +324,15 @@ const syncLabelByTab: Record<EnvironmentTabId, string> = {
   shells: '重新扫描球壳',
 }
 const isSyncingModSources = ref(false)
+const modSyncBusy = computed(() => isSyncingModSources.value || isRunningInitialSync.value ||
+  isRefreshingManagedState.value || r2Busy.value || hasActiveOperation.value)
 
 const isSyncingActiveTab = computed(() => {
   if (activeTab.value === 'saves') return isLoadingSaves.value
   if (activeTab.value === 'mechas') return isLoadingMechas.value
   if (activeTab.value === 'shells') return isLoadingShells.value
-  return isRunningInitialSync.value
-    || isRefreshingManagedState.value
-    || (activeTab.value === 'mods' && (r2Busy.value || isSyncingModSources.value || hasActiveOperation.value))
+  if (activeTab.value === 'mods') return modSyncBusy.value
+  return isRunningInitialSync.value || isRefreshingManagedState.value
 })
 const syncButtonLabel = computed(() => syncLabelByTab[activeTab.value])
 
@@ -954,8 +349,8 @@ const syncActiveTab = async (): Promise<void> => {
 }
 
 // 说明：同一同步入口并行更新本机资源与 R2 快照，不把 Profile 作为游戏目录复制目标。
-const syncLocalMods = async (): Promise<void> => {
-  if (isSyncingModSources.value || isRunningInitialSync.value || isRefreshingManagedState.value || r2Busy.value || hasActiveOperation.value) return
+async function openModSync(): Promise<void> {
+  if (modSyncBusy.value) return
   isSyncingModSources.value = true
   try {
     await Promise.all([env.syncEnvironmentResources('mod'), r2Panel.value?.syncProfiles()])
@@ -967,233 +362,8 @@ watch(modSearch, () => activeTab.value === 'mods' && scheduleSearch(env.loadMods
 watch(blueprintSearch, () => activeTab.value === 'blueprints' && scheduleSearch(env.loadBlueprints))
 watch(saveSearch, () => activeTab.value === 'saves' && scheduleSearch(env.loadSaves))
 
-// =============== 模组文件拖入 ===============
-// 说明：拖入 .zip 或裸 .dll 时显示蒙版，真实路径只信任 Wails OnFileDrop 回调，并复用后端 ImportMod 规则。
-// 边界：页面被 KeepAlive 缓存或不在模组标签时忽略拖入，不支持的扩展名不会提交给后端。
-const isPageActive = ref(false)
-const isModDragActive = ref(false)
-const isImportingDroppedMod = ref(false)
-let modDragDepth = 0
-
-const hasDraggedFile = (event: DragEvent): boolean => Array.from(event.dataTransfer?.types ?? []).includes('Files')
-
-const importDroppedModPaths = async (paths: string[]): Promise<void> => {
-  if (!isPageActive.value || activeTab.value !== 'mods' || isImportingDroppedMod.value) {
-    return
-  }
-  const modPaths = paths.filter((path) => {
-    const lower = path.toLowerCase()
-    return lower.endsWith('.zip') || lower.endsWith('.dll')
-  })
-  if (modPaths.length === 0) {
-    message.warning('只支持拖入 .zip 压缩包或 .dll 模组文件导入。')
-    return
-  }
-  isImportingDroppedMod.value = true
-  try {
-    await env.importMod(modPaths)
-  } catch {
-    // 导入失败已由 importMod 提示
-  } finally {
-    isImportingDroppedMod.value = false
-  }
-}
-
-const handleModDragEnter = (event: DragEvent): void => {
-  if (!hasDraggedFile(event)) {
-    return
-  }
-  event.preventDefault()
-  modDragDepth += 1
-  isModDragActive.value = true
-}
-
-const handleModDragOver = (event: DragEvent): void => {
-  if (!hasDraggedFile(event)) {
-    return
-  }
-  event.preventDefault()
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = 'copy'
-  }
-}
-
-const handleModDragLeave = (event: DragEvent): void => {
-  if (!hasDraggedFile(event)) {
-    return
-  }
-  modDragDepth = Math.max(0, modDragDepth - 1)
-  isModDragActive.value = modDragDepth > 0
-}
-
-const handleModDrop = (event: DragEvent): void => {
-  event.preventDefault()
-  modDragDepth = 0
-  isModDragActive.value = false
-}
-
-// =============== 蓝图拖拽移动 ===============
-// 说明：卡片可拖入文件夹或面包屑，页面只传递资源 ID 和目标父级 ID。
-// 边界：循环移动、启用迁移和文件失败由后端校验并返回错误。
-const draggedBlueprintId = ref('')
-const blueprintDropTargetId = ref<string | null>(null)
-const isMovingBlueprint = ref(false)
-
-const startBlueprintDrag = (event: DragEvent, item: environment.EnvironmentBlueprintItem): void => {
-  draggedBlueprintId.value = item.id
-  blueprintDropTargetId.value = null
-  event.dataTransfer?.setData('text/plain', item.id)
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-  }
-}
-
-const clearBlueprintDrag = (): void => {
-  draggedBlueprintId.value = ''
-  blueprintDropTargetId.value = null
-}
-
-const markBlueprintDropTarget = (event: DragEvent, targetParentId: string): void => {
-  if (!draggedBlueprintId.value || draggedBlueprintId.value === targetParentId) {
-    return
-  }
-  event.preventDefault()
-  event.stopPropagation()
-  blueprintDropTargetId.value = targetParentId
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = 'move'
-  }
-}
-
-const clearBlueprintDropTarget = (event: DragEvent): void => {
-  event.stopPropagation()
-  blueprintDropTargetId.value = null
-}
-
-const isBlueprintDropTarget = (targetParentId: string): boolean => (
-  Boolean(draggedBlueprintId.value) && blueprintDropTargetId.value === targetParentId
-)
-
-const dropBlueprint = async (event: DragEvent, targetParentId: string): Promise<void> => {
-  event.preventDefault()
-  event.stopPropagation()
-  const itemId = draggedBlueprintId.value
-  clearBlueprintDrag()
-  if (!itemId || isMovingBlueprint.value || itemId === targetParentId || targetParentId === currentBlueprintParentId.value) {
-    return
-  }
-  isMovingBlueprint.value = true
-  try {
-    await env.moveBlueprint(itemId, targetParentId)
-  } catch {
-    // 移动失败已由 moveBlueprint 提示
-  } finally {
-    isMovingBlueprint.value = false
-  }
-}
-
-// =============== 详情弹窗 ===============
-const modDetailVisible = computed({
-  get: () => selectedModDetail.value !== null,
-  set: (visible: boolean) => {
-    if (!visible) {
-      env.closeModDetail()
-    }
-  },
-})
-
-const handleModDetailAfterLeave = (): void => {
-  if (!modDetailVisible.value) {
-    renderedModDetail.value = null
-    modDetailDepReport.value = null
-    modDetailDepLoading.value = false
-    modManifestExpanded.value = false
-    modManifestCopied.value = false
-  }
-}
-
-const packDetailVisible = computed({
-  get: () => selectedInstalledPackage.value !== null,
-  set: (visible: boolean) => {
-    if (!visible) {
-      installed.closeInstalledPackage()
-    }
-  },
-})
-
-const handlePackDetailAfterLeave = (): void => {
-  if (!packDetailVisible.value) {
-    renderedInstalledPackage.value = null
-  }
-}
-
-const isSphereBlueprintDetail = computed(
-  () => selectedBlueprintDetail.value?.kind === 'sphere'
-    || (isLoadingBlueprintDetail.value && loadingBlueprintItem.value?.blueprintKind === 'sphere'),
-)
-
-const sphereBlueprintDetailVisible = computed({
-  get: () => isSphereBlueprintDetail.value && (selectedBlueprintDetail.value !== null || isLoadingBlueprintDetail.value),
-  set: (visible: boolean) => {
-    if (!visible) {
-      env.closeBlueprintDetail()
-    }
-  },
-})
-
-const factoryBlueprintReportVisible = computed({
-  get: () => !isSphereBlueprintDetail.value && (selectedBlueprintDetail.value !== null || isLoadingBlueprintDetail.value),
-  set: (visible: boolean) => {
-    if (!visible) {
-      env.closeBlueprintDetail()
-    }
-  },
-})
-
-const blueprintDetailVisible = computed(
-  () => factoryBlueprintReportVisible.value || sphereBlueprintDetailVisible.value,
-)
-
-watch(factoryBlueprintReportVisible, visible => {
-  if (visible) blueprintReportMounted.value = true
-})
-
-const factoryBlueprintReportCode = computed(() => {
-  const detail = selectedBlueprintDetail.value
-  if (!detail || detail.kind === 'sphere') return ''
-  return detail.previewCode || detail.code
-})
-
-const factoryBlueprintReportTitle = computed(
-  () => selectedBlueprintDetail.value?.item.name || loadingBlueprintItem.value?.name || '工厂蓝图',
-)
-
-const blueprintDetailSummary = computed(() => {
-  const detail = selectedBlueprintDetail.value
-  if (!detail) {
-    return ''
-  }
-  if (detail.kind === 'sphere' && detail.sphere) {
-    const layers = detail.sphere.layers ?? []
-    const orbits = detail.sphere.orbits ?? []
-    if (layers.length > 0) {
-      const nodeCount = layers.reduce((sum, layer) => sum + (layer.nodes?.length ?? 0), 0)
-      const shellCount = layers.reduce((sum, layer) => sum + (layer.shells?.length ?? 0), 0)
-      const orbitSuffix = orbits.length > 0 ? ` · ${orbits.length} 轨道` : ''
-      return `${detail.item.name} · 戴森球 ${layers.length} 层 · ${nodeCount} 节点 · ${shellCount} 壳面${orbitSuffix}`
-    }
-    return `${detail.item.name} · 戴森云 ${orbits.length} 条太阳帆轨道`
-  }
-  return `${detail.item.name} · ${detail.parsed.summary.buildingCount} 个建筑`
-})
-
-const uninstallSelectedPackage = (): void => {
-  const pack = selectedInstalledPackage.value
-  if (pack) {
-    contextMenu.openMarketUninstall(pack)
-  }
-}
-
+// =============== 页面级快捷键 ===============
+// 资源详情和输入弹窗优先使用按键。缓存页保留监听，失活时不响应选择和删除。
 const handleSelectionKeydown = (event: KeyboardEvent): void => {
   if (!isPageActive.value || !isSelectionMode.value) {
     return
@@ -1211,24 +381,7 @@ const handleSelectionKeydown = (event: KeyboardEvent): void => {
   ) {
     return
   }
-  const target = event.target as HTMLElement | null
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-    return
-  }
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    exitSelectionMode()
-    return
-  }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
-    event.preventDefault()
-    toggleSelectAll(true)
-    return
-  }
-  if (event.key === 'Delete' && selectedCount.value > 0 && !isBatchDeleting.value) {
-    event.preventDefault()
-    confirmBatchDelete()
-  }
+  applySelectionShortcut(event)
 }
 
 // =============== 生命周期 ===============
@@ -1260,12 +413,20 @@ const refreshCurrentView = async (initial: boolean): Promise<void> => {
   if (initial && isCurrent() && activeTab.value === 'blueprints') await env.loadBlueprints()
 }
 
+const searchDependencyInModPage = (query: string): void => {
+  const trimmed = query.trim()
+  if (!trimmed) return
+  env.closeModDetail()
+  void router.push({path: '/dysonSphere/mod', query: {q: trimmed}})
+}
+
 const openBlueprintInGenerator = (): void => {
   const itemId = selectedBlueprintDetail.value?.item.id
   if (!itemId) return
   env.closeBlueprintDetail()
   void router.push({path: '/dysonSphere/blueprint-generator', query: {itemId}})
 }
+
 const acceptLibraryNavigation = (): void => {
   const tab = consumeLibraryRequest()
   if (!tab) return
@@ -1273,17 +434,7 @@ const acceptLibraryNavigation = (): void => {
   if (tab === 'blueprints') currentBlueprintParentId.value = ''
   else modSearch.value = ''
 }
-let disposeFileDrop: (() => void) | null = null
-const registerFileDrop = (): void => {
-  if (disposeFileDrop) return
-  disposeFileDrop = subscribeWailsFileDrop((_x, _y, paths) => {
-    void importDroppedModPaths(paths)
-  })
-}
-const unregisterFileDrop = (): void => {
-  disposeFileDrop?.()
-  disposeFileDrop = null
-}
+
 onMounted(() => {
   acceptLibraryNavigation()
   isPageActive.value = true
@@ -1303,17 +454,11 @@ onActivated(() => {
 onDeactivated(() => {
   unregisterFileDrop()
   env.closeBlueprintDetail()
-  mechaPreviewVisible.value = false
-  mechaPreviewAsset.value = null
-  shellPreviewVisible.value = false
-  shellPreviewAsset.value = null
-  shellPreviewExpandCode.value = false
-  closeAssetContextMenu()
+  resetAssetPreviews()
   resetSelectionState()
   isPageActive.value = false
   viewRevision += 1
-  isModDragActive.value = false
-  modDragDepth = 0
+  resetModDrag()
 })
 
 onBeforeUnmount(() => {
@@ -1324,9 +469,7 @@ onBeforeUnmount(() => {
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
   }
-  if (modManifestCopyTimer !== undefined) {
-    window.clearTimeout(modManifestCopyTimer)
-  }
+  clearManifestCopyTimer()
 })
 
 watch(activeTab, (tab) => {
@@ -2351,680 +1494,5 @@ watch(activeTab, (tab) => {
 </template>
 
 <style scoped lang="scss">
-.environment-page {
-  display: flex;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
-  overflow: hidden;
-  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 0;
-  color: var(--ds-text-primary);
-}
-
-// =============== 唯一单行顶栏（对齐论坛 44px 内缩底线命令轨） ===============
-// 说明：采用 44px 内缩细底线顶栏，承接本机 5 类资源标签与右侧数量摘要，与内容列左右齐平。
-.environment-tabs {
-  display: flex;
-  min-height: 44px;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 18px;
-  padding: 0;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  overflow-x: auto;
-  scrollbar-width: none;
-
-  &::-webkit-scrollbar {
-    display: none;
-  }
-}
-
-.environment-tab {
-  display: inline-flex;
-  height: 44px;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  padding: 0 2px;
-  border-bottom: 2px solid transparent;
-  color: var(--ds-text-muted);
-  font-size: 13px;
-  white-space: nowrap;
-  transition:
-    color 160ms ease,
-    border-color 160ms ease;
-
-  &:hover {
-    color: var(--ds-text-primary);
-
-    .environment-tab-icon {
-      opacity: 1;
-    }
-  }
-
-  &.is-active {
-    border-bottom-color: var(--ds-brand);
-    color: var(--ds-text-primary);
-    font-weight: 600;
-
-    .environment-tab-icon {
-      color: var(--ds-brand);
-      opacity: 1;
-    }
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--ds-focus-ring);
-    outline-offset: -2px;
-  }
-}
-
-.environment-tab-icon {
-  opacity: 0.85;
-}
-
-.environment-summary {
-  margin-left: auto;
-  padding-left: 12px;
-  color: var(--ds-text-muted);
-  font-size: 12px;
-  font-family: var(--ds-font-display);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.env-ghost-trigger {
-  display: inline-flex;
-  height: 28px;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 5px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-secondary);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    color 140ms ease,
-    background-color 140ms ease;
-
-  &:hover:not(:disabled) {
-    background: var(--ds-hover-bg);
-    color: var(--ds-text-primary);
-  }
-
-  &:disabled {
-    cursor: not-allowed;
-    opacity: 0.45;
-  }
-
-  &:focus-visible {
-    outline: 1.5px solid var(--ds-focus-ring);
-    outline-offset: 1px;
-  }
-}
-
-// =============== 工具栏 ===============
-.environment-panel {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.environment-toolbar {
-  display: flex;
-  min-height: 46px;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-}
-
-.environment-search {
-  width: min(260px, 40vw);
-  --n-padding-left: 2px !important;
-  --n-border: none !important;
-  --n-border-hover: none !important;
-  --n-border-focus: none !important;
-  --n-box-shadow-focus: none !important;
-  --n-color: transparent !important;
-  --n-color-focus: transparent !important;
-  --n-text-color: var(--ds-text-secondary) !important;
-  --n-placeholder-color: var(--ds-text-disabled) !important;
-}
-
-.environment-toolbar-actions {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.environment-toolbar-divider {
-  width: 1px;
-  height: 14px;
-  flex-shrink: 0;
-  background: var(--ds-border-default);
-}
-
-.environment-toolbar-button,
-.environment-sync-button {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  color: var(--ds-text-muted);
-  transition:
-    background-color 160ms ease,
-    color 160ms ease;
-
-  &:hover:not(:disabled) {
-    background: var(--ds-hover-bg);
-    color: var(--ds-text-primary);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--ds-focus-ring);
-    outline-offset: 1px;
-  }
-
-  &.is-active {
-    background: var(--ds-active-bg);
-    color: var(--ds-brand);
-  }
-
-  &:disabled {
-    cursor: not-allowed;
-    opacity: 0.45;
-  }
-}
-
-.environment-sync-button {
-  &:disabled {
-    cursor: progress;
-    opacity: 1;
-  }
-
-  .is-spinning {
-    animation: environment-spin 1s linear infinite;
-  }
-}
-
-@keyframes environment-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-// 说明：路径靠右排列，层级过深时左侧被裁掉，始终保留当前所在文件夹
-.environment-breadcrumb {
-  display: flex;
-  min-width: 0;
-  overflow: hidden;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  color: var(--ds-text-muted);
-  font-size: 12px;
-
-  > svg {
-    flex-shrink: 0;
-  }
-
-  button {
-    flex-shrink: 0;
-    max-width: 14rem;
-    overflow: hidden;
-    padding: 2px 6px;
-    border-radius: 4px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-
-    &:hover {
-      color: var(--ds-text-primary);
-    }
-
-    &.is-drop-target {
-      background: color-mix(in srgb, var(--ds-info) 14%, transparent);
-      color: var(--ds-info);
-    }
-  }
-}
-
-// =============== 内容区 ===============
-.environment-scroll {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  padding: 4px 0 var(--ds-page-padding-bottom);
-
-  &::-webkit-scrollbar {
-    display: none;
-    width: 0;
-    height: 0;
-  }
-
-  &.is-drop-zone {
-    --wails-drop-target: drop;
-  }
-}
-
-// 备份项的虚线边框与禁用光标已表明不可操作，名称和恢复状态保持可读。
-.environment-grid :deep(.resource-card.is-backed-up) {
-  --ds-res-off: var(--ds-text-secondary);
-  opacity: 1;
-}
-
-.environment-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(118px, 100%), 1fr));
-  gap: 12px;
-
-  &.is-mecha {
-    grid-template-columns: repeat(auto-fill, minmax(min(154px, 100%), 1fr));
-  }
-}
-
-.environment-section-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 18px 0 10px;
-  color: var(--ds-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-
-  &:first-of-type {
-    margin-top: 6px;
-  }
-
-  em {
-    color: var(--ds-text-muted);
-    font-style: normal;
-    font-weight: 400;
-    font-variant-numeric: tabular-nums;
-    font-family: var(--ds-font-display);
-  }
-}
-
-.environment-section-link {
-  margin-left: auto;
-  color: var(--ds-text-muted);
-  font-size: 12px;
-  font-weight: 400;
-
-  &:hover {
-    color: var(--ds-brand);
-  }
-}
-
-.environment-notice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 0 4px;
-  padding: 7px 8px 7px 12px;
-  border: 1px solid var(--ds-warning-border);
-  border-radius: 4px;
-  background: var(--ds-warning-bg);
-  color: var(--ds-warning);
-  font-size: 12px;
-
-  span {
-    min-width: 0;
-    flex: 1;
-  }
-}
-
-.environment-empty {
-  display: grid;
-  min-height: 11rem;
-  place-items: center;
-  align-content: center;
-  gap: 10px;
-  border: 1px dashed var(--ds-border-default);
-  border-radius: 4px;
-  color: var(--ds-text-muted);
-  font-size: 13px;
-
-  &.is-compact {
-    min-height: 6rem;
-  }
-
-  p {
-    max-width: 30rem;
-    margin: 0;
-    padding: 0 16px;
-    line-height: 1.7;
-    text-align: center;
-  }
-
-  button {
-    color: var(--ds-brand);
-    font-weight: 600;
-    text-decoration: underline;
-    text-underline-offset: 3px;
-
-    &:disabled {
-      cursor: wait;
-      opacity: 0.6;
-    }
-  }
-}
-
-.environment-drop-mask {
-  position: absolute;
-  z-index: 5;
-  inset: 8px 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 6px;
-  border: 1px dashed var(--ds-border-strong);
-  border-radius: 4px;
-  background: var(--ds-overlay-bg);
-  color: var(--ds-text-primary);
-  pointer-events: none;
-
-  svg {
-    color: var(--ds-brand);
-  }
-
-  strong {
-    font-size: 14px;
-  }
-
-  span {
-    color: var(--ds-text-muted);
-    font-size: 12px;
-  }
-}
-
-// =============== 弹窗内容 ===============
-.environment-field-group {
-  display: grid;
-  gap: 14px;
-  padding-top: 8px;
-}
-
-.environment-field {
-  display: block;
-  padding-top: 8px;
-  font-size: 13px;
-
-  > span {
-    display: block;
-    margin-bottom: 8px;
-    color: var(--ds-text-primary);
-    font-weight: 500;
-  }
-}
-
-.environment-confirm-text {
-  margin: 0;
-  padding-top: 8px;
-  color: var(--ds-text-secondary);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.environment-detail {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 14px;
-  font-size: 13px;
-}
-
-.environment-detail-grid {
-  display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr);
-  gap: 6px 12px;
-  margin: 0;
-  min-width: 0;
-
-  dt {
-    color: var(--ds-text-muted);
-    line-height: 1.65;
-  }
-
-  dd {
-    min-width: 0;
-    margin: 0;
-    overflow-wrap: anywhere;
-    color: var(--ds-text-primary);
-    line-height: 1.65;
-  }
-}
-
-.environment-detail-description {
-  word-break: break-word;
-
-  :deep(.community-emoji-text) {
-    display: inline;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  :deep(.community-emoji) {
-    width: 20px;
-    height: 20px;
-    margin: 0 2px;
-    vertical-align: -5px;
-  }
-}
-
-.environment-detail-section {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 8px;
-
-  &.is-separated {
-    padding-top: 14px;
-    border-top: 1px solid var(--ds-border-subtle);
-  }
-
-  > span {
-    color: var(--ds-text-primary);
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  > p {
-    margin: 0;
-    color: var(--ds-text-muted);
-    font-size: 12px;
-  }
-}
-
-.environment-plain-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--ds-border-subtle);
-
-  li {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 7px 2px;
-    color: var(--ds-text-primary);
-    font-size: 12px;
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-
-    & + li {
-      border-top: 1px solid var(--ds-border-subtle);
-    }
-
-    em {
-      flex-shrink: 0;
-      color: var(--ds-text-muted);
-      font-style: normal;
-      font-size: 11.5px;
-    }
-  }
-}
-
-// =============== 本机模组详情：原始 Manifest 折叠区 ===============
-.environment-manifest {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 8px;
-  padding-top: 14px;
-  border-top: 1px solid var(--ds-border-subtle);
-}
-
-.environment-manifest__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.environment-manifest__toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  color: var(--ds-text-secondary);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: color 140ms ease;
-
-  &:hover {
-    color: var(--ds-text-primary);
-  }
-
-  &:focus-visible {
-    outline: 1.5px solid var(--ds-focus-ring);
-    outline-offset: 2px;
-    border-radius: 3px;
-  }
-}
-
-.environment-manifest__chevron {
-  flex-shrink: 0;
-  transition: transform 160ms ease;
-
-  &.is-open {
-    transform: rotate(180deg);
-  }
-}
-
-.environment-manifest__copy {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  color: var(--ds-text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  transition: color 140ms ease;
-
-  &:hover {
-    color: var(--ds-text-primary);
-  }
-}
-
-.environment-code {
-  margin: 0;
-  min-width: 0;
-  max-height: 11rem;
-  overflow: auto;
-  padding: 10px 12px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-shell);
-  color: var(--ds-text-secondary);
-  font-size: 11.5px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.environment-detail-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.blueprint-detail-header {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-
-  strong {
-    flex-shrink: 0;
-  }
-}
-
-.blueprint-detail-meta {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ds-text-muted);
-  font-size: 12px;
-  font-weight: 400;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.blueprint-detail-spin {
-  height: 100%;
-}
-
-.blueprint-detail-body {
-  height: 100%;
-}
-
-// 提升权重以稳定覆盖 Naive UI 运行时注入的 .n-card 默认规则；
-// 固定标题与底栏，仅让正文区弹性收缩并内部滚动，防止详情内容超出底边。
-:global(.n-card.environment-detail-modal) {
-  width: min(640px, calc(100vw - 48px));
-  max-height: min(calc(100vh - 48px), 780px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: 8px;
-}
-
-:global(.n-card.environment-detail-modal > .n-card-header),
-:global(.n-card.environment-detail-modal > .n-card__footer) {
-  flex-shrink: 0;
-}
-
-:global(.n-card.environment-detail-modal > .n-card-content),
-:global(.n-card.environment-detail-modal > .environment-detail-modal-body) {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
+@use '../../components/dysonSphere/environment/environment-page';
 </style>

@@ -45,8 +45,6 @@ const renderTag = ({option}: {option: SelectOption}): VNodeChild => renderRow(op
 
 <style lang="scss">
 // 下拉菜单渲染在 body 下，选项行样式需全局声明（类名带前缀，不影响其它选择框）。
-// 边界：类名不得使用 icon-select 等前缀——蓝图预览会按文本特征删除第三方编辑器注入的样式（见 viewer-panel 的 isBlueprintEditorGlobalStyle），
-//       命中后本组件样式会在再次进入页面时被误删。
 .qf-select-row { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 6px; }
 .qf-select-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qf-select-blank { display: inline-block; flex: 0 0 auto; }

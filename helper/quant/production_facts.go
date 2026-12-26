@@ -154,14 +154,6 @@ func (f *ProductionFacts) ScaleShare(machines int) (*big.Rat, error) {
 	return exact.Frac(int64(machines), int64(f.MachineCount)), nil
 }
 
-// RowConfiguredGrossInput 职责：返回 machines 台机器配置满负荷时对物品 itemID 的总毛输入（含供剂）；使用：满载带宽核验；边界：不修改只读事实。
-func (f *ProductionFacts) RowConfiguredGrossInput(itemID, machines int) *big.Rat {
-	if f == nil || machines <= 0 {
-		return exact.Zero()
-	}
-	return mapLookupScaled(f.SingleMachineGrossInputs, itemID, exact.Int(int64(machines)))
-}
-
 // RowConfiguredRecipeInput 职责：返回 machines 台机器配置满负荷时纯配方槽对物品 itemID 的毛输入（不含供剂）；使用：机器入带满负荷标注与拆行容量；边界：不修改只读事实。
 func (f *ProductionFacts) RowConfiguredRecipeInput(itemID, machines int) *big.Rat {
 	if f == nil || machines <= 0 {
@@ -170,29 +162,12 @@ func (f *ProductionFacts) RowConfiguredRecipeInput(itemID, machines int) *big.Ra
 	return mapLookupScaled(f.SingleMachineRecipeInputs, itemID, exact.Int(int64(machines)))
 }
 
-// RowConfiguredSprayInput 职责：返回 machines 台机器配置满负荷时的喷涂供剂毛消耗；使用：喷涂带满负荷核验；边界：未喷涂返回 0。
-func (f *ProductionFacts) RowConfiguredSprayInput(machines int) *big.Rat {
-	if f == nil || machines <= 0 || f.SingleMachineSprayInput == nil {
-		return exact.Zero()
-	}
-	return exact.Mul(f.SingleMachineSprayInput, exact.Int(int64(machines)))
-}
-
 // RowConfiguredGrossOutput 职责：返回 machines 台机器配置满负荷时对物品 itemID 的毛输出；使用：机器出带满负荷标注与拆行容量；边界：不修改只读事实。
 func (f *ProductionFacts) RowConfiguredGrossOutput(itemID, machines int) *big.Rat {
 	if f == nil || machines <= 0 {
 		return exact.Zero()
 	}
 	return mapLookupScaled(f.SingleMachineGrossOutputs, itemID, exact.Int(int64(machines)))
-}
-
-// RowExpectedGrossInput 职责：按均匀台数份额 machines/N 返回物品 itemID 的期望毛输入（含供剂）；使用：机器带期望流量与监测器核验；边界：非法台数返回 0。
-func (f *ProductionFacts) RowExpectedGrossInput(itemID, machines int) *big.Rat {
-	share, err := f.ScaleShare(machines)
-	if err != nil {
-		return exact.Zero()
-	}
-	return mapLookupScaled(f.ExpectedGrossInputs, itemID, share)
 }
 
 // RowExpectedRecipeInput 职责：按均匀台数份额 machines/N 返回纯配方槽对物品 itemID 的期望毛输入（不含供剂）；使用：机器入带双速率标注；边界：非法台数返回 0。
@@ -220,33 +195,6 @@ func (f *ProductionFacts) RowExpectedGrossOutput(itemID, machines int) *big.Rat 
 		return exact.Zero()
 	}
 	return mapLookupScaled(f.ExpectedGrossOutputs, itemID, share)
-}
-
-// RowExpectedNetInput 职责：按均匀台数份额 machines/N 返回跨节点期望净输入；使用：行级输入端口配对；边界：非法台数返回 0。
-func (f *ProductionFacts) RowExpectedNetInput(itemID, machines int) *big.Rat {
-	share, err := f.ScaleShare(machines)
-	if err != nil {
-		return exact.Zero()
-	}
-	return mapLookupScaled(f.ExpectedNetInputs, itemID, share)
-}
-
-// RowExpectedNetOutput 职责：按均匀台数份额 machines/N 返回跨节点期望净输出；使用：行级输出端口配对；边界：非法台数返回 0。
-func (f *ProductionFacts) RowExpectedNetOutput(itemID, machines int) *big.Rat {
-	share, err := f.ScaleShare(machines)
-	if err != nil {
-		return exact.Zero()
-	}
-	return mapLookupScaled(f.ExpectedNetOutputs, itemID, share)
-}
-
-// RowExpectedLocalRecycle 职责：按均匀台数份额 machines/N 返回同线自回流期望份额；使用：回流带与优先门核算；边界：无回流返回 0。
-func (f *ProductionFacts) RowExpectedLocalRecycle(itemID, machines int) *big.Rat {
-	share, err := f.ScaleShare(machines)
-	if err != nil {
-		return exact.Zero()
-	}
-	return mapLookupScaled(f.ExpectedLocalRecycle, itemID, share)
 }
 
 // Clone 职责：深拷贝整份 ProductionFacts，隔离并发候选与终检冻结快照；使用：finalizationCloner 与独立测试；边界：nil 返回 nil。

@@ -1,9 +1,9 @@
 import {computed, nextTick, onScopeDispose, ref, watch, type Ref} from 'vue'
 
-import {accountSessionKey} from '../../pages/services/account'
+import {accountSessionKey} from '../../services/system/account'
 import {isCancelledError} from '@tanstack/vue-query'
-import {FeedbackError} from '../../services/feedback'
-import {commitFeedback, feedbackRepository, projectLocatedDetail} from '../../services/feedback-repository'
+import {FeedbackError} from '../../services/community/feedback'
+import {commitFeedback, feedbackRepository, projectLocatedDetail} from '../../services/community/feedback-repository'
 import type {StarDetail} from '../../types/feedback'
 
 const DISCUSSION_PAGE_SIZE = 20

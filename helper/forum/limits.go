@@ -186,7 +186,7 @@ func LocalDraftBindingsLimit(limits api.ForumLimits) int {
 
 // FormatByteLimit 将配置字节上限格式化为易读的 KiB / MiB / GiB 文案。
 // 职责：供错误提示与原生文件选择框标题动态展示当前生效上限。
-// 使用：InspectLocalFile、CoverPart、UploadMyBanner 与文件对话框标题构造。
+// 使用：InspectLocalFile、CoverPartWithLimit、UploadMyBanner 与文件对话框标题构造。
 // 边界：整除 1 GiB / 1 MiB / 1 KiB 时输出整数单位，否则保留一位小数。
 func FormatByteLimit(bytes int64) string {
 	const (

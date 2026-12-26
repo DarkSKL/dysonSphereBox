@@ -2,10 +2,9 @@ package environment
 
 // 文件职责：判断环境资源库 Mod 目录是否与模组市场安装器托管的插件目录重名。
 // 使用：EnvironmentManagerService 在列表、首次纳管、启用、禁用和删除 Mod 前调用。
-// 边界：只做目录名比较和只读统计，不查询数据库、不修改文件；托管目录集合由服务层从安装记录读取后传入。
+// 边界：只做目录名比较，不查询数据库、不修改文件；托管目录集合由服务层从安装记录读取后传入。
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -33,22 +32,4 @@ func IsInstallerManagedDir(managedDirs map[string]struct{}, dirName string) bool
 	}
 	_, ok := managedDirs[dirName]
 	return ok
-}
-
-// CountUnmanagedFirstLevelDirs 统计游戏侧未被安装器托管的一级 Mod 目录数量。
-// 职责：为首次同步预览统计可由环境管理纳管的 Mod 目录。
-// 使用：PreviewInitialSync 和概览构建时调用。
-// 边界：目录不存在返回 0；普通文件、模组暂存目录和安装器托管目录不计入。
-func CountUnmanagedFirstLevelDirs(root string, managedDirs map[string]struct{}) int {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return 0
-	}
-	count := 0
-	for _, entry := range entries {
-		if entry.IsDir() && !IsModStagingName(entry.Name()) && !IsInstallerManagedDir(managedDirs, entry.Name()) {
-			count++
-		}
-	}
-	return count
 }

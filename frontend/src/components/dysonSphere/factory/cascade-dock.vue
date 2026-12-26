@@ -2,8 +2,8 @@
 import {AlertTriangle, CheckCircle2, ChevronUp, Layers, Plus, Sparkles, Wrench, X} from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
-import {divRat, makeRat, mulRat, ONE_RAT, parseExactOrNumber, ratToExactInputText, ratToNumber, ZERO_RAT} from '../../../pages/services/dysonSphere/factory-exact'
-import {evaluateOilCycleFeasibility, type OilControlMode, type OilSourceRoute} from '../../../pages/services/dysonSphere/factory-oil-cycle'
+import {divRat, makeRat, mulRat, ONE_RAT, parseExactOrNumber, ratToExactInputText, ratToNumber, ZERO_RAT} from '../../../utils/dysonSphere/factory-exact'
+import {evaluateOilCycleFeasibility, type OilControlMode, type OilSourceRoute} from '../../../utils/dysonSphere/factory-oil-cycle'
 import ItemIcon from './item-icon.vue'
 
 // =============== 画布外置多级出口与油氢控制舱 ===============

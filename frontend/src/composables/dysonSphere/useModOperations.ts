@@ -1,5 +1,5 @@
 import {onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, type Ref} from 'vue';
-import {modOperations} from '../../services/installed-mod-repository';
+import {modOperations} from '../../services/dysonSphere/mod/installed-mod-repository';
 
 // =============== 页面安装器订阅 ===============
 // 说明：首次挂载和 KeepAlive 激活可以在同一帧发生，单个页面只占用一份引用。

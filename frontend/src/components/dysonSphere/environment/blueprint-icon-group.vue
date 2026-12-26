@@ -4,7 +4,7 @@ import {computed, ref, watch} from 'vue'
 import {
   resolveBlueprintIconSlots,
   type ResolvedBlueprintIcon,
-} from '../../../pages/services/dysonSphere/blueprint-icons'
+} from '../../../utils/dysonSphere/blueprint-icons'
 
 interface BlueprintIconGroupProps {
   /** 蓝图信封解析出的最多 5 个图标 ID（0 表示空槽） */

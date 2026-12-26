@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import '../../styles/activity-view.scss'
 import {ArrowLeft, RefreshCw} from '@lucide/vue'
-import {computed} from 'vue'
+import {computed, ref} from 'vue'
 import {useRouter} from 'vue-router'
 import {useThemeMode} from '../../composables/useThemeMode'
 import {useActivityView, type ViewProps} from '../../composables/community/useActivityView'
-import {activityErrorMessage} from '../../services/activity'
+import {activityErrorMessage} from '../../services/community/activity'
 import ActivityControl from './activity-control.vue'
 
 // =============== 可信宿主 ===============
@@ -13,8 +13,9 @@ import ActivityControl from './activity-control.vue'
 const props = defineProps<ViewProps>()
 const router = useRouter()
 const {isDarkMode} = useThemeMode()
-const {view, canvas, values, activeBindings, errors, feedback, failure, busyAt, locked, cannotWrite,
-  cooldown, expired, edit, editItem, dispatch, locate, link, imageFailed, refresh} = useActivityView(props)
+const canvas = ref<HTMLElement | null>(null)
+const {view, values, activeBindings, errors, feedback, failure, busyAt, locked, cannotWrite,
+  cooldown, expired, edit, editItem, dispatch, locate, link, imageFailed, refresh} = useActivityView(props, canvas)
 
 // 服务异常、旧服务端和不支持的视图分别说明，不把协议缺失当成活动下线。
 const unavailable = computed(() => {

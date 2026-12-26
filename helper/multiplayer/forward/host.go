@@ -5,10 +5,7 @@ package forward
 // 边界：只发往房主声明过的端口 G，目标地址只在本机候选中选择；成员只能传端口下标与偏移，不能指定地址。
 
 import (
-	"context"
 	"errors"
-	"fmt"
-	"io"
 	"net"
 	"strconv"
 	"sync"
@@ -311,39 +308,6 @@ func (forwarder *HostForwarder) handleTCP(stream network.Stream) {
 	Pipe(stream, target.(*net.TCPConn))
 }
 
-// Pipe 在 stream 与 TCP 连接之间双向对拷。
-// 职责：一侧 EOF 时对另一侧 CloseWrite，两侧结束后关闭，出错时 Reset；使用：房主与成员 TCP 转发；边界：阻塞直到两侧都结束。
-func Pipe(stream network.Stream, conn *net.TCPConn) {
-	pipeTCP(stream, conn, conn)
-}
-
-// pipeTCP 双向转发 TCP；职责：集中处理半关闭和错误；使用：成员可观察写入游戏的字节；边界：目标 writer 必须将数据写入 conn。
-func pipeTCP(stream network.Stream, conn *net.TCPConn, gameWriter io.Writer) {
-	var wait sync.WaitGroup
-	var failed sync.Once
-	fail := func() { failed.Do(func() { _ = stream.Reset(); _ = conn.Close() }) }
-	wait.Add(2)
-	go func() {
-		defer wait.Done()
-		if _, err := io.Copy(gameWriter, stream); err != nil {
-			fail()
-			return
-		}
-		_ = conn.CloseWrite()
-	}()
-	go func() {
-		defer wait.Done()
-		if _, err := io.Copy(stream, conn); err != nil {
-			fail()
-			return
-		}
-		_ = stream.CloseWrite()
-	}()
-	wait.Wait()
-	_ = stream.Close()
-	_ = conn.Close()
-}
-
 // handleUDP 处理 /dsbox/udp/1：新建或接回 (PeerID,sid) 会话。
 func (forwarder *HostForwarder) handleUDP(stream network.Stream) {
 	started := time.Now()
@@ -608,33 +572,4 @@ func (session *hostUDPSession) close() {
 	if stream != nil {
 		_ = stream.Reset()
 	}
-}
-
-// openStream 在已有连接上打开转发 stream 并完成握手。
-// 职责：成员侧写握手头、读状态字节；使用：LocalForwarder；边界：不主动拨号（WithNoDial），链路由 link 包维护。
-func openStream(ctx context.Context, host *p2p.Host, hostID peer.ID, protocol string, header Header) (network.Stream, byte, error) {
-	if !host.Gater.Allowed(hostID) || p2p.BestConn(host, hostID, host.RelayFallback()) == nil {
-		return nil, mpConstant.StatusUnauthorized, fmt.Errorf("游戏链路未授权或仅允许直接连接")
-	}
-	if host.RelayFallback() {
-		ctx = network.WithAllowLimitedConn(ctx, "relay-game")
-	}
-	ctx, cancel := context.WithTimeout(network.WithNoDial(ctx, "forward"), mpConstant.HandshakeTimeout)
-	defer cancel()
-	stream, err := host.NewStream(ctx, hostID, protocolID(protocol))
-	if err != nil {
-		return nil, 0, err
-	}
-	_ = stream.SetDeadline(time.Now().Add(mpConstant.HandshakeTimeout))
-	if err := WriteHeader(stream, header); err != nil {
-		_ = stream.Reset()
-		return nil, 0, err
-	}
-	var status [1]byte
-	if _, err := io.ReadFull(stream, status[:]); err != nil {
-		_ = stream.Reset()
-		return nil, 0, err
-	}
-	_ = stream.SetDeadline(time.Time{})
-	return stream, status[0], nil
 }

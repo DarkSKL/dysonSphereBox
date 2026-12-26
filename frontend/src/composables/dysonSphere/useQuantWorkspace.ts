@@ -3,19 +3,18 @@ import {useDialog, useMessage} from 'naive-ui'
 import {useRoute, useRouter} from 'vue-router'
 import {build, factorycontract, quant} from '../../../wailsjs/go/models'
 import {ClipboardSetText} from '../../../wailsjs/runtime/runtime'
-import {FactoryError, decodeFactoryWorkspaceCode, describeFactoryDataset, encodeFactoryWorkspaceCode, exportFactoryBlueprint, generateFactory, inspectFactoryBlueprint, isWorkspacePlanCode, listFactoryDatasets, renameFactoryBlueprint, solveFactory, type FactoryFailure} from '../../pages/services/dysonSphere/factory'
+import {FactoryError, decodeFactoryWorkspaceCode, describeFactoryDataset, encodeFactoryWorkspaceCode, exportFactoryBlueprint, generateFactory, inspectFactoryBlueprint, isWorkspacePlanCode, listFactoryDatasets, renameFactoryBlueprint, solveFactory, type FactoryFailure} from '../../services/dysonSphere/factory'
 import GenerationError from '../../components/dysonSphere/factory/generation-error.vue'
-import {enableGeneratedEnvironmentBlueprint, getEnvironmentBlueprintDetail, saveGeneratedEnvironmentBlueprint} from '../../pages/services/dysonSphere/environment'
-import {requestBlueprintLibrary} from '../../pages/services/dysonSphere/blueprint-navigation'
+import {enableGeneratedEnvironmentBlueprint, getEnvironmentBlueprintDetail, saveGeneratedEnvironmentBlueprint} from '../../services/dysonSphere/environment'
+import {requestBlueprintLibrary} from '../../services/dysonSphere/blueprint-navigation'
 import {createFrameCoalescer} from '../../utils/frame-coalescer'
-import {buildFactoryLayoutRequest} from '../../pages/services/dysonSphere/factory-layout'
-import {addRat, compareRat, divRat, downstreamRecipesFor, estimateDownstreamUnit, exactToInputText, formatExactDecimalDisplay, isPositiveExactValue, makeRat, MAX_RATE_EXACT_TEXT_LENGTH, mulRat, ONE_RAT, parseExactNumber, parseExactOrNumber, parseExactText, parseTargetRateText, ratToExactInputText, ratToExactNumberLike, ratToNumber, restoreTargetRateInputText, subRat, toExactInputText, type DownstreamRecipeOption, type DownstreamUnitRates} from '../../pages/services/dysonSphere/factory-exact'
-import {analyzeOilHydrogenCycle, computeActiveLocalDeliverableItems, extractCascadeChecks, normalizeDeliverItemIds, OIL_CYCLE_ITEMS, OIL_CYCLE_RECIPES, resolveRateInput, supportsOilHydrogenCycle, type OilCycleApplyParams} from '../../pages/services/dysonSphere/factory-oil-cycle'
-import type {FlowNodeOverlay} from '../../pages/services/dysonSphere/factory-graph'
-import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../pages/services/dysonSphere/blueprint-preview-host'
+import {buildFactoryLayoutRequest} from '../../utils/dysonSphere/factory-layout'
+import {addRat, compareRat, divRat, downstreamRecipesFor, estimateDownstreamUnit, exactToInputText, formatExactDecimalDisplay, isPositiveExactValue, makeRat, MAX_RATE_EXACT_TEXT_LENGTH, mulRat, ONE_RAT, parseExactNumber, parseExactOrNumber, parseExactText, parseTargetRateText, ratToExactInputText, ratToExactNumberLike, ratToNumber, restoreTargetRateInputText, subRat, toExactInputText, type DownstreamRecipeOption, type DownstreamUnitRates} from '../../utils/dysonSphere/factory-exact'
+import {analyzeOilHydrogenCycle, computeActiveLocalDeliverableItems, extractCascadeChecks, normalizeDeliverItemIds, OIL_CYCLE_ITEMS, OIL_CYCLE_RECIPES, resolveRateInput, supportsOilHydrogenCycle, type OilCycleApplyParams} from '../../utils/dysonSphere/factory-oil-cycle'
+import type {FlowNodeOverlay} from '../../utils/dysonSphere/factory-graph'
+import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../services/dysonSphere/blueprint-preview-host'
 import type {FactoryGenerationProgress} from '../../types/factory-progress'
-import {generationDebugOptions} from './useGenerationTimeline'
-import {algorithmFollow, algorithmFollowKey} from './useAlgorithmFeed'
+import {algorithmFollow, algorithmFollowKey, generationDebugOptions} from './generation-options'
 
 // 职责：定义立体预览协调契约；使用：页面把 BlueprintViewerPanel 暴露的方法注册进来。
 export interface FactoryPreviewApi {
@@ -46,7 +45,6 @@ export interface PartialConsumeSpec {
   reduceExplicitTarget?: boolean
 }
 type ExportSnapshot = {code: string; name: string; revision: number; generated: build.Result | null}
-export type PreviewState = 'idle' | 'loading' | 'ready' | 'stale' | 'error' | 'empty'
 
 // 职责：工作区输入、异步快照与只读回放；使用：生成器页面；边界：所有配方/蓝图计算只走本机 Go，前端仅组装请求和展示。
 // 实时链路：参数变化 => 防抖自动量化 => 防抖提交新生成；后端取消旧任务并串行接替，旧响应不更新当前预览。
@@ -205,7 +203,6 @@ export const useQuantWorkspace = () => {
   const importing = ref(false)
   const saving = ref(false)
   const error = ref<(FactoryFailure & {source?: 'generation'}) | null>(null)
-  const previewState = ref<PreviewState>('idle')
   const previewRevision = ref(0)
   const previewNotice = ref('')
   const showPreview = ref(true)
@@ -213,7 +210,6 @@ export const useQuantWorkspace = () => {
   // 生成与导入统一重置状态，避免新蓝图继承旧结果的折叠状态或告警；阈值内含 10000 个建筑。
   const resetPreviewState = (buildingCount: number): void => {
     showPreview.value = buildingCount <= BLUEPRINT_PREVIEW_BUILDING_LIMIT
-    previewState.value = buildingCount ? 'loading' : 'empty'
     previewNotice.value = showPreview.value ? '' : `建筑超过 ${BLUEPRINT_PREVIEW_BUILDING_LIMIT}，已折叠预览；可按需打开，不影响复制与导出`
   }
 
@@ -859,7 +855,6 @@ export const useQuantWorkspace = () => {
       generationFailed.value = false
       generatedSignature.value = ''
       code.value = ''
-      previewState.value = 'idle'
       previewNotice.value = ''
       showPreview.value = true
       selectedBuildings.value = []
@@ -908,13 +903,13 @@ export const useQuantWorkspace = () => {
     const observer = new AbortController()
     generationObserver = observer
     generationObservations.add(observer)
-    // 预览差量：调试面板显式开启，或算法可视化正在跟随（已确认无法提供完整过程快照的模式与密度组合除外）
+    // 显式调试优先；自动跟随与已就绪的蓝图预览都跳过曾被拒绝的模式和密度组合。
     const debugDeltas = generationDebugOptions.debugMode && generationDebugOptions.emitPreviewDeltas
     const followKey = algorithmFollowKey(mode.value, density.value)
     const followDeltas = algorithmFollow.active && !algorithmFollow.unsupported.has(followKey)
     const viewerReady = Boolean(previewApi?.isReady() && active.value && showPreview.value)
     const wantDeltas = debugDeltas || followDeltas || (viewerReady && !algorithmFollow.unsupported.has(followKey))
-    // 协议版本与差量发射同源：只要本次请求要推进蓝图过程预览（调试差量或算法可视化跟随），就必须请求 v4。
+    // 协议版本与差量发射同源：本次请求需要过程差量时使用 v4。
     // v3 的多候选共用同一预览通知器，差量是"每个候选依次全量替换"的合并流，蓝图无法只留一个候选。
     // 阶段事件每秒可达数十条：只保留最新文案，每帧写入一次响应式状态
     progressWriter.cancel()
@@ -947,7 +942,7 @@ export const useQuantWorkspace = () => {
         result = await run(wantDeltas)
       } catch (caught) {
         // 过程预览不得改变生成成败：该组合缺少完整过程快照时记录并改为普通生成（v3、无差量）重试一次。
-        // 之后同一模式/密度组合不再请求 v4，蓝图只剩 begin/commit 生命周期，无 delta 也不会闪白。
+        // 记录只限制后续自动请求，显式调试仍可对同一组合重新发起 v4 请求。
         const previewOnly = wantDeltas && caught instanceof FactoryError && caught.code === 'GEN_E_PROGRESS_PREVIEW'
         if (!previewOnly || disposed || generationObserver !== observer || observer.signal.aborted) throw caught
         algorithmFollow.unsupported.add(followKey)
@@ -1079,12 +1074,10 @@ export const useQuantWorkspace = () => {
     selectedProductions.value = index === null ? [] : (generated.value?.bindings ?? []).filter(binding => binding.buildingIndices.includes(index)).map(binding => binding.productionIndex)
   }
   const onPreviewReady = ({buildingCount}: {buildingCount: number}): void => {
-    previewState.value = previewStale.value ? 'stale' : buildingCount ? 'ready' : 'empty'
     if (buildingCount !== expectedBuildings.value) previewNotice.value = `预览识别 ${buildingCount} 个建筑，Go 结果 ${expectedBuildings.value} 个；导出仍以 Go 自检为准`
   }
-  const onPreviewError = ({code: failureCode, message: text}: {code: string; message: string}): void => {
+  const onPreviewError = ({message: text}: {code: string; message: string}): void => {
     previewNotice.value = text
-    if (failureCode !== 'PREVIEW_E_LIMIT') previewState.value = 'error'
   }
   // 导出前确认旧结果并校验快照一致性；名称只在输出时更新编码，不触发布局重算或预览重载。
   const allowExport = async (): Promise<ExportSnapshot | null> => {
@@ -1982,7 +1975,7 @@ export const useQuantWorkspace = () => {
     if (autoRun.value) scheduleGenerate(120)
   })
   watch(mode, value => { if (![1, 2, 3, 4].includes(value)) mode.value = 1 })
-  watch(generationSignature, () => { if (generating.value) { progressWriter.cancel(); generationProgress.value = '参数已变化，等待重新生成' }; if (code.value && !replay.value) { previewState.value = 'stale'; selectedBuildings.value = []; selectedProductions.value = [] } })
+  watch(generationSignature, () => { if (generating.value) { progressWriter.cancel(); generationProgress.value = '参数已变化，等待重新生成' }; if (code.value && !replay.value) { selectedBuildings.value = []; selectedProductions.value = [] } })
   watch(datasetKey, () => { if (initialized && !suppressDatasetWatch) void loadDataset() })
   // 页面按路径缓存。同页链接由 watcher 处理，从其他页面返回时交给激活钩子恢复。
   const routeLibraryItemId = computed(() => route.path === '/dysonSphere/blueprint-generator' ? route.query.itemId : undefined)
@@ -1994,7 +1987,7 @@ export const useQuantWorkspace = () => {
   onActivated(() => { active.value = true; if (initialized && typeof routeLibraryItemId.value === 'string') void loadLibraryItem(routeLibraryItemId.value) })
   onDeactivated(() => { active.value = false; closeActivationPrompt() })
   onBeforeUnmount(() => { window.clearTimeout(solveTimer); window.clearTimeout(generateTimer); disposed = true; progressWriter.cancel(); stopGenerationObservations(); discardActivePreview(); closeActivationPrompt(); datasetVersion++; importVersion++; encodeVersion++; solveVersion++; media?.removeEventListener('change', updateWidth) })
-  return {generationTaskId, blueprintEnabled, canUndo, canRedo, undo, redo, estimateDownstream, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, formatExact, autoRun, targetsReady, targetRateError, hasAnyDriver, canRemoveTarget, editableTargets, editableTargetFor, editTargetRate, commitTargetRate, setTargetItem, removeTarget, removeTargetByKey, addTargetItem, isExternal, toggleExternal, fixedSupplies, pinnedRecipes, extensions, deliverItemIds, activeDeliverableItems, isDeliverItem, toggleDeliverItem, extendPartialConsume, supportsOilCycle, oilCycle, applyOilCyclePreset, cascadeLogisticsChecks, seedInputs, inputItemOptions, recipeById, recipeNameById, overrideForRecipe, updateOverrideByRecipe, buildingOptionsForRecipe, sprayModesForRecipe, fixedSupplyOf, seedInputOf, pinnedRecipeOf, isExtensionRecipe, downstreamRecipes, addSeedInput, updateSeedInput, removeSeedInput, setFixedSupply, removeFixedSupply, pinRecipe, updatePinnedRecipe, unpinRecipe, removeExtension, extendTargetContinue, extendTargetAsInput, convertTargetToSeedInput, extendBranchTarget, extendForwardConsume, promoteDerivedTarget, flowOverlay, planCodeVisible, planCodeTab, planCodeText, planCodeImportText, planCodeEncoding, planCodeDecoding, planCodeError, openPlanCodeModal, encodePlanCode, copyPlanCode, importPlanCode, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewState, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
+  return {generationTaskId, blueprintEnabled, canUndo, canRedo, undo, redo, estimateDownstream, machineChoices, selectedMachine, selectMachine, selectedSpray, selectSpray, sprayAvailable, customName, autoName, nameIsAuto, zones, zoneOfProduction, activeZone, focusZone, number, formatExact, autoRun, targetsReady, targetRateError, hasAnyDriver, canRemoveTarget, editableTargets, editableTargetFor, editTargetRate, commitTargetRate, setTargetItem, removeTarget, removeTargetByKey, addTargetItem, isExternal, toggleExternal, fixedSupplies, pinnedRecipes, extensions, deliverItemIds, activeDeliverableItems, isDeliverItem, toggleDeliverItem, extendPartialConsume, supportsOilCycle, oilCycle, applyOilCyclePreset, cascadeLogisticsChecks, seedInputs, inputItemOptions, recipeById, recipeNameById, overrideForRecipe, updateOverrideByRecipe, buildingOptionsForRecipe, sprayModesForRecipe, fixedSupplyOf, seedInputOf, pinnedRecipeOf, isExtensionRecipe, downstreamRecipes, addSeedInput, updateSeedInput, removeSeedInput, setFixedSupply, removeFixedSupply, pinRecipe, updatePinnedRecipe, unpinRecipe, removeExtension, extendTargetContinue, extendTargetAsInput, convertTargetToSeedInput, extendBranchTarget, extendForwardConsume, promoteDerivedTarget, flowOverlay, planCodeVisible, planCodeTab, planCodeText, planCodeImportText, planCodeEncoding, planCodeDecoding, planCodeError, openPlanCodeModal, encodePlanCode, copyPlanCode, importPlanCode, exportWorkspace, previewRevision, itemRecipeChoices, active, datasets, datasetKey, detail, targets, itemMap, itemOptions, targetOptionsFor, mineralized, fixedNum, effectiveFixedNum, automaticSurface, sprayItself, spaceCost, powerCost, mode, density, denseLatitudeZone, denseLatitudeOptions, denseLatitudeOption, denseLatitudeError, name, layout, surfaceLayout, plan, generated, generatedFlowGraph, inspection, code, replay, loadingDataset, solving, generating, generationFailed, generationProgress, importing, saving, error, previewNotice, showPreview, narrow, selectedBuildings, selectedProductions, focusIndex, focusRevision, importVisible, importText, sourceName, quantStale, previewStale, expectedBuildings, warnings, itemName, recipeOptions, selectedRecipe, overrideFor, updateRecipe, updateOverride, buildingOptions, sprayModes, pointOptions, calculate, generate, loadCode, importFile, recalculateImport, selectProduction, onBuildingSelect, onPreviewReady, onPreviewError, copy, download, save, openLibrary, addTarget, setExternal, registerPreviewApi, discardActivePreview}
 }
 
 // planZoneFallback 职责：生成前按量化归属预估分区；使用：节点图着色；边界：与 Go planZones 规则一致，生成后以 Go 结果为准。

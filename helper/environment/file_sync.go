@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	envpath "DysonSphereBox/helper/environment/pathops"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"DysonSphereBox/utils"
 )
@@ -68,6 +69,25 @@ func (plan ImportedFilePlan) SyncEvidence(relativePath string) SyncedFilePlan {
 	}
 }
 
+// RetargetModPlans 重新定位首次纳管后的同步证据。
+// 职责：首次纳管复制方向是游戏到资源库，需要把同步记录改回资源库源文件到游戏目标文件。
+// 使用：syncExistingMods 保存同步记录前调用。
+// 边界：gameRoot 是 plugins 下的一级 Mod 目录；相对路径从 BepInEx 开始，不重新计算 hash。
+func RetargetModPlans(plans []SyncedFilePlan, libraryRoot string, gameRoot string) []SyncedFilePlan {
+	retargeted := make([]SyncedFilePlan, 0, len(plans))
+	for _, plan := range plans {
+		relativePath := filepath.FromSlash(plan.RelativePath)
+		retargeted = append(retargeted, SyncedFilePlan{
+			SourcePath:   filepath.Join(libraryRoot, relativePath),
+			TargetPath:   filepath.Join(gameRoot, relativePath),
+			RelativePath: filepath.ToSlash(filepath.Join("plugins", filepath.Base(gameRoot), relativePath)),
+			SHA256:       plan.SHA256,
+			FileSize:     plan.FileSize,
+		})
+	}
+	return retargeted
+}
+
 // ExtractZipToDirectorySafely 将 zip 文件安全解压到目标目录。
 // 职责：逐条清洗 zip 条目并防止路径穿越，供导入流程先落入临时目录。
 // 使用：ImportMod 和市场 PrepareImport 处理已选定的 zip 包时调用。
@@ -86,38 +106,6 @@ func ExtractZipToDirectorySafely(zipPath string, destinationDir string) error {
 		return fmt.Errorf("解压 zip 文件失败: %w", err)
 	}
 	return nil
-}
-
-// CopyDirectoryMirrorSafely 职责：按完整目录复制并返回最终文件证据。
-// 使用：单目录镜像；边界：仅允许新增或复用完全相同的目录，不能向旧目录补写部分文件。
-func CopyDirectoryMirrorSafely(sourceRoot string, targetRoot string) ([]SyncedFilePlan, error) {
-	targetRoot = cleanResourcePath(targetRoot)
-	if targetRoot == "" {
-		return nil, fmt.Errorf("目标目录为空")
-	}
-	plans, _, err := CopyDirectoryAsNameSafely(sourceRoot, filepath.Dir(targetRoot), filepath.Base(targetRoot))
-	return plans, err
-}
-
-// CopyDirectoryIntoRootSafely 职责：保持源目录基名入库；使用：单包目录导入；边界：不改名、不合并、不解压。
-func CopyDirectoryIntoRootSafely(sourceDir string, targetRoot string) ([]SyncedFilePlan, string, error) {
-	return CopyDirectoryAsNameSafely(sourceDir, targetRoot, filepath.Base(sourceDir))
-}
-
-// CopyDirectoryAsNameSafely 职责：按选定名称导入单包，复用批处理的完整比对和暂存。
-// 使用：调用方已准备好来源与名称；边界：只接受单段目录名，冲突时保留旧目录原状。
-func CopyDirectoryAsNameSafely(sourceDir string, targetRoot string, targetName string) ([]SyncedFilePlan, string, error) {
-	targetRoot = cleanResourcePath(targetRoot)
-	sources := []ModImportSource{{Directory: cleanResourcePath(sourceDir), Name: targetName}}
-	var files []SyncedFilePlan
-	err := ImportModDirectories(sources, targetRoot, targetRoot, func(imported []ImportedModDirectory) error {
-		files = imported[0].Files
-		return nil
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	return files, filepath.Join(targetRoot, targetName), nil
 }
 
 // CopySingleFileSafely 将单个文件复制到目标路径。
@@ -405,7 +393,7 @@ func MovePathWithinRootSafely(root string, sourcePath string, targetPath string)
 	if _, err := os.Stat(sourcePath); err != nil {
 		return fmt.Errorf("源路径不可用: %w", err)
 	}
-	if pathExists(targetPath) {
+	if envpath.Occupied(targetPath) {
 		return fmt.Errorf("目标路径已存在: %s", targetPath)
 	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
@@ -457,7 +445,7 @@ func MoveFileToSnapshotSafely(sourcePath string, snapshotRoot string, relativePa
 	if !fileops.IsSubPath(snapshotRoot, snapshotPath) {
 		return "", fmt.Errorf("快照路径越界: %s", snapshotPath)
 	}
-	if pathExists(snapshotPath) {
+	if envpath.Occupied(snapshotPath) {
 		return "", fmt.Errorf("快照文件已存在: %s", snapshotPath)
 	}
 	if err := os.MkdirAll(filepath.Dir(snapshotPath), 0755); err != nil {
@@ -555,17 +543,4 @@ func isDirectoryNotEmptyError(err error) bool {
 	return strings.Contains(message, "directory not empty") ||
 		strings.Contains(message, "not empty") ||
 		strings.Contains(message, "目录不是空的")
-}
-
-// pathExists 判断文件或目录是否存在。
-// 职责：供文件 helper 在写入、移动和删除前做保守冲突检测。
-// 使用：MovePathWithinRootSafely 与 MoveFileToSnapshotSafely 调用。
-// 边界：访问失败且不是不存在时保守视为存在。
-func pathExists(path string) bool {
-	if _, err := os.Stat(path); err == nil {
-		return true
-	} else if os.IsNotExist(err) {
-		return false
-	}
-	return true
 }
