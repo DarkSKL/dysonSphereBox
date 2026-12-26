@@ -1365,6 +1365,72 @@
     }
   },
   {
+    "name": "search_market_resources",
+    "description": "按关键词、资源类型、分类、作者与排序筛选查询资源市场资源摘要；需要先在界面登录并验证账号，未登录会被拒绝，不返回详情正文与文件内容",
+    "domain": "community",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "authorId": {
+          "default": 0,
+          "description": "作者账号编号，0 表示不限",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "categoryId": {
+          "default": 0,
+          "description": "资源分类编号，0 表示不限",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keyword": {
+          "default": "",
+          "description": "标题或简介关键词，去除首尾空白后最多 80 个字符",
+          "maxLength": 80,
+          "type": "string"
+        },
+        "modCategoryId": {
+          "default": 0,
+          "description": "模组分类编号，0 表示不限",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "default": 1,
+          "description": "页码，从 1 开始",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 20,
+          "description": "每页条数，1 到 100，默认 20",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "resourceType": {
+          "default": "",
+          "description": "资源类型筛选，可用逗号分隔多个值：mod 模组、blueprint 蓝图、save 存档、mecha 机甲、shell 球壳",
+          "type": "string"
+        },
+        "sort": {
+          "default": "latest",
+          "description": "排序方式：latest 最新、likes 点赞、downloads 下载、rating 评分",
+          "enum": [
+            "latest",
+            "likes",
+            "downloads",
+            "rating"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
     "name": "search_mods",
     "description": "搜索 Thunderstore Mod，返回分页摘要",
     "domain": "read",

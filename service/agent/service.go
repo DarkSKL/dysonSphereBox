@@ -25,6 +25,7 @@ import (
 	"DysonSphereBox/service/environment"
 	"DysonSphereBox/service/factory"
 	"DysonSphereBox/service/forum"
+	"DysonSphereBox/service/market"
 	"DysonSphereBox/service/modDependence"
 	"DysonSphereBox/service/multiplayer"
 	"DysonSphereBox/service/system"
@@ -53,6 +54,8 @@ type Dependencies struct {
 	SystemEnvironment *system.EnvironmentService
 	// Forum 职责：社区论坛业务服务；使用：论坛帖子/回复只读查询与帖子/评论回复写入；边界：不执行发帖、举报、删除或本地文件操作。
 	Forum *forum.ForumService
+	// Market 职责：社区资源市场业务服务；使用：资源市场筛选查询只读工具；边界：仅调用登录态查询方法，不执行发布、下载或治理操作。
+	Market *market.MarketService
 	// Seed 职责：地图种子任务到前端 WASM Worker 的桥接服务；使用：种子搜索/查询 MCP 工具；边界：不读取文件或数据库。
 	Seed *system.SeedService
 }
