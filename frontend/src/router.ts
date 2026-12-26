@@ -11,6 +11,7 @@ export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     ...routes,
+    {path: '/system/dashboard', redirect: '/dysonSphere'},
     {path: '/community/co-creator', redirect: to => ({...activityTarget('co-creator'), query: to.query, hash: to.hash})},
   ],
 })

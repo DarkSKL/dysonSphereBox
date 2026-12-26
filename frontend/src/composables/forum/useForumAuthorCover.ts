@@ -1,6 +1,6 @@
 import {computed, ref, watch} from 'vue'
-import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
-import {buildForumAuthorBannerUrl} from '../../services/forum'
+import {serverAddressReady, serverEffectiveAddress} from '../../services/system/server'
+import {buildForumAuthorBannerUrl} from '../../services/forum/forum'
 import {resolveBannerImageUrl} from '../../utils/community'
 
 /** 名片封面优先使用作者自定义横幅，缺失或加载失败时回退到头衔底图。 */

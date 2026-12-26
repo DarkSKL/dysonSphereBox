@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import {ArrowRight, Clock3} from '@lucide/vue'
 import {computed} from 'vue'
-import {resolveCatalogEntry} from '../../../pages/services/encyclopedia/catalog'
-import {formatProbability, formatProperty} from '../../../pages/services/encyclopedia/catalog-core'
+import {resolveCatalogEntry} from '../../../services/encyclopedia/catalog'
+import {formatProbability, formatProperty} from '../../../utils/encyclopedia/catalog-core'
 import type {EncyclopediaEntry, EncyclopediaKey} from '../../../types/encyclopedia'
 import EntryIcon from './entry-icon.vue'
 

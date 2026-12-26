@@ -25,7 +25,7 @@ import {
   pruneStaleViteDevLocks,
 } from '../frontend/tools/vite-lock.mjs';
 
-// 文件职责：统一编排全自动热重载开发服务器——t=0 并行预热 Vite、按绑定接口面指纹按需热生成 frontend/wailsjs/go、直接构建与原子热重启桌面端，彻底绕过 wails dev 启动 watcher 扫描 node_modules 耗时过长的问题。
+// 文件职责：并行启动 Vite、悬浮页构建和桌面端编译，按 Go 依赖图的变化决定是否重新生成绑定或重启桌面端。
 // 使用：由 scripts/dev.bat 调用，支持 --bindings、-skipbindings、-nogorebuild、-devserver、-loglevel、-tags、-appargs、-browser、-debug、-f、-race、--bypass-lock。
 // 边界：不替代 go mod tidy；增删 go.mod 第三方依赖后请先手动执行一次 go mod tidy；生产打包仍走 wails build / npm run build。
 
@@ -194,8 +194,8 @@ function ensureWindowsDevManifest(binaryPath, wailsConfig) {
   writeFileSync(manifestPath, rendered, 'utf8');
 }
 
-/** 探测从指定端口起的可用空闲端口。 */
-function findFreePort(startPort = 5173) {
+/** 从指定的非零端口开始，顺序探测可用的本机端口。 */
+function findFreePort(startPort) {
   return new Promise((resolvePort, rejectPort) => {
     const tryPort = port => {
       const server = createServer();
@@ -208,9 +208,7 @@ function findFreePort(startPort = 5173) {
         }
       });
       server.listen(port, '127.0.0.1', () => {
-        const address = server.address();
-        const chosen = typeof address === 'object' && address ? address.port : port;
-        server.close(() => resolvePort(chosen));
+        server.close(() => resolvePort(port));
       });
     };
     tryPort(startPort);
@@ -339,8 +337,8 @@ function syncDirectoryDiff(sourceDir, targetDir) {
 
 let bindingsRunSeq = 0;
 
-/** 单次生成 Wails Go 绑定（隔离 staging + 差异同步）。 */
-async function generateBindingsOnce({silentOnCompileError = false, reason = 'startup', wailsConfig = null} = {}) {
+/** 在临时目录生成并按差异同步绑定，返回退出码。热更新时由并行的桌面编译输出编译错误。 */
+async function generateBindingsOnce(reason) {
   const stageDir = resolve(TMP_DIR, `wails-bindings-stage-${process.pid}-${++bindingsRunSeq}`);
   const stageOutDir = resolve(stageDir, 'out');
   const ext = process.platform === 'win32' ? '.exe' : '';
@@ -348,10 +346,9 @@ async function generateBindingsOnce({silentOnCompileError = false, reason = 'sta
   const t0 = performance.now();
   try {
     mkdirSync(stageOutDir, {recursive: true});
-    const baseConfig = wailsConfig ?? readWailsConfig();
-    const tsGen = baseConfig?.bindings?.ts_generation ?? {};
+    const tsGen = wailsConfig?.bindings?.ts_generation ?? {};
     const stageConfig = {
-      ...baseConfig,
+      ...wailsConfig,
       wailsjsdir: stageOutDir,
     };
     delete stageConfig.projectdir;
@@ -363,11 +360,11 @@ async function generateBindingsOnce({silentOnCompileError = false, reason = 'sta
       {cwd: ROOT_DIR},
     );
     if (buildRes.code !== 0) {
-      if (!silentOnCompileError) {
+      if (reason === 'startup') {
         if (buildRes.stdout) process.stdout.write(buildRes.stdout);
         if (buildRes.stderr) process.stderr.write(buildRes.stderr);
       }
-      return {code: buildRes.code, diff: null, elapsed: ((performance.now() - t0) / 1000).toFixed(2)};
+      return buildRes.code;
     }
 
     const runRes = await runCommandCaptured(binaryPath, [], {
@@ -382,13 +379,13 @@ async function generateBindingsOnce({silentOnCompileError = false, reason = 'sta
     if (runRes.code !== 0) {
       if (runRes.stdout) process.stdout.write(runRes.stdout);
       if (runRes.stderr) process.stderr.write(runRes.stderr);
-      return {code: runRes.code, diff: null, elapsed: ((performance.now() - t0) / 1000).toFixed(2)};
+      return runRes.code;
     }
 
     const stageWailsJsDir = resolve(stageOutDir, 'wailsjs');
     if (!existsSync(stageWailsJsDir)) {
       console.error('[dev] Bindings 生成完成但未找到 staging 产物目录:', stageWailsJsDir);
-      return {code: 1, diff: null, elapsed: ((performance.now() - t0) / 1000).toFixed(2)};
+      return 1;
     }
     const diff = syncDirectoryDiff(stageWailsJsDir, WAILS_JS_DIR);
     const totalChanged = diff.added + diff.updated + diff.removed;
@@ -400,7 +397,7 @@ async function generateBindingsOnce({silentOnCompileError = false, reason = 'sta
     } else {
       console.log(`[dev] Bindings 热更新完成（${elapsed}s，新增 ${diff.added} / 更新 ${diff.updated} / 删除 ${diff.removed}），前端 Vite 将自动热重载。`);
     }
-    return {code: 0, diff, elapsed};
+    return 0;
   } finally {
     try {
       rmSync(stageDir, {recursive: true, force: true});
@@ -514,9 +511,8 @@ ensureWindowsDevManifest(APP_BINARY_PATH, wailsConfig);
 
 const savedState = readSavedState();
 const surfaceFileCache = savedState.files;
-const initialFingerprints = computeBackendFingerprints(ROOT_DIR, surfaceFileCache);
-const initialFingerprint = initialFingerprints.bindingFingerprint;
-const initialSourceFingerprint = initialFingerprints.sourceFingerprint;
+const {bindingFingerprint: initialFingerprint, sourceFingerprint: initialSourceFingerprint} =
+  computeBackendFingerprints(ROOT_DIR, surfaceFileCache);
 const needsInitialBindings = !cliOpts.skipBindings && (
   cliOpts.forceBindings || !hasGeneratedBindings() || savedState.fingerprint !== initialFingerprint
 );
@@ -578,10 +574,8 @@ if (needsInitialBindings) {
   console.log('[dev] Go 绑定接口未变更，跳过启动期 bindings，并行启动 Vite 与编译桌面端...');
 }
 
-const [bindingsInitRes, devBuildInitRes, viteReadyRes, petBuild] = await Promise.all([
-  needsInitialBindings
-    ? generateBindingsOnce({silentOnCompileError: false, reason: 'startup', wailsConfig})
-    : Promise.resolve({code: 0}),
+const [bindingsCode, devBuildInitRes, viteReadyRes, petBuild] = await Promise.all([
+  needsInitialBindings ? generateBindingsOnce('startup') : 0,
   buildDevBinary(APP_NEXT_BINARY_PATH, cliOpts),
   waitForTcpPort(vitePort, {timeoutMs: 30000, abortCheck: () => viteExited}).catch(err => {
     console.error(`[dev] ${err.message}`);
@@ -592,7 +586,7 @@ const [bindingsInitRes, devBuildInitRes, viteReadyRes, petBuild] = await Promise
 
 if (petBuild.stdout) process.stdout.write(petBuild.stdout);
 if (petBuild.stderr) process.stderr.write(petBuild.stderr);
-if (bindingsInitRes.code !== 0 || devBuildInitRes.code !== 0 || viteReadyRes !== 'ok' || viteExited || petBuild.code !== 0) {
+if (bindingsCode !== 0 || devBuildInitRes.code !== 0 || viteReadyRes !== 'ok' || viteExited || petBuild.code !== 0) {
   await shutdownAll(1);
 }
 
@@ -706,7 +700,7 @@ async function restartDesktopAfterBuild(buildRes) {
   }
 }
 
-/** 启动统一后端文件监听（自动发现并监听全部非忽略顶层后端目录，毫秒级就绪，零 node_modules 遍历开销）。 */
+/** 监听可用的后端目录，按可达源码和绑定声明的变化分别决定编译与绑定生成。 */
 function startUnifiedBackendWatcher(startBindingFingerprint, startSourceFingerprint) {
   let lastSyncedFingerprint = startBindingFingerprint;
   let lastBuiltSourceFingerprint = startSourceFingerprint;
@@ -743,28 +737,22 @@ function startUnifiedBackendWatcher(startBindingFingerprint, startSourceFingerpr
         const goSourceChanged = currentSourceFingerprint !== lastBuiltSourceFingerprint;
 
         // 非 Go 文件删改、_test.go 变更、空目录或 Windows 父目录元数据抖动不产生 Go 源码差异，直接跳过。
-        if (!bindingsChanged && !goSourceChanged) {
-          if (!pendingReload) break;
-          continue;
-        }
+        if (!bindingsChanged && !goSourceChanged) break;
 
         if (bindingsChanged) {
           console.log('[dev] 检测到后端新模块或绑定签名变更，并行热生成 bindings + 重编译桌面端...');
-          const tasks = [
-            generateBindingsOnce({silentOnCompileError: true, reason: 'hot-reload', wailsConfig}),
-            cliOpts.noGoRebuild ? Promise.resolve({code: 0, elapsed: '0.00'}) : buildDevBinary(APP_NEXT_BINARY_PATH, cliOpts),
-          ];
-          const [bindingsRes, buildRes] = await Promise.all(tasks);
-          if (bindingsRes.code === 0) {
+          const [code, buildRes] = await Promise.all([
+            generateBindingsOnce('hot-reload'),
+            cliOpts.noGoRebuild ? null : buildDevBinary(APP_NEXT_BINARY_PATH, cliOpts),
+          ]);
+          if (code === 0) {
             lastSyncedFingerprint = currentBindingFingerprint;
             saveState(currentBindingFingerprint, surfaceFileCache);
           } else {
             console.log('[dev] Bindings 热生成暂缓（Go 代码尚未编译通过，修复保存后将自动重试）。');
           }
-          if (!cliOpts.noGoRebuild) {
-            if (await restartDesktopAfterBuild(buildRes)) {
-              lastBuiltSourceFingerprint = currentSourceFingerprint;
-            }
+          if (buildRes && await restartDesktopAfterBuild(buildRes)) {
+            lastBuiltSourceFingerprint = currentSourceFingerprint;
           }
         } else if (!cliOpts.noGoRebuild) {
           console.log('[dev] 检测到 Go 内部实现变更（跳过 bindings），正在热重编译桌面端...');

@@ -15,7 +15,7 @@ import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, wa
 
 import {claimDomFileDrop, hasDraggedFiles, retainWailsFileDrop} from '../../services/wails-file-drop'
 import {feedbackPreview, type DraftFeedbackImage, type ReplyTarget} from '../../types/feedback'
-import type {ForumEmojiItem} from '../../utils/forum-emojis'
+import type {ForumEmojiItem} from '../../utils/forum/forum-emojis'
 import {
   checkFeedbackStarPrecheck,
   type DEFAULT_FEEDBACK_PRECHECK,
@@ -23,7 +23,7 @@ import {
 } from '../../utils/moderation-feedback'
 import CommunityEmojiEditor from '../common/community-emoji-editor.vue'
 import ModerationGuidanceCard from '../common/moderation-guidance-card.vue'
-import ForumEmojiPicker from '../forum/forum-emoji-picker.vue'
+import ForumEmojiPicker from '../forum/editor/forum-emoji-picker.vue'
 import StarDraftImages from './star-draft-images.vue'
 
 export type CardComposerMode = 'comment' | 'edit' | 'supplement'

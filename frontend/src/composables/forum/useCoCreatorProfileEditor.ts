@@ -1,9 +1,9 @@
 import {computed, ref, shallowRef, watch} from 'vue'
 
-import {accountSessionKey, accountUser} from '../../pages/services/account'
-import {CoCreatorError, coCreatorErrorMessage} from '../../services/cocreator'
-import {coCreatorActions, coCreatorRepository} from '../../services/cocreator-repository'
-import {forumRepository} from '../../services/forum-repository'
+import {accountSessionKey, accountUser} from '../../services/system/account'
+import {CoCreatorError, coCreatorErrorMessage} from '../../services/community/cocreator'
+import {coCreatorActions, coCreatorRepository} from '../../services/community/cocreator-repository'
+import {forumRepository} from '../../services/forum/forum-repository'
 import {
   COCREATOR_PROFILE_LIMITS, isSafeCoCreatorHttpsUrl,
   type CoCreatorProfile, type CoCreatorProject, type CoCreatorSocialLink,

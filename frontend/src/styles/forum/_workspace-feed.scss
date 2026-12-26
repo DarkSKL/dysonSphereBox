@@ -1,0 +1,1126 @@
+.forum-view-host {
+  height: 100%;
+}
+
+.forum-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  color: var(--ds-text-primary);
+
+  &.is-padded {
+    padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 0;
+  }
+}
+
+// 说明：将常规视图外围留白归属到各过渡分支自身，确保发帖工作台（全幅）与常规视图之间执行 out-in 过渡时，
+//       退场视图不会因父容器 padding 立即跳变而发生内缩、拉伸或触发二次排版。
+.forum-stage-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 0;
+  overflow: hidden;
+}
+
+.forum-stage-view {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.forum-empty-gate {
+  margin: auto;
+  text-align: center;
+  max-width: 420px;
+
+  h2 {
+    margin: 0 0 10px;
+    font-size: 19px;
+    font-weight: 700;
+  }
+
+  p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--ds-text-muted);
+    line-height: 1.8;
+  }
+}
+
+// =============== 单行分类命令轨 ===============
+// 说明：统一 44px 基准行高使左侧「分类 + 只看精华」筛选组与右侧「搜索 + 视图切换 + 刷新」工具组严格共线居中，
+//       去除多余套框与双层描边，保持克制原生桌面工具质感。
+.forum-command-rail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  flex-shrink: 0;
+}
+
+.rail-filters {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  min-width: 0;
+  align-self: stretch;
+}
+
+.category-tabs {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 20px;
+  min-width: 0;
+}
+
+.category-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      color: var(--ds-text-primary);
+    }
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: -4px;
+    border-radius: 3px;
+  }
+
+  &.is-active {
+    color: var(--ds-text-primary);
+    font-weight: 600;
+
+    &::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      border-radius: 1px;
+      background: var(--ds-brand);
+    }
+  }
+
+  &.is-skeleton {
+    cursor: default;
+    pointer-events: none;
+  }
+}
+
+.rail-divider {
+  align-self: center;
+  width: 1px;
+  height: 14px;
+  background: var(--ds-border-default);
+  flex-shrink: 0;
+}
+
+.rail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.featured-filter-btn {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      color: var(--ds-text-primary);
+      background: var(--ds-hover-bg);
+    }
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+
+  &.is-active {
+    border-color: color-mix(in srgb, var(--ds-featured-accent) 34%, transparent);
+    background: color-mix(in srgb, var(--ds-featured-accent) 11%, transparent);
+    color: var(--ds-featured-text);
+    font-weight: 600;
+
+    .featured-filter-icon {
+      color: var(--ds-featured-accent);
+      fill: currentColor;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      &:hover {
+        border-color: color-mix(in srgb, var(--ds-featured-accent) 52%, transparent);
+        background: color-mix(in srgb, var(--ds-featured-accent) 16%, transparent);
+      }
+    }
+  }
+}
+
+.featured-filter-icon {
+  flex-shrink: 0;
+  color: currentColor;
+  transition: color 140ms ease;
+}
+
+.forum-search-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: clamp(190px, 21vw, 248px);
+  height: 30px;
+  padding: 0 6px 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--ds-border-subtle);
+  background: color-mix(in srgb, var(--ds-text-primary) 3.5%, transparent);
+  transition: border-color 140ms ease, background-color 140ms ease;
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      border-color: var(--ds-border-default);
+      background: color-mix(in srgb, var(--ds-text-primary) 5%, transparent);
+    }
+  }
+
+  &:focus-within {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-bg-panel-elevated);
+  }
+
+  input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--ds-text-primary);
+    font: inherit;
+    font-size: 12.5px;
+    line-height: 1.4;
+    padding: 0 5px;
+
+    &::placeholder {
+      color: var(--ds-text-muted);
+    }
+  }
+}
+
+.forum-search-icon {
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+}
+
+.forum-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease;
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      color: var(--ds-text-primary);
+      background: var(--ds-hover-bg);
+    }
+  }
+}
+
+.rail-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--ds-border-subtle);
+  background: color-mix(in srgb, var(--ds-text-primary) 3.5%, transparent);
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      border-color: var(--ds-border-default);
+      background: color-mix(in srgb, var(--ds-text-primary) 5.5%, transparent);
+      color: var(--ds-text-primary);
+    }
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+
+  &.is-active {
+    border-color: color-mix(in srgb, var(--ds-brand) 36%, transparent);
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+    font-weight: 600;
+
+    .rail-sort-caret {
+      opacity: 0.9;
+    }
+  }
+}
+
+.rail-sort-caret {
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+.layout-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ds-text-primary) 4.5%, transparent);
+  flex-shrink: 0;
+}
+
+.layout-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover:not(.is-active) {
+      color: var(--ds-text-primary);
+    }
+  }
+
+  &:active {
+    transform: scale(0.95);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: -1px;
+  }
+
+  &.is-active {
+    background: var(--ds-bg-panel-elevated);
+    color: var(--ds-text-primary);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 0 0 0.5px var(--ds-border-subtle);
+  }
+}
+
+:root[data-theme='dark'] .layout-switch-btn.is-active {
+  background: var(--ds-active-bg);
+  color: var(--ds-brand);
+  box-shadow: none;
+}
+
+.rail-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover:not(:disabled) {
+      color: var(--ds-text-primary);
+      background: var(--ds-hover-bg);
+    }
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+
+  &.is-loading svg {
+    animation: forum-spin 0.85s linear infinite;
+  }
+}
+
+// =============== 广场帖子流 ===============
+.chronicle-stage {
+  container: forum-plaza / inline-size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+// 独立浮层保留列表几何尺寸，用户应用新数据后再主动回到顶部。
+.forum-list-update,
+.forum-detail-unavailable {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  font-size: 13px;
+}
+
+.forum-list-update {
+  position: absolute;
+  inset: 8px auto auto 50%;
+  z-index: 2;
+  translate: -50% 0;
+  white-space: nowrap;
+
+  &:hover {
+    border-color: var(--ds-brand);
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--ds-brand);
+    outline-offset: 2px;
+  }
+}
+
+.forum-detail-unavailable {
+  flex: none;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+
+  :deep(.n-button) {
+    flex: none;
+  }
+}
+
+.forum-cache-notice-enter-active,
+.forum-cache-notice-leave-active {
+  transition: opacity 140ms ease;
+}
+
+.forum-cache-notice-enter-from,
+.forum-cache-notice-leave-to {
+  opacity: 0;
+}
+
+.ds-page-animations-off .forum-cache-notice-enter-active,
+.ds-page-animations-off .forum-cache-notice-leave-active {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .forum-cache-notice-enter-active,
+  .forum-cache-notice-leave-active {
+    transition: none;
+  }
+}
+
+.chronicle-list,
+.chronicle-loading {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0 0 76px;
+
+  // =============== 广场帖子网格布局（通透画廊式容器响应） ===============
+  // 说明：按广场舞台容器宽度在 2～6 列间响应式切换，常规桌面窗口默认呈现一行 4～5 张通透卡片；
+  //       加大行距让无外框卡片的封面与下方标题形成明确归属感。
+  &.is-grid {
+    --forum-grid-columns: 2;
+    display: grid;
+    grid-template-columns: repeat(var(--forum-grid-columns), minmax(0, 1fr));
+    align-content: start;
+    align-items: stretch;
+    column-gap: 16px;
+    row-gap: 22px;
+    padding: 18px 2px 84px;
+
+    > .forum-state-box.is-empty {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
+@container forum-plaza (min-width: 540px) {
+  .chronicle-list.is-grid,
+  .chronicle-loading.is-grid {
+    --forum-grid-columns: 3;
+  }
+}
+
+@container forum-plaza (min-width: 740px) {
+  .chronicle-list.is-grid,
+  .chronicle-loading.is-grid {
+    --forum-grid-columns: 4;
+  }
+}
+
+@container forum-plaza (min-width: 960px) {
+  .chronicle-list.is-grid,
+  .chronicle-loading.is-grid {
+    --forum-grid-columns: 5;
+  }
+}
+
+@container forum-plaza (min-width: 1280px) {
+  .chronicle-list.is-grid,
+  .chronicle-loading.is-grid {
+    --forum-grid-columns: 6;
+  }
+}
+
+.chronicle-grid-item {
+  display: flex;
+  min-width: 0;
+}
+
+.forum-grid-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.forum-grid-skeleton__media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background-color: var(--ds-bg-panel);
+  background-image: url('../../assets/images/community/card-loading-light.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+:root[data-theme='dark'] .forum-grid-skeleton__media {
+  background-color: #080e1a;
+  background-image: url('../../assets/images/community/card-loading-dark.webp');
+}
+
+.forum-grid-skeleton__cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: transparent;
+}
+
+.forum-grid-skeleton__body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 0 2px;
+}
+
+.forum-grid-skeleton__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.forum-grid-skeleton__author {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.forum-grid-skeleton__avatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+.chronicle-row {
+  display: grid;
+  grid-template-columns: 112px 148px minmax(0, 1fr) 82px;
+  align-items: center;
+  gap: 20px;
+  padding: 17px 16px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+
+  &:hover {
+    background: var(--ds-hover-bg);
+  }
+
+  // 精华帖行（方案 A · 星环铭牌）：以克制星金底晕与盒子原生对角星金括线构筑层次，摒弃左侧竖线。
+  &.is-featured {
+    --bracket-color: var(--ds-featured-accent);
+    --bracket-size: 20px;
+    background: var(--ds-featured-surface-bg);
+
+    &::after {
+      --bracket-len: 10px;
+    }
+
+    &:hover,
+    &:focus-visible {
+      background: var(--ds-featured-surface-hover-bg);
+
+      &::after {
+        --bracket-len: var(--bracket-size);
+      }
+    }
+
+    .row-cover {
+      border-color: var(--ds-featured-border);
+      box-shadow: var(--ds-featured-glow);
+    }
+
+    .row-telemetry:not(.is-zero):not(.is-liked):not(.is-favorited) {
+      .telemetry-value {
+        color: var(--ds-featured-text);
+      }
+    }
+  }
+
+  &.is-skeleton {
+    cursor: default;
+
+    &:hover {
+      background: transparent;
+    }
+  }
+}
+
+.row-cover {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background-color: var(--ds-bg-panel);
+  background-image: url('../../assets/images/community/card-loading-light.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+:root[data-theme='dark'] .row-cover {
+  background-color: #080e1a;
+  background-image: url('../../assets/images/community/card-loading-dark.webp');
+}
+
+.row-cover-skel {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: transparent;
+}
+
+.skel-row-title {
+  height: 17px;
+  margin-block: 3px;
+}
+
+.skel-row-excerpt {
+  height: 13px;
+  margin-block: 3px;
+}
+
+.skel-telemetry-num {
+  width: 38px;
+  height: 20px;
+}
+
+.skel-telemetry-unit {
+  width: 30px;
+  height: 10px;
+}
+
+.author-link-inline.is-static {
+  cursor: default;
+  pointer-events: none;
+}
+
+.row-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 18px;
+  border-right: 1px solid var(--ds-border-subtle);
+  min-width: 0;
+}
+
+.cat-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ds-text-primary);
+  min-width: 0;
+}
+
+.cat-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cat-bar-mark {
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  flex-shrink: 0;
+
+  &.tone-brand { background: var(--ds-brand); }
+  &.tone-emerald { background: var(--ds-res-on); }
+  &.tone-gold { background: var(--ds-folder-accent); }
+  &.tone-muted { background: var(--ds-text-muted); }
+}
+
+.row-time {
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+}
+
+.row-center {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.row-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--ds-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-excerpt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ds-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12.5px;
+  color: var(--ds-text-muted);
+  min-width: 0;
+}
+
+.row-metrics {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ds-text-muted);
+
+  &.is-skeleton {
+    gap: 10px;
+  }
+}
+
+.row-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: color 140ms ease;
+
+  &.is-zero {
+    opacity: 0.72;
+  }
+
+  &.is-liked {
+    color: var(--ds-brand);
+    font-weight: 600;
+    opacity: 1;
+  }
+
+  &.is-favorited {
+    color: var(--ds-warning);
+    font-weight: 600;
+    opacity: 1;
+  }
+}
+
+.author-link-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 4px 1px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover {
+    color: var(--ds-brand);
+
+    .meta-author,
+    strong {
+      color: var(--ds-brand);
+    }
+  }
+}
+
+.mini-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--ds-bg-panel);
+
+  &.is-md {
+    width: 22px;
+    height: 22px;
+  }
+}
+
+.row-inline-cat,
+.row-inline-time {
+  display: none;
+}
+
+// =============== 列表行右侧机械数字主指标 ===============
+// 说明：依托项目内置 Oxanium 几何机械数字与清晰留白构成右上角主指标读数，下方右缘对齐分享按钮；
+//       去除多余装饰线，0 值保持克制弱化且清晰可辨，已赞/已藏以昼夜语义强调色点亮。
+.row-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: space-between;
+  align-self: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.row-telemetry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: 0;
+
+  &.is-skeleton {
+    gap: 5px;
+  }
+
+  &.is-zero {
+    .telemetry-value {
+      color: var(--ds-text-muted);
+      font-weight: 500;
+      opacity: 0.84;
+    }
+
+    .telemetry-unit {
+      opacity: 0.84;
+    }
+  }
+
+  &.is-liked {
+    .telemetry-value {
+      color: var(--ds-brand);
+      font-weight: 700;
+    }
+
+    .telemetry-unit {
+      color: var(--ds-brand);
+      font-weight: 600;
+    }
+  }
+
+  &.is-favorited {
+    .telemetry-value {
+      color: var(--ds-warning);
+      font-weight: 700;
+    }
+
+    .telemetry-unit {
+      color: var(--ds-warning);
+      font-weight: 600;
+    }
+  }
+}
+
+.telemetry-value {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.02;
+  letter-spacing: 0.02em;
+  color: var(--ds-text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: color 140ms ease, text-shadow 140ms ease;
+}
+
+.telemetry-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.1;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+
+:root[data-theme='dark'] .row-telemetry {
+  &.is-zero {
+    .telemetry-value {
+      opacity: 0.72;
+    }
+
+    .telemetry-unit {
+      opacity: 0.72;
+    }
+  }
+
+  &.is-liked .telemetry-value {
+    text-shadow: 0 0 12px rgb(76 194 255 / 0.34);
+  }
+
+  &.is-favorited .telemetry-value {
+    text-shadow: 0 0 12px rgb(255 193 90 / 0.32);
+  }
+}
+
+.chronicle-pager {
+  display: flex;
+  justify-content: flex-end;
+  padding: 14px 4px 20px;
+  border-top: 1px solid var(--ds-border-subtle);
+  flex-shrink: 0;
+}
+
+.chronicle-stage > .chronicle-pager {
+  padding-right: 136px;
+}
+
+// =============== 广场右下角悬浮发布按钮 ===============
+.forum-compose-fab {
+  position: absolute;
+  right: 0;
+  bottom: 20px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--ds-brand);
+  border-radius: 4px;
+  background: var(--ds-brand);
+  color: var(--ds-brand-contrast-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.16);
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+
+  &:hover {
+    background: var(--ds-brand-hover);
+    border-color: var(--ds-brand-hover);
+    transform: translateY(-1px);
+    box-shadow: 0 10px 24px rgb(0 0 0 / 0.22);
+  }
+
+  &:active {
+    background: var(--ds-brand-pressed, var(--ds-brand-hover));
+    border-color: var(--ds-brand-pressed, var(--ds-brand-hover));
+    transform: translateY(0);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-brand);
+    outline-offset: 2px;
+  }
+}
+
+:root[data-theme='dark'] .forum-compose-fab {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.42), 0 0 0 1px rgb(76 194 255 / 0.22);
+
+  &:hover {
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.52), 0 0 14px rgb(76 194 255 / 0.28);
+  }
+}
+
+.forum-state-box {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 64px 20px;
+  text-align: center;
+  color: var(--ds-text-muted);
+  font-size: 13px;
+
+  h3 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ds-text-primary);
+  }
+
+  p {
+    margin: 0;
+    max-width: 420px;
+    line-height: 1.75;
+  }
+
+  .state-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  &.is-error {
+    color: var(--ds-error);
+  }
+}

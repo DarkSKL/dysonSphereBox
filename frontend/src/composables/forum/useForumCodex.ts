@@ -1,7 +1,7 @@
 import {readonly, shallowRef} from 'vue'
 import {encyclopediaAchievements} from '../../data/encyclopedia/achievements'
-import {loadAllCatalog, loadLocalIconPack, resolveCatalogEntry} from '../../pages/services/encyclopedia/catalog'
-import {buildSearchIndex, normalizeKeyword, type EncyclopediaSearchRow} from '../../pages/services/encyclopedia/catalog-core'
+import {loadAllCatalog, loadLocalIconPack, resolveCatalogEntry} from '../../services/encyclopedia/catalog'
+import {buildSearchIndex, normalizeKeyword, type EncyclopediaSearchRow} from '../../utils/encyclopedia/catalog-core'
 import type {EncyclopediaAchievement, EncyclopediaEntry, EncyclopediaKey} from '../../types/encyclopedia'
 import type {ForumCodexKind} from '../../types/forum'
 

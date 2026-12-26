@@ -7,7 +7,7 @@ import {
   getForumEmojiByKey,
   isSafeForumEmojiSrc,
   type ForumEmojiItem,
-} from '../../utils/forum-emojis'
+} from '../../utils/forum/forum-emojis'
 
 // =============== 社区安全纯文本与本地表情渲染 ===============
 // 说明：基于 Token 数组 + Vue 模板安全渲染纯文本与 [[emoji:<pack>:<id>]] 社区表情短码，严禁使用 v-html 拼装用户输入。
@@ -94,7 +94,7 @@ const lines = computed<ParsedEmojiLine[]>(() => {
 <template>
   <!-- ~ 社区纯文本与表情混排内容 -->
   <!-- * 说明：逐行拆分文本与受控本地表情令牌，兼顾行内 24px 混排与纯表情行 56px 大表情。 -->
-  <!-- * 依赖：utils/forum-emojis.ts 本地权威表情清单。 -->
+  <!-- * 依赖：utils/forum/forum-emojis.ts 本地权威表情清单。 -->
   <!-- * 边界：全部用户输入均经 Vue 文本插值输出，零 v-html 注入风险；未知键退化为柔和 [表情] 胶囊。 -->
   <span class="community-emoji-text">
     <template v-for="(line, lineIdx) in lines" :key="lineIdx">

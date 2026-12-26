@@ -7,9 +7,9 @@ let serial = 0
 import {computed, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
 import ItemIcon from '../item-icon.vue'
 import {analysisReducedMotion, mixHex, rampAt, shareEntryTone, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
-import {ensureFactoryIcons} from '../../../../pages/services/dysonSphere/factory-icons'
-import {formatInteger, formatPercent, formatShare, formatValue, shareReadingOf, splitPower, type ShareEntry, type ShareMetricInfo, type ShareSpaceSummary} from '../../../../pages/services/dysonSphere/factory-analysis'
-import {RING_RISE, RING_SCAN, RING_SQUASH, RING_START, fitRing, ringArcLength, ringPieces, ringPoint, ringSpans, ringTicks, type RingBlock, type RingPiece} from '../../../../pages/services/dysonSphere/analysis/iso-ring'
+import {ensureFactoryIcons} from '../../../../services/dysonSphere/factory-icons'
+import {formatInteger, formatPercent, formatShare, formatValue, shareReadingOf, splitPower, type ShareEntry, type ShareMetricInfo, type ShareSpaceSummary} from '../../../../utils/dysonSphere/factory-analysis'
+import {RING_RISE, RING_SCAN, RING_SQUASH, RING_START, fitRing, ringArcLength, ringPieces, ringPoint, ringSpans, ringTicks, type RingBlock, type RingPiece} from '../../../../utils/dysonSphere/analysis/iso-ring'
 
 // =============== 整体占比环形卡片 ===============
 // 说明：一个口径一张卡片。环由纪念碑谷式等距块组成：顶面按占比取明度，侧壁按受光混入冷色阴影；底座是科幻刻度、扫描环与中心光源。

@@ -2,7 +2,7 @@ import type {
   ForumDraftBindings, ForumEmbedDraft, ForumMyPostDetail, ForumPostLimits, ForumPostSurvey,
   ForumPublishEmbedInput, ForumPublishSurveyInput, ForumSurveyDraft, ForumUpdateSurveyInput,
 } from '../../types/forum'
-import {inspectForumRichMarkdown, validateForumEmbedUrl} from '../../utils/forum-markdown'
+import {inspectForumRichMarkdown, validateForumEmbedUrl} from '../../utils/forum/forum-markdown'
 
 // =============== 富交互绑定的加载、校验与提交 ===============
 // 编辑保留数字 ID；只有本地槽位进入新增载荷，收集表设置按原始快照计算增量。

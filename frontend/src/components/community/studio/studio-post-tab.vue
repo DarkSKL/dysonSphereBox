@@ -12,9 +12,9 @@ import {
   type CreatorStudioTab,
 } from '../../../composables/community/useCreatorStudio'
 import {useStudioPostSession} from '../../../composables/community/useStudioPostSession'
-import {accountSessionKey} from '../../../pages/services/account'
-import {forumReviewTarget, forumSelfStudioTarget} from '../../../services/forum'
-import ForumPostEditorView from '../../forum/forum-post-editor-view.vue'
+import {accountSessionKey} from '../../../services/system/account'
+import {forumReviewTarget, forumSelfStudioTarget} from '../../../services/forum/forum'
+import ForumPostEditorView from '../../forum/editor/forum-post-editor-view.vue'
 import CreatorStudioReceiptView from './creator-studio-receipt-view.vue'
 
 // =============== 创作台「帖子 / 文档」临时标签适配器 ===============

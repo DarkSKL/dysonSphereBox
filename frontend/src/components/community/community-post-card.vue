@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import {ArrowUpRight, MessageSquare} from '@lucide/vue'
 import {computed, nextTick, onActivated, onMounted, ref, watch} from 'vue'
-import ForumFeaturedBadge from '../forum/forum-featured-badge.vue'
+import ForumFeaturedBadge from '../forum/feed/forum-featured-badge.vue'
 import UserTitleBadge from '../common/user-title-badge.vue'
-import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
+import {defaultAvatarUrl, resolveAvatarUrl} from '../../services/system/account'
 import {resolveForumCoverPresetUrl} from '../../composables/forum/useForumCoverPresets'
 import {useThemeMode} from '../../composables/useThemeMode'
-import {buildForumMediaUrl} from '../../services/forum'
+import {buildForumMediaUrl} from '../../services/forum/forum'
 import type {ForumPostSummary} from '../../types/forum'
 import {
   communityCategoryToneClass,

@@ -1,14 +1,14 @@
 import {computed, onScopeDispose, ref, shallowRef, watch} from 'vue'
 import {parseModerationFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 
-import {accountSessionKey, verifiedAccountSession} from '../../pages/services/account'
-import {FeedbackError, prepareImages, releaseLocalPreviews, selectImages, stageDroppedImages, stageImageFiles} from '../../services/feedback'
-import {commitFeedback} from '../../services/feedback-repository'
+import {accountSessionKey, verifiedAccountSession} from '../../services/system/account'
+import {FeedbackError, prepareImages, releaseLocalPreviews, selectImages, stageDroppedImages, stageImageFiles} from '../../services/community/feedback'
+import {commitFeedback} from '../../services/community/feedback-repository'
 import {
   countFeedbackEmojis, feedbackImageUrl, feedbackPreview, type DraftFeedbackImage, type DroppedImageInput,
   type Entry, type ReplyTarget, type SelectedImage, type StarDetail, type StarWrite,
 } from '../../types/feedback'
-import {formatForumEmojiToken, type ForumEmojiItem} from '../../utils/forum-emojis'
+import {formatForumEmojiToken, type ForumEmojiItem} from '../../utils/forum/forum-emojis'
 
 export type EditorMode = 'publish' | 'edit' | 'supplement' | 'comment'
 interface Editor {mode: EditorMode; starId: string}
@@ -17,7 +17,7 @@ interface Attempt {requestId: string; bodyVersion: string; fingerprint: string}
 
 const emptyDraft: Draft = {body: '', showName: false}
 
-export function normalizedFeedbackText(value: string): string {
+function normalizedFeedbackText(value: string): string {
   return value.replace(/\r\n?/g, '\n')
 }
 

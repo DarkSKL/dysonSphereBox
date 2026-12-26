@@ -2,7 +2,7 @@
 import {Check, Copy, FileUp, RefreshCw} from '@lucide/vue'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
-import {isWorkspacePlanCode} from '../../../pages/services/dysonSphere/factory'
+import {isWorkspacePlanCode} from '../../../services/dysonSphere/factory'
 
 // =============== 量化方案分享编码弹窗 ===============
 // 职责：展示与复制后端生成的紧凑方案编码（DSBPLAN:1:...），并提供同页导入编码并重新解析量化的入口。

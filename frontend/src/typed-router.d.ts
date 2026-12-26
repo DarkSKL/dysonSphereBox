@@ -163,13 +163,6 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '/system/dashboard': RouteRecordInfo<
-      '/system/dashboard',
-      '/system/dashboard',
-      Record<never, never>,
-      Record<never, never>,
-      | never
-    >,
     '/system/log': RouteRecordInfo<
       '/system/log',
       '/system/log',
@@ -314,12 +307,6 @@ declare module 'vue-router/auto-routes' {
     'src/pages/system/credits.vue': {
       routes:
         | '/system/credits'
-      views:
-        | never
-    }
-    'src/pages/system/dashboard.vue': {
-      routes:
-        | '/system/dashboard'
       views:
         | never
     }

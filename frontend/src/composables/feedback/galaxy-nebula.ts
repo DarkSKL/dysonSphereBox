@@ -13,7 +13,7 @@ export const PALETTE_SIZE = 64
 // 说明：把主题里的色标插值为 64 级查找表，供 WebGL 纹理与软件笔刷共用。
 // 使用：按主题取 nebulaPaletteFor；深色表保留 nebulaPalette 导出，旧调用方不受影响。
 // 边界：只含颜色；明暗叠加方式与曝光在主题的 nebula.blend / nebula.gain 中。
-export function buildPalette(stops: GalaxyTheme['nebula']['stops']): Uint8Array {
+function buildPalette(stops: GalaxyTheme['nebula']['stops']): Uint8Array {
   const palette = new Uint8Array(PALETTE_SIZE * 4)
   for (let i = 0; i < PALETTE_SIZE; i++) {
     const r = i / (PALETTE_SIZE - 1)
@@ -45,7 +45,7 @@ export function cloudPresence(mass: number): number {
 }
 
 /** 云雾亮度降到该值以下才视为淡出结束。 */
-export const CLOUD_VISIBLE = .003
+const CLOUD_VISIBLE = .003
 
 /**
  * 云雾亮度向目标缓动一步。reducedMotion 或首次调用（level 为负）时直接到位；dt 以毫秒计，上限 250 防止切后台后一步跳过。

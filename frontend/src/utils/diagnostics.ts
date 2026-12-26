@@ -34,8 +34,6 @@ export const errorEvidence = (error: unknown): Record<string, unknown> => {
   return { type: typeof error, message: cleanLogText(typeof error === 'string' ? error : String(error)) }
 }
 
-export const newOperationId = (): string => globalThis.crypto?.randomUUID?.() ?? `frontend-${Date.now()}-${Math.random().toString(16).slice(2)}`
-
 export const frontendEntry = (action: string, namespace: string, reason: string, data: Record<string, unknown>, level: LogLevel = 'Error', handler: LogHandler = 'Unknown', operationId = ''): LogEntry => ({
   id: '', schemaVersion: 2, action: cleanLogText(action), level, source: 'frontend.runtime', reason, namespace,
   data: cleanLogValue(data) as Record<string, unknown>, time: new Date().toISOString(), handler,

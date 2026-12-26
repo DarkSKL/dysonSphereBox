@@ -35,10 +35,10 @@ import {useForumImageDrop, type ForumImageInsertTarget} from '../../../composabl
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {registerStudioResourceTourController} from '../../../tutorials/studio-tour-bridge'
 import type {environment} from '../../../../wailsjs/go/models'
-import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../../pages/services/account'
-import {inspectModPackage} from '../../../pages/services/dysonSphere/environment'
-import {serverAddressReady, serverEffectiveAddress} from '../../../pages/services/server'
-import {releaseForumLocalPreviews} from '../../../services/forum'
+import {accountUser, defaultAvatarUrl, resolveAvatarUrl} from '../../../services/system/account'
+import {inspectModPackage} from '../../../services/dysonSphere/environment'
+import {serverAddressReady, serverEffectiveAddress} from '../../../services/system/server'
+import {releaseForumLocalPreviews} from '../../../services/forum/forum'
 import {
   checkInlineContentMatchesSHA256,
   collectMarketVersionLabels,
@@ -52,22 +52,19 @@ import {
   selectMarketImages,
   suggestNextVersionLabel,
   type MarketVersionEvaluation,
-} from '../../../services/market'
+} from '../../../services/community/market'
 import {hasDraggedFiles} from '../../../services/wails-file-drop'
 import type {ForumDraftBindings, ForumResource, ForumSelectedLocalFile} from '../../../types/forum'
 import type {MarketLocalImage, MarketMediaDTO, ResourceType} from '../../../types/market'
-import {formatForumEmojiToken, type ForumEmojiItem} from '../../../utils/forum-emojis'
+import {formatForumEmojiToken, type ForumEmojiItem} from '../../../utils/forum/forum-emojis'
 import {
   countForumEmojis,
   extractReferencedResourceSlots,
   markdownToTiptapHtml,
   tiptapDocToMarkdown,
-} from '../../../utils/forum-markdown'
-import {
-  countForumStyles,
-  normalizeForumTextStyle,
-  type ForumTextStyleChange,
-} from '../../../utils/forum-text-style'
+} from '../../../utils/forum/forum-markdown'
+import {countForumStyles} from '../../../utils/forum/forum-source-style'
+import {normalizeForumTextStyle, type ForumTextStyleChange} from '../../../utils/forum/forum-text-style'
 import {formatErrorMessage, formatFileSize} from '../../../utils/format'
 import CommunityEmojiText from '../../common/community-emoji-text.vue'
 import OrbitalLoader from '../../common/orbital-loader.vue'
@@ -81,29 +78,24 @@ import {
   resourceTypeMeta,
 } from '../../dysonSphere/market/market-helpers'
 import MarketLibraryPickerModal from '../../dysonSphere/market/market-library-picker-modal.vue'
-import ForumBodyRenderer from '../../forum/forum-body-renderer.vue'
-import ForumCoverPicker from '../../forum/forum-cover-picker.vue'
-import ForumCoverPresetModal from '../../forum/forum-cover-preset-modal.vue'
-import ForumEditorBubbleMenu from '../../forum/forum-editor-bubble-menu.vue'
-import {forumColumnsExtensions} from '../../forum/forum-editor-columns'
-import ForumEditorOutline from '../../forum/forum-editor-outline.vue'
-import {forumTableExtensions, pasteForumMarkdownTable} from '../../forum/forum-editor-table'
-import ForumEditorToolbar from '../../forum/forum-editor-toolbar.vue'
-import {
-  extractOutlineFromProseMirrorDoc,
-  type DocAttachmentItem,
-  type DocOutlineHeading,
-  type DocOutlineTab,
-  type DocPublishCheckItem,
-} from '../../forum/forum-editor-types'
-import {ForumEmojiNode} from '../../forum/forum-emoji-node'
-import ForumImagePickerModal from '../../forum/forum-image-picker-modal.vue'
-import {ForumResourceNode} from '../../forum/forum-resource-node'
-import type {ForumSlashActionId} from '../../forum/forum-slash-commands'
-import {ForumSlashExtension, type ForumSlashSuggestState} from '../../forum/forum-slash-extension'
-import ForumSlashMenu from '../../forum/forum-slash-menu.vue'
-import ForumTableControls from '../../forum/forum-table-controls.vue'
-import {ForumStyledCode, ForumTextStyleMark} from '../../forum/forum-text-style-mark'
+import ForumBodyRenderer from '../../forum/content/forum-body-renderer.vue'
+import ForumCoverPicker from '../../forum/media/forum-cover-picker.vue'
+import ForumCoverPresetModal from '../../forum/media/forum-cover-preset-modal.vue'
+import ForumEditorBubbleMenu from '../../forum/editor/forum-editor-bubble-menu.vue'
+import {forumColumnsExtensions} from '../../forum/editor/extensions/forum-editor-columns'
+import ForumEditorOutline from '../../forum/editor/forum-editor-outline.vue'
+import {forumTableExtensions, pasteForumMarkdownTable} from '../../forum/editor/extensions/forum-editor-table'
+import ForumEditorToolbar from '../../forum/editor/forum-editor-toolbar.vue'
+import {extractOutlineFromProseMirrorDoc, type DocOutlineHeading} from '../../../utils/forum/forum-outline'
+import type {DocAttachmentItem, DocOutlineTab, DocPublishCheckItem} from '../../../types/forum-editor'
+import {ForumEmojiNode} from '../../forum/editor/extensions/forum-emoji-node'
+import ForumImagePickerModal from '../../forum/picker/forum-image-picker-modal.vue'
+import {ForumResourceNode} from '../../forum/editor/extensions/forum-resource-node'
+import type {ForumSlashActionId} from '../../forum/editor/forum-slash-commands'
+import {ForumSlashExtension, type ForumSlashSuggestState} from '../../forum/editor/extensions/forum-slash-extension'
+import ForumSlashMenu from '../../forum/editor/forum-slash-menu.vue'
+import ForumTableControls from '../../forum/editor/forum-table-controls.vue'
+import {ForumStyledCode, ForumTextStyleMark} from '../../forum/editor/extensions/forum-text-style-mark'
 import CreatorStudioReceiptView from './creator-studio-receipt-view.vue'
 import DocStudioShell from './doc-studio-shell.vue'
 import StudioResourceInspector, {

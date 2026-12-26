@@ -1,15 +1,15 @@
-import {computed, nextTick, onBeforeUnmount, ref, shallowRef, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref} from 'vue'
 import {useRoute} from 'vue-router'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
-import {accountModalClosed, accountSessionKey, requestOpenAccountModal} from '../../pages/services/account'
-import {serverEffectiveAddress} from '../../pages/services/server'
-import {ActivityError, activityErrorMessage} from '../../services/activity'
-import {hasCommunityBridgeMethod} from '../../services/community'
-import {performActivityAction} from '../../services/activity-repository'
+import {accountModalClosed, accountSessionKey, requestOpenAccountModal} from '../../services/system/account'
+import {serverEffectiveAddress} from '../../services/system/server'
+import {ActivityError, activityErrorMessage} from '../../services/community/activity'
+import {hasCommunityBridgeMethod} from '../../services/community/community'
+import {performActivityAction} from '../../services/community/activity-repository'
 import type {ActivityPageDTO} from '../../types/activity'
 import type {Control, FieldValue, FormValues, LocalAction, OperationRequest, PreparedView, Row} from '../../types/activity-view'
-import {compatible, defaultValue, prepareView, validateField} from '../../utils/activity-view'
-import {isActivityHttpsUrl} from '../../utils/activity-html'
+import {compatible, defaultValue, prepareView, validateField} from '../../utils/community/activity-view'
+import {isActivityHttpsUrl} from '../../utils/community/activity-html'
 import {useForegroundRefresh} from './useForegroundRefresh'
 
 export interface ViewProps {
@@ -22,12 +22,11 @@ export interface ViewProps {
 
 // =============== 当前视图、交互与私有草稿 ===============
 // 仅使用已裁决的控件与操作。草稿与超时意图只存在于当前页面实例，切号或退出立即释放。
-export function useActivityView(props: ViewProps) {
+export function useActivityView(props: ViewProps, canvas: Readonly<Ref<HTMLElement | null>>) {
   const route = useRoute()
   const session = accountSessionKey.value
   let alive = true
   const current = () => alive && Boolean(session) && session === accountSessionKey.value
-  const canvas = ref<HTMLElement | null>(null)
   const view = computed<PreparedView | null>(() => {
     if (!props.page || !Object.hasOwn(props.page.meta ?? {}, 'page')) return null
     try {
@@ -304,6 +303,6 @@ export function useActivityView(props: ViewProps) {
       case 'invoke': if (control.kind === 'button') void submit(control, action.target!)
     }
   }
-  return {view, canvas, values, activeBindings, errors, feedback, failure, busyAt, locked, cannotWrite,
+  return {view, values, activeBindings, errors, feedback, failure, busyAt, locked, cannotWrite,
     cooldown, expired, edit, editItem, dispatch, locate, link, imageFailed, refresh}
 }

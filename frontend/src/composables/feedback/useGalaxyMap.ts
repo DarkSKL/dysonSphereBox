@@ -1,7 +1,7 @@
 import {computed, onScopeDispose, ref, shallowRef, watch, type Ref} from 'vue'
 
-import {accountSessionKey} from '../../pages/services/account'
-import {feedbackCall, FeedbackError} from '../../services/feedback'
+import {accountSessionKey} from '../../services/system/account'
+import {feedbackCall, FeedbackError} from '../../services/community/feedback'
 import type {Bounds, StarPoint} from '../../types/feedback'
 import {HOME_CAMERA, queryBounds, queryRegionKey, type Camera, type ViewSize} from './galaxy-camera'
 import {nextSnapshotOrder} from './galaxy-status'

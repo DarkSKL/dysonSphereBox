@@ -14,9 +14,9 @@ import {
   formatForumEmojiToken,
   isValidForumEmojiKey,
   type ForumEmojiItem,
-} from '../../utils/forum-emojis'
-import {ForumEmojiNode} from '../forum/forum-emoji-node'
-import ForumEmojiPicker from '../forum/forum-emoji-picker.vue'
+} from '../../utils/forum/forum-emojis'
+import {ForumEmojiNode} from '../forum/editor/extensions/forum-emoji-node'
+import ForumEmojiPicker from '../forum/editor/forum-emoji-picker.vue'
 
 // =============== 社区纯文本所见即所得表情编辑器 ===============
 // 说明：复用论坛 TipTap 引擎与 ForumEmojiNode / ForumEmojiPicker，实现与论坛紧凑评论框像素级对齐的输入体验。

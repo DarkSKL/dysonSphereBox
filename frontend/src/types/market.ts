@@ -6,7 +6,6 @@ type DTO<T> = Omit<T, 'convertValues'>
 export type ResourceType = 'mod' | 'blueprint' | 'save' | 'mecha' | 'shell'
 export type ResourceMarketMode = 'all' | 'resource' | 'community' | 'creator'
 export type AllResourceFilter = ResourceType | ''
-export type ResourceFilter = Exclude<ResourceType, 'mod'> | ''
 export type ResourceSource = 'inline' | 'upload'
 export type ResourceState = 'pending' | 'manual' | 'visible' | 'rejected' | 'withdrawn' | 'takenDown'
 export type ReviewState = 'pending' | 'manual' | 'visible' | 'rejected' | 'hidden'

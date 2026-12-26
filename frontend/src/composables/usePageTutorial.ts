@@ -18,7 +18,7 @@ import {
   FORUM_EMOJI_UNKNOWN_FALLBACK,
   getForumEmojiByKey,
   isSafeForumEmojiSrc,
-} from '../utils/forum-emojis';
+} from '../utils/forum/forum-emojis';
 
 export interface StartTutorialOptions {
   readonly ignoreProgress?: boolean;

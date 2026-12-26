@@ -13,7 +13,7 @@ import {
 import {computed, ref, watch} from 'vue'
 import type {quant} from '../../../../wailsjs/go/models'
 import {sprayTiers, type QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
-import {generationDebugOptions} from '../../../composables/dysonSphere/useGenerationTimeline'
+import {generationDebugOptions} from '../../../composables/dysonSphere/generation-options'
 import {
   exactSelfRecycleRates,
   exactSpareRate,
@@ -23,14 +23,14 @@ import {
   parseExactOrNumber,
   ratToExactNumberLike,
   ratToNumber,
-} from '../../../pages/services/dysonSphere/factory-exact'
+} from '../../../utils/dysonSphere/factory-exact'
 import {
   BELT_STACK_LEVELS,
   computeProductionBeltLoad,
   type BeltStackLevel,
   type BeltTierLoadRow,
-} from '../../../pages/services/dysonSphere/factory-belt-load'
-import type {FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
+} from '../../../utils/dysonSphere/factory-belt-load'
+import type {FlowNodeData} from '../../../utils/dysonSphere/factory-graph'
 import {defineResilientAsyncComponent} from '../../../utils/async-component'
 import IconSelect from './icon-select.vue'
 import ItemIcon from './item-icon.vue'

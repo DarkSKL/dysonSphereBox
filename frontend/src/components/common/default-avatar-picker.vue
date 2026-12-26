@@ -5,8 +5,8 @@ import {
   defaultAvatarUrl,
   resolveAvatarUrl,
   type DefaultAvatarItem,
-} from '../../pages/services/account'
-import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
+} from '../../services/system/account'
+import {serverAddressReady, serverEffectiveAddress} from '../../services/system/server'
 
 // =============== 组件契约 ===============
 // 说明：提供无卡片嵌套的极简官方默认头像选盘，直接贴合表单画布，供注册页与编辑资料页共用；

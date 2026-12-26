@@ -5,7 +5,7 @@ import SharePlatform from './share-platform.vue'
 import ShareRing from './share-ring.vue'
 import type {FactoryStatistics} from '../../../../types/factory-statistics'
 import type {AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
-import {SHARE_METRICS, buildShareComposition, shareListOf, shareValueOf, type ShareEntry, type ShareMetric} from '../../../../pages/services/dysonSphere/factory-analysis'
+import {SHARE_METRICS, buildShareComposition, shareListOf, shareValueOf, type ShareEntry, type ShareMetric} from '../../../../utils/dysonSphere/factory-analysis'
 
 // =============== 整体占比 ===============
 // 说明：左侧 three.js 纪念碑谷式台地看构成的形状，右侧 2×2 四张等距占比环同时给出建筑、电力、生产与空间利用率。

@@ -16,15 +16,16 @@ const VITE_PKG = resolve(FRONTEND_DIR, 'node_modules/vite/package.json');
 /** 读取当前已安装的 Vite 版本号（带 v 前缀），供 Wails stdout_scanner 即时识别。 */
 function readViteVersion() {
   try {
-    const pkg = JSON.parse(readFileSync(VITE_PKG, 'utf8'));
-    return pkg?.version ? `v${pkg.version}` : 'v8.0.0';
+    const version = JSON.parse(readFileSync(VITE_PKG, 'utf8'))?.version;
+    if (version) return `v${version}`;
   } catch {
-    return 'v8.0.0';
+    // 版本信息不可读时仍需向 Wails 输出可识别的版本行。
   }
+  return 'v8.0.0';
 }
 
-/** 从指定起始端口起探测首个可用本机端口，避免 Vite 打印端口冲突提示干扰 Wails 版本解析。 */
-function findFreePort(startPort = 5173) {
+/** 从指定的非零端口开始探测，避免 Vite 自动换端口后与上报的地址不一致。 */
+function findFreePort(startPort) {
   return new Promise((resolvePort, rejectPort) => {
     const tryPort = port => {
       const server = createServer();
@@ -37,9 +38,7 @@ function findFreePort(startPort = 5173) {
         }
       });
       server.listen(port, '127.0.0.1', () => {
-        const address = server.address();
-        const chosen = typeof address === 'object' && address ? address.port : port;
-        server.close(() => resolvePort(chosen));
+        server.close(() => resolvePort(port));
       });
     };
     tryPort(startPort);

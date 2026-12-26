@@ -1,9 +1,9 @@
 import {useMessage} from 'naive-ui'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {candidateDefaultTitle, loadCachedCoverUrl} from '../../components/dysonSphere/market/market-helpers'
-import {accountSessionKey} from '../../pages/services/account'
-import {releaseForumLocalPreviews} from '../../services/forum'
-import {coverJpegBytes} from '../../services/forum-auto-cover'
+import {accountSessionKey} from '../../services/system/account'
+import {releaseForumLocalPreviews} from '../../services/forum/forum'
+import {coverJpegBytes} from '../../services/forum/forum-auto-cover'
 import {useForumCoverPresets} from '../forum/useForumCoverPresets'
 import {
   buildMarketMediaUrl,
@@ -19,7 +19,7 @@ import {
   marketScope,
   releaseMarketImages,
   requireMarketLogin,
-} from '../../services/market'
+} from '../../services/community/market'
 import type {ForumSelectedLocalFile} from '../../types/forum'
 import type {
   LibraryCandidate,
@@ -29,7 +29,7 @@ import type {
   ResourceDetail,
   ResourceType,
 } from '../../types/market'
-import {extractReferencedResourceSlots, parseForumMarkdown} from '../../utils/forum-markdown'
+import {extractReferencedResourceSlots, parseForumMarkdown} from '../../utils/forum/forum-markdown'
 import {useMarketLocalDraft} from '../dysonSphere/useMarketLocalDraft'
 import type {CreatorStudioReceipt, StudioRevisionFeedback} from './useCreatorStudio'
 import {parseModerationFeedback, readAuthorReviewFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'

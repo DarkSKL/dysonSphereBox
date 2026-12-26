@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, nextTick} from 'vue'
 import type {Control, FieldValue, LocalAction, Row} from '../../types/activity-view'
-import {blankRow} from '../../utils/activity-view'
+import {blankRow} from '../../utils/community/activity-view'
 
 // =============== 原生控件与绑定 ===============
 // 只接收明确列出的输入。静态 div、层级和样式由外层画布提供。

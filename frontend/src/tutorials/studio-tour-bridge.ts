@@ -1,5 +1,5 @@
 import { nextTick } from 'vue';
-import type { DocOutlineTab } from '../components/forum/forum-editor-types';
+import type { DocOutlineTab } from '../types/forum-editor';
 
 // =============== 创作台漫游引导视图桥接器 ===============
 // 说明：为创作台总览、论坛帖子编辑器与 5 类游戏资源编辑器提供轻量的面板开关与滚动控制桥接，

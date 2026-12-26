@@ -4,7 +4,7 @@ export interface FeedbackLimits {
   precheck?: Partial<typeof DEFAULT_FEEDBACK_PRECHECK>
 }
 
-import {FORUM_EMOJI_KEY_PATTERN, FORUM_EMOJI_UNKNOWN_FALLBACK} from '../utils/forum-emojis'
+import {FORUM_EMOJI_KEY_PATTERN, FORUM_EMOJI_UNKNOWN_FALLBACK} from '../utils/forum/forum-emojis'
 
 /** 星图、详情与我的星星共享的业务字段。标识与版本全程保留字符串。 */
 export type StarProgress = 'feedback' | 'accepted' | 'implemented'
@@ -60,11 +60,6 @@ export interface Page<T> {
   pageSize: number
   total: number
   list?: T[] | null
-}
-
-export interface PageRequest {
-  page?: number
-  pageSize?: number
 }
 
 // =============== 附件与回复关系 ===============

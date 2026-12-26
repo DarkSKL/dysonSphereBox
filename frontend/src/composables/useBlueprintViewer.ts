@@ -9,7 +9,7 @@ import {
   type BlueprintEditorThemePort,
   type BlueprintViewerBridgeApi,
   type BlueprintViewerBridgeState,
-} from '../pages/services/dysonSphere/blueprint-editor-bridge'
+} from '../services/dysonSphere/blueprint-editor-bridge'
 import {useThemeMode} from './useThemeMode'
 
 // =============== 组件输入 ===============

@@ -1,11 +1,11 @@
-import {computed, nextTick, onActivated, onDeactivated, onMounted, onScopeDispose, ref, shallowRef, watch} from 'vue'
+import {computed, nextTick, onActivated, onDeactivated, onMounted, onScopeDispose, ref, shallowRef, watch, type Ref} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 
-import {accountSessionKey} from '../../pages/services/account'
-import {FeedbackError, feedbackDeepLinkRevision} from '../../services/feedback'
-import {commitFeedback, feedbackUpdateRevision} from '../../services/feedback-repository'
+import {accountSessionKey} from '../../services/system/account'
+import {FeedbackError, feedbackDeepLinkRevision} from '../../services/community/feedback'
+import {commitFeedback, feedbackUpdateRevision} from '../../services/community/feedback-repository'
 import {feedbackPreview, reviewLabels, type Coordinates, type DisplayStar, type GalaxyPosition, type MyStar} from '../../types/feedback'
-import {parseFeedbackBizTarget} from '../../utils/notification-inbox'
+import {parseFeedbackBizTarget} from '../../utils/system/notification-inbox'
 import {HOME_CAMERA, includeStar, projectVisibleStars, usefulZoomLimit} from './galaxy-camera'
 import {useFeedbackDetail} from './useFeedbackDetail'
 import {useFeedbackEditor} from './useFeedbackEditor'
@@ -27,7 +27,7 @@ function isVersionAtLeast(current: string, expected: string): boolean {
 
 // =============== 页面编排 ===============
 // 说明：统一处理前台生命周期、选择和写入后校准。地图和详情分别维护相机与阅读状态。
-export function useFeedbackGalaxy(restoreFocus?: () => void) {
+export function useFeedbackGalaxy(panelHeading: Readonly<Ref<HTMLElement | undefined>>, restoreFocus?: () => void) {
   const route = useRoute()
   const router = useRouter()
   const active = ref(false)
@@ -35,7 +35,6 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
   const foreground = computed(() => active.value && visible.value && !!accountSessionKey.value)
   const map = useGalaxyMap(foreground)
   const panel = ref<Panel>('')
-  const panelHeading = ref<HTMLElement>()
   const browse = ref(false)
   const actionMenu = shallowRef<Coordinates | null>(null)
   const confirmWithdraw = ref(false)
@@ -350,7 +349,7 @@ export function useFeedbackGalaxy(restoreFocus?: () => void) {
   })
 
   return {
-    foreground, map, preview, personal, editor, detail, panel, panelHeading, browse, points, visibleStars,
+    foreground, map, preview, personal, editor, detail, panel, browse, points, visibleStars,
     confirmWithdraw, writing, actionError, status, currentCollection, showPanel, closePanel, openPanel,
     actionMenu, openActions, dismissActions,
     changePersonalPage, openDetail, openMine, hover, changeStar, resetCamera, zoom, zoomLimit, locate,

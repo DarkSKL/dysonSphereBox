@@ -2,7 +2,7 @@
 import {AlertCircle, CornerDownRight, Edit3, EyeOff, Flag, Star, Trash2, X} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {computed, nextTick, ref, watch} from 'vue'
-import {buildMarketMediaUrl, marketContentLimit, measureMarketText} from '../../../services/market'
+import {buildMarketMediaUrl, marketContentLimit, measureMarketText} from '../../../services/community/market'
 import type {
   MarketLimits,
   MarketMediaDTO,

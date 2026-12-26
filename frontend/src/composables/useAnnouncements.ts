@@ -13,10 +13,10 @@ import {
   type NoticeHistoryEntry,
   type NoticeItem,
   type NoticeLatest,
-} from '../pages/services/announcement'
-import {renderAnnouncement} from '../utils/announcement-content'
-import {DEFAULT_SERVER_ADDRESS, serverEffectiveAddress} from '../pages/services/server'
-import {accountSessionKey, getAccountSessionRevision, syncAccountSessionFromBackend} from '../pages/services/account'
+} from '../services/system/announcement'
+import {renderAnnouncement} from '../utils/system/announcement-content'
+import {DEFAULT_SERVER_ADDRESS, serverEffectiveAddress} from '../services/system/server'
+import {accountSessionKey, getAccountSessionRevision, syncAccountSessionFromBackend} from '../services/system/account'
 
 // =============== 共享公告状态 ===============
 // 说明：启动弹窗与历史入口共用账号作用域；查看和关闭只更新展示，用户按钮才提交已读。

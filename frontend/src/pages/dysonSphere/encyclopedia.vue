@@ -8,8 +8,8 @@ import CategoryGrid from '../../components/dysonSphere/encyclopedia/category-gri
 import EntryDetail from '../../components/dysonSphere/encyclopedia/entry-detail.vue'
 import EntrySection from '../../components/dysonSphere/encyclopedia/entry-section.vue'
 import {useEncyclopediaState} from '../../composables/dysonSphere/useEncyclopediaState'
-import {encyclopediaManifest} from '../services/encyclopedia/catalog'
-import {encyclopediaCategories} from '../services/encyclopedia/categories'
+import {encyclopediaManifest} from '../../services/encyclopedia/catalog'
+import {encyclopediaCategories} from '../../services/encyclopedia/categories'
 
 definePage({meta: {layout: 'main', title: '游戏图鉴'}})
 

@@ -1,9 +1,9 @@
 import appIconUrl from '../../../assets/images/appicon.png'
-import {accountSessionKey, defaultAvatarUrl, resolveAvatarUrl} from '../../../pages/services/account'
-import {serverAddressReady, serverEffectiveAddress} from '../../../pages/services/server'
+import {accountSessionKey, defaultAvatarUrl, resolveAvatarUrl} from '../../../services/system/account'
+import {serverAddressReady, serverEffectiveAddress} from '../../../services/system/server'
 import {MAX_SPHERE_BLUEPRINT_TEXT_BYTES} from '../../../packages/dyson-sphere/src/blueprint'
-import {buildForumAvatarProxyUrl} from '../../../services/forum'
-import {isBlueprintPack} from '../../../services/market'
+import {buildForumAvatarProxyUrl} from '../../../services/forum/forum'
+import {isBlueprintPack} from '../../../services/community/market'
 import type {ForumBodyBlock, ForumResource} from '../../../types/forum'
 import type {
   LibraryCandidate,
@@ -21,7 +21,7 @@ import {
   layoutCanvasEmojiText,
   preloadCanvasEmojiImages,
 } from '../../../utils/canvas-emoji-text'
-import {parseForumMarkdown} from '../../../utils/forum-markdown'
+import {parseForumMarkdown} from '../../../utils/forum/forum-markdown'
 import {formatDate, formatFileSize} from '../../../utils/format'
 import {createQrCodeMatrix} from '../../../utils/qrcode'
 

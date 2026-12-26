@@ -1,6 +1,6 @@
 import {onBeforeUnmount, onDeactivated, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
-import {releaseForumLocalPreviews, selectForumCropImage, type CropImageKind} from '../services/forum'
+import {releaseForumLocalPreviews, selectForumCropImage, type CropImageKind} from '../services/forum/forum'
 import {formatErrorMessage} from '../utils/format'
 
 // =============== 头像与个人主页封面的原生选图 ===============

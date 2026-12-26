@@ -12,9 +12,9 @@ const VITE_BIN = resolve(FRONTEND_DIR, 'node_modules/vite/bin/vite.js');
 const SYNC_CHRONICLE_SCRIPT = resolve(FRONTEND_DIR, 'tools/sync-chronicle.mjs');
 const BUILD_PET_SCRIPT = resolve(FRONTEND_DIR, 'tools/build-pet.mjs');
 
-/** 运行子进程并实时转发输出，返回退出码。 */
-function runNodeScript(scriptPath, args) {
-  return new Promise(resolveExit => {
+/** 顺序执行构建步骤，实时转发输出，任一步失败即以该步骤的退出码结束。 */
+async function runNodeScript(scriptPath, args = []) {
+  const code = await new Promise(resolveExit => {
     const child = spawn(process.execPath, [scriptPath, ...args], {
       cwd: FRONTEND_DIR,
       stdio: 'inherit',
@@ -25,22 +25,18 @@ function runNodeScript(scriptPath, args) {
     });
     child.on('exit', code => resolveExit(code ?? 1));
   });
+  if (code !== 0) process.exit(code);
 }
 
 // 打包前先刷新星纪内嵌快照，各渠道均不可用时沿用已有快照。
-const syncCode = await runNodeScript(SYNC_CHRONICLE_SCRIPT, []);
-if (syncCode !== 0) process.exit(syncCode);
-
-const viteCode = await runNodeScript(VITE_BIN, ['build']);
-if (viteCode !== 0) process.exit(viteCode);
+await runNodeScript(SYNC_CHRONICLE_SCRIPT);
+await runNodeScript(VITE_BIN, ['build']);
 
 // 主包先清空 dist 并生成本轮声明，再以独立进程写入悬浮页，避免污染主包插件和环境。
-const petCode = await runNodeScript(BUILD_PET_SCRIPT, []);
-if (petCode !== 0) process.exit(petCode);
+await runNodeScript(BUILD_PET_SCRIPT);
 
 console.log('[build] 正在检查本轮构建生成的组件和路由类型...');
-const typecheckCode = await runNodeScript(VUE_TSC_BIN, [
+await runNodeScript(VUE_TSC_BIN, [
   '--project', 'tsconfig.build.json',
   '--noEmit', '--incremental', '--tsBuildInfoFile', '.cache/build/vue-tsc.tsbuildinfo',
 ]);
-if (typecheckCode !== 0) process.exit(typecheckCode);

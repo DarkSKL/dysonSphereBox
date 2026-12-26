@@ -2,13 +2,6 @@
 // 说明：集中声明「星纪」页展示模型与 Gitee 主分支原始快照契约，供静态配置、投影器与组件共用。
 // 边界：只描述前端视图与同构快照契约，不耦合后端数据库模型。
 
-/** 项目外链动作 */
-export interface AboutLinkItem {
-  readonly label: string
-  readonly shortLabel: string
-  readonly url: string
-}
-
 /** 可一键复制的联系方式 */
 export interface AboutContactItem {
   readonly label: string

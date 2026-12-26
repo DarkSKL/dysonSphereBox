@@ -8,11 +8,12 @@ import GenerationError from '../../components/dysonSphere/factory/generation-err
 import FlowCanvas from '../../components/dysonSphere/factory/flow-canvas.vue'
 import InspectorPanel from '../../components/dysonSphere/factory/inspector-panel.vue'
 import PlanCodeModal from '../../components/dysonSphere/factory/plan-code-modal.vue'
-import {useQuantWorkspace, type FactoryPreviewApi, type PreviewState} from '../../composables/dysonSphere/useQuantWorkspace'
+import {useQuantWorkspace, type FactoryPreviewApi} from '../../composables/dysonSphere/useQuantWorkspace'
 import {useBlueprintPreviewFeed} from '../../composables/dysonSphere/useBlueprintPreviewFeed'
 import {useBlueprintPreviewTabs} from '../../composables/dysonSphere/useBlueprintPreviewTabs'
-import {generationDebugOptions} from '../../composables/dysonSphere/useGenerationTimeline'
-import {isWorkspacePlanCode} from '../services/dysonSphere/factory'
+import {generationDebugOptions} from '../../composables/dysonSphere/generation-options'
+import type {BlueprintViewerBridgeApi} from '../../services/dysonSphere/blueprint-editor-bridge'
+import {isWorkspacePlanCode} from '../../services/dysonSphere/factory'
 import {defineResilientAsyncComponent} from '../../utils/async-component'
 
 import LazyPanel from '../../components/dysonSphere/factory/lazy-panel.vue'
@@ -22,29 +23,10 @@ const loadAnalysisStage = () => import('../../components/dysonSphere/factory/ana
 const EventTimeline = defineResilientAsyncComponent(() => import('../../components/dysonSphere/factory/event-timeline.vue'))
 const BlueprintReportModal = defineResilientAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
 
-// 说明：BlueprintViewerPanel defineExpose 暴露的完整方法签名；页面只需要 resetCamera 和预览四动作，其余为类型完整性。
-interface ViewerPanelExpose {
-  resetCamera(): void
-  selectBuildings(indices: number[]): void
-  focusBuilding(index: number | null): void
-  captureImage(): string | null
-  setRenderSettings(showRealModels: boolean, maxInstancesPerModel: number): void
-  beginPreview(): void
-  applyPreviewDelta(event: unknown): boolean
-  commitPreview(blueprint: string): unknown
-  beginPreviewReplay(): void
-  finishPreviewClear(): boolean
-  discardPreview(): void
-  isReady(): boolean
-  finishPreviewReplay(): void
-  getPreviewing(): boolean
-  getPreviewStats(): unknown | null
-}
-
 definePage({meta: {layout: 'main', title: '量化与蓝图', keepAlive: true, pageTransition: 'fade'}})
 const w = reactive(useQuantWorkspace())
 const fileInput = ref<HTMLInputElement | null>(null)
-const viewer = ref<ViewerPanelExpose | null>(null)
+const viewer = ref<BlueprintViewerBridgeApi | null>(null)
 // 空白星球首次就绪时，工作区仍等待真实生成结果。
 const onPreviewerReady = (value: {buildingCount: number; blank?: boolean}): void => {
   if (!value.blank) w.onPreviewReady(value)
@@ -94,16 +76,8 @@ watch(viewer, (panel) => {
     w.registerPreviewApi(undefined)
   }
 }, {immediate: true})
-const previewLabels: Record<PreviewState, string> = {idle: '等待生成', loading: '正在加载预览模型', ready: '实时预览', stale: '等待刷新', error: '预览不可用', empty: '没有建筑'}
 // 预览失效期间共享空选择数组，避免分栏或其它界面更新触发预览重复选中。
 const previewSelectedBuildings = computed(() => w.previewStale ? [] : w.selectedBuildings)
-const previewStatus = computed(() => {
-  if (w.generating) return {state: 'loading', text: w.generationProgress || '正在准备生成'}
-  if (w.error?.source === 'generation') return {state: 'error', text: '蓝图生成失败'}
-  if (w.previewStale) return {state: 'stale', text: w.generationFailed ? '显示上次成功结果' : '等待刷新'}
-  if (w.code && !w.showPreview) return {state: 'idle', text: '预览已折叠'}
-  return {state: w.previewState, text: previewLabels[w.previewState]}
-})
 // =============== 预览操作提示 ===============
 // 说明：按钮与手动提示共用生成条件；量化过期时先引导重新计算。
 const canGeneratePreview = computed(() => Boolean(w.plan && !w.quantStale && !w.solving && !w.importing && !w.generating))

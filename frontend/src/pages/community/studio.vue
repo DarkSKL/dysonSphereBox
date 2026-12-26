@@ -20,7 +20,7 @@ import {
 import type {EnvironmentTabId} from '../../composables/dysonSphere/useEnvironmentState'
 import {destroyTutorialByKeys, usePageTutorial} from '../../composables/usePageTutorial'
 import type {ResourceType} from '../../types/market'
-import {accountIsAuthenticated, requestOpenAccountModal} from '../services/account'
+import {accountIsAuthenticated, requestOpenAccountModal} from '../../services/system/account'
 
 // =============== 社区创作工作台页面（/community/studio） ===============
 // 说明：统一承接论坛帖子（文档）与 5 类游戏资源的创作与编辑，顶部常驻「创作台」总览标签与最多 6 个临时编辑标签；

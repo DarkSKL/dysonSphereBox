@@ -7,13 +7,13 @@ import {
   refreshAccountSession,
   requestOpenAccountModal,
   verifiedAccountSession,
-} from '../../pages/services/account'
-import {serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
+} from '../../services/system/account'
+import {serverAddressReady, serverEffectiveAddress} from '../../services/system/server'
 import {
   createSponsorCheckout,
   SponsorError,
-} from '../../services/sponsor'
-import {sponsorRepository} from '../../services/sponsor-repository'
+} from '../../services/system/sponsor'
+import {sponsorRepository} from '../../services/system/sponsor-repository'
 import type {
   SponsorActiveCheckout,
   SponsorCatalogLevel,

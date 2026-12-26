@@ -1,7 +1,7 @@
 import type {EncyclopediaKind} from './encyclopedia'
 import type {AuthorReviewFeedback, DEFAULT_FORUM_PRECHECK} from '../utils/moderation-feedback'
 import type {
-  AuthorCoCreator, AuthorGovernanceTarget, CoCreatorPrivilege, GovernanceCapabilities, MuteStatus,
+  AuthorGovernanceTarget, CoCreatorDirection, CoCreatorPrivilege, CoCreatorProfile, GovernanceCapabilities, MuteStatus,
 } from './cocreator'
 
 // =============== 社区论坛类型定义 ===============
@@ -13,6 +13,8 @@ export type ForumBodyFormat = 'plain' | 'markdown'
 export type ForumMySection = 'posts' | 'favorites'
 
 export type ForumPostSort = 'latest' | 'hot' | 'likes' | 'favorites' | 'views' | 'replies'
+
+export type ForumAuthorSort = 'latest' | 'likes' | 'replies' | 'views'
 
 export type ForumPostStatus = 'published' | 'pending' | 'rejected' | 'withdrawn' | 'hidden'
 
@@ -329,6 +331,15 @@ export interface ForumAuthorStats {
   postCount: number
   replyCount: number
   resourceCount: number
+}
+
+// =============== 共创计划及作者主页 ===============
+export interface AuthorCoCreator {
+  active: boolean
+  directions: CoCreatorDirection[]
+  grantedAt: string
+  profile: CoCreatorProfile | null
+  pinnedPosts: ForumPostSummary[]
 }
 
 export interface ForumAuthorProfile {

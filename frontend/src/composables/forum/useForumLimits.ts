@@ -1,7 +1,7 @@
 import {computed, effectScope, onScopeDispose, shallowRef, watch} from 'vue'
-import {accountSessionKey} from '../../pages/services/account'
-import {onCommunityCacheUpdate} from '../../services/community-cache-updates'
-import {forumRepository} from '../../services/forum-repository'
+import {accountSessionKey} from '../../services/system/account'
+import {onCommunityCacheUpdate} from '../../services/community/community-cache-updates'
+import {forumRepository} from '../../services/forum/forum-repository'
 import type {ForumLimits, ForumMyQuota} from '../../types/forum'
 import {DEFAULT_FORUM_PRECHECK, resolveModerationThresholds} from '../../utils/moderation-feedback'
 

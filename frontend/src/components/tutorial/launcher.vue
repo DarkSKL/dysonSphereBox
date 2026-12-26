@@ -4,7 +4,7 @@ import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { useCreatorStudio } from '../../composables/community/useCreatorStudio';
 import { startTutorialByKey } from '../../composables/usePageTutorial';
-import { accountIsAuthenticated } from '../../pages/services/account';
+import { accountIsAuthenticated } from '../../services/system/account';
 import {
   getStudioPostTourController,
   getStudioResourceTourController,

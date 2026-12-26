@@ -14,7 +14,7 @@ import {
   type BusColumnVisibility,
   type BusTableColumnKey,
   type BusTableModel,
-} from '../../../pages/services/dysonSphere/factory-bus-layout'
+} from '../../../utils/dysonSphere/factory-bus-layout'
 import {
   exactSelfRecycleRates,
   exactSpareRate,
@@ -24,11 +24,11 @@ import {
   isPositiveExactValue,
   parseExactOrNumber,
   ratToNumber,
-} from '../../../pages/services/dysonSphere/factory-exact'
-import {buildBusSvgLayout, type BusRailGeometry} from '../../../pages/services/dysonSphere/factory-bus-svg'
-import type {FlowLayout, FlowLayoutNode, FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
-import {factoryIconColorReady, factoryIconWireColor} from '../../../pages/services/dysonSphere/factory-icons'
-import {consumptionTierMeta} from '../../../pages/services/dysonSphere/factory-oil-cycle'
+} from '../../../utils/dysonSphere/factory-exact'
+import {buildBusSvgLayout, type BusRailGeometry} from '../../../utils/dysonSphere/factory-bus-svg'
+import type {FlowLayout, FlowLayoutNode, FlowNodeData} from '../../../utils/dysonSphere/factory-graph'
+import {factoryIconColorReady, factoryIconWireColor} from '../../../services/dysonSphere/factory-icons'
+import {consumptionTierMeta} from '../../../utils/dysonSphere/factory-oil-cycle'
 import type {FactoryNodeContext} from './factory-node.vue'
 import ItemIcon from './item-icon.vue'
 import TargetRateInput from './target-rate-input'

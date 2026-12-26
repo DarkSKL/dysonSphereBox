@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type {FactoryFailure} from '../../../pages/services/dysonSphere/factory'
+import type {FactoryFailure} from '../../../services/dysonSphere/factory'
 
 // =============== 生成失败说明 ===============
 // 说明：弹窗和页内提示共用原因、操作建议及可展开的原始诊断；文本插值不执行后端返回的HTML。

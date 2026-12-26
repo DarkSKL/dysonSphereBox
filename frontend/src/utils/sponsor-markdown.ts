@@ -5,7 +5,7 @@ import MarkdownIt from 'markdown-it'
 // 说明：支持标准 Markdown 语法（标题、加粗、斜体、删除线、无序/有序列表、引用、代码、表格、链接），
 //       同时自动将爱发电常见的中文项目符号行（· / • / ▪ 等）规范化为标准列表并分离列表导语行，
 //       让纯文本与 Markdown 混合文案均具备清晰的分行排版。
-// 使用：由 components/layout/sponsor-modal.vue 渲染当前选中档位的权益说明。
+// 使用：由 components/system/sponsor/sponsor-modal.vue 渲染当前选中档位的权益说明。
 // 边界：禁用原始 HTML 注入；仅允许安全 HTTPS 外链并改写为 data-external-href，由调用方交由系统浏览器打开。
 
 const sponsorMd = new MarkdownIt({

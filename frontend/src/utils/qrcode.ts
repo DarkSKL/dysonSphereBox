@@ -1,6 +1,6 @@
-// =============== 论坛短链二维码编码 ===============
-// 说明：使用 QR Code Model 2 的字节模式和 M 级纠错，将规范 URL 编为带四模块静区的 SVG。
-// 边界：按容量选择 1–40 版；不依赖远程服务，SVG 只含由矩阵推导的数字和固定颜色。
+// =============== 分享卡片二维码编码 ===============
+// 说明：使用 QR Code Model 2 的字节模式和 M 级纠错，将分享链接编码为二值矩阵。
+// 边界：按容量选择 1–40 版；本地完成编码，静区与绘制尺寸由论坛和资源市场的分享卡片控制。
 
 // QR Code Model 2 各版本的 M 级纠错参数，索引为版本号。
 const ECC_WORDS = [
@@ -11,7 +11,6 @@ const ECC_BLOCKS = [
   0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18,
   20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49,
 ];
-const QUIET_ZONE = 4;
 
 // =============== 数据分块与纠错 ===============
 // 说明：写入数据模式、长度、字节与填充，再按短块和长块交错数据及纠错码字。
@@ -300,13 +299,4 @@ export function createQrCodeMatrix(text: string): number[][] {
     }
   });
   return best;
-}
-
-/** 将文本编码为白底深码的 SVG。超出 QR Model 2 的 M 级容量时抛出 RangeError。 */
-export function createQrCodeSvg(text: string): string {
-  const best = createQrCodeMatrix(text);
-  const size = best.length + QUIET_ZONE * 2;
-  const path = best.flatMap((line, y) => line.flatMap((dark, x) =>
-    dark ? [`M${x + QUIET_ZONE} ${y + QUIET_ZONE}h1v1h-1z`] : [])).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h${size}v${size}H0z"/><path fill="#000" d="${path}"/></svg>`;
 }

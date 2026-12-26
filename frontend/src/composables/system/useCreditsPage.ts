@@ -6,12 +6,12 @@ import {
   refreshAccountSession,
   requestOpenAccountModal,
   verifiedAccountSession,
-} from '../../pages/services/account'
-import {serverEffectiveAddress} from '../../pages/services/server'
+} from '../../services/system/account'
+import {serverEffectiveAddress} from '../../services/system/server'
 import {isCancelledError, useQueries} from '@tanstack/vue-query'
 import {queryClient} from '../../services/query'
-import {SponsorError} from '../../services/sponsor'
-import {sponsorRepository} from '../../services/sponsor-repository'
+import {SponsorError} from '../../services/system/sponsor'
+import {sponsorRepository} from '../../services/system/sponsor-repository'
 import type {
   SponsorAcknowledgmentTierGroup,
   SponsorAcknowledgmentVisibility,

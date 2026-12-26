@@ -1,6 +1,6 @@
 import {computed, ref, watch} from 'vue'
-import {verifiedAccountSession} from '../../pages/services/account'
-import {useForumAttribution} from '../../services/forum-repository'
+import {verifiedAccountSession} from '../../services/system/account'
+import {useForumAttribution} from '../../services/forum/forum-repository'
 import type {ForumPostDetail, ForumPostStatus} from '../../types/forum'
 import {communityCategoryToneClass} from '../../utils/community'
 

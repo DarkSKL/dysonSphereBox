@@ -3,7 +3,7 @@ import {AlertCircle, CornerDownRight, MessageSquare, Reply} from '@lucide/vue'
 import {computed, nextTick, ref, watch} from 'vue'
 
 import appIconUrl from '../../assets/images/appicon.png'
-import {verifiedAccountSession} from '../../pages/services/account'
+import {verifiedAccountSession} from '../../services/system/account'
 import {
   feedbackImageUrl,
   feedbackPreview,
@@ -14,7 +14,7 @@ import {
   type ImageAttachment,
   type StarDetail,
 } from '../../types/feedback'
-import type {ForumEmojiItem} from '../../utils/forum-emojis'
+import type {ForumEmojiItem} from '../../utils/forum/forum-emojis'
 import CommunityEmojiEditor from '../common/community-emoji-editor.vue'
 import CommunityEmojiText from '../common/community-emoji-text.vue'
 import CommunityImageGallery, {type CommunityGalleryImage} from '../common/community-image-gallery.vue'

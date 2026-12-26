@@ -3,7 +3,7 @@ import {AlertCircle, X} from '@lucide/vue'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch} from 'vue'
 
 import {useGalaxyTheme} from '../../composables/feedback/useGalaxyTheme'
-import {accountUser} from '../../pages/services/account'
+import {accountUser} from '../../services/system/account'
 import type {DraftFeedbackImage} from '../../types/feedback'
 import {
   checkFeedbackStarPrecheck,

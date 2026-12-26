@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import {computed, onMounted, ref, type ComponentPublicInstance} from 'vue'
 
-import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
-import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
+import {defaultAvatarUrl, resolveAvatarUrl} from '../../services/system/account'
+import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../services/system/server'
 
 const props = withDefaults(defineProps<{
   /** 原始头像地址（可为服务端相对路径或 HTTP(S) 地址）；留空或匿名时展示默认头像。 */

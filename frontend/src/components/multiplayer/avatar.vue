@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, onMounted, ref, type ComponentPublicInstance} from 'vue'
-import {defaultAvatarUrl, resolveAvatarUrl} from '../../pages/services/account'
-import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../pages/services/server'
+import {defaultAvatarUrl, resolveAvatarUrl} from '../../services/system/account'
+import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../services/system/server'
 
 // =============== 会话头像与加载/失败隔离 ===============
 // 说明：各实例按身份、原始地址和服务器隔离加载态与失败态；调用方传入握手快照，不读取当前账户头像。

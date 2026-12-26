@@ -1,5 +1,5 @@
 import {onBeforeUnmount, readonly, ref, watch, type Ref} from 'vue'
-import {defaultAvatarUrl} from '../pages/services/account'
+import {defaultAvatarUrl} from '../services/system/account'
 
 // =============== 离屏预解码头像状态 ===============
 // 说明：在远端头像真正下载并完成位图解码前保持当前已展示头像并暴露 loading 态，

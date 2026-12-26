@@ -10,7 +10,6 @@ import {ACTIVITY_ROWS, useAlgorithmActivity, type ActivityColumn} from '../../..
 
 const {columns, latest} = useAlgorithmActivity()
 
-const CELL = 5
 const PITCH = 7
 const host = ref<HTMLElement | null>(null)
 const capacity = ref(40)

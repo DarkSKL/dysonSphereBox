@@ -1,11 +1,11 @@
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {useRoute, useRouter} from 'vue-router'
-import {cachedCatalog, encyclopediaGuides, loadAllCatalog, loadCatalogShard, loadLocalIconPack, resolveCatalogEntry} from '../../pages/services/encyclopedia/catalog'
+import {cachedCatalog, encyclopediaGuides, loadAllCatalog, loadCatalogShard, loadLocalIconPack, resolveCatalogEntry} from '../../services/encyclopedia/catalog'
 import {encyclopediaAchievementGroups, encyclopediaAchievements} from '../../data/encyclopedia/achievements'
-import {defaultEncyclopediaCategory, encyclopediaCategories} from '../../pages/services/encyclopedia/categories'
-import {buildSearchIndex, EncyclopediaDataError, normalizeKeyword, searchCatalog} from '../../pages/services/encyclopedia/catalog-core'
-import {atResearchLevel, researchLevel} from '../../pages/services/encyclopedia/research'
+import {defaultEncyclopediaCategory, encyclopediaCategories} from '../../services/encyclopedia/categories'
+import {buildSearchIndex, EncyclopediaDataError, normalizeKeyword, searchCatalog} from '../../utils/encyclopedia/catalog-core'
+import {atResearchLevel, researchLevel} from '../../utils/encyclopedia/research'
 import type {EncyclopediaCategory, EncyclopediaEntry, EncyclopediaKey, EncyclopediaKind} from '../../types/encyclopedia'
 
 // =============== 页面会话状态 ===============

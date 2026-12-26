@@ -1,9 +1,9 @@
 import {computed, readonly, ref, shallowRef, watch, type ComputedRef, type Ref} from 'vue'
 import {EventsOn} from '../../wailsjs/runtime/runtime'
-import {accountAvatarReview, accountSessionKey, refreshAccountAvatarReview, syncNotificationSession} from '../pages/services/account'
-import {loadCommunityBootstrap, readBootstrapNotice} from '../services/community'
-import {projectCommunityBootstrap} from '../services/community-repository'
-import {invalidateFeedbackQueries} from '../services/feedback-repository'
+import {accountAvatarReview, accountSessionKey, refreshAccountAvatarReview, syncNotificationSession} from '../services/system/account'
+import {loadCommunityBootstrap, readBootstrapNotice} from '../services/community/community'
+import {projectCommunityBootstrap} from '../services/community/community-repository'
+import {invalidateFeedbackQueries} from '../services/community/feedback-repository'
 import {
   fetchNotificationInbox,
   fetchNotificationUnread,
@@ -14,7 +14,7 @@ import {
   type InboxEntry,
   type InboxPage,
   type UnreadCount,
-} from '../services/notifications'
+} from '../services/system/notifications'
 import {useAnnouncements} from './useAnnouncements'
 
 // =============== 应用级消息状态 ===============

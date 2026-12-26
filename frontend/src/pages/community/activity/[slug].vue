@@ -2,7 +2,7 @@
 import {useRoute} from 'vue-router'
 import ActivityView from '../../../components/activity/activity-view.vue'
 import {useActivityDetail} from '../../../composables/community/useActivityPage'
-import {accountSessionKey} from '../../services/account'
+import {accountSessionKey} from '../../../services/system/account'
 
 // =============== 社区通用活动承载路由 ===============
 // 说明：按活动标识订阅当前账号的活动视图。

@@ -3,8 +3,8 @@ import {onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {Graph, type IElementEvent} from '@antv/g6'
 import DOMPurify from 'dompurify'
 import type {AnalysisSceneBuilder} from '../../../../types/analysis-g6'
-import {factoryIconImageReady, factoryIconsReady} from '../../../../pages/services/dysonSphere/factory-icons'
-import '../../../../pages/services/dysonSphere/analysis/g6-rendering'
+import {factoryIconImageReady, factoryIconsReady} from '../../../../services/dysonSphere/factory-icons'
+import './g6-rendering'
 
 // =============== G6 画布生命周期 ===============
 // 职责：管理分析图表的 G6 实例、尺寸、更新队列和浮层；使用：所有二维分析图；边界：隐藏时不绘制，卸载时销毁实例和观察器。

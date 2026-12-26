@@ -39,7 +39,7 @@ export function galaxyStatusContent(kind: GalaxyStatusKind, errorMessage = ''): 
 }
 
 /** 服务端聚合快照使用的网格宽度（32×32 = 1024 桶，与 server/service/feedback/map.go:18-19 一致）。 */
-export const AGGREGATE_GRID_WIDTH = 32
+const AGGREGATE_GRID_WIDTH = 32
 
 let snapshotOrderCounter = 0
 
@@ -51,7 +51,7 @@ export function nextSnapshotOrder(): number {
   return ++snapshotOrderCounter
 }
 
-export interface AggregateCell {
+interface AggregateCell {
   col: number
   row: number
   index: number
@@ -61,7 +61,7 @@ export interface AggregateCell {
  * 计算当前快照用于 32×32 分桶的有效边界，与服务端 intersectGalaxy(view)（map.go:86-91）保持一致：
  * 全景（null）对应 [-GALAXY_EDGE, GALAXY_EDGE]；局部边界取整后与星系边界求交，交集为空返回 null。
  */
-export function aggregateGridBounds(snapshotBounds: Bounds | null): Bounds | null {
+function aggregateGridBounds(snapshotBounds: Bounds | null): Bounds | null {
   if (!snapshotBounds) {
     return {minX: -GALAXY_EDGE, minY: -GALAXY_EDGE, maxX: GALAXY_EDGE, maxY: GALAXY_EDGE}
   }
@@ -85,7 +85,7 @@ export function aggregateGridBounds(snapshotBounds: Bounds | null): Bounds | nul
  * - row = floor((y - minY) * 32 / (maxY - minY + 1))；
  * - index = row * 32 + col。
  */
-export function aggregateCellOf(
+function aggregateCellOf(
   point: Pick<StarDetail, 'x' | 'y'>,
   snapshotBounds: Bounds | null,
 ): AggregateCell | null {

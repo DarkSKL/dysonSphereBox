@@ -29,10 +29,10 @@ import {computed, h, nextTick, onBeforeUnmount, ref, watch, type Component, type
 import {isNavigationFailure, NavigationFailureType, useRouter} from 'vue-router'
 import type {environment, market} from '../../../../wailsjs/go/models'
 import {useAppEvent} from '../../../composables/useAppEvent'
-import {accountSessionKey, accountUser, requestOpenAccountModal} from '../../../pages/services/account'
-import {checkModDependencies} from '../../../pages/services/dysonSphere/environment'
-import {forumAuthorTarget} from '../../../services/forum'
-import {buildMarketMediaUrl, isBlueprintPack} from '../../../services/market'
+import {accountSessionKey, accountUser, requestOpenAccountModal} from '../../../services/system/account'
+import {checkModDependencies} from '../../../services/dysonSphere/environment'
+import {forumAuthorTarget} from '../../../services/forum/forum'
+import {buildMarketMediaUrl, isBlueprintPack} from '../../../services/community/market'
 import type {ForumResource} from '../../../types/forum'
 import type {
   MarketImportRecord,
@@ -49,7 +49,7 @@ import {defineResilientAsyncComponent} from '../../../utils/async-component'
 import {formatErrorMessage, formatFileSize} from '../../../utils/format'
 import CommunityEmojiText from '../../common/community-emoji-text.vue'
 import OrbitalLoader from '../../common/orbital-loader.vue'
-import ForumBodyRenderer from '../../forum/forum-body-renderer.vue'
+import ForumBodyRenderer from '../../forum/content/forum-body-renderer.vue'
 import ModCompatSection from '../mod/mod-compat-section.vue'
 import MarketCover from './market-cover.vue'
 import MarketReviewSection from './market-review-section.vue'
@@ -78,7 +78,7 @@ import {
 export type {MarketImportRecord}
 
 const ForumBlueprintPreview = defineResilientAsyncComponent(
-  () => import('../../forum/forum-blueprint-preview.vue'),
+  () => import('../../forum/media/forum-blueprint-preview.vue'),
 )
 
 const props = withDefaults(defineProps<{

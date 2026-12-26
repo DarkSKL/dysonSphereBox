@@ -4,9 +4,9 @@ import * as THREE from 'three'
 import {LocateFixed, RotateCcw, RotateCw, ScanEye} from '@lucide/vue'
 import ItemIcon from '../item-icon.vue'
 import {analysisReducedMotion, rampAt, shareEntryTone, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
-import {ensureFactoryIcons, factoryIconCanvas, factoryIconImageReady, factoryIconsReady} from '../../../../pages/services/dysonSphere/factory-icons'
-import {allocateTiles, categoryLabel, formatInteger, formatPower, formatShare, formatValue, layoutPlatform, regionAnchor, splitPower, type ShareEntry, type ShareMetric} from '../../../../pages/services/dysonSphere/factory-analysis'
-import {formatExactDecimalDisplay} from '../../../../pages/services/dysonSphere/factory-exact'
+import {ensureFactoryIcons, factoryIconCanvas, factoryIconImageReady, factoryIconsReady} from '../../../../services/dysonSphere/factory-icons'
+import {allocateTiles, categoryLabel, formatInteger, formatPower, formatShare, formatValue, layoutPlatform, regionAnchor, splitPower, type ShareEntry, type ShareMetric} from '../../../../utils/dysonSphere/factory-analysis'
+import {formatExactDecimalDisplay} from '../../../../utils/dysonSphere/factory-exact'
 
 // =============== 整体占比台地（three.js） ===============
 // 说明：纪念碑谷式 10×10 浮空平台代表整个工厂，一根立柱 = 当前口径的 1%（最大余数法分配）；每种建筑占一片连续区域，

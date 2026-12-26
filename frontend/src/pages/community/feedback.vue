@@ -17,20 +17,21 @@ import {isInView, revalidateCandidates} from '../../composables/feedback/galaxy-
 import {galaxyStatus, isCoveredByAggregate, isPublicFeedback, nextSnapshotOrder} from '../../composables/feedback/galaxy-status'
 import {canSupplement} from '../../composables/feedback/useFeedbackEditor'
 import {useFeedbackGalaxy} from '../../composables/feedback/useFeedbackGalaxy'
-import {accountSessionKey} from '../../pages/services/account'
-import {feedbackRepository} from '../../services/feedback-repository'
+import {accountSessionKey} from '../../services/system/account'
+import {feedbackRepository} from '../../services/community/feedback-repository'
 import type {StarDetail as StarDetailData} from '../../types/feedback'
 
 definePage({meta: {layout: 'main', keepAlive: true, title: '反馈星系', fullBleed: true}})
 
 // =============== 页面展示 ===============
 // 说明：星图占满页面，按需显示预览、星点列表与详情。
+const panelHeading = ref<HTMLElement>()
 const {
-  foreground, map, preview, personal, editor, detail, panel, panelHeading, browse, points, visibleStars,
+  foreground, map, preview, personal, editor, detail, panel, browse, points, visibleStars,
   confirmWithdraw, writing, actionError, status, currentCollection, closePanel,
   actionMenu, openActions, dismissActions, openPanel,
   changePersonalPage, openDetail, openMine, hover, changeStar, resetCamera, zoom, locate,
-} = useFeedbackGalaxy(focusAfterPanel)
+} = useFeedbackGalaxy(panelHeading, focusAfterPanel)
 const {camera, arrivals, ready, error: mapError, loading: mapLoading, snapshotRegion, viewRegion, snapshotBounds, snapshotSyncedOrder, updateCamera, retry: retryRequest} = map
 const {hover: hoveredStar, hovered, quote} = preview
 const {detail: selectedStar, highlightedEntry, target, busy: detailBusy, unavailable, error: detailError} = detail

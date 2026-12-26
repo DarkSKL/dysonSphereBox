@@ -1,7 +1,7 @@
 import {effectScope, onScopeDispose, watch} from 'vue'
-import {accountSessionKey} from '../../pages/services/account'
-import {onCommunityCacheUpdate} from '../../services/community-cache-updates'
-import {forumRepository} from '../../services/forum-repository'
+import {accountSessionKey} from '../../services/system/account'
+import {onCommunityCacheUpdate} from '../../services/community/community-cache-updates'
+import {forumRepository} from '../../services/forum/forum-repository'
 
 // =============== 社区头衔动态样式表控制器 ===============
 // 说明：按当前已验证账号会话向客户端 Go 层拉取服务端受控编译后的头衔自定义 CSS，并以单一 <style> 节点热注入页面。

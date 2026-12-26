@@ -14,7 +14,7 @@ import {RESOURCE_SORT_OPTIONS} from '../../components/dysonSphere/market/market-
 import PageTransition from '../../components/layout/page-transition.vue'
 import type {EnvironmentTabId} from '../../composables/dysonSphere/useEnvironmentState'
 import {useResourceMarket} from '../../composables/dysonSphere/useResourceMarket'
-import {accountIsAuthenticated} from '../services/account'
+import {accountIsAuthenticated} from '../../services/system/account'
 import type {AllResourceFilter, ResourceSort} from '../../types/market'
 
 definePage({meta: {layout: 'main', title: '资源市场', keepAlive: true, fullBleed: true}})

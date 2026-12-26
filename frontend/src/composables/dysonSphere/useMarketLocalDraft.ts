@@ -1,6 +1,6 @@
 import {computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type Ref} from 'vue'
-import {accountSessionKey, accountUser} from '../../pages/services/account'
-import {serverEffectiveAddress} from '../../pages/services/server'
+import {accountSessionKey, accountUser} from '../../services/system/account'
+import {serverEffectiveAddress} from '../../services/system/server'
 import type {MarketAttachmentHints, MarketDraft, MarketDraftSummary, PublishMeta} from '../../types/market'
 
 // =============== 本机创作草稿 ===============

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ArrowLeft} from '@lucide/vue'
 import {computed} from 'vue'
-import {encyclopediaKindLabels} from '../../../pages/services/encyclopedia/categories'
+import {encyclopediaKindLabels} from '../../../services/encyclopedia/categories'
 import type {EncyclopediaEntry, EncyclopediaGuide, EncyclopediaKey} from '../../../types/encyclopedia'
 import EntryDetailContent from './entry-detail-content.vue'
 

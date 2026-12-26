@@ -4,12 +4,12 @@ import {
   getForumEmojiByKey,
   isSafeForumEmojiSrc,
   type ForumEmojiItem,
-} from './forum-emojis'
+} from './forum/forum-emojis'
 
 // =============== 分享卡片 Canvas 内联表情包排版与绘制 ===============
 // 说明：统一解析社区文本中的 [[emoji:<pack>:<id>]] 短码，预加载并缓存客户端本地受控 /emojis/<pack>/<id>.webp 资源，
 //       在 2× Canvas 分享海报中完成图文混排精确折行、末行省略号截断与高分居中绘制（纯 1–3 个表情时适度放大展示）。
-// 使用：由论坛帖子分享卡片（utils/forum-share-card.ts）与资源市场分享卡片（market-helpers.ts）共同调用。
+// 使用：由论坛帖子分享卡片（utils/forum/forum-share-card.ts）与资源市场分享卡片（market-helpers.ts）共同调用。
 // 边界：仅加载白名单内的同源本地静态表情路径，避免污染 Canvas 导出权限；未知或加载失败的表情优雅回退为 [表情]。
 
 export interface CanvasEmojiLayoutOptions {

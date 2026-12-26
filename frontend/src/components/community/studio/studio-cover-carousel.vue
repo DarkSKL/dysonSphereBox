@@ -27,7 +27,7 @@ import {
 import type {ForumCoverPresetItem, ForumCoverTheme} from '../../../types/forum'
 import type {ResourceDetail, ResourceSummary} from '../../../types/market'
 import MarketCover from '../../dysonSphere/market/market-cover.vue'
-import ForumMediaImage from '../../forum/forum-media-image.vue'
+import ForumMediaImage from '../../forum/media/forum-media-image.vue'
 
 // =============== 创作台共用置顶静态封面轮播组件 ===============
 // 说明：统一服务「发布帖子」与「发布资源」右侧检查器顶部第一项，提供像素级对齐的 16:9 静态封面预览；

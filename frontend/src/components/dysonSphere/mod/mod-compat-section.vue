@@ -2,7 +2,7 @@
 import {AlertTriangle, ArrowUpRight, Check, ChevronDown, HelpCircle, Minus} from '@lucide/vue'
 import {computed, ref, watch} from 'vue'
 import type {environment} from '../../../../wailsjs/go/models'
-import {modDependencyLabel} from '../../../pages/services/dysonSphere/environment'
+import {modDependencyLabel} from '../../../services/dysonSphere/environment'
 
 // =============== 模组兼容与依赖面板契约 ===============
 // 说明：统一承接社区市场详情与本机资源库模组详情的 BepInEx 5 落位规格与本机前置检测展示。
