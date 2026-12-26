@@ -3,10 +3,10 @@ import {Check, LoaderCircle, CircleAlert} from '@lucide/vue'
 import {computed} from 'vue'
 import {usePreloadedAvatar} from '../../../composables/usePreloadedAvatar'
 import {useThemeMode} from '../../../composables/useThemeMode'
-import {accountIsAuthenticated, accountUser, resolveAvatarUrl} from '../../../pages/services/account'
-import {serverAddressReady, serverEffectiveAddress} from '../../../pages/services/server'
-import {createRenderer} from '../../../packages/orb-pet/renderer'
-import {Timeline} from '../../../packages/orb-pet/timeline'
+import {accountIsAuthenticated, accountUser, resolveAvatarUrl} from '../../../services/system/account'
+import {serverAddressReady, serverEffectiveAddress} from '../../../services/system/server'
+import {createRenderer} from '../../../pet/renderer/renderer'
+import {Timeline} from '../../../pet/renderer/timeline'
 import {preferences, turns} from '../../../composables/useControlChat'
 import {examples} from './examples'
 
@@ -26,7 +26,9 @@ const {themeMode} = useThemeMode()
 const orbAvatar = computed(() => {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 96
-  createRenderer(canvas)(new Timeline(false).frame('auto', false, true), themeMode.value)
+  createRenderer(canvas, false)(new Timeline(false).frame(true), {
+    theme: themeMode.value, shape: 'auto', outline: false, excitation: 0, backingScale: 1,
+  })
   return canvas.toDataURL()
 })
 </script>

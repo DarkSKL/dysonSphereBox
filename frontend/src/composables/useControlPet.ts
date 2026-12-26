@@ -1,6 +1,6 @@
 import {onActivated, onBeforeUnmount, onDeactivated, watch} from 'vue'
 import {controlExpression, dispatchPetCommand, petState} from '../services/box-pet'
-import type {PetState} from '../packages/orb-pet'
+import type {PetState} from '../pet/renderer'
 
 // =============== 主控宠物交互 ===============
 // 说明：仅入口页计时休眠。会话任务优先于输入反馈，缓存页停用时释放临时表情。

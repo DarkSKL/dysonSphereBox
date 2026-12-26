@@ -1,6 +1,6 @@
 import {computed, ref, watch} from 'vue'
 import {examples, type ExampleKey} from '../components/dysonSphere/control/examples'
-import {verifiedAccountSession} from '../pages/services/account'
+import {verifiedAccountSession} from '../services/system/account'
 import {dispatchPetCommand} from '../services/box-pet'
 
 // =============== 本机会话仓库 ===============
