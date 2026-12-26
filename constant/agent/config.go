@@ -9,6 +9,12 @@ const ConfigGroup = "Agent"
 
 // 配置键常量组：描述 Agent 分组下允许保存的配置项。
 const (
+	// ConfigKeyProvider 职责：保存当前激活的模型服务厂商标识；使用：设置页回显与多厂商切换；边界：空或未知值按 custom 处理。
+	ConfigKeyProvider = "Provider"
+	// ConfigKeyProviderProfiles 职责：保存按厂商标识隔离的连接档案 JSON；使用：多厂商 Base URL、模型与密钥切换；边界：仅在 Agent 私有配置分组内保存，不返回密钥明文。
+	ConfigKeyProviderProfiles = "ProviderProfiles"
+	// DefaultProviderID 职责：标识自定义 OpenAI 兼容服务；使用：旧配置缺少厂商标识时的默认值；边界：仅作为存储标识，不代表内置预设。
+	DefaultProviderID = "custom"
 	// ConfigKeyBaseURL 职责：保存 OpenAI 兼容接口地址；使用：LLM 客户端拼接 /chat/completions；边界：不包含 API Key。
 	ConfigKeyBaseURL = "BaseURL"
 	// ConfigKeyModel 职责：保存模型名称；使用：LLM 请求体 model 字段；边界：为空表示未配置。

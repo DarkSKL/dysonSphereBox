@@ -63,7 +63,8 @@ const orbAvatar = computed(() => {
     <div class="assistant-row" :class="{empty: !turn}" :aria-label="turn ? 'AI 回复' : '新对话'">
       <slot v-if="i === rows.length - 1" />
       <img v-else class="size-10 shrink-0" :src="orbAvatar" alt="AI" />
-      <p v-if="!turn">工程师，想聊点什么？</p>
+      <strong v-if="!turn">{{ preferences.assistant.trim() || 'AI 助手' }}</strong>
+      <p v-if="!turn">{{ preferences.name.trim() || '工程师' }}，想聊点什么？</p>
       <div v-else class="answer">
         <div v-if="turn.running || (waiting && i === rows.length - 1)" class="tool-log">
           <LoaderCircle class="spinner" :size="14" />{{ turn.running ? turn.statusLabel : '正在思考…' }}

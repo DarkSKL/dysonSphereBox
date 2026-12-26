@@ -4,8 +4,9 @@
 // 边界：不持久化会话；不拼装工具参数；所有模型与工具执行都在 Go 后端完成。
 
 import {useMessage} from 'naive-ui'
-import {computed, onActivated, onBeforeUnmount, onMounted, ref} from 'vue'
+import {computed, onActivated, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {taskInProgress} from './chat-message-model'
+import {syncActiveConnection, useModelCatalog} from './useModelCatalog'
 import {
   cancelAgentSession,
   createAgentSession,
@@ -59,10 +60,13 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
   const sending = ref(false)
   const error = ref('')
   const settingsOpen = ref(false)
+  const settingsReady = ref(false)
+  let settingsRequest = 0
   const settingsSaving = ref(false)
   const settingsError = ref('')
   const hasApiKey = ref(false)
   const settingsForm = ref<AgentSaveSettingsRequest>({
+    provider: 'custom',
     baseUrl: '',
     model: '',
     apiKey: '',
@@ -70,6 +74,11 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
     allowBlueprintWrite: false,
     allowMultiplayerWrite: false,
     allowCommunity: false,
+  })
+  const modelCatalog = useModelCatalog()
+  watch(() => modelCatalog.active.model, model => {
+    if (!status.value || !model || status.value.model === model) return
+    status.value = {...status.value, model, configured: modelCatalog.active.configured}
   })
 
   const configured = computed(() => status.value?.configured === true)
@@ -141,7 +150,10 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
   async function refreshStatus(): Promise<void> {
     try {
       const next = await getAgentStatus()
-      if (!disposed) status.value = next
+      if (!disposed) {
+        status.value = next
+        syncActiveConnection(next)
+      }
     } catch (caught) {
       if (!disposed) error.value = parseAgentError(caught)
     }
@@ -384,15 +396,19 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
   }
 
   async function openSettings(): Promise<void> {
+    const request = ++settingsRequest
+    settingsReady.value = false
     settingsOpen.value = true
     settingsError.value = ''
     try {
       const [current, toolList] = await Promise.all([getAgentSettings(), listAgentTools()])
-      if (disposed) return
+      if (disposed || request !== settingsRequest) return
+      settingsReady.value = true
       settings.value = current
       tools.value = toolList
       hasApiKey.value = current.hasApiKey
       settingsForm.value = {
+        provider: current.provider || 'custom',
         baseUrl: current.baseUrl,
         model: current.model,
         apiKey: '',
@@ -402,23 +418,26 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
         allowCommunity: current.allowCommunity,
       }
     } catch (caught) {
-      settingsError.value = parseAgentError(caught)
+      if (request === settingsRequest) settingsError.value = parseAgentError(caught)
     }
   }
 
   function closeSettings(): void {
     if (settingsSaving.value) return
+    settingsRequest++
+    settingsForm.value.apiKey = ''
     settingsOpen.value = false
     settingsError.value = ''
   }
 
   async function saveSettings(): Promise<void> {
-    if (settingsSaving.value) return
+    if (settingsSaving.value || !settingsReady.value) return
     settingsSaving.value = true
     settingsError.value = ''
     try {
       const form = settingsForm.value
       const saved = await saveAgentSettings({
+        provider: form.provider.trim() || 'custom',
         baseUrl: form.baseUrl.trim(),
         model: form.model.trim(),
         apiKey: form.apiKey,
@@ -430,7 +449,13 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
       if (disposed) return
       settings.value = saved
       hasApiKey.value = saved.hasApiKey
-      settingsForm.value = {...form, apiKey: ''}
+      settingsForm.value = {
+        ...form,
+        provider: saved.provider,
+        baseUrl: saved.baseUrl,
+        model: saved.model,
+        apiKey: '',
+      }
       await Promise.all([refreshStatus(), refreshTools()])
       settingsOpen.value = false
       message.success('AI 助手设置已保存')
@@ -553,6 +578,7 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
     sending,
     error,
     settingsOpen,
+    settingsReady,
     settingsSaving,
     settingsError,
     hasApiKey,

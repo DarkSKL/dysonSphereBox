@@ -1,4 +1,5 @@
 import {onActivated, onBeforeUnmount, onDeactivated, watch} from 'vue'
+import {preferences} from './useControlChat'
 import {controlExpression, dispatchPetCommand, petState} from '../services/box-pet'
 import type {PetState} from '../pet/renderer'
 
@@ -11,11 +12,11 @@ export function useControlPet(home = false) {
   const events = ['pointermove', 'pointerdown', 'keydown', 'wheel'] as const
 
   function touch(): void {
-    if (!home || !active || petState.value === 'sleeping') return
     window.clearTimeout(idleTimer)
+    if (!home || !active || !preferences.value.idle || petState.value === 'sleeping') return
     idleTimer = window.setTimeout(() => {
       if (active) dispatchPetCommand({type: 'sleep'})
-    }, 90_000)
+    }, preferences.value.idle * 1000)
   }
 
   function show(state: PetState | null, duration?: number): void {
@@ -28,15 +29,16 @@ export function useControlPet(home = false) {
   // 聚焦或继续输入均可唤醒已休眠的小球。
   function wake(): void {
     if (!active) return
-    if (petState.value === 'sleeping') dispatchPetCommand({type: 'wake'})
+    if (preferences.value.wake && petState.value === 'sleeping') dispatchPetCommand({type: 'wake'})
     touch()
   }
 
   function listen(): void {
     wake()
-    show('listening', 1500)
+    if (preferences.value.listen && petState.value !== 'sleeping') show('listening', 1500)
   }
 
+  watch(() => preferences.value.idle, touch)
   watch(petState, state => {
     if (state === 'sleeping') show(null)
     else touch()

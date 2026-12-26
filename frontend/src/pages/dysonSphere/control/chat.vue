@@ -10,7 +10,6 @@ import {useControlPet} from '../../../composables/useControlPet'
 import {dispatchPetCommand, petState} from '../../../services/box-pet'
 import Dialogue from '../../../components/dysonSphere/control/dialogue.vue'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
-import type {ExampleKey} from '../../../components/dysonSphere/control/examples'
 
 definePage({meta: {layout: 'main', title: '主控对话', keepAlive: true, fullBleed: true, pageTransition: 'fade'}})
 
@@ -21,7 +20,6 @@ const {petDock} = usePagePetDock()
 const footer = ref<HTMLElement>()
 const shell = ref<HTMLElement>()
 const toolbar = ref<InstanceType<typeof ChatToolbar>>()
-const composer = ref<InstanceType<typeof Composer>>()
 const messages = ref<HTMLElement>()
 const {wake, listen, show} = useControlPet()
 const {chat, turns, current, preferences, saveChats} = provideControlChat()
@@ -61,15 +59,8 @@ const observer = new ResizeObserver(([entry]) => {
   if (!narrow.value) drawer.value = false
 })
 
-// 草稿由会话标识隔离，工具选择与各自输入框同步。
-const tools = reactive<Record<string, ExampleKey | undefined>>({})
-const buffer = reactive({
-  draft: chat.draft,
-  tool: computed({
-    get: () => tools[activeSessionId.value],
-    set: (key: ExampleKey | undefined) => { tools[activeSessionId.value] = key },
-  }),
-})
+// 草稿由会话标识隔离，切换会话时恢复各自未发送内容。
+const buffer = reactive({draft: chat.draft})
 
 function toggleHistory(): void {
   if (narrow.value) drawer.value = !drawer.value
@@ -103,12 +94,6 @@ function select(id: string): void {
 function settings(): void {
   drawer.value = false
   toolbar.value?.settings()
-}
-
-async function chooseTool(key: ExampleKey): Promise<void> {
-  drawer.value = false
-  await nextTick()
-  composer.value?.selectTool(key)
 }
 
 // =============== 会话状态与宠物联动 ===============
@@ -210,10 +195,10 @@ onActivated(async () => {
   <!-- * 边界：删除最后一项时显示空白会话 -->
   <section ref="shell" class="chat" aria-label="主控对话">
     <ChatHistory :busy="busy" v-if="expanded" class="fixed-history" @select="select" @close="toggleHistory"
-      @create="newChat" @settings="settings" @tool="chooseTool" />
+      @create="newChat" @settings="settings" />
     <n-drawer v-if="narrow && shell" v-model:show="drawer" :to="shell" placement="left" :width="246"
       :auto-focus="false" :block-scroll="false">
-      <ChatHistory :busy="busy" @select="select" @close="toggleHistory" @create="newChat" @settings="settings" @tool="chooseTool" />
+      <ChatHistory :busy="busy" @select="select" @close="toggleHistory" @create="newChat" @settings="settings" />
     </n-drawer>
     <div class="conversation">
       <ChatToolbar ref="toolbar" :expanded="expanded" :busy="busy" @expand="toggleHistory"
@@ -231,7 +216,7 @@ onActivated(async () => {
       <footer ref="footer">
         <n-alert v-if="error" type="error" closable @close="chat.clearError">{{ error }}</n-alert>
         <p v-else-if="anyRunning && !activeRunning" class="text-sm">其他会话正在执行，请等待完成或切回该会话停止生成。</p>
-        <Composer ref="composer" :key="activeSessionId" :buffer="buffer" :running="activeRunning"
+        <Composer :key="activeSessionId" :buffer="buffer" :running="activeRunning"
           :busy="busy" :initial="!turns.length" @focus="wake" @typing="!busy && listen()"
           @stop="chat.stopRun" @send="send" />
       </footer>

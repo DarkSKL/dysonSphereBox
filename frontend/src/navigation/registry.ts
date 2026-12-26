@@ -35,7 +35,6 @@ export interface WorkspaceNavigationDefinition {
 
 /** 全局导航入口由快捷栏渲染，统一使用 Tabler 图标，不混入游戏选项列表。 */
 export const globalNavigationEntries: readonly NavigationEntry[] = [
-  { key: 'agent-chat', label: 'AI 助手', to: '/dysonSphere/control/chat', icon: IconRobot },
   { key: 'system-about', label: '星纪', to: '/system/about', icon: IconGitBranch },
   { key: 'system-credits', label: '致谢', to: '/system/credits', icon: IconHeartHandshake },
   { key: 'system-log', label: '日志', to: '/system/log', icon: IconFileText },
@@ -78,16 +77,7 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
       { key: 'studio', label: '创作台', to: '/community/studio', icon: communityNavigationIcons.studio, requiresAuth: true },
       { key: 'profile', label: '个人', to: '/community/profile', icon: communityNavigationIcons.profile, requiresAuth: true },
     ],
-  },
-  {
-    key: 'agent-chat',
-    label: 'AI 助手',
-    shortLabel: 'AI',
-    to: '/dysonSphere/control/chat',
-    icon: IconRobot,
-    navigation: [],
-    requiresAuth: false,
-  },
+  }
 ]
 
 /** 根据实际匹配到的路由查找工作区，供侧栏和路由缓存共用。 */

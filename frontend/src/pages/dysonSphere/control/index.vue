@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import {onActivated, onMounted, ref} from 'vue'
-import {History} from '@lucide/vue'
+import {History, MessageSquare} from '@lucide/vue'
 import {listAgentSessions} from '../../../services/agent'
 import {useRouter} from 'vue-router'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 import {useControlPet} from '../../../composables/useControlPet'
 import {examples} from '../../../components/dysonSphere/control/examples'
-import {chatScope, startChat, takeOpening} from '../../../composables/useControlChat'
+import {preferences, chatScope, startChat, takeOpening} from '../../../composables/useControlChat'
 import Flow from '../../../components/dysonSphere/control/flow.vue'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {petState} from '../../../services/box-pet'
@@ -64,7 +64,7 @@ async function send(question: string): Promise<void> {
     <Flow :signal="Number(opening)" :anchor="settled ? petDock : null" :appearance="appearance" />
     <div class="dialogue">
       <div class="welcome">
-        <h1>你好，<span>工程师</span>
+        <h1>你好，<span>{{ preferences.name.trim() || '工程师' }}</span>
           <svg class="spark" viewBox="0 0 50 50" fill="currentColor" aria-hidden="true">
             <path d="M 20 7 C 22 19 26 23 38 25 C 26 27 22 31 20 43 C 18 31 14 27 2 25 C 14 23 18 19 20 7" />
             <path d="M 39 0 Q 40 9 49 10 Q 40 11 39 20 Q 38 11 29 10 Q 38 9 39 0" />
@@ -79,8 +79,8 @@ async function send(question: string): Promise<void> {
         </button>
       </div>
     </div>
-    <button v-if="hasHistory" class="resume" type="button" @click="router.push('/dysonSphere/control/chat')">
-      <History :size="15" />继续上次对话
+    <button class="enter-chat" type="button" title="进入主控对话页面" @click="router.push('/dysonSphere/control/chat')">
+      <component :is="hasHistory ? History : MessageSquare" :size="15" />{{ hasHistory ? '继续上次对话' : '进入对话' }}
     </button>
     <div ref="petDock" class="control-pet-dock">
       <span v-if="settled && petState === 'sleeping'" class="pet-hint">双击唤醒</span>
@@ -143,7 +143,7 @@ async function send(question: string): Promise<void> {
 @container (max-width: 460px) {
   .control-pet-dock { left: 82%; }
 }
-.resume { position: absolute; right: 20px; top: 16px; border-color: transparent; background: transparent; }
+.enter-chat { position: absolute; right: 20px; top: 16px; border-color: transparent; background: transparent; }
 
 .dialogue {
   position: absolute;
@@ -157,6 +157,7 @@ async function send(question: string): Promise<void> {
 h1, button, .suggestions { display: flex; align-items: center; }
 h1 { font-size: 44px; font-weight: 700; line-height: 1.35; margin: 0; }
 h1 span {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   background: linear-gradient(110deg, var(--control-highlight), var(--ds-brand));
   background-clip: text;
   color: transparent;

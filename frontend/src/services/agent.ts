@@ -13,6 +13,7 @@ export interface AgentStatus {
   version: string
   configured: boolean
   model: string
+  provider: string
   baseUrl: string
   allowModWrite: boolean
   allowBlueprintWrite: boolean
@@ -24,10 +25,19 @@ export interface AgentStatus {
   lastError?: string
 }
 
-export interface AgentSettings {
+export interface AgentProviderProfile {
+  provider: string
   baseUrl: string
   model: string
   hasApiKey: boolean
+}
+
+export interface AgentSettings {
+  provider: string
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+  profiles: AgentProviderProfile[]
   allowModWrite: boolean
   allowBlueprintWrite: boolean
   allowMultiplayerWrite: boolean
@@ -35,6 +45,7 @@ export interface AgentSettings {
 }
 
 export interface AgentSaveSettingsRequest {
+  provider: string
   baseUrl: string
   model: string
   apiKey: string
@@ -42,6 +53,16 @@ export interface AgentSaveSettingsRequest {
   allowBlueprintWrite: boolean
   allowMultiplayerWrite: boolean
   allowCommunity: boolean
+}
+
+export interface AgentListModelsRequest {
+  provider: string
+  baseUrl: string
+  apiKey: string
+}
+
+export interface AgentModelList {
+  models: string[]
 }
 
 export interface AgentToolInfo {
@@ -153,6 +174,8 @@ interface AgentServiceBridge {
   GetStatus: () => Promise<AgentStatus>
   GetSettings: () => Promise<AgentSettings>
   SaveSettings: (request: AgentSaveSettingsRequest) => Promise<AgentSettings>
+  ListModels: (request: AgentListModelsRequest) => Promise<AgentModelList>
+  SetModel: (model: string) => Promise<AgentSettings>
   ListTools: () => Promise<AgentToolInfo[]>
   CreateSession: (title: string) => Promise<AgentSession>
   ListSessions: () => Promise<AgentSessionSummary[]>
@@ -248,6 +271,8 @@ export const agentBridgeAvailable = (): boolean => bridgeReady()
 export const getAgentStatus = (): Promise<AgentStatus> => invoke('GetStatus')
 export const getAgentSettings = (): Promise<AgentSettings> => invoke('GetSettings')
 export const saveAgentSettings = (request: AgentSaveSettingsRequest): Promise<AgentSettings> => invoke('SaveSettings', request)
+export const listAgentModels = (request: AgentListModelsRequest): Promise<AgentModelList> => invoke('ListModels', request)
+export const setAgentModel = (model: string): Promise<AgentSettings> => invoke('SetModel', model)
 export const listAgentTools = (): Promise<AgentToolInfo[]> => invoke('ListTools')
 export const createAgentSession = (title = ''): Promise<AgentSession> => invoke('CreateSession', title)
 export const listAgentSessions = (): Promise<AgentSessionSummary[]> => invoke('ListSessions')

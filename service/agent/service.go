@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/agent/llm"
 	agentMCP "DysonSphereBox/helper/agent/mcp"
+	agentSettings "DysonSphereBox/helper/agent/settings"
 	agentStore "DysonSphereBox/helper/agent/store"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/service/environment"
@@ -224,6 +224,7 @@ func (s *AgentService) GetStatus() StatusDTO {
 		Version:               core.Version,
 		Configured:            strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.Model) != "",
 		Model:                 cfg.Model,
+		Provider:              settings.Provider,
 		BaseURL:               cfg.BaseURL,
 		AllowModWrite:         settings.AllowModWrite,
 		AllowBlueprintWrite:   settings.AllowBlueprintWrite,
@@ -239,10 +240,13 @@ func (s *AgentService) GetStatus() StatusDTO {
 // settingsFromConfig 将配置转换为脱敏设置 DTO。
 // 使用：GetStatus/GetSettings/SaveSettings；边界：不读取或返回密钥明文，仅返回是否存在。
 func (s *AgentService) settingsFromConfig(cfg llm.Config) SettingsDTO {
+	provider := s.activeProvider()
 	return SettingsDTO{
+		Provider:              provider,
 		BaseURL:               cfg.BaseURL,
 		Model:                 cfg.Model,
 		HasAPIKey:             strings.TrimSpace(cfg.APIKey) != "",
+		Profiles:              s.profilesDTO(s.providerProfiles(), provider, cfg),
 		AllowModWrite:         s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite),
 		AllowBlueprintWrite:   s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite),
 		AllowMultiplayerWrite: s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite),
@@ -260,38 +264,69 @@ func (s *AgentService) GetSettings() (SettingsDTO, error) {
 }
 
 // SaveSettings 校验并保存模型连接与权限设置。
-// 使用：前端设置面板保存时调用；边界：逐项写入失败时按旧值补偿，APIKey 为空保留旧值。
+// 使用：前端设置面板保存时调用；边界：按厂商独立保存档案，APIKey 为空仅在同厂商且 Base URL 未变化时保留旧值，逐项写入失败时按旧值补偿。
 func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error) {
 	if core.GLOBAL.DB == nil {
 		return SettingsDTO{}, errors.New("数据库尚未就绪")
 	}
-	baseURL := strings.TrimSpace(req.BaseURL)
-	modelName := strings.TrimSpace(req.Model)
-	if baseURL != "" {
-		parsed, err := url.Parse(baseURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return SettingsDTO{}, errors.New("Base URL 必须是合法的 http 或 https 地址")
-		}
+	provider, err := s.normalizeProvider(req.Provider)
+	if err != nil {
+		return SettingsDTO{}, err
 	}
+	baseURL, err := s.normalizeBaseURL(req.BaseURL, true)
+	if err != nil {
+		return SettingsDTO{}, err
+	}
+	modelName := strings.TrimSpace(req.Model)
 	if len(modelName) > 200 {
 		return SettingsDTO{}, errors.New("模型名称过长")
 	}
-	if len(baseURL) > 500 {
-		return SettingsDTO{}, errors.New("Base URL 过长")
+	apiKeyInput := strings.TrimSpace(req.APIKey)
+	if len(apiKeyInput) > 4096 {
+		return SettingsDTO{}, errors.New("API Key 过长")
 	}
 	oldCfg := s.llmConfig()
+	oldProvider := s.activeProvider()
 	oldMod := s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite)
 	oldBlueprint := s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite)
 	oldMultiplayer := s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite)
 	oldCommunity := s.readBoolConfig(agentConstant.ConfigKeyAllowCommunity)
-	apiKey := strings.TrimSpace(req.APIKey)
+	storedProfiles := s.providerProfiles()
+	oldProfilesEncoded, err := agentSettings.Encode(storedProfiles)
+	if err != nil {
+		return SettingsDTO{}, fmt.Errorf("读取模型服务配置失败：%w", err)
+	}
+	profiles := agentSettings.Clone(storedProfiles)
+	// 先同步旧激活厂商的档案，再切换或覆盖目标厂商，避免切换后丢失原厂商配置。
+	if oldCfg.BaseURL != "" || oldCfg.Model != "" || oldCfg.APIKey != "" {
+		profiles[oldProvider] = agentSettings.Profile{
+			BaseURL: oldCfg.BaseURL,
+			Model:   oldCfg.Model,
+			APIKey:  oldCfg.APIKey,
+		}
+	}
+	apiKey := apiKeyInput
 	if apiKey == "" {
-		apiKey = oldCfg.APIKey
+		apiKey = ""
+		if profile, ok := profiles[provider]; ok && agentSettings.SameBaseURL(profile.BaseURL, baseURL) {
+			apiKey = profile.APIKey
+		}
+	}
+	profiles[provider] = agentSettings.Profile{
+		BaseURL: baseURL,
+		Model:   modelName,
+		APIKey:  apiKey,
+	}
+	profilesEncoded, err := agentSettings.Encode(profiles)
+	if err != nil {
+		return SettingsDTO{}, fmt.Errorf("序列化模型服务配置失败：%w", err)
 	}
 	writes := []struct {
 		key   string
 		value string
 	}{
+		{agentConstant.ConfigKeyProvider, provider},
+		{agentConstant.ConfigKeyProviderProfiles, profilesEncoded},
 		{agentConstant.ConfigKeyBaseURL, baseURL},
 		{agentConstant.ConfigKeyModel, modelName},
 		{agentConstant.ConfigKeyAPIKey, apiKey},
@@ -300,15 +335,21 @@ func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error
 		{agentConstant.ConfigKeyAllowMultiplayerWrite, fmt.Sprintf("%t", req.AllowMultiplayerWrite)},
 		{agentConstant.ConfigKeyAllowCommunity, fmt.Sprintf("%t", req.AllowCommunity)},
 	}
+	rollback := []string{
+		oldProvider,
+		oldProfilesEncoded,
+		oldCfg.BaseURL,
+		oldCfg.Model,
+		oldCfg.APIKey,
+		fmt.Sprintf("%t", oldMod),
+		fmt.Sprintf("%t", oldBlueprint),
+		fmt.Sprintf("%t", oldMultiplayer),
+		fmt.Sprintf("%t", oldCommunity),
+	}
 	written := 0
 	for _, item := range writes {
 		if err := s.configUnit(item.key).Set(item.value); err != nil {
 			// 补偿已写入项，避免部分保存留下不一致配置。
-			rollback := []string{
-				oldCfg.BaseURL, oldCfg.Model, oldCfg.APIKey,
-				fmt.Sprintf("%t", oldMod), fmt.Sprintf("%t", oldBlueprint), fmt.Sprintf("%t", oldMultiplayer),
-				fmt.Sprintf("%t", oldCommunity),
-			}
 			for index := 0; index < written; index++ {
 				_ = s.configUnit(writes[index].key).Set(rollback[index])
 			}

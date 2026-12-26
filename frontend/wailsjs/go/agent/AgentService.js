@@ -38,6 +38,10 @@ export function ListBlueprintTasks() {
   return window['go']['agent']['AgentService']['ListBlueprintTasks']();
 }
 
+export function ListModels(arg1) {
+  return window['go']['agent']['AgentService']['ListModels'](arg1);
+}
+
 export function ListSeedTasks() {
   return window['go']['agent']['AgentService']['ListSeedTasks']();
 }
@@ -56,6 +60,10 @@ export function SaveSettings(arg1) {
 
 export function SendMessage(arg1, arg2) {
   return window['go']['agent']['AgentService']['SendMessage'](arg1, arg2);
+}
+
+export function SetModel(arg1) {
+  return window['go']['agent']['AgentService']['SetModel'](arg1);
 }
 
 export function Shutdown() {

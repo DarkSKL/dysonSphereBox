@@ -1,16 +1,15 @@
 <script setup lang="ts">
-import {computed, h, ref, watch} from 'vue'
-import {Blocks, MessageSquare, PanelLeftClose, Pin, Search, Settings, SquarePen} from '@lucide/vue'
+import {computed, ref, watch} from 'vue'
+import {MessageSquare, PanelLeftClose, Pin, Search, Settings, SquarePen} from '@lucide/vue'
 import {useControlChat} from '../../../composables/useControlChat'
 import ChatActions from './chat-actions.vue'
-import {examples, type ExampleKey} from './examples'
 
 const {current, sessions, storageFailed, conversation} = useControlChat()
 
 // =============== 历史记录筛选 ===============
 // 说明：置顶组和最近组沿用打开顺序，同时匹配标题、用户提问与回答。
 defineProps<{busy: boolean}>()
-const emit = defineEmits<{select: [id: string]; close: []; create: []; settings: []; tool: [key: ExampleKey]}>()
+const emit = defineEmits<{select: [id: string]; close: []; create: []; settings: []}>()
 const query = ref('')
 // 仅在搜索正文时读取历史，查询变化后停止读取。
 const hits = ref(new Set<string>())
@@ -40,14 +39,6 @@ const groups = computed(() => {
     {label: '最近会话', items: matches.filter(item => !item.pinned)},
   ].filter(group => group.items.length)
 })
-const tools = Object.entries(examples).map(([key, item]) => ({
-  key, label: item.label, icon: () => h(item.icon, {size: 16}),
-}))
-
-// 下拉菜单返回通用键，只有已注册的示例才交给输入栏。
-function selectTool(key: string): void {
-  if (Object.prototype.hasOwnProperty.call(examples, key)) emit('tool', key as ExampleKey)
-}
 </script>
 
 <template>
@@ -80,15 +71,12 @@ function selectTool(key: string): void {
       <p v-if="!groups.length" class="text-center text-sm mt-6">没有匹配的会话</p>
     </nav>
     <!-- ~ 常用操作 -->
-    <!-- * 说明：固定在列表底部，工具选择与输入栏联动 -->
-    <!-- * 交互：选择工具只填入草稿，由用户确认发送 -->
-    <!-- * 依赖：本地示例和统一设置面板 -->
+    <!-- * 说明：固定在列表底部，仅保留统一设置入口 -->
+    <!-- * 交互：点击打开 AI 设置面板 -->
+    <!-- * 依赖：统一设置面板 -->
     <!-- * 边界：本地存储不可用时提示保留当前运行期间的记录 -->
     <div class="bottom">
       <p v-if="storageFailed" role="alert">本机保存失败，当前更改仅在本次运行中有效。</p>
-      <n-dropdown trigger="click" placement="top-start" :options="tools" @select="selectTool">
-        <button><Blocks :size="16" />工具</button>
-      </n-dropdown>
       <button @click="$emit('settings')"><Settings :size="16" />AI 设置</button>
     </div>
   </aside>

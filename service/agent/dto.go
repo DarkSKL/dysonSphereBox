@@ -13,6 +13,8 @@ type StatusDTO struct {
 	Configured bool `json:"configured"`
 	// Model 职责：当前模型名；使用：状态展示；边界：未配置时为空。
 	Model string `json:"model"`
+	// Provider 职责：当前激活的模型服务厂商标识；使用：状态展示与主控模型切换；边界：未配置时为 custom。
+	Provider string `json:"provider"`
 	// BaseURL 职责：当前接口地址；使用：设置面板回显；边界：不包含密钥。
 	BaseURL string `json:"baseUrl"`
 	// AllowModWrite 职责：Mod 写入权限开关；使用：设置面板与权限展示；边界：仅后端校验为准。
@@ -33,15 +35,32 @@ type StatusDTO struct {
 	LastError string `json:"lastError,omitempty"`
 }
 
+// ProviderProfileDTO 描述单个已保存厂商连接配置的脱敏摘要。
+// 使用：SettingsDTO.Profiles 返回给设置页切换厂商时恢复 Base URL、模型与密钥存在状态；边界：不包含 API Key 明文。
+type ProviderProfileDTO struct {
+	// Provider 职责：厂商标识；使用：设置页匹配预设与草稿；边界：非空。
+	Provider string `json:"provider"`
+	// BaseURL 职责：该厂商已保存的接口地址；使用：切换厂商时回填；边界：空表示未配置。
+	BaseURL string `json:"baseUrl"`
+	// Model 职责：该厂商已保存的模型名称；使用：切换厂商时回填；边界：空表示未选择模型。
+	Model string `json:"model"`
+	// HasAPIKey 职责：该厂商是否已保存密钥；使用：输入框占位提示与密钥复用判断；边界：不返回密钥内容。
+	HasAPIKey bool `json:"hasApiKey"`
+}
+
 // SettingsDTO 描述模型连接与权限设置。
 // 使用：GetSettings/SaveSettings 返回；边界：只返回 HasAPIKey，不回显密钥明文。
 type SettingsDTO struct {
+	// Provider 职责：当前激活的厂商标识；使用：设置页与主控模型选择器识别当前服务；边界：未配置时为 custom。
+	Provider string `json:"provider"`
 	// BaseURL 职责：接口地址；使用：设置面板编辑；边界：空表示未配置。
 	BaseURL string `json:"baseUrl"`
 	// Model 职责：模型名称；使用：设置面板编辑；边界：空表示未配置。
 	Model string `json:"model"`
-	// HasAPIKey 职责：是否已保存密钥；使用：设置面板占位提示；边界：不返回密钥内容。
+	// HasAPIKey 职责：当前厂商是否已保存密钥；使用：设置面板占位提示；边界：不返回密钥内容。
 	HasAPIKey bool `json:"hasApiKey"`
+	// Profiles 职责：各厂商已保存连接配置的脱敏摘要；使用：设置页切换厂商时恢复对应配置；边界：只含是否存在密钥，不含明文。
+	Profiles []ProviderProfileDTO `json:"profiles"`
 	// AllowModWrite 职责：Mod 写入权限；使用：设置开关；边界：默认 false。
 	AllowModWrite bool `json:"allowModWrite"`
 	// AllowBlueprintWrite 职责：蓝图写入权限；使用：设置开关；边界：默认 false。
@@ -53,8 +72,10 @@ type SettingsDTO struct {
 }
 
 // SaveSettingsRequest 描述保存设置请求。
-// 使用：前端设置面板提交；边界：APIKey 为空表示保留旧值。
+// 使用：前端设置面板提交；边界：APIKey 为空表示保留该厂商旧值，仅当 Base URL 未变化时可复用。
 type SaveSettingsRequest struct {
+	// Provider 职责：要保存并激活的厂商标识；使用：多厂商配置写入；边界：为空时沿用当前激活厂商。
+	Provider string `json:"provider"`
 	// BaseURL 职责：接口地址；使用：保存校验；边界：可为空（表示清除）。
 	BaseURL string `json:"baseUrl"`
 	// Model 职责：模型名称；使用：保存校验；边界：可为空。
@@ -71,7 +92,24 @@ type SaveSettingsRequest struct {
 	AllowCommunity bool `json:"allowCommunity"`
 }
 
-// ToolCallInfo 描述一次工具调用摘要。
+// ListModelsRequest 描述获取模型列表请求。
+// 使用：设置页和主控模型选择器调用 ListModels；边界：APIKey 为空时仅尝试复用同一厂商且在相同 Base URL 下保存的密钥。
+type ListModelsRequest struct {
+	// Provider 职责：服务厂商标识；使用：定位已保存密钥并进行缓存分组；边界：为空时沿用当前激活厂商。
+	Provider string `json:"provider"`
+	// BaseURL 职责：本次请求的接口地址；使用：拼接 /models；边界：必填且必须为 http/https 地址。
+	BaseURL string `json:"baseUrl"`
+	// APIKey 职责：用户本次输入的密钥；使用：请求 Authorization 头；边界：为空时可复用该厂商已保存密钥，不返回前端。
+	APIKey string `json:"apiKey"`
+}
+
+// ModelListDTO 描述模型列表获取结果。
+// 使用：ListModels 返回给设置页和主控模型选择器；边界：仅返回模型 ID，不包含请求地址、密钥或原始响应。
+type ModelListDTO struct {
+	// Models 职责：去重排序后的模型标识列表；使用：模型下拉选择；边界：无模型时返回空数组。
+	Models []string `json:"models"`
+}
+
 // 使用：会话消息展示与历史回放；边界：Arguments 截断展示，不包含完整大对象。
 type ToolCallInfo struct {
 	// ID 职责：调用标识；使用：关联 tool 消息；边界：由模型生成。

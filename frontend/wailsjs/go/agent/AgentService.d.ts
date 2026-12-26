@@ -20,6 +20,8 @@ export function GetStatus():Promise<agent.StatusDTO>;
 
 export function ListBlueprintTasks():Promise<Array<agent.BlueprintTaskDTO>>;
 
+export function ListModels(arg1:agent.ListModelsRequest):Promise<agent.ModelListDTO>;
+
 export function ListSeedTasks():Promise<Array<agent.SeedTaskDTO>>;
 
 export function ListSessions():Promise<Array<agent.SessionSummaryDTO>>;
@@ -29,5 +31,7 @@ export function ListTools():Promise<Array<agent.ToolInfoDTO>>;
 export function SaveSettings(arg1:agent.SaveSettingsRequest):Promise<agent.SettingsDTO>;
 
 export function SendMessage(arg1:string,arg2:string):Promise<void>;
+
+export function SetModel(arg1:string):Promise<agent.SettingsDTO>;
 
 export function Shutdown():Promise<void>;
