@@ -109,7 +109,8 @@ export {
   createSeedEngine,
 } from './src/scheduler'
 
-export {compileSearch, priority, validateSearchRule, type SearchPlan, type SearchGroup, type SearchRule} from './src/search-plan'
+export {compileSearch, priority, validateSearchRule, upgradeSearchGroup, scanBounds, searchGroupRows, MAX_SEARCH_GROUPS, MAX_SEED_LIST_LENGTH,
+  type SearchPlan, type SearchGroup, type SearchRule} from './src/search-plan'
 export {startPool, startRulePool, maxConcurrency} from './src/search-pool'
 
 export {

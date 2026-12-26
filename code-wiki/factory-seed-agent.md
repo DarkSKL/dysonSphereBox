@@ -21,7 +21,7 @@
 
 ## 种子查找
 
-普通页面使用 [`useSeedFinder`](../frontend/src/composables/dysonSphere/useSeedFinder.ts) 和 [`seedRepository`](../frontend/src/services/seed-repository.ts)，经 [`DSP-Seed-Finder/index.ts`](../frontend/src/packages/DSP-Seed-Finder/index.ts) 的 `createSeedEngine` 和规则编译接口调用专用 Worker。Worker 加载随包 WASM，负责单种子生成、恒星筛选和分批范围搜索；UI 管理选择、展示、暂停和取消。本地算法中的矿量为估算值，支持的规则以[产物说明和清单](../frontend/src/packages/DSP-Seed-Finder/README.md)为准。
+普通页面使用 [`useSeedFinder`](../frontend/src/composables/dysonSphere/useSeedFinder.ts) 和 [`seedRepository`](../frontend/src/services/seed-repository.ts)，经 [`DSP-Seed-Finder/index.ts`](../frontend/src/packages/DSP-Seed-Finder/index.ts) 的 `createSeedEngine` 和规则编译接口调用专用 Worker。Worker 加载随包 WASM，负责单种子生成、恒星筛选和分批范围搜索；UI 管理选择、展示、暂停和取消。当前规则、参数及上游示例兼容性见[地图种子扫描规则](seed-scan-rules.md)，预构建产物信息见[包清单](../frontend/src/packages/DSP-Seed-Finder/manifest.json)。
 
 ```text
 种子页面 → seedRepository → createSeedEngine → Worker/WASM

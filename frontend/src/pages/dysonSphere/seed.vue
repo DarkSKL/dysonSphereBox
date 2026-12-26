@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {AlertCircle, ChevronRight, Orbit} from '@lucide/vue'
 import {computed, onDeactivated, ref} from 'vue'
+import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import PlanetDetail from '../../components/dysonSphere/seed/planet-detail.vue'
 import ResourceSummary from '../../components/dysonSphere/seed/resource-summary.vue'
 import RuleEditor from '../../components/dysonSphere/seed/rule-editor.vue'
@@ -61,6 +62,8 @@ const {
 } = finder
 
 const sourceOpen = ref(false)
+// 固定到本次对照的源码版本；此链接不表示随包引擎由该提交构建。
+const upstreamRuleUrl = 'https://github.com/DoubleUTH/DSP-Seed-Finder/blob/c050ff02ac59923ae318e04c613c98ecf92ee9f8/src/transform_rules.rs'
 onDeactivated(() => {
   sourceOpen.value = false
 })
@@ -103,10 +106,10 @@ function viewGalaxy(): void {
   if (singleLoading.value) showResults('viewer')
 }
 
-function viewHit(hit: SearchHit, plan: SearchPlan): void {
+function viewHit(hit: SearchHit, plan: SearchPlan, useSavedMatches: boolean): void {
   viewerTab.value = plan.mode === 'star' ? 'stars' : 'resources'
   tab.value = 'viewer'
-  openHit(hit, plan)
+  openHit(hit, plan, useSavedMatches)
   showResults('viewer')
 }
 
@@ -133,10 +136,10 @@ function updateOnlyMatched(value: boolean): void {
       <div class="seed-heading">
         <h1>地图种子</h1>
         <span class="header-tag">离线本地计算</span>
-        <span class="header-tag">估算矿量</span>
+        <span class="header-tag">星系查看：估算矿量</span>
         <span class="header-version type-mono">{{ ENGINE_VERSION }}</span>
       </div>
-      <button type="button" class="source-link" @click="sourceOpen = true">来源与许可<ChevronRight :size="13" /></button>
+      <button type="button" class="source-link" @click="sourceOpen = true">规则参考与来源<ChevronRight :size="13" /></button>
     </header>
 
     <!-- ~ 搜索与查看切换 -->
@@ -274,21 +277,26 @@ function updateOnlyMatched(value: boolean): void {
       <span>所有计算均在本地专用 Worker 中完成，不上传种子或参数。</span>
     </footer>
 
-    <!-- ~ 来源与许可说明 -->
-    <!-- * 说明：提供本地算法包版本、来源边界、能力限制和随包许可位置 -->
-    <!-- * 交互：从页头打开，关闭后保留当前星图与草稿 -->
-    <!-- * 边界：不宣称已核实精确上游构建提交，不访问外部网络 -->
-    <n-modal v-model:show="sourceOpen" preset="card" title="地图种子计算来源" class="seed-source-modal" style="width: min(560px, calc(100vw - 32px))">
+    <!-- ~ 规则参考、来源与许可 -->
+    <!-- * 说明：列出本地规则的统计口径、能力范围和随包许可位置 -->
+    <!-- * 交互：从页头打开；点击上游参考链接时用系统浏览器打开源码 -->
+    <!-- * 依赖：随包引擎版本、规则参考提交与 BrowserOpenURL -->
+    <!-- * 边界：参考提交仅用于对照；查看说明和扫描均在本地进行 -->
+    <n-modal v-model:show="sourceOpen" preset="card" title="地图种子规则参考与来源" class="seed-source-modal" style="width: min(560px, calc(100vw - 32px))">
       <dl class="source-properties">
         <dt>算法包</dt><dd>DSP-Seed-Finder 预构建 WebAssembly 批次</dd>
         <dt>引擎版本</dt><dd class="type-mono">{{ ENGINE_VERSION }}</dd>
         <dt>协议 / 规则</dt><dd class="type-mono">{{ PROTOCOL_VERSION }} / {{ RULE_VERSION }}</dd>
-        <dt>矿量口径</dt><dd>仅估算矿量；当前产物不支持实际矿量模式与 HiveCount 规则</dd>
+        <dt>统计层级</dt><dd>找恒星逐个恒星系判断；找星系按组统计命中的恒星系。同一恒星可计入多个组，同组的行星条件也可分别由不同的行星满足。</dd>
+        <dt>矿量口径</dt><dd>扫描可按恒星系估算矿量(速度快，不准确)或模拟矿量(速度慢，准确)筛选；原油按每秒产量输入。星系查看仍显示估算矿量。</dd>
+        <dt>新增条件</dt><dd>支持黑雾初始／最大巢穴数、排除行星主题，以及分别比较周围恒星的数量和距离。</dd>
         <dt>上游项目</dt><dd>DoubleUTH/DSP-Seed-Finder · Apache-2.0</dd>
-        <dt>来源边界</dt><dd>参考提交 49c02c55… 未核实为当前产物的精确构建来源；真实身份以包清单中的逐文件 SHA-256 为准</dd>
+        <dt>规则参考</dt>
+        <dd><a class="text-link" :href="upstreamRuleUrl" @click.prevent="BrowserOpenURL(upstreamRuleUrl)">查看上游规则定义（c050ff0）</a>；在扫描条件中可导入、导出规则 JSON。</dd>
+        <dt>构建来源</dt><dd>由上游 c050ff0 提交与桌面扫描适配补丁构建；产物信息可查包清单。</dd>
         <dt>许可位置</dt><dd>frontend/public/licenses/dsp-seed-finder/（随应用打包的本地离线文件）</dd>
       </dl>
-      <p class="source-note">计算在专用模块 Worker 内加载本地 WASM 完成，不访问外部种子服务，也不读取游戏存档或修改游戏目录。原油阈值按每秒产量录入并在提交前换算；矿脉汇总均标注为估算值。</p>
+      <p class="source-note">扫描在本地完成，不访问外部种子服务，不读取游戏存档或修改游戏目录。</p>
     </n-modal>
   </div>
 </template>

@@ -47,10 +47,10 @@ export const HIVE_MAX_DENSITY_VALUES: readonly number[] = [1, 1.5, 2, 2.5, 3]
 export const SCALAR_COMPARISONS = ['Eq', 'Neq', 'Lt', 'Lte', 'Gt', 'Gte'] as const
 export const RANGE_COMPARISONS = ['Between', 'NotBetween'] as const
 export const RULE_COMBINE_MODES: readonly RuleCombineMode[] = ['And', 'Or']
-export const RULE_DRAFT_LEAF_KINDS: readonly RuleDraftLeaf['kind'][] = [
-  'StarType', 'Spectr', 'Luminosity', 'DysonRadius', 'AverageVeinAmount',
+export const RULE_DRAFT_LEAF_KINDS: readonly Exclude<RuleDraftLeaf['kind'], 'Unselected'>[] = [
+  'StarType', 'Spectr', 'Luminosity', 'DysonRadius', 'AverageVeinAmount', 'VeinAmount',
   'PlanetCount', 'SatelliteCount', 'TidalLockCount', 'PlanetInDysonCount',
-  'GasCount', 'GasRate', 'OceanType', 'ThemeId', 'Birth', 'BirthDistance', 'XDistance',
+  'GasCount', 'GasRate', 'OceanType', 'ThemeId', 'Birth', 'BirthDistance', 'XDistance', 'SpectrDistance', 'HiveCount',
 ]
 export const BATCH_SIZE_VALUES: readonly number[] = [16, 32, 64, 128, 256]
 
@@ -273,6 +273,18 @@ function validateUniqueStringArray(value: unknown, allowed: Set<string>, label: 
   return result
 }
 
+// 周围恒星数量使用非负整数，距离可使用非负小数；区间条件的两端使用同一约束。
+function validateThreshold(condition: EngineCondition, label: string, integer: boolean): EngineCondition {
+  const numbers = typeof condition.value === 'number' ? [condition.value] : condition.value
+  numbers.forEach((value) => assertFiniteNumber(value, label, 'INVALID_INPUT', {min: 0, integer}))
+  return condition
+}
+
+function validateSpectr(value: unknown): SpectrType {
+  if (typeof value !== 'string' || !SPECTR_TYPE_SET.has(value)) throw invalidInput('请选择有效的周围恒星光谱')
+  return value as SpectrType
+}
+
 function validateThemeIds(value: unknown): number[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > THEME_IDS.length) {
     throw invalidInput('主题需要至少一项且不能重复')
@@ -294,6 +306,8 @@ function compileRuleDraftLeaf(value: unknown): EngineRule {
   const kind = record.kind
   if (typeof kind !== 'string') throw invalidInput('规则类型无效')
   switch (kind) {
+    case 'Unselected':
+      throw invalidInput('请为每条规则选择条件类型')
     case 'StarType': {
       assertAllowedKeys(record, ['kind', 'starTypes'], ['kind', 'starTypes'], 'rule.StarType')
       const starTypes = validateUniqueStringArray(record.starTypes, STAR_TYPE_SET, '恒星类型') as StarType[]
@@ -313,12 +327,15 @@ function compileRuleDraftLeaf(value: unknown): EngineRule {
       const condition = compileConditionDraft(validateConditionDraft(record.condition), false)
       return Object.freeze({type: kind, condition})
     }
-    case 'AverageVeinAmount': {
-      assertAllowedKeys(record, ['kind', 'vein', 'condition'], ['kind', 'vein', 'condition'], 'rule.AverageVeinAmount')
+    case 'AverageVeinAmount':
+    case 'VeinAmount': {
+      assertAllowedKeys(record, ['kind', 'vein', 'condition'], ['kind', 'vein', 'condition'], `rule.${kind}`)
       if (typeof record.vein !== 'string' || !RESOURCE_VEIN_SET.has(record.vein)) throw invalidInput('矿脉类型无效')
       const vein = record.vein as Exclude<VeinType, 'None'>
       const condition = compileConditionDraft(validateConditionDraft(record.condition), vein === 'Oil')
-      return Object.freeze({type: 'AverageVeinAmount', vein, condition})
+      return kind === 'VeinAmount'
+        ? Object.freeze({type: kind, vein, useActual: true, condition})
+        : Object.freeze({type: kind, vein, condition})
     }
     case 'PlanetCount': {
       assertAllowedKeys(record, ['kind', 'excludeGiant', 'condition'], ['kind', 'excludeGiant', 'condition'], 'rule.PlanetCount')
@@ -352,9 +369,21 @@ function compileRuleDraftLeaf(value: unknown): EngineRule {
       return Object.freeze({type: 'OceanType', oceanType})
     }
     case 'ThemeId': {
-      assertAllowedKeys(record, ['kind', 'themeIds'], ['kind', 'themeIds'], 'rule.ThemeId')
+      assertAllowedKeys(record, ['kind', 'themeIds', 'negate'], ['kind', 'themeIds'], 'rule.ThemeId')
       const themeIds = validateThemeIds(record.themeIds)
-      return Object.freeze({type: 'ThemeId', themeIds: Object.freeze(themeIds)})
+      const negate = 'negate' in record ? assertBoolean(record.negate, 'negate') : false
+      return Object.freeze({type: 'ThemeId', themeIds: Object.freeze(themeIds), negate})
+    }
+    case 'HiveCount': {
+      assertAllowedKeys(record, ['kind', 'initial', 'condition'], ['kind', 'initial', 'condition'], 'rule.HiveCount')
+      const condition = validateThreshold(compileConditionDraft(validateConditionDraft(record.condition), false), '巢穴数量', true)
+      return Object.freeze({type: 'HiveCount', initial: assertBoolean(record.initial, 'initial'), condition})
+    }
+    case 'SpectrDistance': {
+      assertAllowedKeys(record, ['kind', 'spectr', 'countCondition', 'distanceCondition'], ['kind', 'spectr', 'countCondition', 'distanceCondition'], 'rule.SpectrDistance')
+      const countCondition = validateThreshold(compileConditionDraft(validateConditionDraft(record.countCondition), false), '周围恒星数量', true)
+      const distanceCondition = validateThreshold(compileConditionDraft(validateConditionDraft(record.distanceCondition), false), '周围恒星距离', false)
+      return Object.freeze({type: 'SpectrDistance', spectr: validateSpectr(record.spectr), countCondition, distanceCondition})
     }
     case 'Birth': {
       assertAllowedKeys(record, ['kind'], ['kind'], 'rule.Birth')
@@ -447,11 +476,17 @@ function validateEngineRuleNode(value: unknown, depth: number, state: {leaves: n
       state.leaves += 1
       return Object.freeze({type, condition: validateEngineCondition(record.condition)})
     }
-    case 'AverageVeinAmount': {
-      assertAllowedKeys(record, ['type', 'vein', 'condition'], ['type', 'vein', 'condition'], 'rule.AverageVeinAmount')
+    case 'AverageVeinAmount':
+    case 'VeinAmount': {
+      const keys = type === 'VeinAmount' ? ['type', 'vein', 'condition', 'useActual'] : ['type', 'vein', 'condition']
+      assertAllowedKeys(record, keys, keys, `rule.${type}`)
       state.leaves += 1
       if (typeof record.vein !== 'string' || !RESOURCE_VEIN_SET.has(record.vein)) throw invalidInput('矿脉类型无效')
-      return Object.freeze({type, vein: record.vein as Exclude<VeinType, 'None'>, condition: validateEngineCondition(record.condition)})
+      const vein = record.vein as Exclude<VeinType, 'None'>
+      const condition = validateEngineCondition(record.condition)
+      return type === 'VeinAmount'
+        ? Object.freeze({type, vein, useActual: assertBoolean(record.useActual, 'useActual'), condition})
+        : Object.freeze({type, vein, condition})
     }
     case 'PlanetCount': {
       assertAllowedKeys(record, ['type', 'excludeGiant', 'condition'], ['type', 'excludeGiant', 'condition'], 'rule.PlanetCount')
@@ -485,10 +520,24 @@ function validateEngineRuleNode(value: unknown, depth: number, state: {leaves: n
       return Object.freeze({type, oceanType})
     }
     case 'ThemeId': {
-      assertAllowedKeys(record, ['type', 'themeIds'], ['type', 'themeIds'], 'rule.ThemeId')
+      assertAllowedKeys(record, ['type', 'themeIds', 'negate'], ['type', 'themeIds'], 'rule.ThemeId')
       state.leaves += 1
       const themeIds = validateThemeIds(record.themeIds)
-      return Object.freeze({type, themeIds: Object.freeze(themeIds)})
+      const negate = 'negate' in record ? assertBoolean(record.negate, 'negate') : false
+      return Object.freeze({type, themeIds: Object.freeze(themeIds), negate})
+    }
+    case 'HiveCount': {
+      assertAllowedKeys(record, ['type', 'initial', 'condition'], ['type', 'initial', 'condition'], 'rule.HiveCount')
+      state.leaves += 1
+      const condition = validateThreshold(validateEngineCondition(record.condition), '巢穴数量', true)
+      return Object.freeze({type, initial: assertBoolean(record.initial, 'initial'), condition})
+    }
+    case 'SpectrDistance': {
+      assertAllowedKeys(record, ['type', 'spectr', 'countCondition', 'distanceCondition'], ['type', 'spectr', 'countCondition', 'distanceCondition'], 'rule.SpectrDistance')
+      state.leaves += 1
+      const countCondition = validateThreshold(validateEngineCondition(record.countCondition), '周围恒星数量', true)
+      const distanceCondition = validateThreshold(validateEngineCondition(record.distanceCondition), '周围恒星距离', false)
+      return Object.freeze({type, spectr: validateSpectr(record.spectr), countCondition, distanceCondition})
     }
     case 'Birth': {
       assertAllowedKeys(record, ['type'], ['type'], 'rule.Birth')

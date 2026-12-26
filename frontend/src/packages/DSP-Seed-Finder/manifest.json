@@ -2,23 +2,23 @@
   "schemaVersion": 1,
   "package": "dsp-seed-finder",
   "name": "DSP-Seed-Finder",
-  "engineVersion": "dsp-seed-finder-prebuilt-2",
+  "engineVersion": "dsp-seed-finder-c050ff0-dsbox-1",
   "protocolVersion": 1,
-  "ruleVersion": 1,
+  "ruleVersion": 2,
   "upstream": {
     "project": "DSP-Seed-Finder",
     "repository": "https://github.com/DoubleUTH/DSP-Seed-Finder",
     "license": "Apache-2.0",
-    "referenceCommit": "49c02c55471cc2343365355da11d63e61dd9d527",
-    "referenceCommitVerified": false,
-    "note": "现有预构建产物未内嵌可核验提交或工具链元数据，且能力与参考源码存在差异；真实身份以 files 摘要为准。"
+    "referenceCommit": "c050ff02ac59923ae318e04c613c98ecf92ee9f8",
+    "referenceCommitVerified": true,
+    "note": "根据固定提交与 frontend/tools/seed/upstream-c050ff0.patch 使用上游 Cargo.lock 构建。"
   },
   "capabilities": {
     "singleSeed": true,
     "rangeSearch": true,
     "estimateVeins": true,
-    "actualVeins": false,
-    "hiveCountRule": false,
+    "actualVeins": true,
+    "hiveCountRule": true,
     "oilRuleFactor": 25000,
     "oilDisplayFactor": 0.00004,
     "maxRangeLength": 100000000,
@@ -29,6 +29,7 @@
       "Luminosity",
       "DysonRadius",
       "AverageVeinAmount",
+      "VeinAmount",
       "PlanetCount",
       "SatelliteCount",
       "TidalLockCount",
@@ -41,6 +42,7 @@
       "BirthDistance",
       "XDistance",
       "SpectrDistance",
+      "HiveCount",
       "Composite",
       "CompositeAnd",
       "CompositeOr"
@@ -49,23 +51,23 @@
   "files": [
     {
       "path": "dsp_seed_finder.js",
-      "bytes": 23469,
-      "sha256": "d915b51d3ceee287c70cb155e4a4021579e896c8049843e8220ece479a9520a0"
+      "bytes": 22466,
+      "sha256": "3103d89e1e23d5f77ebcb917ad0899b8a5a74554bf0eebc7038ce8b0646f6bdf"
     },
     {
       "path": "dsp_seed_finder_bg.wasm",
-      "bytes": 2205629,
-      "sha256": "40d1d5b50bce90a3f712b62f44092b1ac2b4e2b5e3e27206e2669301e2c59388"
+      "bytes": 379517,
+      "sha256": "3bde1643da7a4a60e76719851b704f3bd1a45903e2f8eb3b283a33257de477c4"
     },
     {
       "path": "dsp_seed_finder.d.ts",
-      "bytes": 1720,
-      "sha256": "cffa42d19de469eece9b67a7557b7ffc2e3c4716c289e44458eb370aabde3f08"
+      "bytes": 2391,
+      "sha256": "72401621358bba1f3e021f73372b170fea86a3f55676c01e983676ca42825497"
     },
     {
       "path": "dsp_seed_finder_bg.wasm.d.ts",
-      "bytes": 766,
-      "sha256": "6606e23de0affe7dc901758854c24a805174782796112308d4f6d4d0064a12d3"
+      "bytes": 1124,
+      "sha256": "ac02c9b90211b315dff4345d2d128d53a5b3b9a006cbd59ca52c2f77e593169b"
     }
   ],
   "licenseFiles": [
@@ -76,23 +78,23 @@
     },
     {
       "path": "public/licenses/dsp-seed-finder/NOTICE.md",
-      "bytes": 1843,
-      "sha256": "9c03f8bccaa96ed8967d0a1af602795295e94107b137a597efa239e24b529743"
+      "bytes": 1213,
+      "sha256": "c942d055faefffe4d2aef9a3e6ae83fe8cca140333d26da90c0c0a334fad41ca"
     },
     {
       "path": "public/licenses/dsp-seed-finder/MODIFICATIONS.md",
-      "bytes": 1508,
-      "sha256": "73faf42013047a592444321a7b0b96cec60c5a77b2f05af3c109edb9ac3a26c4"
+      "bytes": 1645,
+      "sha256": "0fda8cad4dd636c523d36e156cdba46e585e0c65005da06bdf324948340fae7a"
     },
     {
       "path": "public/licenses/dsp-seed-finder/DEPENDENCIES.md",
-      "bytes": 1786,
-      "sha256": "18948f2e1cea2e65c0ed3dcb35e22cf57f351644b677d33a408c1919001a09a7"
+      "bytes": 1703,
+      "sha256": "995166c7fa36c2608204dd4767d0d089fb05fd38dd8db6fa0c8cfada47bb23ee"
     },
     {
       "path": "public/licenses/dsp-seed-finder/upstream-Cargo.lock",
-      "bytes": 14676,
-      "sha256": "b4bfc247b3f82cedc63c3566793ec44f3d49ed08bafc537896148da417e1a7b4"
+      "bytes": 16063,
+      "sha256": "6de4a4a6ff0ddb437b07b6523337a46bc0e4041caa66518d26c61f1c2fbae6da"
     }
   ]
 }

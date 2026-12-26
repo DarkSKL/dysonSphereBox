@@ -23,7 +23,6 @@ import {
   type EngineRule,
   type GasItemId,
   type OceanItemId,
-  type PlanetType,
   type RuleDraft,
   type RuleDraftGroup,
   type RuleDraftLeaf,
@@ -93,15 +92,6 @@ export const veinLabels: Readonly<Record<VeinType, string>> = {
   Mag: '单极磁石',
 }
 
-export const planetTypeLabels: Readonly<Record<PlanetType, string>> = {
-  Vocano: '火山',
-  Desert: '荒漠',
-  Gas: '气态',
-  Ocean: '海洋',
-  Ice: '冰原',
-  None: '无',
-}
-
 export const gasTypeLabels: Readonly<Record<GasItemId | 0, string>> = {
   0: '',
   [GAS_TYPES.Fireice]: '可燃冰',
@@ -112,28 +102,28 @@ export const gasTypeLabels: Readonly<Record<GasItemId | 0, string>> = {
 // 同名主题仍按编号区分，保证规则可精确选择对应的引擎主题。
 export const themeLabels: Readonly<Partial<Record<number, string>>> = {
   1: '地中海',
-  2: '气态巨行星',
-  3: '气态巨行星',
-  4: '冰巨行星',
-  5: '冰巨行星',
-  6: '焦土',
-  7: '冰原冻土',
+  2: '气态巨星',
+  3: '气态巨星',
+  4: '冰巨星',
+  5: '冰巨星',
+  6: '干旱荒漠',
+  7: '灰烬冻土',
   8: '海洋丛林',
   9: '熔岩',
-  10: '冰原',
+  10: '冰原冻土',
   11: '贫瘠荒漠',
   12: '戈壁',
   13: '火山灰',
   14: '红石',
   15: '草原',
   16: '水世界',
-  17: '盐碱地',
+  17: '黑石盐滩',
   18: '樱林海',
   19: '飓风石林',
-  20: '灰烬冻土',
-  21: '气态巨行星',
+  20: '猩红冰湖',
+  21: '气态巨星',
   22: '热带草原',
-  23: '黑石盐滩',
+  23: '橙晶荒漠',
   24: '极寒冻土',
   25: '潘多拉沼泽',
 }
@@ -155,7 +145,8 @@ export const ruleKindLabels: Readonly<Record<RuleDraftLeafKind, string>> = {
   Spectr: '光谱类型',
   Luminosity: '恒星光度',
   DysonRadius: '戴森球半径',
-  AverageVeinAmount: '平均矿脉储量',
+  AverageVeinAmount: '恒星系估算矿量(速度快，不准确)',
+  VeinAmount: '恒星系模拟矿量(速度慢，准确)',
   PlanetCount: '行星数量',
   SatelliteCount: '卫星数量',
   TidalLockCount: '潮汐锁定行星数',
@@ -167,6 +158,8 @@ export const ruleKindLabels: Readonly<Record<RuleDraftLeafKind, string>> = {
   Birth: '出生恒星',
   BirthDistance: '距出生恒星距离',
   XDistance: '距黑洞或中子星的距离',
+  SpectrDistance: '周围恒星光谱与距离',
+  HiveCount: '黑雾巢穴数量',
 }
 
 export const comparisonLabels: Readonly<Record<ConditionComparison, string>> = {
@@ -222,7 +215,8 @@ export function createDefaultLeaf(kind: RuleDraftLeafKind): RuleDraftLeaf {
     case 'DysonRadius':
       return {kind: 'DysonRadius', condition: createDefaultCondition()}
     case 'AverageVeinAmount':
-      return {kind: 'AverageVeinAmount', vein: 'Iron', condition: createDefaultCondition()}
+    case 'VeinAmount':
+      return {kind, vein: 'Iron', condition: createDefaultCondition()}
     case 'PlanetCount':
       return {kind: 'PlanetCount', excludeGiant: false, condition: createDefaultCondition()}
     case 'SatelliteCount':
@@ -245,6 +239,10 @@ export function createDefaultLeaf(kind: RuleDraftLeafKind): RuleDraftLeaf {
       return {kind: 'BirthDistance', condition: createDefaultCondition()}
     case 'XDistance':
       return {kind: 'XDistance', all: true, condition: createDefaultCondition()}
+    case 'SpectrDistance':
+      return {kind, spectr: 'O', countCondition: {type: 'Gte', value: 1}, distanceCondition: {type: 'Lte', value: 4}}
+    case 'HiveCount':
+      return {kind, initial: true, condition: {type: 'Lte', value: 1}}
   }
 }
 
@@ -266,31 +264,12 @@ export function isConditionLeaf(leaf: RuleDraftLeaf): leaf is ConditionLeaf {
   return 'condition' in leaf
 }
 
-export function conditionOf(leaf: RuleDraftLeaf): ConditionDraft | null {
-  return isConditionLeaf(leaf) ? leaf.condition : null
-}
-
 export function isRangeCondition(condition: ConditionDraft | null): condition is Extract<ConditionDraft, {min: number; max: number}> {
   return Boolean(condition && (condition.type === 'Between' || condition.type === 'NotBetween'))
 }
 
-export function conditionValue(condition: ConditionDraft | null): number {
-  if (!condition) return 0
-  return isRangeCondition(condition) ? condition.min : condition.value
-}
-
-export function conditionMin(condition: ConditionDraft | null): number {
-  if (!condition) return 0
-  return isRangeCondition(condition) ? condition.min : condition.value
-}
-
-export function conditionMax(condition: ConditionDraft | null): number {
-  if (!condition) return 0
-  return isRangeCondition(condition) ? condition.max : condition.value
-}
-
 export function isOilVeinLeaf(leaf: RuleDraftLeaf | null): boolean {
-  return Boolean(leaf && leaf.kind === 'AverageVeinAmount' && leaf.vein === 'Oil')
+  return Boolean(leaf && (leaf.kind === 'AverageVeinAmount' || leaf.kind === 'VeinAmount') && leaf.vein === 'Oil')
 }
 
 // =============== 条件与规则描述 ===============
@@ -347,6 +326,8 @@ export function describeEngineCondition(condition: EngineCondition, oil = false)
 
 export function describeRuleLeaf(leaf: RuleDraftLeaf): string {
   switch (leaf.kind) {
+    case 'Unselected':
+      return '未选择条件'
     case 'StarType':
       return `恒星类型：${leaf.starTypes.map((item) => starTypeLabels[item]).join('、')}`
     case 'Spectr':
@@ -355,9 +336,10 @@ export function describeRuleLeaf(leaf: RuleDraftLeaf): string {
       return `恒星光度 ${describeConditionDraft(leaf.condition)}`
     case 'DysonRadius':
       return `戴森球半径 ${describeConditionDraft(leaf.condition)}`
-    case 'AverageVeinAmount': {
+    case 'AverageVeinAmount':
+    case 'VeinAmount': {
       const unit = leaf.vein === 'Oil' ? '/s' : ''
-      return `${veinLabels[leaf.vein]}平均储量 ${describeConditionDraft(leaf.condition, unit)}`
+      return `${ruleKindLabels[leaf.kind]}（${veinLabels[leaf.vein]}）${describeConditionDraft(leaf.condition, unit)}`
     }
     case 'PlanetCount':
       return `${leaf.excludeGiant ? '非气态行星' : '行星'}数量 ${describeConditionDraft(leaf.condition)}`
@@ -374,13 +356,17 @@ export function describeRuleLeaf(leaf: RuleDraftLeaf): string {
     case 'OceanType':
       return `海洋类型：${oceanTypeLabels[leaf.oceanType]}`
     case 'ThemeId':
-      return `星球主题：${leaf.themeIds.map((id) => describeThemeId(id)).join('、')}`
+      return `${leaf.negate ? '不存在' : '存在'}以下任一主题：${leaf.themeIds.map((id) => describeThemeId(id)).join('、')}`
     case 'Birth':
       return '需包含出生恒星'
     case 'BirthDistance':
       return `距出生恒星距离 ${describeConditionDraft(leaf.condition)}`
     case 'XDistance':
       return `距${leaf.all ? '所有' : '任一'}黑洞或中子星 ${describeConditionDraft(leaf.condition)}`
+    case 'SpectrDistance':
+      return `距离 ${describeConditionDraft(leaf.distanceCondition, ' 光年')}的 ${leaf.spectr} 型恒星 ${describeConditionDraft(leaf.countCondition, ' 颗')}`
+    case 'HiveCount':
+      return `${leaf.initial ? '初始' : '最大'}黑雾巢穴数量 ${describeConditionDraft(leaf.condition)}`
   }
 }
 
@@ -417,7 +403,10 @@ export function describeEngineRule(rule: EngineRule): string {
       case 'DysonRadius':
         return `戴森球半径 ${describeEngineCondition(node.condition)}`
       case 'AverageVeinAmount':
-        return `${veinLabels[node.vein]}平均储量 ${describeEngineCondition(node.condition, node.vein === 'Oil')}`
+      case 'VeinAmount': {
+        const kind = node.type === 'VeinAmount' && node.useActual ? 'VeinAmount' : 'AverageVeinAmount'
+        return `${ruleKindLabels[kind]}（${veinLabels[node.vein]}）${describeEngineCondition(node.condition, node.vein === 'Oil')}`
+      }
       case 'PlanetCount':
         return `${node.excludeGiant ? '非气态行星' : '行星'}数量 ${describeEngineCondition(node.condition)}`
       case 'SatelliteCount':
@@ -435,13 +424,17 @@ export function describeEngineRule(rule: EngineRule): string {
       case 'OceanType':
         return `海洋类型：${oceanTypeLabels[node.oceanType]}`
       case 'ThemeId':
-        return `星球主题：${node.themeIds.map((id) => describeThemeId(id)).join('、')}`
+        return `${node.negate ? '不存在' : '存在'}以下任一主题：${node.themeIds.map((id) => describeThemeId(id)).join('、')}`
       case 'Birth':
         return '需包含出生恒星'
       case 'BirthDistance':
         return `距出生恒星距离 ${describeEngineCondition(node.condition)}`
       case 'XDistance':
         return `距${node.all ? '所有' : '任一'}黑洞或中子星 ${describeEngineCondition(node.condition)}`
+      case 'SpectrDistance':
+        return `距离 ${describeEngineCondition(node.distanceCondition)} 光年的 ${node.spectr} 型恒星 ${describeEngineCondition(node.countCondition)} 颗`
+      case 'HiveCount':
+        return `${node.initial ? '初始' : '最大'}黑雾巢穴数量 ${describeEngineCondition(node.condition)}`
     }
   }
   return walk(rule, false)

@@ -1,10 +1,10 @@
 # 第三方依赖与许可清单（参考）
 
-本清单根据随附的上游 `upstream-Cargo.lock` 参考文件整理，仅用于许可审查与来源记录。锁文件记录 64 个 Rust 包（含应用自身 `dsp_seed_finder 0.1.0`）。这些依赖的实际版本可能与生成现有 WASM 时的版本不同。
+本清单根据随附的上游 `upstream-Cargo.lock` 构建锁文件整理。锁文件同时记录 WebAssembly 与上游原生程序依赖；桌面应用只打包 WebAssembly 产物。
 
 ## 主要直接/间接依赖
 
-| 依赖 | 参考版本 | 常见许可证 |
+| 依赖 | 锁定版本 | 常见许可证 |
 | --- | --- | --- |
 | wasm-bindgen / wasm-bindgen-futures 及相关宏 | 0.2.120 / 0.4.70 | MIT OR Apache-2.0 |
 | serde / serde_json / serde-wasm-bindgen | 1.0.228 / 1.0.149 / 0.6.5 | MIT OR Apache-2.0 |

@@ -30,6 +30,19 @@ If you run into any issues while using this tool, feel free to open a new issue 
 
 ## Compile the program
 
+### DysonSphereBox bundled build
+
+The bundled artifacts use upstream commit `c050ff02ac59923ae318e04c613c98ecf92ee9f8` and the [desktop adapter patch](../../../tools/seed/upstream-c050ff0.patch). In a checkout of that commit:
+
+```shell
+git apply <path-to-dsbox>/frontend/tools/seed/upstream-c050ff0.patch
+wasm-pack build --target web --release --out-dir pkg-dsbox -- --locked
+```
+
+Copy the four generated `dsp_seed_finder*` artifacts and the matching Cargo lockfile when updating the bundle, then update `manifest.json` and run `node tools/seed/verify-package.mjs` from the frontend directory. See the [client rule reference](../../../../code-wiki/seed-scan-rules.md) for supported rules and file formats.
+
+### Upstream web application
+
 1. Install Rust and Node.js
 2. Run the following command to install wasm-pack on your machine.
 

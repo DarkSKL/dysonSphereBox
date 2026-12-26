@@ -28,6 +28,7 @@ interface SeedBridgeRequest {
   requestId?: unknown
   operation?: unknown
   payload?: unknown
+  cancelRequested?: unknown
 }
 
 interface SeedBridgeCancel {
@@ -84,15 +85,10 @@ export function installSeedMcpBridge(): () => void {
     }
   }
 
-  const completeRequest = (requestId: string, result: Record<string, unknown>): void => {
+  const completeRequest = async (requestId: string, result: Record<string, unknown>): Promise<void> => {
     const service = seedService()
-    if (!service || typeof service.CompleteSeedBridgeRequest !== 'function') return
-    try {
-      const response = service.CompleteSeedBridgeRequest(requestId, JSON.stringify(result))
-      if (response && typeof (response as Promise<void>).catch === 'function') (response as Promise<void>).catch(() => undefined)
-    } catch {
-      // 请求可能已因取消或超时失效。
-    }
+    if (typeof service?.CompleteSeedBridgeRequest !== 'function') throw new Error('种子结果回传接口不可用')
+    await service.CompleteSeedBridgeRequest(requestId, JSON.stringify(result))
   }
 
   const failRequest = (requestId: string, message: string): void => {
@@ -147,31 +143,29 @@ export function installSeedMcpBridge(): () => void {
         reportProgress(requestId, progress)
       },
       registerCancel: (cancel: () => void) => {
-        const previous = entry.cancel
         entry.cancel = () => {
           if (canceled) return
           canceled = true
-          active.delete(requestId)
-          previous()
           try {
             cancel()
           } catch {
             // 取消过程中重复释放忽略。
           }
         }
+        if (operation === 'seedSearch' && envelope.cancelRequested === true) entry.cancel()
       },
     }
     try {
       const result = operation === 'seedSearch'
         ? await executeSeedSearchTask(payload as SeedSearchTaskPayload, callbacks)
         : await executeSeedQueryTask(payload as SeedQueryTaskPayload, callbacks)
-      if (canceled) return
-      active.delete(requestId)
-      completeRequest(requestId, result)
+      if (canceled && operation === 'seedQuery') return
+      await completeRequest(requestId, result)
     } catch (error) {
-      if (canceled || error instanceof SeedMcpCanceledError) return
-      active.delete(requestId)
+      if ((canceled && operation === 'seedQuery') || error instanceof SeedMcpCanceledError) return
       failRequest(requestId, errorMessage(error))
+    } finally {
+      active.delete(requestId)
     }
   }
 

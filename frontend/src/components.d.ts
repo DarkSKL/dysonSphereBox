@@ -117,6 +117,8 @@ declare module 'vue' {
     DysonSphereModPackCard: typeof import('./components/dysonSphere/mod/pack-card.vue')['default']
     DysonSphereModPackDialog: typeof import('./components/dysonSphere/mod/pack-dialog.vue')['default']
     DysonSphereNetworkTrendChart: typeof import('./components/dysonSphere/network-trend-chart.vue')['default']
+    DysonSphereSeedAndOrRows: typeof import('./components/dysonSphere/seed/and-or-rows.vue')['default']
+    DysonSphereSeedConditionInput: typeof import('./components/dysonSphere/seed/condition-input.vue')['default']
     DysonSphereSeedPlanetDetail: typeof import('./components/dysonSphere/seed/planet-detail.vue')['default']
     DysonSphereSeedResourceSummary: typeof import('./components/dysonSphere/seed/resource-summary.vue')['default']
     DysonSphereSeedRuleEditor: typeof import('./components/dysonSphere/seed/rule-editor.vue')['default']

@@ -83,12 +83,8 @@ export function validateManifestSchema(manifest, sourceVersions) {
   if (upstream.project !== 'DSP-Seed-Finder') fail('upstream.project 不匹配');
   if (upstream.repository !== 'https://github.com/DoubleUTH/DSP-Seed-Finder') fail('upstream.repository 不匹配');
   if (upstream.license !== 'Apache-2.0') fail('upstream.license 必须为 Apache-2.0');
-  if (typeof upstream.referenceCommit !== 'string' || !/^[a-f0-9]{40}$/.test(upstream.referenceCommit)) {
-    fail('upstream.referenceCommit 必须为 40 位提交号');
-  }
-  if (upstream.referenceCommitVerified !== false) {
-    fail('当前批次未核实精确上游提交，referenceCommitVerified 必须保持 false');
-  }
+  if (upstream.referenceCommit !== FIXTURES.referenceCommit) fail('upstream.referenceCommit 与固定构建提交不符');
+  if (upstream.referenceCommitVerified !== true) fail('referenceCommitVerified 必须确认已核实构建提交');
   if (typeof upstream.note !== 'string' || upstream.note.trim().length < 8) fail('upstream.note 缺少来源说明');
 
   const capabilities = assertPlainObject(manifest.capabilities, 'capabilities');
@@ -96,11 +92,8 @@ export function validateManifestSchema(manifest, sourceVersions) {
   if (JSON.stringify(keys) !== JSON.stringify(EXPECTED_CAPABILITY_KEYS)) {
     fail(`capabilities 字段集合不符：${keys.join(', ')}`);
   }
-  for (const flag of ['singleSeed', 'rangeSearch', 'estimateVeins']) {
-    if (capabilities[flag] !== true) fail(`capabilities.${flag} 必须为 true`);
-  }
-  for (const flag of ['actualVeins', 'hiveCountRule']) {
-    if (capabilities[flag] !== false) fail(`当前预构建产物不支持 ${flag}，清单不得声明为 true`);
+  for (const flag of ['singleSeed', 'rangeSearch', 'estimateVeins', 'actualVeins', 'hiveCountRule']) {
+    if (capabilities[flag] !== FIXTURES.capabilities[flag]) fail(`capabilities.${flag} 与已验证能力不符`);
   }
   if (capabilities.oilRuleFactor !== 25000) fail('capabilities.oilRuleFactor 必须为 25000');
   if (capabilities.oilDisplayFactor !== 0.00004) fail('capabilities.oilDisplayFactor 必须为 0.00004');
@@ -209,7 +202,7 @@ export function verifyBuiltOutput({frontendDir = FRONTEND_DIR, distDir = join(fr
 function formatSummary(result, mode) {
   const lines = [
     `[seed-package] 校验通过（${mode}）：${result.manifest.package} ${result.manifest.engineVersion}（协议 ${result.manifest.protocolVersion}，规则 ${result.manifest.ruleVersion}）`,
-    `[seed-package] 产物 ${result.artifacts.length} 个，许可文件 ${result.licenses.length} 个，能力：估算矿量 / 区间搜索 / 无实际矿量与 HiveCount。`,
+    `[seed-package] 产物 ${result.artifacts.length} 个，许可文件 ${result.licenses.length} 个，能力：估算矿量 / 模拟矿量筛选 / 区间搜索 / 黑雾巢穴筛选。`,
   ];
   if (result.builtWasm) lines.push(`[seed-package] 构建 WASM：${result.builtWasm}`);
   return lines.join('\n');

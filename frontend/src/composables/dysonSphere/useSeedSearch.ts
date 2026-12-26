@@ -3,7 +3,7 @@ import {computed, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type R
 import {useMessage} from 'naive-ui'
 import {
   compileSearch, DEFAULT_SEED_PARAMS, ENGINE_VERSION, formatSeed, maxConcurrency, MAX_SEED_VALUE,
-  parseSeedText, RULE_VERSION, startPool, type SearchGroup, type SearchHit, type SearchPlan,
+  parseSeedText, RULE_VERSION, scanBounds, searchGroupRows, startPool, upgradeSearchGroup, type SearchGroup, type SearchHit, type SearchPlan,
 } from '../../packages/DSP-Seed-Finder/index'
 import {listProfiles, pageSize, readHits, replaceProfile, writeProfile, type SeedProfile} from '../../services/seed-profiles'
 
@@ -13,17 +13,17 @@ export function newGroup(): SearchGroup {
   return {draft: {combine: 'And', conditions: []}, count: 1, compare: 'Gte'}
 }
 
-function example(mode: Mode): SearchGroup[] {
+function example(mode: Mode): SearchGroup[][] {
   const first = newGroup()
   const tidal = newGroup()
   tidal.draft.conditions.push({kind: 'TidalLockCount', condition: {type: 'Gte', value: 1}})
   if (mode === 'star') {
     tidal.draft.conditions.unshift({kind: 'Luminosity', condition: {type: 'Gte', value: 1.5}})
-    return [tidal]
+    return [[tidal]]
   }
   first.count = 2
   first.draft.conditions.push({kind: 'Spectr', spectrs: ['O']})
-  return [first, tidal]
+  return [[first], [tidal]]
 }
 
 export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
@@ -31,10 +31,10 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   const name = ref('')
   const start = ref('00000000')
   const end = ref(formatSeed(MAX_SEED_VALUE))
-  const concurrency = ref(Math.min(4, Math.ceil(maxConcurrency / 2)))
+  const seeds = shallowRef<readonly number[]>()
+  const concurrency = ref(Math.min(12, maxConcurrency))
   const params = ref({...DEFAULT_SEED_PARAMS})
-  const combine = ref<SearchPlan['combine']>('And')
-  const groups = ref(example(mode))
+  const conditionGroups = ref(example(mode))
   const profiles = shallowRef<SeedProfile[]>([])
   const current = shallowRef<SeedProfile>()
   const page = ref(1)
@@ -44,7 +44,9 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   const ready = ref(false)
   const saving = ref(false)
   const running = computed(() => active.value === mode)
-  const done = computed(() => current.value && current.value.next > current.value.plan.end)
+  const done = computed(() => current.value && current.value.next > scanBounds(current.value.plan).end)
+  const isLegacyProfile = computed(() => !!current.value && current.value.version !== version)
+  const canResume = computed(() => !!current.value && !isLegacyProfile.value && !done.value && !current.value.cancelled)
   let stop: ((cancel?: boolean) => void) | undefined
   let timer: number | undefined
   let closing = false
@@ -60,9 +62,9 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
     const plan = structuredClone(profile.plan)
     start.value = formatSeed(plan.start)
     end.value = formatSeed(plan.end)
-    groups.value = plan.groups
+    seeds.value = plan.seeds
+    conditionGroups.value = searchGroupRows(plan).map((row) => row.map(upgradeSearchGroup))
     params.value = {...plan.params}
-    combine.value = plan.combine
     concurrency.value = Math.min(maxConcurrency, profile.concurrency)
     name.value = profile.name
   }
@@ -104,45 +106,54 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   // =============== 当前档案保存 ===============
   // 说明：把面板中的名称、范围、并发、参数与条件写回当前档案；条件或范围变化时清空旧命中并重置进度，未变化时保留现有结果。
   // 边界：活动搜索、列表未就绪或正在保存时拒绝写入，避免与连续进度提交交错；校验失败时保持原档案与草稿不变。
+  function draftPlan(): SearchPlan {
+    const list = seeds.value
+    const plan: SearchPlan = {
+      mode, start: list?.[0] ?? parseSeedText(start.value), end: list?.at(-1) ?? parseSeedText(end.value),
+      ...(list ? {seeds: list} : {}),
+      conditionGroups: conditionGroups.value, params: params.value,
+    }
+    return JSON.parse(JSON.stringify(plan)) as SearchPlan
+  }
+
   async function save(): Promise<void> {
     if (running.value || !ready.value || !current.value || saving.value) return
     error.value = ''
     const target = current.value
     let plan: SearchPlan
     try {
-      plan = JSON.parse(JSON.stringify({
-        mode, start: parseSeedText(start.value), end: parseSeedText(end.value),
-        combine: combine.value, groups: groups.value, params: params.value,
-      })) as SearchPlan
+      plan = draftPlan()
       compileSearch(plan)
     } catch (reason) {
       error.value = `档案保存失败：${reason instanceof Error ? reason.message : String(reason)}`
       message.error(error.value)
       return
     }
-    const changed = JSON.stringify(plan) !== JSON.stringify(target.plan)
+    const {combine: _combine, groups: _groups, ...savedPlan} = target.plan
+    const previous = {...savedPlan, conditionGroups: searchGroupRows(target.plan).map((row) => row.map(upgradeSearchGroup))}
+    const restart = target.version !== version || !samePlan(plan, previous)
     const saved: SeedProfile = {
       ...target,
       name: name.value.trim() || target.name,
       plan,
       concurrency: Math.min(maxConcurrency, Math.max(1, Math.trunc(concurrency.value) || 1)),
       updated: Date.now(),
-      ...(changed ? {version, next: plan.start, totalHits: 0, cancelled: false} : {}),
+      ...(restart ? {version, next: scanBounds(plan).start, totalHits: 0, cancelled: false} : {}),
     }
     saving.value = true
     try {
-      if (changed) await replaceProfile(saved)
+      if (restart) await replaceProfile(saved)
       else await writeProfile(saved, [])
       profiles.value = [saved, ...profiles.value.filter(p => p.id !== saved.id)]
       current.value = saved
       name.value = saved.name
       start.value = formatSeed(plan.start)
       end.value = formatSeed(plan.end)
-      if (changed) {
+      if (restart) {
         page.value = 1
         rows.value = []
       }
-      message.success(changed ? '档案已保存，搜索进度已重置' : '档案已保存')
+      message.success(restart ? '档案已保存，搜索进度已重置' : '档案已保存')
     } catch (reason) {
       error.value = `档案保存失败：${reason instanceof Error ? reason.message : String(reason)}`
       message.error(error.value)
@@ -154,7 +165,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   // =============== 连续进度与写入 ===============
   // 串行提交，写入失败时停在最后成功的事务。关闭窗口最多丢弃尚未提交的连续区间。
   function run(resume = false): void {
-    if (active.value || !ready.value) return
+    if (active.value || !ready.value || saving.value) return
     error.value = ''
     runError.value = ''
     closing = false
@@ -167,14 +178,12 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
         concurrency.value = threads
         profile = {...current.value, concurrency: threads, cancelled: false}
       } else {
-        const plan: SearchPlan = JSON.parse(JSON.stringify({
-          mode, start: parseSeedText(start.value), end: parseSeedText(end.value),
-          combine: combine.value, groups: groups.value, params: params.value,
-        }))
+        const plan = draftPlan()
         compileSearch(plan)
         profile = {id: crypto.randomUUID(), name: name.value.trim() || `${mode === 'star' ? '恒星' : '星系'} ${new Date().toLocaleString()}`,
-          plan, version, concurrency: concurrency.value, next: plan.start, totalHits: 0, updated: Date.now(), cancelled: false}
+          plan, version, concurrency: concurrency.value, next: scanBounds(plan).start, totalHits: 0, updated: Date.now(), cancelled: false}
       }
+      const endPosition = scanBounds(profile.plan).end
       let next = profile.next
       let pending: SearchHit[] = []
       let writing = false
@@ -197,7 +206,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
         pending = []
         const saved = {...profile, next, totalHits: profile.totalHits + added.length, updated: Date.now(), cancelled}
         try {
-          await writeProfile(saved, added)
+          await writeProfile(saved, added, false, initial && !resume)
           profile = saved
           current.value = saved
           profiles.value = [saved, ...profiles.value.filter(item => item.id !== saved.id)]
@@ -217,7 +226,7 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
       const terminate = startPool(profile.plan, next, profile.concurrency, (position, hits) => {
         next = position
         pending.push(...hits)
-        if (next > profile.plan.end) stop?.()
+        if (next > endPosition) stop?.()
       }, reason => {
         runError.value = reason.message
         stop?.()
@@ -240,7 +249,13 @@ export function useSeedSearch(mode: Mode, active: Ref<Mode | null>) {
   }
   onDeactivated(() => stop?.())
   onBeforeUnmount(() => stop?.())
-  return {name, start, end, concurrency, params, combine, groups, profiles, current, rows, page, ready, running,
-    saving, done, error, runError, select, remove, save, run, pause: () => stop?.(), cancel: () => stop?.(true),
-    reset: (preset: boolean) => { groups.value = preset ? example(mode) : [newGroup()]; combine.value = 'And' }}
+  return {name, start, end, seeds, concurrency, params, conditionGroups, profiles, current, rows, page, ready, running,
+    saving, done, canResume, isLegacyProfile, error, runError, select, remove, save, run, pause: () => stop?.(), cancel: () => stop?.(true),
+    reset: (preset: boolean) => { conditionGroups.value = preset ? example(mode) : [[newGroup()]] }}
+}
+
+// 比较同一字段顺序的实际扫描配置，兼容旧档案与列表单独存储后的对象键顺序。
+function samePlan(first: SearchPlan, second: SearchPlan): boolean {
+  const snapshot = (plan: SearchPlan) => [plan.mode, plan.start, plan.end, plan.seeds, plan.params, searchGroupRows(plan)]
+  return JSON.stringify(snapshot(first)) === JSON.stringify(snapshot(second))
 }

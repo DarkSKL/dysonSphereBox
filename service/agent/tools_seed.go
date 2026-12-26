@@ -20,8 +20,10 @@ import (
 )
 
 const (
-	defaultSeedMaxHits        = 32
-	maxSeedMaxHits            = 64
+	defaultSeedMaxHits = 32
+	maxSeedMaxHits     = 1024
+	// defaultSeedStopAfterHits 是 MCP 区间搜索默认停搜阈值，省略参数时使用。
+	defaultSeedStopAfterHits  = 32
 	maxSeedStarsPerSeed       = 5
 	maxSeedRangeLength        = 100_000_000
 	maxSeedRuleBytes          = 16 * 1024
@@ -38,12 +40,12 @@ const (
 	maxSeedMaxResources       = 8
 	seedBridgeOperationSearch = "seedSearch"
 	seedBridgeOperationQuery  = "seedQuery"
-	defaultSeedSearchStart    = "00000000"
+	defaultSeedSearchStart    = "0"
 	defaultSeedSearchEnd      = "99999999"
 	defaultSeedSearchMode     = "star"
 	defaultSeedQuerySeed      = "00000001"
-	defaultSeedConcurrency    = 4
-	maxSeedConcurrency        = 16
+	defaultSeedConcurrency    = 16
+	maxSeedConcurrency        = 32
 )
 
 type seedParamsArg struct {
@@ -61,16 +63,18 @@ type seedParamsPayload struct {
 }
 
 type startSeedSearchTaskArgs struct {
-	Mode                string          `json:"mode"`
-	StartSeed           string          `json:"startSeed"`
-	EndSeed             string          `json:"endSeed"`
-	Params              seedParamsArg   `json:"params"`
-	Rule                json.RawMessage `json:"rule"`
-	MaxHits             int             `json:"maxHits"`
-	MaxStarsPerSeed     int             `json:"maxStarsPerSeed"`
-	IncludeMatchedStars *bool           `json:"includeMatchedStars"`
-	BatchSize           int             `json:"batchSize"`
-	Concurrency         int             `json:"concurrency"`
+	Mode      string          `json:"mode"`
+	StartSeed string          `json:"startSeed"`
+	EndSeed   string          `json:"endSeed"`
+	Params    seedParamsArg   `json:"params"`
+	Rule      json.RawMessage `json:"rule"`
+	MaxHits   int             `json:"maxHits"`
+	// StopAfterHits 控制提前停搜；省略使用默认值，-1 扫完整个区间。
+	StopAfterHits       *int  `json:"stopAfterHits"`
+	MaxStarsPerSeed     int   `json:"maxStarsPerSeed"`
+	IncludeMatchedStars *bool `json:"includeMatchedStars"`
+	BatchSize           int   `json:"batchSize"`
+	Concurrency         int   `json:"concurrency"`
 }
 
 type seedStarSelectorArg struct {
@@ -105,19 +109,21 @@ type startSeedGalaxyQueryTaskArgs struct {
 }
 
 type seedSearchTaskPayload struct {
-	Kind                string            `json:"kind"`
-	Mode                string            `json:"mode"`
-	StartSeed           int               `json:"startSeed"`
-	EndSeed             int               `json:"endSeed"`
-	StartCode           string            `json:"startCode"`
-	EndCode             string            `json:"endCode"`
-	Params              seedParamsPayload `json:"params"`
-	Rule                json.RawMessage   `json:"rule"`
-	MaxHits             int               `json:"maxHits"`
-	MaxStarsPerSeed     int               `json:"maxStarsPerSeed"`
-	IncludeMatchedStars bool              `json:"includeMatchedStars"`
-	BatchSize           int               `json:"batchSize"`
-	Concurrency         int               `json:"concurrency"`
+	Kind      string            `json:"kind"`
+	Mode      string            `json:"mode"`
+	StartSeed int               `json:"startSeed"`
+	EndSeed   int               `json:"endSeed"`
+	StartCode string            `json:"startCode"`
+	EndCode   string            `json:"endCode"`
+	Params    seedParamsPayload `json:"params"`
+	Rule      json.RawMessage   `json:"rule"`
+	MaxHits   int               `json:"maxHits"`
+	// StopAfterHits 向前端传递已校验的停搜阈值，与返回条数独立。
+	StopAfterHits       int  `json:"stopAfterHits"`
+	MaxStarsPerSeed     int  `json:"maxStarsPerSeed"`
+	IncludeMatchedStars bool `json:"includeMatchedStars"`
+	BatchSize           int  `json:"batchSize"`
+	Concurrency         int  `json:"concurrency"`
 }
 
 type seedQueryTaskPayload struct {
@@ -184,6 +190,13 @@ func (s *AgentService) toolStartSeedSearchTask(ctx context.Context, args json.Ra
 	if maxHits < 1 || maxHits > maxSeedMaxHits {
 		return nil, fmt.Errorf("maxHits 必须在 1 到 %d 之间", maxSeedMaxHits)
 	}
+	stopAfterHits := defaultSeedStopAfterHits
+	if input.StopAfterHits != nil {
+		stopAfterHits = *input.StopAfterHits
+	}
+	if stopAfterHits != -1 && stopAfterHits < 1 {
+		return nil, errors.New("stopAfterHits 必须为正整数或 -1（搜索完整区间）")
+	}
 	maxStarsPerSeed := input.MaxStarsPerSeed
 	if maxStarsPerSeed == 0 {
 		maxStarsPerSeed = 1
@@ -224,6 +237,7 @@ func (s *AgentService) toolStartSeedSearchTask(ctx context.Context, args json.Ra
 		Params:              params,
 		Rule:                rule,
 		MaxHits:             maxHits,
+		StopAfterHits:       stopAfterHits,
 		MaxStarsPerSeed:     maxStarsPerSeed,
 		IncludeMatchedStars: includeMatchedStars,
 		BatchSize:           batchSize,
@@ -323,6 +337,7 @@ func (s *AgentService) toolStartSeedGalaxyQueryTask(ctx context.Context, args js
 
 func (s *AgentService) startSeedTask(ctx context.Context, kind, message string, progress seedTaskProgress, payload json.RawMessage) agentMCP.TaskResult {
 	taskContext, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	taskID := s.nextID("seed")
 	ownerSessionID := agentMCP.AgentSessionIDFromContext(ctx)
 	ownerMCPID := agentMCP.TaskOwnerIDFromContext(ctx)
@@ -335,6 +350,7 @@ func (s *AgentService) startSeedTask(ctx context.Context, kind, message string, 
 		OwnerSessionID: ownerSessionID,
 		OwnerMCPID:     ownerMCPID,
 		cancel:         cancel,
+		done:           done,
 	})
 	s.registerTaskNotice(taskID, ownerSessionID, agentMCP.AgentGroupIDFromContext(ctx), ownerMCPID)
 	s.emitSeedTaskUpdated(taskID)
@@ -342,7 +358,10 @@ func (s *AgentService) startSeedTask(ctx context.Context, kind, message string, 
 	if !exists {
 		current = seedTask{ID: taskID, Kind: kind, Status: agentConstant.TaskQueued, Message: message, Progress: progress, OwnerSessionID: ownerSessionID, OwnerMCPID: ownerMCPID}
 	}
-	go s.runSeedTask(taskContext, cancel, taskID, kind, payload)
+	go func() {
+		defer close(done)
+		s.runSeedTask(taskContext, cancel, taskID, kind, payload)
+	}()
 	return agentMCP.TaskResult{Task: current.toTaskDetailed(), Fallback: current.taskView()}
 }
 
@@ -358,7 +377,7 @@ func (s *AgentService) runSeedTask(ctx context.Context, cancel context.CancelFun
 	if _, ok := s.seedTasks.get(taskID); !ok {
 		return
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && kind != agentConstant.SeedTaskKindSearch {
 		return
 	}
 	runningMessage := "正在搜索种子区间"
@@ -367,7 +386,9 @@ func (s *AgentService) runSeedTask(ctx context.Context, cancel context.CancelFun
 	}
 	if !s.seedTasks.update(taskID, func(task *seedTask) {
 		task.Status = agentConstant.TaskRunning
-		task.Message = runningMessage
+		if !task.Canceled {
+			task.Message = runningMessage
+		}
 		if task.Kind == agentConstant.SeedTaskKindQuery {
 			task.Progress.Stage = "generating"
 		}
@@ -380,9 +401,6 @@ func (s *AgentService) runSeedTask(ctx context.Context, cancel context.CancelFun
 	}
 	result, err := s.Deps.Seed.Execute(ctx, kind, payload, progressCallback)
 	if err != nil {
-		if ctx.Err() != nil {
-			return
-		}
 		if s.seedTasks.fail(taskID, err.Error(), false) {
 			s.emitSeedTaskUpdated(taskID)
 		}
@@ -396,14 +414,15 @@ func (s *AgentService) runSeedTask(ctx context.Context, cancel context.CancelFun
 		return
 	}
 	var summaryPayload struct {
-		Summary string `json:"summary"`
+		Summary  string            `json:"summary"`
+		Progress *seedTaskProgress `json:"progress"`
 	}
 	_ = json.Unmarshal(trimmed, &summaryPayload)
 	message := "种子搜索完成"
 	if kind == agentConstant.SeedTaskKindQuery {
 		message = "星系查询完成"
 	}
-	if !s.seedTasks.complete(taskID, trimmed, summaryPayload.Summary, message) {
+	if !s.seedTasks.complete(taskID, trimmed, summaryPayload.Summary, message, summaryPayload.Progress) {
 		return
 	}
 	s.emitSeedTaskUpdated(taskID)
@@ -440,7 +459,9 @@ func (s *AgentService) applySeedTaskProgress(taskID string, raw json.RawMessage)
 			}
 		}
 		task.Progress = progress
-		task.Message = message
+		if !task.Canceled {
+			task.Message = message
+		}
 	})
 	if changed {
 		s.emitSeedTaskUpdated(taskID)
@@ -467,7 +488,7 @@ func (s *AgentService) toolGetSeedTask(ctx context.Context, args json.RawMessage
 }
 
 // toolCancelSeedTask 取消异步种子任务并通知前端终止当前 Worker。
-// 使用：cancel_seed_task；边界：取消后保留确认进度，不自动重启。
+// 使用：cancel_seed_task；边界：区间搜索等待部分结果回传，不自动重启。
 func (s *AgentService) toolCancelSeedTask(ctx context.Context, args json.RawMessage) (any, error) {
 	var input taskIDArgs
 	if err := agentToolkit.Decode(args, &input); err != nil {
@@ -483,6 +504,13 @@ func (s *AgentService) toolCancelSeedTask(ctx context.Context, args json.RawMess
 	}
 	if _, changed := s.seedTasks.cancel(taskID); changed {
 		s.emitSeedTaskUpdated(taskID)
+	}
+	if task.Kind == agentConstant.SeedTaskKindSearch && !task.terminal() && task.done != nil {
+		select {
+		case <-task.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	updated, ok := s.seedTasks.get(taskID)
 	if !ok {
@@ -611,9 +639,9 @@ var (
 	seedRuleGasTypes   = map[int]bool{1011: true, 1120: true, 1121: true}
 	seedRuleLeafTypes  = map[string]bool{
 		"And": true, "Or": true, "StarType": true, "Spectr": true, "Luminosity": true, "DysonRadius": true,
-		"AverageVeinAmount": true, "PlanetCount": true, "SatelliteCount": true, "TidalLockCount": true,
+		"AverageVeinAmount": true, "VeinAmount": true, "PlanetCount": true, "SatelliteCount": true, "TidalLockCount": true,
 		"PlanetInDysonCount": true, "GasCount": true, "GasRate": true, "OceanType": true, "ThemeId": true,
-		"Birth": true, "BirthDistance": true, "XDistance": true,
+		"Birth": true, "BirthDistance": true, "XDistance": true, "HiveCount": true,
 	}
 	seedRuleCompositeTypes = map[string]bool{
 		"Composite": true, "CompositeAnd": true, "CompositeOr": true,
@@ -643,9 +671,10 @@ func validateSeedRuleRaw(raw json.RawMessage, field string) (json.RawMessage, er
 	leaves := 0
 	maxLeaves := 16
 	maxDepth := 3
+	// 统计规则支持外层与、内层或、单条计数，再容纳条件集的三层组合。
 	if seedRuleContainsComposite(object) {
 		maxLeaves = 256
-		maxDepth = 4
+		maxDepth = 6
 	}
 	if err := validateSeedRuleNode(object, field, 1, &leaves, maxLeaves, maxDepth); err != nil {
 		return nil, err
@@ -813,6 +842,25 @@ func validateSeedRuleConditionAt(value any, fullPath string) error {
 	return nil
 }
 
+// 职责：约束周围恒星与黑雾规则的比较值；使用：在规则分派时检查；边界：标量与区间两端均不得为负，数量须为整数。
+func validateSeedRuleThreshold(value any, path string, integer bool) error {
+	if err := validateSeedRuleConditionAt(value, path); err != nil {
+		return err
+	}
+	raw := value.(map[string]any)["value"]
+	values, isRange := raw.([]any)
+	if !isRange {
+		values = []any{raw}
+	}
+	for _, item := range values {
+		number := item.(float64)
+		if number < 0 || (integer && math.Trunc(number) != number) {
+			return fmt.Errorf("%s.value 必须符合非负距离或整数数量的要求", path)
+		}
+	}
+	return nil
+}
+
 func seedRuleContainsComposite(value any) bool {
 	switch typed := value.(type) {
 	case map[string]any:
@@ -936,10 +984,10 @@ func validateSeedRuleNode(object map[string]any, path string, depth int, leaves 
 		if _, err := requireSeedRuleString(object, "spectr", path, seedRuleSpectrs); err != nil {
 			return err
 		}
-		if err := validateSeedRuleConditionAt(object["countCondition"], path+".countCondition"); err != nil {
+		if err := validateSeedRuleThreshold(object["countCondition"], path+".countCondition", true); err != nil {
 			return err
 		}
-		if err := validateSeedRuleConditionAt(object["distanceCondition"], path+".distanceCondition"); err != nil {
+		if err := validateSeedRuleThreshold(object["distanceCondition"], path+".distanceCondition", false); err != nil {
 			return err
 		}
 	case "StarType":
@@ -972,8 +1020,28 @@ func validateSeedRuleNode(object map[string]any, path string, depth int, leaves 
 		if err := validateSeedRuleCondition(object["condition"], path); err != nil {
 			return err
 		}
-	case "AverageVeinAmount":
-		if err := checkSeedRuleKeys(object, path, "type", "vein", "condition"); err != nil {
+	case "HiveCount":
+		if err := checkSeedRuleKeys(object, path, "type", "initial", "condition"); err != nil {
+			return err
+		}
+		if err := leaf(); err != nil {
+			return err
+		}
+		if err := requireSeedRuleBool(object, "initial", path); err != nil {
+			return err
+		}
+		if err := validateSeedRuleThreshold(object["condition"], path+".condition", true); err != nil {
+			return err
+		}
+	case "AverageVeinAmount", "VeinAmount":
+		keys := []string{"type", "vein", "condition"}
+		if object["type"] == "VeinAmount" {
+			keys = append(keys, "useActual")
+			if err := requireSeedRuleBool(object, "useActual", path); err != nil {
+				return err
+			}
+		}
+		if err := checkSeedRuleKeys(object, path, keys...); err != nil {
 			return err
 		}
 		if err := leaf(); err != nil {
@@ -1048,10 +1116,13 @@ func validateSeedRuleNode(object map[string]any, path string, depth int, leaves 
 			return err
 		}
 	case "ThemeId":
-		if err := checkSeedRuleKeys(object, path, "type", "themeIds"); err != nil {
+		if err := checkSeedRuleKeys(object, path, "type", "themeIds", "negate"); err != nil {
 			return err
 		}
 		if err := leaf(); err != nil {
+			return err
+		}
+		if err := optionalSeedRuleBool(object, "negate", path); err != nil {
 			return err
 		}
 		rawThemes, exists := object["themeIds"]

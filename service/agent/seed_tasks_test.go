@@ -26,7 +26,7 @@ func TestSeedTaskStoreLifecycle(t *testing.T) {
 	}) {
 		t.Fatal("update running failed")
 	}
-	if !store.complete("seed_1", json.RawMessage(`{"summary":"ok","candidates":[]}`), "ok", "完成") {
+	if !store.complete("seed_1", json.RawMessage(`{"summary":"ok","candidates":[]}`), "ok", "完成", nil) {
 		t.Fatal("complete failed")
 	}
 	task, ok := store.get("seed_1")
@@ -62,6 +62,47 @@ func TestSeedTaskCancelTerminalAndCancelFunc(t *testing.T) {
 	task, _ := store.get("seed_2")
 	if task.Status != agentConstant.TaskCanceled || task.toTaskDetailed().Status != "cancelled" {
 		t.Fatalf("unexpected canceled task: %+v", task)
+	}
+}
+
+// TestSeedSearchCancelReturnsPartialResult 验证取消工具等待结果，且查询与通知复用同一终态快照。
+// 使用：覆盖区间搜索的两阶段取消；边界：模拟前端回包，不启动 Worker。
+func TestSeedSearchCancelReturnsPartialResult(t *testing.T) {
+	service := &AgentService{}
+	done := make(chan struct{})
+	result := json.RawMessage(`{"candidates":[{"seed":"00000005","matchedStars":[{"starNumber":1}]}]}`)
+	progress := seedTaskProgress{Queried: 6, Total: 100, MatchedSeedCount: 1, RetainedHitCount: 1}
+	service.seedTasks.add(&seedTask{
+		ID: "seed_search", Kind: agentConstant.SeedTaskKindSearch, Status: agentConstant.TaskRunning,
+		done: done,
+		cancel: func() {
+			task, _ := service.seedTasks.get("seed_search")
+			if task.terminal() {
+				t.Fatal("搜索结果尚未回传，不能先发布终态")
+			}
+			if !service.seedTasks.complete("seed_search", result, "部分结果", "完成", &progress) {
+				t.Fatal("取消后仍应接收部分结果")
+			}
+			close(done)
+		},
+	})
+	args := json.RawMessage(`{"taskId":"seed_search"}`)
+	for _, call := range []func(context.Context, json.RawMessage) (any, error){
+		service.toolCancelSeedTask, service.toolGetSeedTask, service.toolCancelSeedTask,
+	} {
+		response, err := call(context.Background(), args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := response.(map[string]any)
+		if view["status"] != agentConstant.TaskCanceled || view["result"] == nil ||
+			view["progress"].(seedTaskProgress).MatchedSeedCount != 1 {
+			t.Fatalf("取消结果或进度缺失：%+v", view)
+		}
+	}
+	task, _ := service.seedTasks.get("seed_search")
+	if content := taskNotificationContent(task.toTaskDetailed()); !strings.Contains(content, `"matchedStars"`) {
+		t.Fatalf("终态通知缺少候选结果：%s", content)
 	}
 }
 
@@ -103,6 +144,9 @@ func TestSeedRuleRejectsEmptyAndInvalidRules(t *testing.T) {
 		`{"type":"StarType","starType":["Unknown"]}`,
 		`{"type":"AverageVeinAmount","vein":"Oil","condition":{}}`,
 		`{"type":"HiveCount"}`,
+		`{"type":"HiveCount","initial":true,"condition":{"type":"Eq","value":0.5}}`,
+		`{"type":"VeinAmount","vein":"Mag","condition":{"type":"Gte","value":1}}`,
+		`{"type":"ThemeId","themeIds":[16],"negate":"true"}`,
 		`{"type":"And","rules":[{"type":"Birth"}],"extra":true}`,
 	} {
 		if _, err := validateSeedRuleRaw(json.RawMessage(raw), "rule"); err == nil {
@@ -113,6 +157,9 @@ func TestSeedRuleRejectsEmptyAndInvalidRules(t *testing.T) {
 		`{"type":"Birth"}`,
 		`{"type":"StarType","starType":["GiantStar"]}`,
 		`{"type":"AverageVeinAmount","vein":"Oil","condition":{"type":"Gte","value":1}}`,
+		`{"type":"VeinAmount","vein":"Mag","useActual":true,"condition":{"type":"Gte","value":1}}`,
+		`{"type":"HiveCount","initial":false,"condition":{"type":"Between","value":[0,3]}}`,
+		`{"type":"ThemeId","themeIds":[16],"negate":true}`,
 		`{"type":"And","rules":[{"type":"Birth"},{"type":"Or","rules":[{"type":"StarType","starType":["GiantStar"]},{"type":"ThemeId","themeIds":[1,2]}]}]}`,
 	} {
 		if _, err := validateSeedRuleRaw(json.RawMessage(raw), "rule"); err != nil {
@@ -128,6 +175,7 @@ func TestSeedRuleSupportsCompositeAndDistanceRules(t *testing.T) {
 		`{"type":"Composite","rule":{"type":"TidalLockCount","condition":{"type":"Gte","value":1}},"condition":{"type":"Gte","value":2}}`,
 		`{"type":"CompositeAnd","rules":[{"type":"Composite","rule":{"type":"Spectr","spectr":["O"]},"condition":{"type":"Gte","value":2}},{"type":"Composite","rule":{"type":"Birth"},"condition":{"type":"Eq","value":1}}]}`,
 		`{"type":"CompositeOr","rules":[{"type":"Composite","rule":{"type":"Spectr","spectr":["O"]},"condition":{"type":"Lte","value":0}},{"type":"Composite","rule":{"type":"Birth"},"condition":{"type":"Gte","value":1}}]}`,
+		`{"type":"CompositeAnd","rules":[{"type":"CompositeOr","rules":[{"type":"Composite","rule":{"type":"And","rules":[{"type":"Or","rules":[{"type":"Spectr","spectr":["O"]},{"type":"Spectr","spectr":["B"]}]},{"type":"Luminosity","condition":{"type":"Gte","value":2}}]},"condition":{"type":"Gte","value":2}},{"type":"Composite","rule":{"type":"HiveCount","initial":true,"condition":{"type":"Gte","value":1}},"condition":{"type":"Gte","value":1}}]},{"type":"Composite","rule":{"type":"Birth"},"condition":{"type":"Gte","value":1}}]}`,
 	}
 	for _, raw := range valid {
 		if _, err := validateSeedRuleRaw(json.RawMessage(raw), "rule"); err != nil {
@@ -143,6 +191,7 @@ func TestSeedRuleSupportsCompositeAndDistanceRules(t *testing.T) {
 		`{"type":"Composite","rule":{"type":"Birth"},"condition":{"type":"Gte","value":1.5}}`,
 		`{"type":"CompositeAnd","rules":[]}`,
 		`{"type":"CompositeOr","rules":[{"type":"Composite"}]}`,
+		`{"type":"CompositeAnd","rules":[{"type":"And","rules":[{"type":"And","rules":[{"type":"And","rules":[{"type":"And","rules":[{"type":"And","rules":[{"type":"And","rules":[{"type":"Birth"}]}]}]}]}]}]}]}`,
 	}
 	for _, raw := range invalid {
 		if _, err := validateSeedRuleRaw(json.RawMessage(raw), "rule"); err == nil {
@@ -170,6 +219,17 @@ func TestSeedGalaxyQueryRejectsEmptyRuleBeforeTaskCreation(t *testing.T) {
 
 func TestSeedToolValidationBeforeTaskCreation(t *testing.T) {
 	service := &AgentService{}
+	for _, raw := range []string{`{"stopAfterHits":0}`, `{"stopAfterHits":-2}`} {
+		if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "stopAfterHits") {
+			t.Fatalf("应拒绝无效停搜阈值 %s：%v", raw, err)
+		}
+	}
+	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{"stopAfterHits":-1,"maxHits":1024}`)); err == nil || !strings.Contains(err.Error(), "种子计算服务不可用") {
+		t.Fatalf("全量扫描与 1024 条返回上限应通过参数校验：%v", err)
+	}
+	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{"maxHits":1025}`)); err == nil || !strings.Contains(err.Error(), "maxHits") {
+		t.Fatalf("应拒绝超过返回上限：%v", err)
+	}
 	if _, err := service.toolStartSeedSearchTask(context.Background(), json.RawMessage(`{"startSeed":"5","endSeed":"1","rule":{"type":"Birth"}}`)); err == nil || !strings.Contains(err.Error(), "startSeed") {
 		t.Fatalf("expected range error, got %v", err)
 	}

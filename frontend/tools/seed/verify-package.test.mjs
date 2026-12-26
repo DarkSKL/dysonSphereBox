@@ -9,6 +9,7 @@ import {dirname, join, resolve} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {verifyBuiltOutput, verifyPackage} from './verify-package.mjs';
+import initSeed, {generate, scanStarIndexes, searchStar} from '../../src/packages/DSP-Seed-Finder/dsp_seed_finder.js';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const REAL_FRONTEND_DIR = resolve(TEST_DIR, '../..');
@@ -66,9 +67,9 @@ function createFixture() {
       project: 'DSP-Seed-Finder',
       repository: 'https://github.com/DoubleUTH/DSP-Seed-Finder',
       license: 'Apache-2.0',
-      referenceCommit: '49c02c55471cc2343365355da11d63e61dd9d527',
-      referenceCommitVerified: false,
-      note: '测试夹具来源说明：不代表已核实上游提交。',
+      referenceCommit: FIXTURES.referenceCommit,
+      referenceCommitVerified: true,
+      note: '测试夹具来源说明：使用固定提交及桌面适配补丁。',
     },
     capabilities: structuredClone(FIXTURES.capabilities),
     files,
@@ -104,7 +105,7 @@ test('有效源码包通过清单、摘要、版本、能力与许可校验', ()
     assert.equal(result.artifacts.length, FIXTURES.files.length);
     assert.equal(result.licenses.length, FIXTURES.licenseFiles.length);
     assert.equal(result.capabilities.estimateVeins, true);
-    assert.equal(result.capabilities.actualVeins, false);
+    assert.equal(result.capabilities.actualVeins, true);
   });
 });
 
@@ -179,14 +180,14 @@ test('删除许可文件或篡改许可摘要时阻断', () => {
   });
 });
 
-test('声明不支持的矿量模式、HiveCount 或额外能力时阻断', () => {
+test('矿量模式、HiveCount、来源或额外能力与已验证集合不一致时阻断', () => {
   withFixture((fixture) => {
-    fixture.manifest.capabilities.actualVeins = true;
+    fixture.manifest.capabilities.actualVeins = false;
     writeManifest(fixture, fixture.manifest);
     assertThrowsMessage(() => verifyPackage({frontendDir: fixture.frontendDir}), /actualVeins/);
   });
   withFixture((fixture) => {
-    fixture.manifest.capabilities.hiveCountRule = true;
+    fixture.manifest.capabilities.hiveCountRule = false;
     writeManifest(fixture, fixture.manifest);
     assertThrowsMessage(() => verifyPackage({frontendDir: fixture.frontendDir}), /hiveCountRule/);
   });
@@ -201,7 +202,7 @@ test('声明不支持的矿量模式、HiveCount 或额外能力时阻断', () =
     assertThrowsMessage(() => verifyPackage({frontendDir: fixture.frontendDir}), /ruleTypes/);
   });
   withFixture((fixture) => {
-    fixture.manifest.upstream.referenceCommitVerified = true;
+    fixture.manifest.upstream.referenceCommitVerified = false;
     writeManifest(fixture, fixture.manifest);
     assertThrowsMessage(() => verifyPackage({frontendDir: fixture.frontendDir}), /referenceCommitVerified/);
   });
@@ -236,4 +237,38 @@ test('仓库内真实预构建包通过当前清单校验', () => {
   assert.equal(result.manifest.engineVersion, FIXTURES.engineVersion);
   assert.equal(result.artifacts.length, 4);
   assert.ok(existsSync(join(result.packageDir, 'dsp_seed_finder.js')));
+});
+
+test('升级引擎支持模拟矿量、巢穴和主题排除，桌面扫描返回恒星索引', {timeout: 5000}, async () => {
+  const bytes = readFileSync(join(REAL_FRONTEND_DIR, PACKAGE_DIR_NAME, 'dsp_seed_finder_bg.wasm'));
+  await initSeed({module_or_path: bytes});
+  const seed = 12345678;
+  const params = {starCount: 64, resourceMultiplier: 1, hiveInitialColonize: 1, hiveMaxDensity: 1};
+  const query = (rule) => searchStar(seed, params, rule);
+  const waterWorld = {type: 'ThemeId', themeIds: [16]};
+  assert.equal(query({...waterWorld, negate: false}).length, 1);
+  assert.equal(query({...waterWorld, negate: true}).length, 63);
+  assert.equal(query({type: 'HiveCount', initial: true, condition: {type: 'Gte', value: 1}}).length, 31);
+  assert.deepEqual(query({type: 'XDistance', all: false, condition: {type: 'Eq', value: 0}}), [62, 63]);
+  assert.deepEqual(query({type: 'VeinAmount', useActual: true, vein: 'Mag', condition: {type: 'Gte', value: 1000000}}), [62, 63]);
+  const planet = generate(seed, {...params, useActualVeins: true}).stars[0].planets[0];
+  assert.equal(planet.actualVeins.find((vein) => vein.veinType === 'Iron').amount, 22304726);
+  assert.equal(typeof planet.orbitPhase, 'number');
+  assert.equal(typeof planet.rotationPhase, 'number');
+
+  try {
+    const hits = await new Promise((resolve) => {
+      const received = [];
+      globalThis.worldgen = {found: async (hit) => {
+        received.push(hit);
+        if (received.length === 1) return 9;
+        resolve(received);
+        return null;
+      }};
+      scanStarIndexes(7, params, {type: 'Birth'});
+    });
+    assert.deepEqual(hits, [{seed: 7, indexes: [0]}, {seed: 9, indexes: [0]}]);
+  } finally {
+    delete globalThis.worldgen;
+  }
 });

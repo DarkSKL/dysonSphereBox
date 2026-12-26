@@ -10,6 +10,7 @@ import RuleGroupEditor from './rule-group-editor.vue'
 // 边界：只编辑草稿和请求筛选，不直接构造引擎规则或调用 Worker；能力集合与当前预构建产物一致。
 const props = defineProps<{
   search?: boolean
+  embedded?: boolean
   draft: RuleDraft
   disabled: boolean
   busy: boolean
@@ -42,14 +43,14 @@ function clearDraft(): void {
 
 <template>
   <!-- ~ 筛选规则 -->
-  <!-- * 说明：支持当前预构建产物验证过的 16 类叶子条件、嵌套且/或条件组及 16 条上限 -->
+  <!-- * 说明：块之间用且，块内规则用或 -->
   <!-- * 交互：增删条件、切换条件类型与参数、应用当前星系筛选；原油阈值按每秒产量录入 -->
-  <!-- * 边界：不提供实际矿量与 HiveCount；不执行任意脚本或自定义表达式 -->
+  <!-- * 边界：条件数受本地引擎上限约束 -->
   <section class="rule-panel" :class="{'search-rules': props.search}" aria-label="筛选规则">
-    <header class="rule-heading">
-      <div>
+    <header class="rule-heading" :class="{'embedded-heading': props.embedded}">
+      <div v-if="!props.embedded">
         <h2>筛选规则</h2>
-        <p class="rule-subtitle">{{ leafCount }} / {{ MAX_RULE_LEAVES }} 条条件 · 原油阈值单位：每秒产量</p>
+        <p class="rule-subtitle">块之间用「与」，块内用「或」 · {{ leafCount }} / {{ MAX_RULE_LEAVES }} 条条件</p>
       </div>
       <n-button v-if="leafCount > 0" size="tiny" quaternary :disabled="props.disabled" @click="clearDraft">清空规则</n-button>
     </header>
@@ -57,8 +58,6 @@ function clearDraft(): void {
     <RuleGroupEditor
       :draft="props.draft"
       :disabled="props.disabled"
-      :depth="1"
-      :total-leaves="leafCount"
       @update:draft="commit"
     />
 
@@ -97,8 +96,9 @@ function clearDraft(): void {
 
 <style scoped lang="scss">
 .rule-panel { border-top: 1px solid var(--ds-border-default); padding-top: 12px; }
-.search-rules { border: 0; padding: 0; }
+.search-rules { border: 0; padding: 0 2px 0 0; max-height: min(65vh, 620px); overflow: auto; overscroll-behavior: contain; }
 .rule-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.embedded-heading { justify-content: flex-end; margin-bottom: 0; }
 h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .rule-subtitle { margin: 3px 0 0; color: var(--ds-text-muted); font-size: 11px; line-height: 1.5; }
 .rule-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

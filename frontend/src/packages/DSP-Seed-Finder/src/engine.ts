@@ -2,7 +2,7 @@
 // 使用：仅由设计为模块 Worker 的 worldgen.worker.ts 引用，不进入页面主线程包。
 // 边界：不接收 DOM、Wails 或用户脚本；所有数值在离开 Worker 前都经过形状、枚举与范围校验。
 
-import init, {findStars as rawFindStars, generate as rawGenerate} from '../dsp_seed_finder.js'
+import init, {scanStarIndexes, generate as rawGenerate} from '../dsp_seed_finder.js'
 import wasmUrl from '../dsp_seed_finder_bg.wasm?url'
 import {SeedFinderError} from './errors'
 import {
@@ -109,7 +109,7 @@ export function ensureEngineLoaded(): Promise<void> {
     engineLoadPromise = (async () => {
       const bytes = await readCheckedLocalBytes(wasmUrl)
       try {
-        await init(bytes)
+        await init({module_or_path: bytes})
       } catch {
         throw new SeedFinderError('LOAD_FAILED', undefined, {stage: 'load.init'})
       }
@@ -131,9 +131,8 @@ export function installFoundCallback(callback: FoundCallback): void {
   target.worldgen = {found: callback}
 }
 
-function toGameDesc(input: SeedQueryInput): {seed: number; starCount: number; resourceMultiplier: number; hiveInitialColonize: number; hiveMaxDensity: number} {
+function toGameDesc(input: SeedQueryInput): SeedParams {
   return {
-    seed: input.seed,
     starCount: input.starCount,
     resourceMultiplier: input.resourceMultiplier,
     hiveInitialColonize: input.hiveInitialColonize,
@@ -141,8 +140,17 @@ function toGameDesc(input: SeedQueryInput): {seed: number; starCount: number; re
   }
 }
 
+// 保留旧档案和调用方的估算规则名，传给新版上游时显式选择估算模式。
+function toUpstreamRule(rule: import('./search-plan').SearchRule): unknown {
+  if ('rules' in rule) return {...rule, rules: rule.rules.map(toUpstreamRule)}
+  if (rule.type === 'Composite') return {...rule, rule: toUpstreamRule(rule.rule)}
+  if (rule.type === 'AverageVeinAmount') return {...rule, type: 'VeinAmount', useActual: false}
+  if (rule.type === 'ThemeId') return {...rule, negate: rule.negate ?? false}
+  return rule
+}
+
 export function callFindStars(input: SeedQueryInput, rule: import('./search-plan').SearchRule): void {
-  rawFindStars(toGameDesc(input), rule)
+  scanStarIndexes(input.seed, toGameDesc(input), toUpstreamRule(rule))
 }
 
 // =============== 原始结果校验与投影 ===============
@@ -227,7 +235,9 @@ function projectPlanet(value: unknown, expectedIndex: number, planetCount: numbe
   const obliquity = rawFinite(record.obliquity, 'raw.planet.obliquity')
   const rotationPeriod = rawFinite(record.rotationPeriod, 'raw.planet.rotationPeriod')
   const rotationPhase = rawFinite(record.rotationPhase, 'raw.planet.rotationPhase')
-  if (typeof record.type !== 'string' || !VALID_PLANET_TYPES.has(record.type)) {
+  // 上游修正了枚举拼写，页面与 MCP 的既有行星类型仍沿用原协议值。
+  const planetType = record.type === 'Volcano' ? 'Vocano' : record.type
+  if (typeof planetType !== 'string' || !VALID_PLANET_TYPES.has(planetType)) {
     throw new SeedFinderError('INVALID_RESULT', undefined, {stage: 'raw.planet.type'})
   }
   const luminosity = rawFinite(record.luminosity, 'raw.planet.luminosity')
@@ -242,7 +252,7 @@ function projectPlanet(value: unknown, expectedIndex: number, planetCount: numbe
   return {
     index, orbitAround, orbitIndex, orbitRadius, orbitInclination, orbitLongitude,
     orbitalPeriod, orbitPhase, obliquity, rotationPeriod, rotationPhase,
-    type: record.type as PlanetType, luminosity, theme, veins, gases,
+    type: planetType as PlanetType, luminosity, theme, veins, gases,
   }
 }
 
@@ -269,10 +279,12 @@ function summariesFromMap(map: Map<string, {min: number; avg: number; max: numbe
 }
 
 function projectStar(value: unknown, expectedIndex: number, galaxyTotals: Map<string, {min: number; avg: number; max: number}>): StarView {
-  const record = rawObject(value, 'raw.star', [
+  const fields = [
     'index', 'position', 'mass', 'lifetime', 'age', 'temperature',
     'type', 'spectr', 'luminosity', 'radius', 'dysonRadius', 'planets', 'name',
-  ])
+  ]
+  const record = assertRecord(value, 'raw.star', 'INVALID_RESULT')
+  assertAllowedKeys(record, [...fields, 'initialHiveCount', 'maxHiveCount', 'color'], fields, 'raw.star', 'INVALID_RESULT')
   const index = rawFinite(record.index, 'raw.star.index', {min: 0, integer: true})
   if (index !== expectedIndex) throw new SeedFinderError('INVALID_RESULT', undefined, {stage: 'raw.star.index'})
   if (!Array.isArray(record.position) || record.position.length !== 3) {
@@ -317,7 +329,7 @@ export function generateGalaxy(input: SeedQueryInput): GalaxyView {
   const validated = validateSeedQueryInput(input)
   let raw: unknown
   try {
-    raw = rawGenerate(toGameDesc(validated))
+    raw = rawGenerate(validated.seed, toGameDesc(validated))
   } catch (error) {
     if (error instanceof SeedFinderError) throw error
     throw new SeedFinderError('ENGINE_FAILED', undefined, {stage: 'generate'})

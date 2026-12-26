@@ -373,12 +373,12 @@ export function useSeedFinder() {
     selectedPlanetIndex.value = index
   }
 
-  // 按档案快照打开，星系命中不对查看器施加恒星过滤。
-  function openHit(hit: SearchHit, plan: SearchPlan): void {
+  // 按档案快照打开；旧引擎和星系统计结果不作为当前引擎的恒星筛选索引。
+  function openHit(hit: SearchHit, plan: SearchPlan, useSavedMatches: boolean): void {
     if (singleBusy.value) return
     seedText.value = formatSeed(hit.seed)
     syncParamDraft(plan.params)
-    void loadGalaxy({seed: hit.seed, ...plan.params}, plan.mode === 'star' ? {hit} : {})
+    void loadGalaxy({seed: hit.seed, ...plan.params}, plan.mode === 'star' && useSavedMatches ? {hit} : {})
   }
 
   // =============== 页面生命周期 ===============

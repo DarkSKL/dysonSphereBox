@@ -3,12 +3,10 @@ import {AlertCircle, Orbit} from '@lucide/vue'
 import type {PlanetView, StarView} from '../../../packages/DSP-Seed-Finder/index'
 import {
   describeStarType,
-  describeTheme,
   formatDecimal,
   formatInteger,
   formatVeinValue,
   gasTypeLabels,
-  planetTypeLabels,
   spectrLabels,
   themeLabels,
   veinLabels,
@@ -16,7 +14,7 @@ import {
 
 // =============== 恒星与行星详情 ===============
 // 说明：展示选中恒星的基础参数、行星切换条与选中行星的轨道、主题、气体和矿脉明细。
-// 边界：只渲染已校验投影；行星类型原始拼写 Vocano 在展示层映射为中文。
+// 边界：只渲染已校验投影；行星主题通过 themeLabels 映射为中文展示。
 const props = defineProps<{
   star: StarView | null
   planet: PlanetView | null
@@ -82,7 +80,7 @@ const emit = defineEmits<{
           @click="emit('selectPlanet', planet.index)"
         >
           <span class="planet-index type-mono">#{{ planet.index + 1 }}</span>
-          <span>{{ themeLabels[planet.theme.id] ?? planetTypeLabels[planet.type] }}</span>
+          <span>{{ themeLabels[planet.theme.id] ?? planet.theme.name }}</span>
           <span v-if="planet.orbitAround !== null" class="moon-tag">卫星</span>
         </button>
       </div>
@@ -90,8 +88,7 @@ const emit = defineEmits<{
       <div v-if="props.planet" class="planet-detail-content">
         <header class="planet-heading">
           <div>
-            <h3>行星 #{{ props.planet.index + 1 }} · {{ planetTypeLabels[props.planet.type] }}</h3>
-            <p class="planet-subtitle">{{ describeTheme(props.planet.theme) }}</p>
+            <h3>行星 #{{ props.planet.index + 1 }} · {{ themeLabels[props.planet.theme.id] ?? props.planet.theme.name }}</h3>
           </div>
           <span class="theme-wind">风能 {{ formatDecimal(props.planet.theme.wind, 2) }}</span>
         </header>

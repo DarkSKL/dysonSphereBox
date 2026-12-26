@@ -50,7 +50,7 @@ type TaskDetailed struct {
 	TTLMs *int64
 	// PollIntervalMs 职责：建议轮询间隔（毫秒）；使用：客户端降级对账；边界：主路径不依赖轮询。
 	PollIntervalMs int64
-	// ResultText 职责：终态结果摘要 JSON 文本；使用：completed 时放入 CallToolResult；边界：绝不含完整蓝图。
+	// ResultText 职责：终态结果 JSON 文本；使用：通知成功结果或取消时的部分结果；边界：不含完整蓝图。
 	ResultText string
 	// ResultIsError 职责：业务失败标记；使用：completed 状态的 CallToolResult.isError。
 	ResultIsError bool
@@ -221,7 +221,7 @@ func (task TaskDetailed) toSDKDetailed() sdk.DetailedTask {
 			PollIntervalMs: task.PollIntervalMs,
 		},
 	}
-	if task.Status == TaskCompleted {
+	if task.Status == TaskCompleted || (task.Status == TaskCancelled && task.ResultText != "") {
 		text := task.ResultText
 		if strings.TrimSpace(text) == "" {
 			text = "{}"

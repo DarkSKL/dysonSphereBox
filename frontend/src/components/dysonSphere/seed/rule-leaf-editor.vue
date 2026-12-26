@@ -5,7 +5,6 @@ import {
   SPECTR_TYPES,
   STAR_TYPES,
   THEME_IDS,
-  type ConditionComparison,
   type ConditionDraft,
   type GasItemId,
   type OceanItemId,
@@ -16,25 +15,19 @@ import {
   type VeinType,
 } from '../../../packages/DSP-Seed-Finder/index'
 import {
-  conditionMax,
-  conditionMin,
-  conditionOf,
-  conditionTypeOptions,
-  conditionValue,
   createDefaultLeaf,
   gasCountModeOptions,
   gasTypeOptions,
   isConditionLeaf,
   isOilVeinLeaf,
-  isRangeCondition,
   oceanTypeOptions,
   ruleKindOptions,
   spectrOptions,
   starTypeOptions,
   themeOptions,
   veinOptions,
-  type ConditionLeaf,
 } from '../../../pages/services/dysonSphere/seed-presentation'
+import ConditionInput from './condition-input.vue'
 
 // =============== 单条条件编辑器 ===============
 // 说明：编辑规则草稿中的一条叶子条件；原油阈值保持每秒产量，提交时由包内编译函数统一换算。
@@ -80,9 +73,9 @@ function setSpectrs(value: unknown): void {
 function setVein(value: unknown): void {
   if (props.disabled) return
   const leaf = props.leaf
-  if (leaf.kind !== 'AverageVeinAmount') return
+  if (leaf.kind !== 'AverageVeinAmount' && leaf.kind !== 'VeinAmount') return
   if (typeof value !== 'string' || !(RESOURCE_VEINS as readonly string[]).includes(value)) return
-  replaceLeaf({kind: 'AverageVeinAmount', vein: value as VeinType, condition: leaf.condition})
+  replaceLeaf({...leaf, vein: value as VeinType})
 }
 
 function setGasType(value: unknown): void {
@@ -102,10 +95,10 @@ function setOceanType(value: unknown): void {
 }
 
 function setThemeIds(value: unknown): void {
-  if (props.disabled || !Array.isArray(value)) return
+  if (props.disabled || !Array.isArray(value) || props.leaf.kind !== 'ThemeId') return
   const themeIds = value.filter((item): item is number => typeof item === 'number' && Number.isInteger(item) && (THEME_IDS as readonly number[]).includes(item))
   if (themeIds.length === 0) return
-  replaceLeaf({kind: 'ThemeId', themeIds})
+  replaceLeaf({...props.leaf, themeIds})
 }
 
 function setGasMode(value: unknown): void {
@@ -137,79 +130,25 @@ function setXDistanceAll(value: unknown): void {
   replaceLeaf({kind: 'XDistance', all: value, condition: leaf.condition})
 }
 
-function conditionLeaf(): ConditionLeaf | null {
-  return isConditionLeaf(props.leaf) ? props.leaf : null
-}
-
-function conditionTypeText(): string {
-  return conditionLeaf()?.condition.type ?? 'Gte'
-}
-
-function setConditionType(value: unknown): void {
-  if (props.disabled) return
-  const leaf = conditionLeaf()
-  if (!leaf || typeof value !== 'string' || !conditionTypeOptions.some((option) => option.value === value)) return
-  const nextType = value as ConditionComparison
-  const current = leaf.condition
-  let min: number
-  let max: number
-  let numeric: number
-  if (isRangeCondition(current)) {
-    min = current.min
-    max = current.max
-    numeric = current.min
-  } else {
-    min = Math.min(0, current.value)
-    max = Math.max(0, current.value)
-    numeric = current.value
-  }
-  const condition: ConditionDraft = nextType === 'Between' || nextType === 'NotBetween'
-    ? {type: nextType, min, max}
-    : {type: nextType, value: numeric}
-  replaceLeaf({...leaf, condition} as RuleDraftLeaf)
-}
-
-function setConditionValue(field: 'value' | 'min' | 'max', value: unknown): void {
-  if (props.disabled) return
-  const leaf = conditionLeaf()
-  if (!leaf) return
-  const numeric = typeof value === 'number' && Number.isFinite(value) ? value : 0
-  const current = leaf.condition
-  if (!isRangeCondition(current)) {
-    if (field === 'value') {
-      replaceLeaf({...leaf, condition: {type: current.type, value: numeric}} as RuleDraftLeaf)
-    }
-    return
-  }
-  if (field === 'min') {
-    replaceLeaf({...leaf, condition: {type: current.type, min: numeric, max: current.max}} as RuleDraftLeaf)
-    return
-  }
-  if (field === 'max') {
-    replaceLeaf({...leaf, condition: {type: current.type, min: current.min, max: numeric}} as RuleDraftLeaf)
-  }
+function setCondition(condition: ConditionDraft): void {
+  if (!props.disabled && isConditionLeaf(props.leaf)) replaceLeaf({...props.leaf, condition})
 }
 </script>
 
 <template>
   <div class="condition-block">
-    <div class="condition-top">
-      <span class="condition-order type-mono">{{ props.order }}</span>
       <n-select
         size="small"
         class="kind-select"
-        :value="props.leaf.kind"
+        :value="props.leaf.kind === 'Unselected' ? null : props.leaf.kind"
+        placeholder="选择条件类型…"
+        :status="props.leaf.kind === 'Unselected' ? 'error' : undefined"
         :options="ruleKindOptions"
         :disabled="props.disabled"
         :aria-label="`第 ${props.order} 条条件类型`"
         @update:value="changeKind"
       />
-      <n-button size="tiny" quaternary class="remove-button" :disabled="props.disabled" :aria-label="`删除第 ${props.order} 条条件`" @click="emit('remove')">
-        <template #icon><Trash2 :size="14" /></template>
-      </n-button>
-    </div>
-
-    <div class="condition-fields">
+    <div v-if="props.leaf.kind !== 'Unselected'" class="condition-fields">
       <template v-if="props.leaf.kind === 'StarType'">
         <n-select
           size="small"
@@ -232,7 +171,7 @@ function setConditionValue(field: 'value' | 'min' | 'max', value: unknown): void
           @update:value="setSpectrs"
         />
       </template>
-      <template v-else-if="props.leaf.kind === 'AverageVeinAmount'">
+      <template v-else-if="props.leaf.kind === 'AverageVeinAmount' || props.leaf.kind === 'VeinAmount'">
         <n-select
           size="small"
           :value="props.leaf.vein"
@@ -295,6 +234,27 @@ function setConditionValue(field: 'value' | 'min' | 'max', value: unknown): void
           aria-label="星球主题"
           @update:value="setThemeIds"
         />
+        <label class="switch-field">
+          <n-switch size="small" :value="props.leaf.negate ?? false" :disabled="props.disabled"
+            @update:value="value => props.leaf.kind === 'ThemeId' && replaceLeaf({...props.leaf, negate: value})" />
+          <span>不存在任何所选主题</span>
+        </label>
+      </template>
+      <template v-else-if="props.leaf.kind === 'HiveCount'">
+        <label class="switch-field">
+          <n-switch size="small" :value="props.leaf.initial" :disabled="props.disabled"
+            @update:value="value => props.leaf.kind === 'HiveCount' && replaceLeaf({...props.leaf, initial: value})" />
+          <span>{{ props.leaf.initial ? '初始巢穴数量' : '最大巢穴数量' }}</span>
+        </label>
+      </template>
+      <template v-else-if="props.leaf.kind === 'SpectrDistance'">
+        <n-select size="small" :value="props.leaf.spectr" :options="spectrOptions" :disabled="props.disabled"
+          aria-label="周围恒星光谱"
+          @update:value="value => props.leaf.kind === 'SpectrDistance' && replaceLeaf({...props.leaf, spectr: value})" />
+        <ConditionInput :condition="props.leaf.distanceCondition" :disabled="props.disabled" label="距离（光年）"
+          @update:condition="distanceCondition => props.leaf.kind === 'SpectrDistance' && replaceLeaf({...props.leaf, distanceCondition})" />
+        <ConditionInput :condition="props.leaf.countCondition" :disabled="props.disabled" label="数量（颗）"
+          @update:condition="countCondition => props.leaf.kind === 'SpectrDistance' && replaceLeaf({...props.leaf, countCondition})" />
       </template>
       <template v-else-if="props.leaf.kind === 'XDistance'">
         <label class="switch-field">
@@ -306,66 +266,28 @@ function setConditionValue(field: 'value' | 'min' | 'max', value: unknown): void
         <span class="birth-hint">命中任一出生恒星即通过该条件。</span>
       </template>
 
-      <div v-if="conditionOf(props.leaf)" class="condition-row">
-        <n-select
-          size="small"
-          class="condition-type"
-          :value="conditionTypeText()"
-          :options="conditionTypeOptions"
-          :disabled="props.disabled"
-          aria-label="比较方式"
-          @update:value="setConditionType"
-        />
-        <template v-if="isRangeCondition(conditionOf(props.leaf))">
-          <span class="range-sep">从</span>
-          <n-input-number
-            size="small"
-            class="condition-number"
-            :show-button="false"
-            :value="conditionMin(conditionOf(props.leaf))"
-            :disabled="props.disabled"
-            aria-label="最小值"
-            @update:value="setConditionValue('min', $event)"
-          />
-          <span class="range-sep">到</span>
-          <n-input-number
-            size="small"
-            class="condition-number"
-            :show-button="false"
-            :value="conditionMax(conditionOf(props.leaf))"
-            :disabled="props.disabled"
-            aria-label="最大值"
-            @update:value="setConditionValue('max', $event)"
-          />
-        </template>
-        <template v-else>
-          <n-input-number
-            size="small"
-            class="condition-number"
-            :show-button="false"
-            :value="conditionValue(conditionOf(props.leaf))"
-            :disabled="props.disabled"
-            aria-label="阈值"
-            @update:value="setConditionValue('value', $event)"
-          />
-        </template>
+      <ConditionInput v-if="isConditionLeaf(props.leaf)" :condition="props.leaf.condition"
+        :disabled="props.disabled" @update:condition="setCondition">
         <span v-if="isOilVeinLeaf(props.leaf)" class="unit-hint">/s</span>
-      </div>
+      </ConditionInput>
     </div>
+    <n-button size="tiny" quaternary class="remove-button" :disabled="props.disabled" :aria-label="`删除本块第 ${props.order} 条条件`" @click="emit('remove')">
+      <template #icon><Trash2 :size="14" /></template>
+    </n-button>
   </div>
 </template>
 
 <style scoped lang="scss">
-.condition-block { border-left: 2px solid var(--ds-border-subtle); padding: 0 0 8px 8px; }
-.condition-top { display: flex; align-items: center; max-width: 560px; gap: 6px; margin-bottom: 6px; }
-.condition-order { flex: 0 0 auto; width: 18px; color: var(--ds-text-muted); font-size: 11px; }
-.kind-select { min-width: 0; flex: 1; }
-.remove-button { flex: 0 0 auto; }
-.condition-fields { display: flex; flex-direction: column; gap: 6px; }
-.condition-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.condition-type { width: 104px; }
-.condition-number { width: 100px; }
-.range-sep { color: var(--ds-text-muted); font-size: 11px; }
+.condition-block { display: grid; grid-template-columns: minmax(125px, 220px) minmax(0, 1fr) auto; align-items: start; gap: 6px; }
+.kind-select { grid-column: 1; min-width: 0; }
+.condition-fields { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.condition-fields > :deep(.n-select) { width: min(100%, 220px); }
+.remove-button { grid-column: 3; flex: 0 0 auto; }
+@media (max-width: 620px) {
+  .condition-block { grid-template-columns: minmax(0, 1fr) auto; }
+  .condition-fields { grid-column: 1 / -1; grid-row: 2; }
+  .remove-button { grid-column: 2; grid-row: 1; }
+}
 .unit-hint { color: var(--ds-text-muted); font-size: 11px; }
 .switch-field { display: inline-flex; align-items: center; gap: 6px; color: var(--ds-text-secondary); font-size: 12px; }
 .birth-hint { color: var(--ds-text-muted); font-size: 11px; line-height: 1.5; }

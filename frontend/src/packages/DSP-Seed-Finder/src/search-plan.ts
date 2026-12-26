@@ -1,7 +1,6 @@
 // 页面与 MCP 区间搜索共用星系统计规则语法；旧规则仍由 rules.ts 校验，新增组合逐层严格校验。
 import {compileRuleDraft, validateEngineRule, validateSeedParams, validateSeedRange} from './rules'
 import type {EngineRule, RuleDraft, SeedParams, SpectrType} from './types'
-import {SPECTR_TYPES} from './types'
 
 export interface SearchGroup {
   draft: RuleDraft
@@ -9,22 +8,28 @@ export interface SearchGroup {
   count: number
   nearby?: {spectr: SpectrType; distance: number; count: number}
 }
-export interface SearchPlan {
+interface SearchPlanBase {
   mode: 'star' | 'galaxy'
   params: SeedParams
   start: number
   end: number
-  combine: 'And' | 'Or'
-  groups: SearchGroup[]
+  seeds?: readonly number[]
 }
 
-type Distance = {
-  type: 'SpectrDistance'
-  spectr: SpectrType
-  distanceCondition: {type: 'Lte'; value: number}
-  countCondition: {type: 'Gte'; value: number}
+export type SearchPlan = SearchPlanBase & (
+  | {conditionGroups: SearchGroup[][]; combine?: never; groups?: never}
+  | {conditionGroups?: never; combine: 'And' | 'Or'; groups: SearchGroup[]}
+)
+
+// 新档案使用外层且、内层或；旧档案的单一连接符可以无损映射到这两层。
+export function searchGroupRows(plan: SearchPlan): SearchGroup[][] {
+  if (plan.conditionGroups) return plan.conditionGroups
+  return plan.combine === 'Or' ? [plan.groups] : plan.groups.map((group) => [group])
 }
-export type SearchRule = EngineRule | Distance
+
+export const MAX_SEARCH_GROUPS = 16
+
+export type SearchRule = EngineRule
   | {type: 'And' | 'Or' | 'CompositeAnd' | 'CompositeOr'; rules: SearchRule[]}
   | {type: 'Composite'; rule: SearchRule; condition: {type: SearchGroup['compare']; value: number}}
 
@@ -33,11 +38,12 @@ export function priority(rule: SearchRule): number {
   if ('rules' in rule) return Math.max(...rule.rules.map(priority))
   if (rule.type === 'Composite') return priority(rule.rule)
   if (rule.type === 'GasCount') return rule.ice === undefined ? 32 : 41
+  if (rule.type === 'VeinAmount') return rule.useActual ? 101 : 51
   return {
     Birth: 10, StarType: 11, BirthDistance: 12, XDistance: 13, SpectrDistance: 14,
     Luminosity: 20, Spectr: 21, DysonRadius: 22, PlanetCount: 30, SatelliteCount: 31,
     TidalLockCount: 33, PlanetInDysonCount: 34, ThemeId: 40, OceanType: 42,
-    GasRate: 50, AverageVeinAmount: 51,
+    GasRate: 50, AverageVeinAmount: 51, HiveCount: 23,
   }[rule.type]
 }
 
@@ -45,34 +51,54 @@ function ordered(a: SearchRule, b: SearchRule): number {
   return priority(a) - priority(b)
 }
 
+export const MAX_SEED_LIST_LENGTH = 1_000_000
+
+// 连续区间档案的游标是种子值，列表档案的游标是去重排序后的下标。
+export function scanBounds(plan: Pick<SearchPlan, 'seeds' | 'start' | 'end'>): {start: number; end: number} {
+  return plan.seeds ? {start: 0, end: plan.seeds.length - 1} : {start: plan.start, end: plan.end}
+}
+
+// 旧档案把周围恒星条件单独存储，新档案统一按规则叶子编辑、编译和导出。
+export function upgradeSearchGroup(group: SearchGroup): SearchGroup {
+  const {nearby, draft, ...count} = group
+  if (!nearby) return group
+  return {...count, draft: {...draft, conditions: [...draft.conditions, {
+    kind: 'SpectrDistance', spectr: nearby.spectr,
+    distanceCondition: {type: 'Lte', value: nearby.distance},
+    countCondition: {type: 'Gte', value: nearby.count},
+  }]}}
+}
+
 export function compileSearch(plan: SearchPlan): SearchRule {
   validateSeedParams(plan.params)
   validateSeedRange({start: plan.start, end: plan.end})
-  if (!['star', 'galaxy'].includes(plan.mode) || !['And', 'Or'].includes(plan.combine)
-    || !plan.groups.length || plan.groups.length > (plan.mode === 'star' ? 1 : 16)) throw Error('请检查搜索模式和条件组数')
-  const groups = plan.groups.map((group): SearchRule => {
-    const {draft, nearby, count, compare} = group
-    const rules: SearchRule[] = []
-    if (draft.conditions.length || !nearby) {
-      const compiled = compileRuleDraft(draft)
-      if ('rules' in compiled) rules.push(...compiled.rules)
-      else rules.push(compiled)
+  if (plan.seeds !== undefined) {
+    if (!Array.isArray(plan.seeds) || !plan.seeds.length || plan.seeds.length > MAX_SEED_LIST_LENGTH
+      || plan.seeds[0] !== plan.start || plan.seeds.at(-1) !== plan.end
+      || plan.seeds.some((seed, i, list) => !Number.isInteger(seed) || (i > 0 && seed <= list[i - 1]))) {
+      throw Error('种子列表必须包含 1 至 100 万个不重复、按升序排列的有效种子')
     }
-    if (nearby) {
-      if (!SPECTR_TYPES.includes(nearby.spectr) || !Number.isFinite(nearby.distance) || nearby.distance <= 0
-        || !Number.isInteger(nearby.count) || nearby.count < 1 || nearby.count > plan.params.starCount
-        || !['And', 'Or'].includes(draft.combine)) throw Error('请检查周围恒星的光谱、距离与数量')
-      rules.push({type: 'SpectrDistance', spectr: nearby.spectr, distanceCondition: {type: 'Lte', value: nearby.distance},
-        countCondition: {type: 'Gte', value: nearby.count}})
-    }
-    const rule: SearchRule = rules.length === 1 ? rules[0] : {type: draft.combine, rules: rules.sort(ordered)}
+  }
+  const rows = searchGroupRows(plan)
+  const groupCount = rows.reduce((total, row) => total + row.length, 0)
+  if (!['star', 'galaxy'].includes(plan.mode) || (plan.conditionGroups === undefined && !['And', 'Or'].includes(plan.combine))
+    || rows.some((row) => row.length === 0) || groupCount < 1 || groupCount > (plan.mode === 'star' ? 1 : MAX_SEARCH_GROUPS)) {
+    throw Error('请检查搜索模式和条件组数')
+  }
+  const compileGroup = (group: SearchGroup): SearchRule => {
+    const {count, compare} = group
+    const rule = compileRuleDraft(upgradeSearchGroup(group).draft)
     if (plan.mode === 'star') return rule
     if (!Number.isInteger(count) || count < 0 || count > plan.params.starCount || !['Eq', 'Gte', 'Lte'].includes(compare)) {
       throw Error(`每组匹配数量应在 0 至 ${plan.params.starCount} 之间`)
     }
     return {type: 'Composite', rule, condition: {type: compare, value: count}}
+  }
+  const groups = rows.map((row): SearchRule => {
+    const rules = row.map(compileGroup)
+    return rules.length === 1 ? rules[0] : {type: 'CompositeOr', rules}
   })
-  return groups.length === 1 ? groups[0] : {type: plan.combine === 'And' ? 'CompositeAnd' : 'CompositeOr', rules: groups.sort(ordered)}
+  return groups.length === 1 ? groups[0] : {type: 'CompositeAnd', rules: groups}
 }
 
 function recordOf(value: unknown, label: string): Record<string, unknown> {
@@ -107,13 +133,18 @@ function validateCondition(value: unknown, label: string, composite = false): {t
   return {type, value: numeric}
 }
 
-/** 校验 MCP/桥接传入的完整规则；支持前端新增的 Composite 统计与 SpectrDistance 周围恒星规则。 */
-export function validateSearchRule(value: unknown, depth = 1, state = {leaves: 0, composite: false}): SearchRule {
+/** 运行时按优先级排序；编辑器导入时保留文件中的显示顺序。 */
+export function validateSearchRule(value: unknown, preserveOrder = false): SearchRule {
+  return validateSearchRuleNode(value, 1, {leaves: 0, composite: false, preserveOrder})
+}
+
+function validateSearchRuleNode(value: unknown, depth: number, state: {leaves: number; composite: boolean; preserveOrder: boolean}): SearchRule {
   const record = recordOf(value, 'rule')
   const type = record.type
   if (typeof type !== 'string' || !type) throw Error('rule.type 必须为非空字符串')
   if (type.startsWith('Composite')) state.composite = true
-  const maxDepth = state.composite ? 5 : 3
+  // 统计规则允许外层且、内层或、单条计数，再进入恒星条件集的三层。
+  const maxDepth = state.composite ? 6 : 3
   if (depth > maxDepth) throw Error('规则嵌套层数过多')
   const countLeaf = () => {
     state.leaves += 1
@@ -122,23 +153,15 @@ export function validateSearchRule(value: unknown, depth = 1, state = {leaves: 0
   if (type === 'And' || type === 'Or' || type === 'CompositeAnd' || type === 'CompositeOr') {
     checkKeys(record, ['type', 'rules'], 'rule')
     if (!Array.isArray(record.rules) || record.rules.length === 0 || record.rules.length > 16) throw Error('rule.rules 必须为 1 至 16 项的数组')
-    const rules = record.rules.map((child) => validateSearchRule(child, depth + 1, state))
-    rules.sort(ordered)
+    const rules = record.rules.map((child) => validateSearchRuleNode(child, depth + 1, state))
+    if (!state.preserveOrder) rules.sort(ordered)
     return {type, rules}
   }
   if (type === 'Composite') {
     checkKeys(record, ['type', 'rule', 'condition'], 'rule.Composite')
-    const inner = validateSearchRule(record.rule, depth + 1, state)
+    const inner = validateSearchRuleNode(record.rule, depth + 1, state)
     const condition = validateCondition(record.condition, 'rule.Composite.condition', true) as {type: 'Eq' | 'Gte' | 'Lte'; value: number}
     return {type: 'Composite', rule: inner, condition}
-  }
-  if (type === 'SpectrDistance') {
-    checkKeys(record, ['type', 'spectr', 'countCondition', 'distanceCondition'], 'rule.SpectrDistance')
-    if (typeof record.spectr !== 'string' || !SPECTR_TYPES.includes(record.spectr as SpectrType)) throw Error('rule.SpectrDistance.spectr 不在支持范围内')
-    const countCondition = validateCondition(record.countCondition, 'rule.SpectrDistance.countCondition') as {type: 'Gte'; value: number}
-    const distanceCondition = validateCondition(record.distanceCondition, 'rule.SpectrDistance.distanceCondition') as {type: 'Lte'; value: number}
-    countLeaf()
-    return {type: 'SpectrDistance', spectr: record.spectr as SpectrType, countCondition, distanceCondition}
   }
   countLeaf()
   return validateEngineRule(record) as SearchRule

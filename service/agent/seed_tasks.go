@@ -48,13 +48,13 @@ type seedTask struct {
 	Status string
 	// Message 职责：可读进度或结果说明；使用：展示；边界：不包含大对象。
 	Message string
-	// Summary 职责：成功结果的摘要文本；使用：前端卡片与任务视图；边界：可为空。
+	// Summary 职责：结果摘要；使用：前端卡片与任务视图；边界：可为空。
 	Summary string
 	// Progress 职责：结构化进度；使用：任务卡片与 get_seed_task；边界：只含数值和短文本。
 	Progress seedTaskProgress
-	// Result 职责：最终结果 JSON；使用：任务终态快照；边界：成功前为空，由筛选条件与 limits 控制体量。
+	// Result 职责：最终结果 JSON；使用：任务终态快照；边界：取消区间搜索时可包含部分结果。
 	Result json.RawMessage
-	// Canceled 职责：是否已请求取消；使用：后台任务丢弃结果；边界：取消后不可恢复。
+	// Canceled 职责：取消已请求；使用：后台任务决定终态；边界：区间搜索先收集部分结果再进入终态。
 	Canceled bool
 	// CreatedAt 职责：创建时间毫秒；使用：排序/TTL；边界：服务端时间。
 	CreatedAt int64
@@ -78,6 +78,8 @@ type seedTask struct {
 	NotifiedTerminal bool
 	// cancel 职责：取消后台 goroutine 的上下文函数；使用：任务取消、淘汰、应用关闭；边界：不持久化。
 	cancel context.CancelFunc
+	// done 职责：通知后台任务已收尾；使用：取消工具等待部分结果；边界：由后台任务关闭。
+	done <-chan struct{}
 }
 
 func (task *seedTask) terminal() bool {
@@ -151,6 +153,7 @@ func buildSeedTerminalSnapshot(task seedTask) *taskTerminalSnapshot {
 	case agentConstant.TaskCanceled:
 		snapshot.Status = agentMCP.TaskCancelled
 		snapshot.StatusMessage = task.Message
+		snapshot.ResultText = string(task.Result)
 	case agentConstant.TaskFailed:
 		if task.ProtocolFailed {
 			snapshot.Status = agentMCP.TaskFailed
@@ -294,11 +297,11 @@ func (store *seedTaskStore) update(id string, fn func(task *seedTask)) bool {
 	return true
 }
 
-func (store *seedTaskStore) complete(id string, result json.RawMessage, summary string, message string) bool {
+func (store *seedTaskStore) complete(id string, result json.RawMessage, summary string, message string, progress *seedTaskProgress) bool {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	task, ok := store.tasks[id]
-	if !ok || task.terminal() || task.Canceled {
+	if !ok || task.terminal() {
 		return false
 	}
 	if len(result) > 0 {
@@ -308,6 +311,14 @@ func (store *seedTaskStore) complete(id string, result json.RawMessage, summary 
 	}
 	task.Status = agentConstant.TaskSucceeded
 	task.Message = message
+	if progress != nil {
+		task.Progress = seedTaskProgressOrZero(*progress)
+	}
+	if task.Canceled {
+		task.Status = agentConstant.TaskCanceled
+		task.Message = "已取消种子搜索，已保留部分结果"
+		task.Progress.Stage = "canceled"
+	}
 	if summary != "" {
 		task.Summary = summary
 	}
@@ -324,12 +335,18 @@ func (store *seedTaskStore) fail(id string, message string, protocol bool) bool 
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	task, ok := store.tasks[id]
-	if !ok || task.terminal() || task.Canceled {
+	if !ok || task.terminal() {
 		return false
 	}
 	task.Status = agentConstant.TaskFailed
 	task.Message = message
 	task.ProtocolFailed = protocol
+	if task.Canceled {
+		task.Status = agentConstant.TaskCanceled
+		task.Message = "已取消种子搜索，未能取回部分结果：" + message
+		task.ProtocolFailed = false
+		task.Progress.Stage = "canceled"
+	}
 	task.UpdatedAt = time.Now().UnixMilli()
 	task.Revision++
 	finalizeSeedTerminalLocked(task)
@@ -343,20 +360,23 @@ func (store *seedTaskStore) cancel(id string) (bool, bool) {
 		store.mu.Unlock()
 		return false, false
 	}
-	if task.terminal() {
+	if task.terminal() || task.Canceled {
 		store.mu.Unlock()
 		return true, false
 	}
 	now := time.Now().UnixMilli()
-	task.Status = agentConstant.TaskCanceled
 	task.Canceled = true
-	task.Message = "已取消种子任务"
+	task.Message = "正在整理已命中的种子"
 	task.UpdatedAt = now
-	task.FinishedAt = now
 	task.Revision++
 	cancel := task.cancel
 	task.cancel = nil
-	finalizeSeedTerminalLocked(task)
+	if task.Kind != agentConstant.SeedTaskKindSearch || task.done == nil {
+		task.Status = agentConstant.TaskCanceled
+		task.Message = "已取消种子任务"
+		task.FinishedAt = now
+		finalizeSeedTerminalLocked(task)
+	}
 	store.mu.Unlock()
 	if cancel != nil {
 		cancel()

@@ -23,7 +23,9 @@ const (
 	// seedBridgeMaxPayloadBytes 职责：限制桥接请求/进度载荷大小；使用：Execute/ReportProgress 校验；边界：防止异常大对象穿过事件层。
 	seedBridgeMaxPayloadBytes = 64 * 1024
 	// seedBridgeMaxResultBytes 职责：限制前端回传结果大小；使用：Complete 校验；边界：仅作传输保护，不再做 16 KiB 模型预算裁剪。
-	seedBridgeMaxResultBytes = 1024 * 1024
+	seedBridgeMaxResultBytes = 4 * 1024 * 1024
+	// seedBridgeCancelResultTimeout 限制搜索取消后的回包等待；前端断开时也能收尾。
+	seedBridgeCancelResultTimeout = 2 * time.Minute
 	// seedBridgeOperationSearch 职责：种子区间搜索桥接操作名；使用：前端桥接分派；边界：与前端 seedSearch 一致。
 	seedBridgeOperationSearch = "seedSearch"
 	// seedBridgeOperationQuery 职责：种子星系查询桥接操作名；使用：前端桥接分派；边界：与前端 seedQuery 一致。
@@ -36,6 +38,8 @@ type seedBridgeEventRequest struct {
 	RequestID       string `json:"requestId"`
 	Operation       string `json:"operation"`
 	Payload         string `json:"payload"`
+	// CancelRequested 让排队期间已取消的搜索直接回传空结果，不启动扫描。
+	CancelRequested bool `json:"cancelRequested,omitempty"`
 }
 
 // seedBridgeEventCancel 描述前端收到的取消事件载荷。
@@ -73,7 +77,7 @@ func validSeedBridgeOperation(operation string) bool {
 }
 
 // Execute 派发一次种子计算请求并阻塞等待前端回包或上下文取消。
-// 使用：Agent 任务 goroutine；边界：结果与进度载荷会做 JSON 与大小校验；取消时通知前端并清理挂起项。
+// 使用：Agent 任务 goroutine；边界：区间搜索取消后限时接收部分结果，单种子查询立即取消。
 func (s *SeedService) Execute(ctx context.Context, operation string, payload json.RawMessage, progress func(json.RawMessage)) (json.RawMessage, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -99,17 +103,27 @@ func (s *SeedService) Execute(ctx context.Context, operation string, payload jso
 		RequestID:       requestID,
 		Operation:       operation,
 		Payload:         string(payload),
+		CancelRequested: operation == seedBridgeOperationSearch && ctx.Err() != nil,
 	}
 	runtime.EventsEmit(core.GLOBAL.RuntimeContext, systemConstant.SeedBridgeRequestEvent, request)
 	select {
 	case outcome := <-pending.done:
 		return outcome.result, outcome.err
 	case <-ctx.Done():
-		s.removePending(requestID, pending)
-		if core.GLOBAL.RuntimeContext != nil {
+		if !request.CancelRequested && core.GLOBAL.RuntimeContext != nil {
 			runtime.EventsEmit(core.GLOBAL.RuntimeContext, systemConstant.SeedBridgeCancelEvent, seedBridgeEventCancel{RequestID: requestID})
 		}
-		return nil, errors.New("种子任务已取消")
+		if operation != seedBridgeOperationSearch {
+			return nil, ctx.Err()
+		}
+		timer := time.NewTimer(seedBridgeCancelResultTimeout)
+		defer timer.Stop()
+		select {
+		case outcome := <-pending.done:
+			return outcome.result, outcome.err
+		case <-timer.C:
+			return nil, errors.New("等待部分结果回传超时")
+		}
 	}
 }
 

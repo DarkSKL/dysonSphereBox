@@ -26,7 +26,7 @@ export const OCEAN_TYPES = {None: 0, Ice: -2, Lava: -1, Water: 1000, Sulfur: 111
 export type OceanItemId = typeof OCEAN_TYPES[keyof typeof OCEAN_TYPES]
 
 // =============== 查询参数与区间 ===============
-// 说明：固定版本引擎要求种子与四项参数全部显式传递；当前预构建产物不包含实际矿量模式。
+// 说明：种子与四项生成参数须显式传递；星系查看的资源详情使用估算口径。
 export interface SeedParams {
   readonly starCount: number
   readonly resourceMultiplier: number
@@ -73,11 +73,13 @@ export type ConditionDraft =
 export type RuleCombineMode = 'And' | 'Or'
 
 export type RuleDraftLeaf =
+  | {readonly kind: 'Unselected'}
   | {readonly kind: 'StarType'; starTypes: readonly StarType[]}
   | {readonly kind: 'Spectr'; spectrs: readonly SpectrType[]}
   | {readonly kind: 'Luminosity'; condition: ConditionDraft}
   | {readonly kind: 'DysonRadius'; condition: ConditionDraft}
   | {readonly kind: 'AverageVeinAmount'; vein: VeinType; condition: ConditionDraft}
+  | {readonly kind: 'VeinAmount'; vein: VeinType; condition: ConditionDraft}
   | {readonly kind: 'PlanetCount'; excludeGiant: boolean; condition: ConditionDraft}
   | {readonly kind: 'SatelliteCount'; condition: ConditionDraft}
   | {readonly kind: 'TidalLockCount'; condition: ConditionDraft}
@@ -85,12 +87,14 @@ export type RuleDraftLeaf =
   | {readonly kind: 'GasCount'; iceMode: 'all' | 'ice' | 'nonIce'; condition: ConditionDraft}
   | {readonly kind: 'GasRate'; gasType: GasItemId; condition: ConditionDraft}
   | {readonly kind: 'OceanType'; oceanType: OceanItemId}
-  | {readonly kind: 'ThemeId'; themeIds: readonly number[]}
+  | {readonly kind: 'ThemeId'; themeIds: readonly number[]; negate?: boolean}
   | {readonly kind: 'Birth'}
   | {readonly kind: 'BirthDistance'; condition: ConditionDraft}
   | {readonly kind: 'XDistance'; condition: ConditionDraft; all: boolean}
+  | {readonly kind: 'SpectrDistance'; spectr: SpectrType; countCondition: ConditionDraft; distanceCondition: ConditionDraft}
+  | {readonly kind: 'HiveCount'; initial: boolean; condition: ConditionDraft}
 
-export type RuleDraftLeafKind = RuleDraftLeaf['kind']
+export type RuleDraftLeafKind = Exclude<RuleDraftLeaf['kind'], 'Unselected'>
 
 export interface RuleDraftGroup {
   combine: RuleCombineMode
@@ -113,6 +117,7 @@ export type EngineRule =
   | {readonly type: 'Luminosity'; readonly condition: EngineCondition}
   | {readonly type: 'DysonRadius'; readonly condition: EngineCondition}
   | {readonly type: 'AverageVeinAmount'; readonly vein: Exclude<VeinType, 'None'>; readonly condition: EngineCondition}
+  | {readonly type: 'VeinAmount'; readonly vein: Exclude<VeinType, 'None'>; readonly useActual: boolean; readonly condition: EngineCondition}
   | {readonly type: 'PlanetCount'; readonly excludeGiant: boolean; readonly condition: EngineCondition}
   | {readonly type: 'SatelliteCount'; readonly condition: EngineCondition}
   | {readonly type: 'TidalLockCount'; readonly condition: EngineCondition}
@@ -120,10 +125,12 @@ export type EngineRule =
   | {readonly type: 'GasCount'; readonly ice?: boolean; readonly condition: EngineCondition}
   | {readonly type: 'GasRate'; readonly gasType: GasItemId; readonly condition: EngineCondition}
   | {readonly type: 'OceanType'; readonly oceanType: OceanItemId}
-  | {readonly type: 'ThemeId'; readonly themeIds: readonly number[]}
+  | {readonly type: 'ThemeId'; readonly themeIds: readonly number[]; readonly negate?: boolean}
   | {readonly type: 'Birth'}
   | {readonly type: 'BirthDistance'; readonly condition: EngineCondition}
   | {readonly type: 'XDistance'; readonly condition: EngineCondition; readonly all: boolean}
+  | {readonly type: 'SpectrDistance'; readonly spectr: SpectrType; readonly countCondition: EngineCondition; readonly distanceCondition: EngineCondition}
+  | {readonly type: 'HiveCount'; readonly initial: boolean; readonly condition: EngineCondition}
 
 // =============== 星系投影结果 ===============
 // 说明：Worker 将引擎原始输出校验并转换为有界投影，主线程只接收该结构，不直接接触原始 WASM 对象。

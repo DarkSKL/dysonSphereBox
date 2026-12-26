@@ -1,6 +1,11 @@
 // 职责：把可序列化对象以 JSON 文件下载到本地；使用：调试样例与事件导出；边界：只触发下载，不弹出保存对话框。
 export const downloadJson = (data: unknown, filename: string): void => {
   const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'})
+  downloadBlob(blob, filename)
+}
+
+// 使用系统下载流程保存调用方构造的文件；不要求 JSON 格式。
+export const downloadBlob = (blob: Blob, filename: string): void => {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
