@@ -4,8 +4,8 @@ import {History} from '@lucide/vue'
 import {useRouter} from 'vue-router'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 import {useControlPet} from '../../../composables/useControlPet'
-import {examples, type ExampleKey} from '../../../components/dysonSphere/control/examples'
-import {chatScope, sessions, startChat} from '../../../composables/useControlChat'
+import {examples} from '../../../components/dysonSphere/control/examples'
+import {chatScope, startChat, takeOpening} from '../../../composables/useControlChat'
 import Flow from '../../../components/dysonSphere/control/flow.vue'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {petState} from '../../../services/box-pet'
@@ -22,12 +22,15 @@ const entry = ref<HTMLElement>()
 const opening = ref(false)
 
 // 记录输入框起点，仅在首条消息提交时触发跨页位移动画。
-async function send(question: string, tool?: ExampleKey): Promise<void> {
+async function send(question: string): Promise<void> {
   if (opening.value) return
   opening.value = true
   try {
-    startChat(question, tool, entry.value?.getBoundingClientRect())
-    await router.push('/dysonSphere/control/chat')
+    startChat(question, entry.value?.getBoundingClientRect())
+    if (await router.push('/dysonSphere/control/chat')) takeOpening()
+  } catch (error) {
+    takeOpening()
+    throw error
   } finally {
     opening.value = false
   }
@@ -54,12 +57,12 @@ async function send(question: string, tool?: ExampleKey): Promise<void> {
       </div>
       <div ref="entry"><Composer :key="chatScope" :busy="opening" initial @focus="wake" @typing="listen" @send="send" /></div>
       <div class="suggestions">
-        <button v-for="(example, key) in suggestions" :key="key" type="button" @click="send(example.question, key)">
+        <button v-for="(example, key) in suggestions" :key="key" type="button" @click="send(example.question)">
           <component :is="example.icon" :size="15" />{{ example.question }}
         </button>
       </div>
     </div>
-    <button v-if="sessions.length" class="resume" type="button" @click="router.push('/dysonSphere/control/chat')">
+    <button class="resume" type="button" @click="router.push('/dysonSphere/control/chat')">
       <History :size="15" />继续上次对话
     </button>
     <div ref="petDock" class="control-pet-dock">

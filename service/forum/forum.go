@@ -56,6 +56,19 @@ func (service *ForumService) Limits(input api.SessionRequest) (api.ForumLimits, 
 // 职责：调用 GET /client/forum/posts 并返回规范化分页结果。
 // 使用：论坛首页列表浏览、切换分类和翻页时调用。
 // 边界：CategoryID 为 0 时查询全部分类；每页最多 100 条。
+// @MCP:tool
+// @MCP:name list_forum_posts
+// @MCP:description 查询论坛公开帖子分页摘要，支持分类、作者、关键词、精华与排序筛选；只读，不返回帖子正文全文
+// @MCP:domain community
+// @MCP:access read
+// @MCP:handler toolListForumPosts
+// @MCP:param categoryId {"default":0,"minimum":0,"type":"integer"}
+// @MCP:param authorId {"default":0,"minimum":0,"type":"integer"}
+// @MCP:param keyword {"default":"","maxLength":120,"type":"string"}
+// @MCP:param onlyFeatured {"default":false,"type":"boolean"}
+// @MCP:param sort {"default":"latest","enum":["latest","hot","replies"],"type":"string"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer"}
+// @MCP:param pageSize {"default":10,"maximum":20,"minimum":1,"type":"integer"}
 func (service *ForumService) Posts(input api.PostListRequest) (api.PostPage, error) {
 	page, err := forumHelper.QueryPosts(service.callerContext(), input)
 	if err != nil {

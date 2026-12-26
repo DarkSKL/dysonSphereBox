@@ -407,6 +407,18 @@ async function generateBindingsOnce(reason) {
   }
 }
 
+/** 启动时按业务函数 @MCP 注释生成 MCP 工具注册表，保证后续 Go 编译读取最新生成文件。 */
+async function generateMCPToolsOnce() {
+  const res = await runCommandCaptured('go', ['generate', './service/agent'], {cwd: ROOT_DIR});
+  if (res.code !== 0) {
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    console.error('[dev] MCP 工具注册表生成失败，请检查业务函数 @MCP 注释或运行 go generate ./service/agent 查看详情。');
+    return false;
+  }
+  return true;
+}
+
 /** 编译开发版桌面端二进制到临时目标文件，成功后再原子替换运行中的 exe。 */
 async function buildDevBinary(outputPath, cliOpts) {
   mkdirSync(dirname(outputPath), {recursive: true});
@@ -547,6 +559,7 @@ if (cliOpts.bypassViteLock) {
 }
 const viteChild = spawn(process.execPath, viteArgs, {
   cwd: FRONTEND_DIR,
+  env: {...process.env, DSBOX_VITE_WS_PORT: String(vitePort)},
   stdio: 'inherit',
 });
 viteChild.on('exit', code => {
@@ -567,7 +580,11 @@ const cleanupNextBinary = () => {
   }
 };
 
-// 2. 悬浮页仅打包渲染器和 Vue 占位组件，与 Vite、绑定生成、Go 开发版编译并行。
+// 2. 启动期首先生成 MCP 工具注册表（Go 编译前置步骤），随后并行执行 Vite 就绪探测 +（按需）bindings 生成 + Go 编译。
+if (!(await generateMCPToolsOnce())) {
+  await shutdownAll(1);
+}
+
 if (needsInitialBindings) {
   console.log('[dev] 检测到 Go 绑定接口变更，并行启动 Vite、生成 bindings 与编译桌面端...');
 } else {

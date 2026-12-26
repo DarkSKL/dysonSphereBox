@@ -3,12 +3,12 @@
 // 使用：游戏设置页各分区调用；configuredGameDir 为模块级共享状态，BepInEx 分区据此刷新。
 // 边界：游戏目录校验以后端 DSPGAME.exe 检测为准；前端不直接访问文件系统。
 
-import {ref} from 'vue'
+import {computed, ref} from 'vue'
 import {SelectDysonSphereDirectory} from '../../../wailsjs/go/main/App'
 import {GetLatestVersion, GetStatus, InstallForGame, UninstallForGame} from '../../../wailsjs/go/modDependence/BepInExService'
-import type {contract} from '../../../wailsjs/go/models'
+import type {contract, system} from '../../../wailsjs/go/models'
 import {GetConfig, SetConfig} from '../../../wailsjs/go/system/ConfigurationService'
-import {CheckDysonSphereExe, LoadOrInitDysonSphereExe} from '../../../wailsjs/go/system/EnvironmentService'
+import {CheckDysonSphereExe, LoadOrInitDysonSphereExe, OpenDysonSphereGame} from '../../../wailsjs/go/system/EnvironmentService'
 import {refreshModResources} from './mod/installed-mod-repository'
 
 const GAME_CONFIG_GROUP = 'Game'
@@ -16,6 +16,7 @@ const GAME_CONFIG_KEY = 'StartupFilePath'
 
 export type BepInExStatus = contract.BepInExStatus
 export type BepInExPackage = contract.BepInExPackage
+export type GameLaunchResult = system.GameLaunchResult
 
 export type GameDirSelectResult =
   | {readonly status: 'cancelled'}
@@ -110,6 +111,14 @@ export async function detectGameDirectory(): Promise<string> {
   }
   publishSelectedDirectory(path)
   return path
+}
+
+// =============== 启动游戏 ===============
+// openGame 启动已保存游戏目录中的戴森球计划游戏本体。
+// 说明：后端直接启动 DSPGAME.exe 且不等待游戏退出；调用前应确认 configuredGameDir 非空。
+export function openGame(): Promise<GameLaunchResult> {
+  assertDesktopBridge()
+  return OpenDysonSphereGame()
 }
 
 // =============== BepInEx ===============

@@ -29,6 +29,13 @@ import (
 // 职责：扫描 AppData/plugins 一级资源，按补齐后的展示名排序和过滤。
 // 使用：环境页模组标签初始化、搜索和刷新时调用。
 // 边界：市场导入事务内也会调用，只读市场索引，启用状态与归属仍按资源 ID 和库目录匹配。
+// @MCP:tool
+// @MCP:name list_environment_mods
+// @MCP:description 查询本地资源库 Mod 条目及其 itemId 与启用状态
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListEnvironmentMods
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListMods(query string) ([]EnvironmentModItem, error) {
 	resources, err := service.scanLibraryMods()
 	if err != nil {
@@ -94,6 +101,14 @@ func (service *EnvironmentManagerService) ListMods(query string) ([]EnvironmentM
 // 职责：按 Mod ID 读取当前资源库扫描结果，并返回 manifest 依赖、官网和原始 JSON。
 // 使用：环境页 Mod 右键“查看详情”弹窗调用。
 // 边界：仅从本地导入记录补齐无根清单合集的展示信息，不读取远端市场，不修改数据库或文件状态。
+// @MCP:tool
+// @MCP:name get_mod_detail
+// @MCP:description 查询本地资源库指定 Mod 的详情，包括版本、作者、依赖、支持状态与说明摘要
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetModDetail
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) GetModDetail(itemId string) (EnvironmentModDetail, error) {
 	resources, err := service.scanLibraryMods()
 	if err != nil {

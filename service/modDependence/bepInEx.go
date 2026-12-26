@@ -34,6 +34,13 @@ type BepInExService struct {
 // 职责：触发 BepInEx 安装并记录安装结果。
 // 使用：设置页或 Mod 页需要补齐前置环境时调用；失败会记录系统日志并返回错误。
 // 边界：下载、解压、Doorstop 配置修复由 helper 处理，服务层不直接操作游戏目录。
+// @MCP:tool
+// @MCP:name install_bepinex
+// @MCP:description 安装 BepInEx 前置框架到当前游戏目录；已满足时跳过或修复，不卸载已安装 Mod
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolInstallBepInEx
 func (service *BepInExService) Install() (*bepinexContract.BepInExInstallResult, error) {
 	return service.installFramework(nil)
 }
@@ -66,6 +73,13 @@ func (service *BepInExService) installFramework(expectedGameDir *string) (*bepin
 }
 
 // Uninstall 职责：卸载当前游戏的 BepInEx 和关联文件记录；使用：设置页明确确认后；边界：文件暂存和归属清理一并提交，只处理当前游戏根。
+// @MCP:tool
+// @MCP:name uninstall_bepinex
+// @MCP:description 卸载当前游戏目录中的 BepInEx 前置框架并清理对应安装与同步记录；不会删除游戏本体
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolUninstallBepInEx
 func (service *BepInExService) Uninstall() (*bepinexContract.BepInExUninstallResult, error) {
 	gameDir, err := gamepath.GetConfiguredGameDir()
 	if err != nil {
@@ -125,6 +139,13 @@ func (service *BepInExService) frameworkGameDir(expectedGameDir *string) (string
 // 使用：前端点击更新/修复 BepInEx 时调用。
 // 边界：当前版本已安装时跳过重复安装，并返回可展示的跳过结果。
 // 逻辑流：1. 读取当前状态 => 2. 已安装则返回跳过结果 => 3. 未安装则调用安装 helper => 4. 记录更新结果。
+// @MCP:tool
+// @MCP:name update_bepinex
+// @MCP:description 更新或补装 BepInEx 前置框架；当前已安装时跳过，不删除已安装 Mod
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolUpdateBepInEx
 func (service *BepInExService) Update() (*bepinexContract.BepInExInstallResult, error) {
 	release, err := task.Acquire()
 	if err != nil {
@@ -180,6 +201,12 @@ func (service *BepInExService) GetLatestVersion() (*bepinexContract.BepInExPacka
 // 职责：读取当前游戏目录中的 BepInEx 文件和配置状态。
 // 使用：设置页、Mod 页和开服页刷新前置框架状态时调用。
 // 边界：未配置游戏目录时返回错误，不猜测默认路径。
+// @MCP:tool
+// @MCP:name get_bepinex_status
+// @MCP:description 查询当前游戏目录 BepInEx 前置框架的安装状态、版本与缺失文件；只读，不执行安装修复
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetBepInExStatus
 func (service *BepInExService) GetStatus() (*bepinexContract.BepInExStatus, error) {
 	gameDir, err := gamepath.GetConfiguredGameDir()
 	if err != nil {

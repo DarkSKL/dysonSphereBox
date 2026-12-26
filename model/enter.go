@@ -5,6 +5,7 @@ package model
 // 边界：不包含远端接口 DTO、服务编排或文件系统操作。
 
 import (
+	"DysonSphereBox/model/agent"
 	"DysonSphereBox/model/environment"
 	"DysonSphereBox/model/forum"
 	"DysonSphereBox/model/modDependence"
@@ -18,7 +19,7 @@ import (
 var ModelGroupApp = new(ModelGroup)
 
 // ModelGroup 聚合各业务域的 GORM 模型注册器。
-// 职责：组合系统领域、Mod 依赖领域、环境管理领域与社区论坛领域模型组。
+// 职责：组合系统领域、Mod 依赖领域、环境管理领域、社区论坛领域与 AI 助手领域模型组。
 // 使用：RegisterModels 遍历各领域模型组时读取。
 // 边界：这里只组合领域模型组，不直接声明数据库字段或执行迁移逻辑。
 type ModelGroup struct {
@@ -30,6 +31,8 @@ type ModelGroup struct {
 	EnvironmentModelGroup environment.ModelGroup
 	// ForumModelGroup 职责：聚合社区论坛本地草稿等持久化模型注册器；使用：RegisterModels 收集论坛本地模型；边界：不保存远端论坛帖子。
 	ForumModelGroup forum.ModelGroup
+	// AgentModelGroup 职责：聚合 AI 助手会话与消息持久化模型注册器；使用：RegisterModels 收集 AI 会话模型；边界：不保存运行时任务或模型连接凭据。
+	AgentModelGroup agent.ModelGroup
 }
 
 // RegisterModels 返回当前应用需要 AutoMigrate 的全部模型。
@@ -42,6 +45,7 @@ func RegisterModels() []interface{} {
 	models = append(models, ModelGroupApp.ModDependenceModelGroup.RegisterModels()...)
 	models = append(models, ModelGroupApp.EnvironmentModelGroup.RegisterModels()...)
 	models = append(models, ModelGroupApp.ForumModelGroup.RegisterModels()...)
+	models = append(models, ModelGroupApp.AgentModelGroup.RegisterModels()...)
 
 	return models
 }

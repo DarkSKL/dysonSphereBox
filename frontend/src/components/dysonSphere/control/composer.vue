@@ -5,7 +5,7 @@ import {h, nextTick, onDeactivated, reactive, ref, toRefs} from 'vue'
 import {examples, type ExampleKey} from './examples'
 
 // =============== 对话输入与工具选择 ===============
-// 说明：工具菜单仅切换预设演示，缓存页保留未发送的草稿。中文输入法确认候选项时不触发发送。
+// 说明：工具菜单仅切换预设提问，缓存页保留未发送的草稿。中文输入法确认候选项时不触发发送。
 const props = defineProps<{busy: boolean; initial: boolean; buffer?: {draft: string; tool: ExampleKey | undefined}}>()
 const emit = defineEmits<{focus: []; typing: []; send: [question: string, tool?: ExampleKey]}>()
 const input = ref<InputInst>()
@@ -27,8 +27,8 @@ function submit(): void {
   const question = draft.value.trim()
   if (!question || props.busy) return
   emit('send', question, tool.value)
-  draft.value = ''
-  selectTool('chat')
+  if (!props.buffer) draft.value = ''
+  tool.value = undefined
 }
 
 function handleKey(event: KeyboardEvent): void {
@@ -44,10 +44,10 @@ onDeactivated(() => { open.value = false })
 
 <template>
   <!-- ~ 对话输入栏 -->
-  <!-- * 说明：文字输入和工具演示共用一条操作栏 -->
+  <!-- * 说明：文字输入和工具提问共用一条操作栏 -->
   <!-- * 交互：回车发送，Shift + 回车换行。选择示例时不覆盖手写内容 -->
-  <!-- * 依赖：父级持有会话与演示进度 -->
-  <!-- * 边界：演示中允许继续编辑草稿，空白或重复提交不会发送 -->
+  <!-- * 依赖：父级持有会话与提问进度 -->
+  <!-- * 边界：提问中允许继续编辑草稿，空白或重复提交不会发送 -->
   <form class="composer" @submit.prevent="submit">
     <n-input
       ref="input"
@@ -70,7 +70,7 @@ onDeactivated(() => { open.value = false })
           <Blocks :size="15" />{{ tool ? examples[tool].label : '工具' }}<ChevronDown :size="13" />
         </button>
       </n-dropdown>
-      <span class="demo">演示模式</span>
+      <span class="assistant-label">AI 助手</span>
       <span class="key-hint">Shift + Enter 换行</span>
       <button type="submit" class="send" :disabled="!draft.trim() || busy" aria-label="发送" title="发送（Enter）">
         <LoaderCircle v-if="busy" :size="17" />
@@ -130,8 +130,8 @@ button {
   font-size: 13px;
 }
 .tool:hover, .tool[aria-expanded='true'], .tool.is-selected { color: var(--ds-brand); background: var(--ds-active-bg); }
-.demo, .key-hint { font-size: 12px; color: var(--ds-text-secondary); }
-.demo { margin-right: auto; }
+.assistant-label, .key-hint { font-size: 12px; color: var(--ds-text-secondary); }
+.assistant-label { margin-right: auto; }
 .composer:not(:focus-within) .key-hint { display: none; }
 .send {
   width: 38px;
@@ -162,7 +162,7 @@ button {
 }
 @container (max-width: 340px) {
   .composer-actions { display: grid; grid-template-columns: 1fr auto; }
-  .demo { grid-column: 1 / -1; grid-row: 1; margin-left: 6px; }
+  .assistant-label { grid-column: 1 / -1; grid-row: 1; margin-left: 6px; }
   .tool { justify-self: start; }
 }
 :global(.ds-page-animations-off .composer::before) { transition: none; }

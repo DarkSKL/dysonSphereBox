@@ -269,6 +269,17 @@ package modDependence
 // 逻辑流：1. 读取安装清单 => 2. 定位已写入文件 => 3. 按备份状态恢复或删除 => 4. 更新清单并交给上层记录结果。
 ```
 
+## AI-Operable Features and MCP Tool Annotations
+
+Any backend capability that the built-in AI assistant may operate through MCP must be declared once with `@mcp:*` comments directly above its unexported handler method in `service/agent/tools_*.go`:
+
+- Handler signature is fixed: `func (s *AgentService) toolXxx(ctx context.Context, args json.RawMessage) (any, error)`; never export it.
+- Required tags: `@mcp:tool`, `@mcp:name` (unique snake_case), `@mcp:description` (Chinese capability and boundary, no secrets), `@mcp:domain` (`read`/`mod`/`blueprint`/`multiplayer`), `@mcp:access` (`read` requires domain `read`; `write` requires non-`read`), `@mcp:destructive` (required for write, `true`/`false`; read only `false` or omitted), `@mcp:schema` (package-level `json.RawMessage` variable in `service/agent/schemas.go`).
+- Keep annotations in the same comment group as the existing Chinese `职责`、`使用`、`边界` comments; `tool*` methods without `@mcp:tool` fail generation.
+- Never add manual registration entries in `tools.go` and never hand edit `service/agent/zz_mcp_tools.gen.go`. Run `go generate ./service/agent` and commit the regenerated file.
+- Schemas live in `service/agent/schemas.go` as commented package-level variables. Handlers still validate input with `agentToolkit.Decode` and enforce `allowDomain` for write tools.
+- Validation: `go generate ./service/agent` then `go test ./service/agent ./cmd/mcpgen`.
+
 ## Verification Checklist
 
 Before finishing frontend work:
@@ -284,3 +295,5 @@ Before finishing backend/Wails work:
 - Exposed methods are exported and attached to a bound struct.
 - `wails generate module` is run when bindings change.
 - Frontend calls generated bindings through a service wrapper when reused.
+- AI-operable capabilities declare `@mcp:*` annotations on their unexported `*AgentService` handler and use package-level Schema variables.
+- `go generate ./service/agent` has been run after annotation changes, `service/agent/zz_mcp_tools.gen.go` is regenerated and committed, and `go test ./service/agent ./cmd/mcpgen` passes.

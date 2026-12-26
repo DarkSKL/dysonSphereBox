@@ -1,0 +1,15 @@
+{
+  "name": "dsp_seed_finder",
+  "type": "module",
+  "version": "0.1.0",
+  "files": [
+    "dsp_seed_finder_bg.wasm",
+    "dsp_seed_finder.js",
+    "dsp_seed_finder.d.ts"
+  ],
+  "main": "dsp_seed_finder.js",
+  "types": "dsp_seed_finder.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

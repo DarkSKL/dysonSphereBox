@@ -277,6 +277,12 @@ func (a *App) shutdown(ctx context.Context) {
 	a.pet.Stop()
 	accountHelper.ConfigureCacheUpdates(nil)
 	service.ServiceGroupApp.SystemServiceGroup.StopNotifications()
+	// 先取消 AI 助手运行中的会话与后台任务，再关闭业务基础设施。
+	func() {
+		defer diagnostics.CapturePanic("backend.shutdown.agent")
+		service.ServiceGroupApp.AgentServiceGroup.AgentService.Shutdown()
+	}()
+	service.ServiceGroupApp.SystemServiceGroup.SeedService.Shutdown()
 	disconnectDone := make(chan struct{})
 	go func() {
 		defer close(disconnectDone)

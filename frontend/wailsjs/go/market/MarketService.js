@@ -138,6 +138,10 @@ export function SaveShareCardImage(arg1, arg2) {
   return window['go']['market']['MarketService']['SaveShareCardImage'](arg1, arg2);
 }
 
+export function SearchResources(arg1) {
+  return window['go']['market']['MarketService']['SearchResources'](arg1);
+}
+
 export function SelectCoverImage() {
   return window['go']['market']['MarketService']['SelectCoverImage']();
 }

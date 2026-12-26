@@ -22,6 +22,13 @@ import (
 // 职责：扫描 SaveRoot 并返回当前存档文件摘要。
 // 使用：环境页存档标签初始化、搜索和刷新时调用。
 // 边界：目录未定位时返回空列表；不会复制、删除或重命名存档。
+// @MCP:tool
+// @MCP:name list_saves
+// @MCP:description 查询本机存档列表
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListSaves
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListSaves(query string) ([]EnvironmentSaveItem, error) {
 	resolver := environmentHelper.Resolver{}
 	saveRoot := resolver.ResolveSaveRoot()

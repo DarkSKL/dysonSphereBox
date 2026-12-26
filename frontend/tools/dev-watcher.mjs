@@ -64,6 +64,7 @@ const petReady = new Promise(resolveExit => {
 const port = await findFreePort(5173);
 const child = spawn(process.execPath, [VITE_BIN, '--port', String(port), '--strictPort'], {
   cwd: FRONTEND_DIR,
+  env: {...process.env, DSBOX_VITE_WS_PORT: String(port)},
   stdio: ['ignore', 'pipe', 'inherit'],
 });
 

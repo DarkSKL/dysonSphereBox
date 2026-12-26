@@ -30,6 +30,20 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/agent/chat': RouteRecordInfo<
+      '/agent/chat',
+      '/agent/chat',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/agent/MarkdownContent': RouteRecordInfo<
+      '/agent/MarkdownContent',
+      '/agent/MarkdownContent',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/community/': RouteRecordInfo<
       '/community/',
       '/community',
@@ -149,6 +163,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/dysonSphere/seed': RouteRecordInfo<
+      '/dysonSphere/seed',
+      '/dysonSphere/seed',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/dysonSphere/settings': RouteRecordInfo<
       '/dysonSphere/settings',
       '/dysonSphere/settings',
@@ -200,6 +221,18 @@ declare module 'vue-router/auto-routes' {
     'src/pages/index.vue': {
       routes:
         | '/'
+      views:
+        | never
+    }
+    'src/pages/agent/chat.vue': {
+      routes:
+        | '/agent/chat'
+      views:
+        | never
+    }
+    'src/pages/agent/MarkdownContent.vue': {
+      routes:
+        | '/agent/MarkdownContent'
       views:
         | never
     }
@@ -302,6 +335,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/dysonSphere/multiplayer.vue': {
       routes:
         | '/dysonSphere/multiplayer'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/seed.vue': {
+      routes:
+        | '/dysonSphere/seed'
       views:
         | never
     }

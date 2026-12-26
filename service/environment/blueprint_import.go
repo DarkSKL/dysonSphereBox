@@ -20,6 +20,16 @@ import (
 // 职责：创建环境操作记录，并在 AppData/blueprints 下创建真实目录。
 // 使用：蓝图标签点击“新建文件夹”时调用。
 // 边界：只创建客户端镜像目录，不写入游戏蓝图目录。
+// @MCP:tool
+// @MCP:name create_blueprint_folder
+// @MCP:description 在本地蓝图资源库中创建文件夹；parentId 为空表示根目录，不会启用或删除现有蓝图
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolCreateBlueprintFolder
+// @MCP:param name {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":120,"type":"string"}
+// @MCP:required name
 func (service *EnvironmentManagerService) CreateBlueprintFolder(parentId string, name string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("create_folder", "blueprint", parentId, map[string]interface{}{
 		"parentId": parentId,
@@ -152,6 +162,17 @@ func (service *EnvironmentManagerService) QuickImportBlueprint(parentId string, 
 // 职责：创建环境操作记录，并以覆盖方式写入同名 .txt 文件。
 // 使用：量化工作台「存入蓝图库」调用；同一方案反复生成后保存应更新原文件。
 // 边界：只写入客户端镜像目录，不自动启用到游戏蓝图目录；覆盖仅限同名文件，记录 overwrite 便于审计。
+// @MCP:tool
+// @MCP:name save_generated_blueprint
+// @MCP:description 将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolSaveGeneratedBlueprint
+// @MCP:param name {"default":"","maxLength":100,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":200,"type":"string"}
+// @MCP:param taskId {"maxLength":80,"minLength":1,"type":"string"}
+// @MCP:required taskId
 func (service *EnvironmentManagerService) SaveGeneratedBlueprint(parentId string, name string, code string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("save_generated", "blueprint", parentId, map[string]interface{}{
 		"parentId":  parentId,

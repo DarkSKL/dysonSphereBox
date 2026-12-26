@@ -48,6 +48,15 @@ func (s *Service) ListDatasets() contract.DatasetResponse {
 }
 
 // DescribeDataset 职责：返回当前物品与配方选项；使用：目标及人工方案控件；边界：前端不执行配方计算。
+// @MCP:tool
+// @MCP:name describe_dataset
+// @MCP:description 查询数据集摘要与匹配物品列表，不返回全量配方
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolDescribeDataset
+// @MCP:param key {"default":"","maxLength":64,"type":"string"}
+// @MCP:param limit {"default":20,"maximum":50,"minimum":1,"type":"integer"}
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 	d, err := quant.LoadVanillaDataset(key)
 	if err != nil {
@@ -57,6 +66,16 @@ func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 }
 
 // Solve 职责：校验并执行量化，保存可信快照；使用：工作区量化按钮；边界：失败不缓存部分结果，不修改数据集。
+// @MCP:tool
+// @MCP:name solve_production
+// @MCP:description 按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolSolveProduction
+// @MCP:param dataset {"default":"Vanilla","enum":["Vanilla"],"type":"string"}
+// @MCP:param targets {"items":{"additionalProperties":false,"properties":{"item":{"maxLength":60,"type":"string"},"itemId":{"minimum":0,"type":"integer"},"rateExact":{"maxLength":256,"type":"string"},"ratePerMinute":{"exclusiveMinimum":0,"type":"number"}},"type":"object"},"maxItems":20,"minItems":1,"type":"array"}
+// @MCP:required targets
 func (s *Service) Solve(req quant.Request) contract.QuantResponse {
 	if !quant.IsVanillaDatasetKey(req.Dataset) {
 		err := &blueprint.Error{Code: "Q_E_DATASET_MOD_UNSUPPORTED", Message: "蓝图生成仅支持原版游戏数据集"}
@@ -158,6 +177,33 @@ func (s *Service) Encode(req contract.EncodeRequest) contract.EncodeResponse {
 
 // Generate 职责：复核方案后取消旧生成并串行接替、自检；使用：生成按钮；边界：只接受可信方案，被替代任务不返回成功结果。
 func (s *Service) Generate(req build.Request) (response contract.GenerateResponse) {
+	return s.generate(context.Background(), req, "", nil)
+}
+
+// GenerateObserved 职责：在现有生成流程上追加请求级阶段观察者；使用：agent 异步蓝图任务；边界：观察者回调同步执行且不应阻塞，原 Generate 行为保持不变。
+// @MCP:tool
+// @MCP:name start_blueprint_generation
+// @MCP:description 启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolStartBlueprintGeneration
+// @MCP:param density {"default":"standard","enum":["standard","dense"],"type":"string"}
+// @MCP:param mode {"default":1,"maximum":4,"minimum":1,"type":"integer"}
+// @MCP:param name {"default":"","maxLength":60,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":200,"type":"string"}
+// @MCP:param planId {"maxLength":120,"minLength":1,"type":"string"}
+// @MCP:param saveName {"default":"","maxLength":100,"type":"string"}
+// @MCP:required planId
+func (s *Service) GenerateObserved(parent context.Context, req build.Request, taskID string, observer func(build.Progress)) (response contract.GenerateResponse) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return s.generate(parent, req, taskID, observer)
+}
+
+// generate 职责：共享生成实现，接受父上下文与可选观察者；使用：Generate/GenerateObserved；边界：不改变原生成校验、串行接替与大蓝图分片逻辑。
+func (s *Service) generate(parent context.Context, req build.Request, observedTaskID string, observer func(build.Progress)) (response contract.GenerateResponse) {
 	// 先原子占用任务身份再做输入校验或取消旧请求，避免重复 ID 把旧任务的预览与轨迹混到新任务。
 	var writer *workflowjournal.Writer
 	var engineLost uint64
@@ -225,18 +271,22 @@ func (s *Service) Generate(req build.Request) (response contract.GenerateRespons
 	if err != nil {
 		return contract.GenerateResponse{Status: factoryHelper.Status(err)}
 	}
-	ctx, finish := s.generation.Begin(context.Background())
+	ctx, finish := s.generation.Begin(parent)
 	defer finish()
 	if ctx.Err() != nil {
 		return contract.GenerateResponse{Status: contract.Status{Code: "GEN_E_CANCELED", Message: "已中止旧任务，改为执行新的生成请求"}}
+	}
+	baseContext := ctx
+	if observedTaskID != "" && observer != nil {
+		baseContext = factoryHelper.ObservedGenerationContext(baseContext, observedTaskID, observer)
 	}
 	var generationContext context.Context
 	if req.PreviewProtocolVersion == 4 && req.EmitPreviewDeltas && req.TaskID != "" {
 		s.progress.Begin(req.TaskID)
 		defer s.progress.Finish(req.TaskID)
-		generationContext = factoryHelper.GenerationContext(ctx, req.TaskID, s.progress.Append)
+		generationContext = factoryHelper.GenerationContext(baseContext, req.TaskID, s.progress.Append)
 	} else {
-		generationContext = factoryHelper.GenerationContext(ctx, req.TaskID)
+		generationContext = factoryHelper.GenerationContext(baseContext, req.TaskID)
 	}
 	if writer != nil {
 		generationContext = build.WithWorkflowStart(generationContext, func(graph workflow.PlanDescription) error {

@@ -1,0 +1,63 @@
+diff --git a/src/data/planet.rs b/src/data/planet.rs
+index 971b4ac..57a7355 100644
+--- a/src/data/planet.rs
++++ b/src/data/planet.rs
+@@ -1239,7 +1239,7 @@ impl Serialize for Planet<'_> {
+     where
+         S: Serializer,
+     {
+-        let mut state = serializer.serialize_struct("Planet", 15)?;
++        let mut state = serializer.serialize_struct("Planet", 17)?;
+         state.serialize_field("index", &self.index)?;
+         state.serialize_field("orbitAround", &self.orbit_around.borrow().map(|p| p.index))?;
+         state.serialize_field("orbitIndex", &self.orbit_index)?;
+@@ -1247,8 +1247,10 @@ impl Serialize for Planet<'_> {
+         state.serialize_field("orbitInclination", &self.get_orbit_inclination())?;
+         state.serialize_field("orbitLongitude", &self.orbit_longitude)?;
+         state.serialize_field("orbitalPeriod", &self.get_orbital_period())?;
++        state.serialize_field("orbitPhase", &self.orbit_phase)?;
+         state.serialize_field("obliquity", &self.get_obliquity())?;
+         state.serialize_field("rotationPeriod", &self.get_rotation_period())?;
++        state.serialize_field("rotationPhase", &self.rotation_phase)?;
+         state.serialize_field("type", &self.get_type())?;
+         state.serialize_field("luminosity", &self.get_luminosity())?;
+         state.serialize_field("theme", &self.get_theme())?;
+diff --git a/src/lib.rs b/src/lib.rs
+index cc75385..b297857 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -77,3 +77,34 @@ pub fn findStars(gameDesc: JsValue, rule: JsValue, seeds: JsValue) {
+         }
+     })
+ }
++
++// 职责：复用编译后的搜索规则，逐颗返回种子的命中恒星索引。
++// 使用：桌面客户端 Worker 在回调中返回下一颗种子，暂停时停止派发。
++// 边界：仅适配回包和任务节奏，星系生成与规则判断仍由上游实现。
++#[wasm_bindgen]
++pub fn scanStarIndexes(
++    mut seed: i32,
++    game_desc: JsValue,
++    rule: JsValue,
++) -> Result<(), serde_wasm_bindgen::Error> {
++    #[derive(Serialize)]
++    struct ScanHit {
++        seed: i32,
++        indexes: Vec<u8>,
++    }
++
++    let game_desc: GameDesc = serde_wasm_bindgen::from_value(game_desc)?;
++    let rule = transform_rules::transform_rules(serde_wasm_bindgen::from_value(rule)?);
++    spawn_local(async move {
++        loop {
++            let mask = find_stars(seed, &game_desc, &rule);
++            let indexes = (0..64).filter(|&i| (mask & (1_u64 << i)) != 0).collect();
++            let result = serde_wasm_bindgen::to_value(&ScanHit { seed, indexes }).unwrap();
++            match serde_wasm_bindgen::from_value(found(result).await) {
++                Ok(next) => seed = next,
++                Err(_) => break,
++            }
++        }
++    });
++    Ok(())
++}

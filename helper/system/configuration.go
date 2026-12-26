@@ -25,9 +25,10 @@ type ConfigUnitInfo struct {
 	Key string `json:"key"`
 }
 
-// IsPrivateConfig 职责：识别仅由后端管理的账号配置；使用：通用配置读写及列表共用；边界：账号命名空间保留给会话与凭据。
+// IsPrivateConfig 职责：识别仅由后端管理的私有配置；使用：通用配置读写及列表共用；边界：账号凭据与 AI 助手密钥分组不对通用配置接口开放。
 func IsPrivateConfig(group string) bool {
-	return strings.EqualFold(strings.TrimSpace(group), "Account")
+	normalized := strings.TrimSpace(group)
+	return strings.EqualFold(normalized, "Account") || strings.EqualFold(normalized, "Agent")
 }
 
 // GetConfigUnits 返回前端可操作的配置项清单。

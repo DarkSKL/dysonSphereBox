@@ -33,11 +33,32 @@ import (
 type InstallerService struct{}
 
 // InstallRemotePackage 职责：安装指定来源的组件及其依赖；使用：市场安装和手动导入；边界：同版本且文件完整时可跳过。
+// @MCP:tool
+// @MCP:name install_mod
+// @MCP:description 从 Thunderstore 解析并安装指定 Mod，支持取消
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolInstallMod
+// @MCP:param name {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:param namespace {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param version {"default":"","maxLength":64,"type":"string"}
+// @MCP:required namespace,name
 func (service *InstallerService) InstallRemotePackage(pack modAPI.RemoteModPackageDTO) (*contract.PackageInstallResult, error) {
 	return service.runInstall(pack.Key, task.Intent{Pack: pack}, "")
 }
 
 // ContinueRemotePackageInstall 职责：提交当前文件冲突的处理决策；使用：冲突对话框；边界：继续时重新核对游戏根、版本及文件证据。
+// @MCP:tool
+// @MCP:name continue_install
+// @MCP:description 继续处理安装冲突（overwrite 覆盖 / skip 跳过 / fail 失败）
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolContinueInstall
+// @MCP:param action {"enum":["overwrite","skip","fail"],"type":"string"}
+// @MCP:param packageKey {"maxLength":300,"minLength":1,"type":"string"}
+// @MCP:required packageKey,action
 func (service *InstallerService) ContinueRemotePackageInstall(packageKey, action string) (*contract.PackageInstallResult, error) {
 	decision := contract.InstallConflictAction(action)
 	switch decision {
@@ -51,6 +72,15 @@ func (service *InstallerService) ContinueRemotePackageInstall(packageKey, action
 }
 
 // CancelRemotePackageInstall 职责：取消指定包的安装或放弃其待确认冲突；使用：安装进度上的取消入口；边界：提交中的操作不可中止。
+// @MCP:tool
+// @MCP:name cancel_install
+// @MCP:description 取消指定 packageKey 的安装
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolCancelInstall
+// @MCP:param packageKey {"maxLength":300,"minLength":1,"type":"string"}
+// @MCP:required packageKey
 func (service *InstallerService) CancelRemotePackageInstall(packageKey string) error {
 	return task.Cancel(packageKey)
 }
@@ -61,6 +91,12 @@ func (service *InstallerService) ListInstalledPackageKeys() ([]string, error) {
 }
 
 // ListInstalledPackages 职责：提供已安装包、组件及文件摘要；使用：资源页；边界：只查询稳定登记和备份状态。
+// @MCP:tool
+// @MCP:name list_installed_mods
+// @MCP:description 查询已安装 Mod 列表（最多 100 条）
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListInstalledMods
 func (service *InstallerService) ListInstalledPackages() ([]contract.InstalledPackageSummary, error) {
 	return registry.ListInstalledPackageSummaries()
 }
