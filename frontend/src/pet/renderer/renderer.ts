@@ -1,3 +1,4 @@
+import { drawExpressionMarks } from './orb-marks'
 import { effects, particles } from './orb-effects'
 import { eyes, type EyeTransition } from './orb-eyes'
 import { isSignalState } from './orb-signals'
@@ -81,6 +82,7 @@ export function createRenderer(
       // 任务信号只绘制在眼睛里，避免装饰图形分散注意力。
       if (!isSignalState(state)) {
         if (shape !== 'auto' && shape !== 'none') drawShape(surface, face, shape, age, outline, reduced)
+        drawExpressionMarks(surface, face, state, age)
         if (!reduced) {
           effects(surface, face, state, age)
           if (frame.burst >= 0) particles(surface, frame.burst)

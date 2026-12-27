@@ -14,7 +14,7 @@ definePage({meta: {layout: 'main', title: '表情预览与调试', keepAlive: fa
 const states = Object.keys(stateLabels) as PetState[]
 const labels: Record<PetAction, string> = {blink: '眨眼', greet: '打招呼', bounce: '弹跳', spin: '旋转', burst: '爆发'}
 const query = ref('')
-const filtered = computed(() => states.filter(id => (stateLabels[id] + id).includes(query.value.trim().toLowerCase())))
+const filtered = computed(() => states.filter(id => (stateLabels[id] + id).toLowerCase().includes(query.value.trim().toLowerCase())))
 const selected = ref<PetState | null>('happy')
 const current = ref<PetState>('happy')
 const {themeMode} = useThemeMode()

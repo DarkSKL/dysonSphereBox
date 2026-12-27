@@ -2,13 +2,13 @@
 
 新增普通表情只需修改注册表和一个分类文件。预览页按 [catalog.ts](../catalog.ts) 中的 `stateLabels` 顺序列出所有表情。
 
-## 示例：新增「委屈」
+## 示例：新增「不安」
 
-1. 在 `stateLabels` 中加入 `wronged: '委屈',`。标识同时用于业务指令和桌面同步，发布后应保持稳定。
+1. 在 `stateLabels` 中加入 `uneasy: '不安',`。标识同时用于业务指令和桌面同步，发布后应保持稳定。
 2. 在 [emotion.ts](emotion.ts) 的 `emotion` 对象内添加以下方法。
 
 ```ts
-wronged({ p, both, lids, breathe, go }) {
+uneasy({ p, both, lids, breathe, go }) {
   const settle = go(.08, .48)
   both(.26, .48 + .014 * breathe)
   lids(.12 * settle, -.11 * settle)
@@ -26,7 +26,12 @@ wronged({ p, both, lids, breathe, go }) {
 | --- | --- |
 | [emotion.ts](emotion.ts) | 情绪反应，如开心、害羞、生气 |
 | [daily.ts](daily.ts) | 待机、好奇、无聊、玩耍、哼唱 |
-| [sleep.ts](sleep.ts) | 犯困、入睡、半醒、唤醒 |
+| [sleep.ts](sleep.ts) | 睡眠、做梦、唤醒与赖床 |
+| [mischief.ts](mischief.ts) | 吐舌、鬼脸、装死、偷看、翻白眼、晕圈 |
+| [affection.ts](affection.ts) | 贴贴、撒娇、脸红、比心、蹭蹭 |
+| [feedback.ts](feedback.ts) | 成功、失败、警告、加载、断网、重试 |
+| [dyson.ts](dyson.ts) | 充能、缺电、曲速、跃迁、研究、过载 |
+| [orb-marks.ts](../orb-marks.ts) | 静态预览也需要显示的点阵标记，如爱心、能量条、螺旋眼 |
 | [working.ts](working.ts) | 倾听、思考、任务和通信 |
 | [special.ts](special.ts) | 庆祝、出现、关机和仪表状态 |
 | [context.ts](context.ts) | 基础姿态、眼型和时间函数 |

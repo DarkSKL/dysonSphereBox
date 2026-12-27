@@ -75,4 +75,44 @@ export const sleep = {
     p.roll += .098 * hold(.392, .873, 1.389, 1.94)
     p.x = .116 * hold(1.547, 1.747, 1.993, 2.428)
   },
+
+  yawn({ p, both, t }) {
+    const open = Math.sin(t * 1.15) ** 2
+    both(.27, .28 - .22 * open, -.068 * open)
+    p.nod = -.16 * open
+    p.y = -.15
+  },
+
+  snore({ p, both, beat }) {
+    both(.32, .07, -.065)
+    p.lift = .054 * beat(.43)
+    p.roll = -.12
+    p.power = .6
+    p.follow = 0
+  },
+
+  dreaming({ p, smile, beat }) {
+    smile(1)
+    p.roll = .09 * beat(.3)
+    p.lift = .06 * beat(.48)
+    p.follow = 0
+    p.tone = 'mauve'
+  },
+
+  startled({ p, both, go, beat }) {
+    const awake = go(.23, .34)
+    both(.33, .06 + .57 * awake)
+    p.lift += .14 * (awake - go(.4, .84))
+    p.roll = .045 * beat(6) * awake
+    p.gap = .39
+  },
+
+  snooze({ p, l, both, beat }) {
+    both(.29, .064, -.047)
+    l.h += .13 * Math.max(0, beat(.36))
+    p.roll = .28
+    p.lift = -.08
+    p.power = .58
+    p.follow = 0
+  },
 } satisfies Partial<Record<PetState, Expression>>

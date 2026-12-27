@@ -38,6 +38,46 @@ export const stateLabels = {
   uploading: '上传',
   alerting: '提醒',
   'powering-down': '关机',
+  // 日常情绪
+  wronged: '委屈',
+  tsundere: '傲娇',
+  disgusted: '嫌弃',
+  speechless: '无语',
+  eager: '期待',
+  contented: '满足',
+  // 搞怪互动
+  tongue: '吐舌',
+  grimace: '鬼脸',
+  playingDead: '装死',
+  sneaking: '偷看',
+  eyeRoll: '翻白眼',
+  dizzy: '晕圈',
+  // 亲密互动
+  cuddle: '贴贴',
+  coax: '撒娇',
+  blush: '脸红',
+  heartHands: '比心',
+  nuzzle: '蹭蹭',
+  // 睡眠行为
+  yawn: '打哈欠',
+  snore: '打呼噜',
+  dreaming: '做梦',
+  startled: '惊醒',
+  snooze: '赖床',
+  // 任务反馈
+  success: '成功',
+  failure: '失败',
+  warning: '警告',
+  loading: '加载',
+  offline: '断网',
+  retry: '重试',
+  // 戴森球特色
+  charging: '充能',
+  lowPower: '缺电',
+  warp: '曲速',
+  jump: '跃迁',
+  research: '研究',
+  overload: '过载',
 } as const;
 
 export type PetState = keyof typeof stateLabels;
@@ -52,6 +92,6 @@ export function isPetState(value: unknown): value is PetState {
 // =============== 表情行为 ===============
 // 说明：按需加入陪伴池、固定视线或自带眨眼名单；其余表情沿用自动眨眼。
 export const COMPANION_STATES: readonly PetState[] = ['curious', 'bored', 'happy', 'playful'];
-export const STILL_EYES = new Set<PetState>(['sleeping', 'peeking', 'powering-down']);
+export const STILL_EYES = new Set<PetState>(['sleeping', 'peeking', 'powering-down', 'playingDead', 'snore', 'dreaming', 'snooze']);
 // 笑眼本身是闭合的，打招呼时移走指针也要保留弧度，避免自动眨眼压平笑脸。
-export const OWN_BLINK = new Set<PetState>(['waking', 'drowsy', 'spawning', 'humming', 'happy', 'laughing']);
+export const OWN_BLINK = new Set<PetState>(['waking', 'drowsy', 'spawning', 'humming', 'happy', 'laughing', 'contented', 'dizzy', 'cuddle', 'heartHands', 'nuzzle', 'yawn', 'startled', 'success', 'jump']);

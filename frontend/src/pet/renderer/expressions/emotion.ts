@@ -182,4 +182,52 @@ export const emotion = {
     p.follow = .123
     p.tone = 'bright'
   },
+
+  wronged({ p, both, lids, beat }) {
+    both(.29, .47 + .018 * beat(4))
+    lids(.16, -.17)
+    p.y = .04
+    p.roll = -.08
+    p.tone = 'ice'
+  },
+
+  tsundere({ p, l, brow, go }) {
+    const turn = go(.18, .4)
+    p.x = .19 * turn
+    p.y = -.15
+    p.roll = .17 * turn
+    p.follow = .1
+    brow(l, 1, .12, .08, .16)
+    l.lid = .34
+  },
+
+  disgusted({ p, r, lids, beat }) {
+    lids(.46, .18, -.025)
+    r.lower = .24
+    p.x = -.15
+    p.roll = -.14 + .035 * beat(1.4)
+    p.gap = .39
+  },
+
+  speechless({ p, both, go }) {
+    both(.32, .095)
+    p.lift = 0
+    p.follow = .05
+    p.y = -.05 + .09 * go(.36, .87)
+  },
+
+  eager({ p, l, r, both, beat }) {
+    both(.35, .62)
+    l.star = r.star = .8
+    p.lift += .064 * Math.abs(beat(.92))
+    p.tone = 'gold'
+  },
+
+  contented({ p, smile, breathe }) {
+    smile(.96)
+    p.gap = .31
+    p.nod = .072 + .036 * breathe
+    p.roll = .034 * breathe
+    p.tone = 'honey'
+  },
 } satisfies Partial<Record<PetState, Expression>>
