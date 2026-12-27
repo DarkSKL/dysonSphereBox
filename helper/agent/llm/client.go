@@ -87,6 +87,9 @@ func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools [
 		return Message{}, errors.New("模型连接未配置")
 	}
 	body := chatRequest{Model: c.cfg.Model, Messages: messages, Stream: false, Effort: c.cfg.Effort}
+	if c.cfg.AccountRequest != nil {
+		body.Model = "auto"
+	}
 	if c.cfg.DeepSeek && c.cfg.Effort != "" {
 		if c.cfg.Effort == "none" {
 			body.Effort = ""
@@ -124,7 +127,11 @@ func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools [
 		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.cfg.APIKey))
 	}
 	startedAt := time.Now()
-	response, err := c.httpClient.Do(request)
+	send := c.httpClient.Do
+	if c.cfg.AccountRequest != nil {
+		send = c.cfg.AccountRequest
+	}
+	response, err := send(request)
 	if err != nil {
 		msg := fmt.Sprintf("模型请求失败：%v", err)
 		if ctx.Err() != nil {

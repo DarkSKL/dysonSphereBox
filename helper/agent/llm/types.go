@@ -6,12 +6,15 @@ package llm
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 )
 
 // Config 描述一次 OpenAI 兼容接口连接配置。
 // 使用：由 AgentService 从 Agent 分组配置构造客户端；边界：APIKey 只进入请求头，不序列化给前端。
 type Config struct {
+	// AccountRequest 仅在账号模式下由应用服务端接管鉴权，第三方连接保持为空。
+	AccountRequest func(*http.Request) (*http.Response, error)
 	// Effort 控制本次推理强度，空值时请求省略该字段。
 	Effort string
 	// DeepSeek 指示使用该厂商的思考开关，仅适用于对应连接。

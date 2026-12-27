@@ -29,6 +29,9 @@ func (s *AgentService) providerProfiles() agentSettings.Profiles {
 func (s *AgentService) activeProvider() string {
 	provider := strings.TrimSpace(s.readConfig(agentConstant.ConfigKeyProvider))
 	if provider == "" {
+		if s.readConfig(agentConstant.ConfigKeyBaseURL) == "" && s.readConfig(agentConstant.ConfigKeyModel) == "" && s.readConfig(agentConstant.ConfigKeyAPIKey) == "" {
+			return agentConstant.AccountProvider
+		}
 		return agentConstant.DefaultProviderID
 	}
 	return provider
@@ -84,6 +87,9 @@ func (s *AgentService) resolvedAPIKey(provider, baseURL, explicit string) string
 	}
 	profiles := s.providerProfiles()
 	if profile, ok := profiles[provider]; ok && agentSettings.SameBaseURL(profile.BaseURL, baseURL) {
+		if profile.APIKey == "" {
+			return profile.EnvironmentKey()
+		}
 		if key := strings.TrimSpace(profile.APIKey); key != "" {
 			return key
 		}
@@ -99,7 +105,8 @@ func (s *AgentService) resolvedAPIKey(provider, baseURL, explicit string) string
 // 使用：settingsFromConfig 组装前端设置回显；边界：只返回是否已保存密钥，不返回密钥内容，并按厂商标识排序保证稳定输出。
 func (s *AgentService) profilesDTO(profiles agentSettings.Profiles, activeProvider string, cfg llm.Config) []ProviderProfileDTO {
 	display := agentSettings.Clone(profiles)
-	if _, ok := display[activeProvider]; !ok && (cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "") {
+	delete(display, agentConstant.AccountProvider)
+	if _, ok := display[activeProvider]; activeProvider != agentConstant.AccountProvider && !ok && (cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "") {
 		display[activeProvider] = agentSettings.Profile{
 			BaseURL: cfg.BaseURL,
 			Model:   cfg.Model,
@@ -115,6 +122,7 @@ func (s *AgentService) profilesDTO(profiles agentSettings.Profiles, activeProvid
 	for _, provider := range providers {
 		profile := display[provider]
 		result = append(result, ProviderProfileDTO{
+			Label: profile.Label, Preset: profile.Preset, Models: profile.Models, Timeout: profile.Timeout, Environment: profile.EnvironmentKey() != "",
 			Efforts:   profile.Efforts,
 			Provider:  provider,
 			BaseURL:   profile.BaseURL,
@@ -137,6 +145,9 @@ func (s *AgentService) ListModels(req ListModelsRequest) (ModelListDTO, error) {
 		return ModelListDTO{}, err
 	}
 	apiKey := s.resolvedAPIKey(provider, baseURL, req.APIKey)
+	if apiKey == "" {
+		apiKey = (agentSettings.Profile{Preset: req.Preset, BaseURL: baseURL}).EnvironmentKey()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	models, err := llm.ListModels(ctx, baseURL, apiKey)
@@ -156,6 +167,9 @@ func (s *AgentService) SetModel(model string) (SettingsDTO, error) {
 	defer s.configMu.Unlock()
 	if core.GLOBAL.DB == nil {
 		return SettingsDTO{}, errors.New("数据库尚未就绪")
+	}
+	if s.activeProvider() == agentConstant.AccountProvider {
+		return SettingsDTO{}, errors.New("账号模型不可编辑")
 	}
 	modelName := strings.TrimSpace(model)
 	if modelName == "" {

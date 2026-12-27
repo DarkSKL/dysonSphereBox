@@ -4,6 +4,8 @@ package agent
 // 使用：AgentService 的 Wails 方法返回这些结构，前端 services/agent.ts 消费。
 // 边界：不包含 API Key 明文、GORM 模型或持久化字段。
 
+import agentSettings "DysonSphereBox/helper/agent/settings"
+
 // StatusDTO 描述 AI 助手总体状态。
 // 使用：聊天页顶部状态与配置引导；边界：不包含密钥与完整配置。
 type StatusDTO struct {
@@ -38,6 +40,16 @@ type StatusDTO struct {
 // ProviderProfileDTO 描述单个已保存厂商连接配置的脱敏摘要。
 // 使用：SettingsDTO.Profiles 返回给设置页切换厂商时恢复 Base URL、模型与密钥存在状态；边界：不包含 API Key 明文。
 type ProviderProfileDTO struct {
+	// Label 用于显示连接名称，旧档案回退至厂商名称。
+	Label string `json:"label"`
+	// Preset 用于识别兼容接口类型，不作为连接主键。
+	Preset string `json:"preset"`
+	// Timeout 是用户指定的请求秒数，零为默认值。
+	Timeout int `json:"timeout"`
+	// Models 返回已添加的模型及档位，旧档案可能为空。
+	Models []agentSettings.ModelOption `json:"models"`
+	// Environment 表示已检测到匹配预设地址的环境密钥，不返回密钥值。
+	Environment bool `json:"environment"`
 	// Efforts 供主控恢复每个模型的思考等级，空值表示默认。
 	Efforts map[string]string `json:"efforts,omitempty"`
 	// Provider 职责：厂商标识；使用：设置页匹配预设与草稿；边界：非空。
@@ -97,6 +109,8 @@ type SaveSettingsRequest struct {
 // ListModelsRequest 描述获取模型列表请求。
 // 使用：设置页和主控模型选择器调用 ListModels；边界：APIKey 为空时仅尝试复用同一厂商且在相同 Base URL 下保存的密钥。
 type ListModelsRequest struct {
+	// Preset 供新建连接获取官方模型目录，仅匹配预设地址时读取环境变量。
+	Preset string `json:"preset"`
 	// Provider 职责：服务厂商标识；使用：定位已保存密钥并进行缓存分组；边界：为空时沿用当前激活厂商。
 	Provider string `json:"provider"`
 	// BaseURL 职责：本次请求的接口地址；使用：拼接 /models；边界：必填且必须为 http/https 地址。

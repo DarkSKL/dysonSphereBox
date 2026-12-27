@@ -54,6 +54,10 @@ export function ListTools() {
   return window['go']['agent']['AgentService']['ListTools']();
 }
 
+export function ManageProvider(arg1, arg2, arg3) {
+  return window['go']['agent']['AgentService']['ManageProvider'](arg1, arg2, arg3);
+}
+
 export function SaveSettings(arg1) {
   return window['go']['agent']['AgentService']['SaveSettings'](arg1);
 }

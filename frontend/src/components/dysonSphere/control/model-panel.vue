@@ -9,7 +9,7 @@ import {effortLabel} from '../../../composables/agent/model-effort'
 // 说明：搜索和折叠状态仅在面板内有效，选择和置顶交给共享仓库。
 const emit = defineEmits<{close: []}>()
 const search = ref<InputInst>()
-const {query, groups, pinned, current, effort, levels, manual, options, switching, toggle, pin, choose} = useModelPicker()
+const {query, groups, pinned, current, effort, levels, switching, toggle, pin, choose} = useModelPicker()
 onMounted(() => search.value?.focus())
 </script>
 
@@ -31,10 +31,12 @@ onMounted(() => search.value?.focus())
         </button>
         <template v-if="group.expanded">
           <div v-for="item in group.items" :key="item.id" class="row" :class="{selected: item.id === current?.id}">
-            <button type="button" class="choice" :disabled="switching" :aria-pressed="item.id === current?.id"
-              :title="item.label + ' / ' + item.name" @click="choose(item)">
+            <button type="button" class="choice" :disabled="switching || item.disabled" :aria-pressed="item.id === current?.id"
+              :title="item.disabled ? '请先登录 DysonSphereBox 账号' : item.label + ' / ' + item.name" @click="choose(item)">
               <Check :size="15" :class="{invisible: item.id !== current?.id}" />
-              <span class="truncate">{{ item.name }}</span>
+              <span class="truncate">{{ item.display }}</span>
+              <small v-if="item.disabled">请先登录</small>
+              <small v-if="item.builtin">Auto</small>
               <small v-if="item.profile.efforts?.[item.name]">{{ effortLabel(item.profile.efforts[item.name]) }}</small>
               <small v-if="group.key === 'recent' || group.key === 'pinned'">· {{ item.label }}</small>
             </button>
@@ -48,13 +50,12 @@ onMounted(() => search.value?.focus())
     </div>
 
     <!-- ~ 思考等级 -->
-    <!-- * 说明：固定展示当前模型的可选等级，未知接口需要手动启用。 -->
+    <!-- * 说明：固定展示当前模型的可选等级，账号模型由服务端自动选择。 -->
     <!-- * 边界：默认不添加请求字段，切换期间禁止重复提交。 -->
     <footer v-if="current">
       <div class="caption">
         <span>思考等级</span>
-        <span v-if="options === null && levels.length">手动配置 · 请确认接口支持</span>
-        <button v-else-if="options === null" type="button" @click="manual = current.id">手动配置</button>
+        <span v-if="current.builtin">Auto</span>
         <span v-else-if="!levels.length">当前模型不支持思考等级</span>
       </div>
       <div v-if="levels.length" class="levels" role="group" aria-label="思考等级">
@@ -87,6 +88,7 @@ onMounted(() => search.value?.focus())
 .row, .levels, .levels button { border-radius: 5px; }
 .row:hover, .levels { background: var(--ds-hover-bg); }
 .row.selected, .levels button[aria-pressed=true] { background: var(--ds-active-bg); }
+.choice:disabled { opacity: .6; cursor: not-allowed; }
 .choice { flex: 1; min-width: 0; gap: 7px; padding: 8px; text-align: left; }
 .pin { justify-content: center; width: 34px; height: 34px; }
 .pin[aria-pressed=true], .pin:hover, .caption button, .choice svg { color: var(--ds-brand); }

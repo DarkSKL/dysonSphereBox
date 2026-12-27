@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	systemAPI "DysonSphereBox/apiDefinition/system"
 	agentConstant "DysonSphereBox/constant/agent"
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/agent/llm"
@@ -22,6 +23,7 @@ import (
 	agentSettings "DysonSphereBox/helper/agent/settings"
 	agentStore "DysonSphereBox/helper/agent/store"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/helper/system/account"
 	"DysonSphereBox/service/environment"
 	"DysonSphereBox/service/factory"
 	"DysonSphereBox/service/forum"
@@ -176,10 +178,20 @@ func (s *AgentService) llmConfig() llm.Config {
 		APIKey:  s.readConfig(agentConstant.ConfigKeyAPIKey),
 	}
 	provider := s.activeProvider()
+	if provider == agentConstant.AccountProvider {
+		return llm.Config{BaseURL: systemAPI.AccountAIBaseURL, Model: agentConstant.AccountModel}
+	}
 	profile := s.providerProfiles()[provider]
 	if agentSettings.SameBaseURL(profile.BaseURL, cfg.BaseURL) {
 		cfg.Effort = profile.Efforts[cfg.Model]
-		cfg.DeepSeek = provider == "deepseek"
+		cfg.DeepSeek = profile.Preset == "deepseek" || (profile.Preset == "" && provider == "deepseek")
+		cfg.TimeoutSeconds = profile.Timeout
+		for _, item := range profile.Models {
+			if item.ID == cfg.Model {
+				cfg.Effort = item.Levels[cfg.Effort]
+				break
+			}
+		}
 	}
 	return cfg
 }
@@ -277,7 +289,7 @@ func (s *AgentService) GetSettings() (SettingsDTO, error) {
 func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	return s.saveSettings(req, "")
+	return s.saveSettings(req, "", nil)
 }
 
 // SelectModel 切换已保存的厂商及模型，供主控选择器使用。地址过期时拒绝切换，密钥与权限沿用后端配置。
@@ -287,6 +299,13 @@ func (s *AgentService) SelectModel(provider, baseURL, model, effort string) (Set
 	settings, err := s.GetSettings()
 	if err != nil {
 		return SettingsDTO{}, err
+	}
+	if provider == agentConstant.AccountProvider {
+		if !account.SessionState().Authenticated {
+			return SettingsDTO{}, errors.New("请先登录 DysonSphereBox 账号")
+		}
+		baseURL, model, effort = systemAPI.AccountAIBaseURL, agentConstant.AccountModel, ""
+		settings.Profiles = append(settings.Profiles, ProviderProfileDTO{Provider: provider, BaseURL: baseURL})
 	}
 	if strings.TrimSpace(model) == "" || strings.TrimSpace(baseURL) == "" {
 		return SettingsDTO{}, errors.New("请先配置模型服务")
@@ -298,18 +317,29 @@ func (s *AgentService) SelectModel(provider, baseURL, model, effort string) (Set
 	}
 	for _, profile := range settings.Profiles {
 		if profile.Provider == provider && agentSettings.SameBaseURL(profile.BaseURL, baseURL) {
+			if len(profile.Models) > 0 {
+				valid := false
+				for _, item := range profile.Models {
+					if item.ID == model && (effort == "" || effort == "default" || item.Levels[effort] != "") {
+						valid = true
+					}
+				}
+				if !valid {
+					return SettingsDTO{}, errors.New("模型或思考等级不在已配置列表中")
+				}
+			}
 			return s.saveSettings(SaveSettingsRequest{
 				Provider: provider, BaseURL: profile.BaseURL, Model: model,
 				AllowModWrite: settings.AllowModWrite, AllowCommunity: settings.AllowCommunity,
 				AllowBlueprintWrite: settings.AllowBlueprintWrite, AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
-			}, effort)
+			}, effort, nil)
 		}
 	}
 	return SettingsDTO{}, errors.New("模型服务配置已变化，请重新打开选择器")
 }
 
 // saveSettings 统一保存设置和主控选择。空等级保留原值，显式默认清除该模型的覆盖。
-func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string) (SettingsDTO, error) {
+func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edited *agentSettings.Profile) (SettingsDTO, error) {
 	if core.GLOBAL.DB == nil {
 		return SettingsDTO{}, errors.New("数据库尚未就绪")
 	}
@@ -324,6 +354,9 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string) (Set
 	modelName := strings.TrimSpace(req.Model)
 	if len(modelName) > 200 {
 		return SettingsDTO{}, errors.New("模型名称过长")
+	}
+	if provider == agentConstant.AccountProvider {
+		baseURL, modelName, req.APIKey = systemAPI.AccountAIBaseURL, agentConstant.AccountModel, ""
 	}
 	apiKeyInput := strings.TrimSpace(req.APIKey)
 	if len(apiKeyInput) > 4096 {
@@ -342,13 +375,13 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string) (Set
 	}
 	profiles := agentSettings.Clone(storedProfiles)
 	// 先同步旧激活厂商的档案，再切换或覆盖目标厂商，避免切换后丢失原厂商配置。
-	if oldCfg.BaseURL != "" || oldCfg.Model != "" || oldCfg.APIKey != "" {
-		profiles[oldProvider] = agentSettings.Profile{
-			Efforts: profiles[oldProvider].Efforts,
-			BaseURL: oldCfg.BaseURL,
-			Model:   oldCfg.Model,
-			APIKey:  oldCfg.APIKey,
-		}
+	if oldProvider != agentConstant.AccountProvider && (oldCfg.BaseURL != "" || oldCfg.Model != "" || oldCfg.APIKey != "") {
+		old := profiles[oldProvider]
+		old.BaseURL, old.Model, old.APIKey = oldCfg.BaseURL, oldCfg.Model, oldCfg.APIKey
+		profiles[oldProvider] = old
+	}
+	if edited != nil {
+		profiles[provider] = *edited
 	}
 	apiKey := apiKeyInput
 	if apiKey == "" {
@@ -369,11 +402,10 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string) (Set
 		}
 		efforts[modelName] = effort
 	}
-	profiles[provider] = agentSettings.Profile{
-		Efforts: efforts,
-		BaseURL: baseURL,
-		Model:   modelName,
-		APIKey:  apiKey,
+	if provider != agentConstant.AccountProvider {
+		profile := profiles[provider]
+		profile.Efforts, profile.BaseURL, profile.Model, profile.APIKey = efforts, baseURL, modelName, apiKey
+		profiles[provider] = profile
 	}
 	profilesEncoded, err := agentSettings.Encode(profiles)
 	if err != nil {

@@ -2,7 +2,7 @@
 import {ArrowUp, Square, ChevronDown, Cpu, LoaderCircle} from '@lucide/vue'
 import type {InputInst} from 'naive-ui'
 import ModelPanel from './model-panel.vue'
-import {findAgentProvider} from '../../../services/agent-providers'
+import {accountProviderId, findAgentProvider} from '../../../services/agent-providers'
 import {effortLabel} from '../../../composables/agent/model-effort'
 import {computed, onActivated, onDeactivated, onMounted, reactive, ref, toRefs} from 'vue'
 import {preferences} from '../../../composables/useControlChat'
@@ -16,11 +16,11 @@ const input = ref<InputInst>()
 const {draft} = toRefs(props.buffer ?? reactive({draft: ''}))
 const {active, profiles, switching, refreshActiveConnection} = useModelCatalog()
 const open = ref(false)
-const providerLabel = computed(() => findAgentProvider(active.provider).label)
-const level = computed(() => {
-  const profile = profiles.value.find(p => modelCatalogKey(p.provider, p.baseUrl) === modelCatalogKey(active.provider, active.baseUrl))
-  return effortLabel(profile?.efforts?.[active.model])
-})
+const builtin = computed(() => active.provider === accountProviderId)
+const profile = computed(() => profiles.value.find(p => modelCatalogKey(p.provider, p.baseUrl) === modelCatalogKey(active.provider, active.baseUrl)))
+const providerLabel = computed(() => profile.value?.label || findAgentProvider(active.provider).label)
+const displayName = computed(() => profile.value?.models?.find(m => m.id === active.model)?.label || active.model)
+const level = computed(() => builtin.value ? 'Auto' : effortLabel(profile.value?.efforts?.[active.model]))
 
 function submit(): void {
   const question = draft.value.trim()
@@ -66,11 +66,11 @@ onDeactivated(() => { open.value = false })
         :style="{padding: 0}" @update:show="show => show && refreshActiveConnection()">
         <template #trigger>
           <button type="button" class="model" aria-haspopup="dialog" :aria-expanded="open"
-            :title="active.model ? [providerLabel, active.model, level].filter(Boolean).join(' / ') : '选择模型'">
+            :title="active.model ? [builtin ? '' : providerLabel, active.model, level].filter(Boolean).join(' / ') : '选择模型'">
             <LoaderCircle v-if="switching" class="spin" :size="15" />
             <Cpu v-else :size="15" />
-            <span v-if="active.model" class="provider">{{ providerLabel }} /</span>
-            <span class="model-name">{{ active.model || (active.loaded ? '选择模型' : '加载模型…') }}</span>
+            <span v-if="active.model && !builtin" class="provider">{{ providerLabel }} /</span>
+            <span class="model-name">{{ displayName || (active.loaded ? '选择模型' : '加载模型…') }}</span>
             <span v-if="level" class="level">{{ level }}</span>
             <ChevronDown :size="13" />
           </button>

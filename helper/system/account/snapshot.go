@@ -7,7 +7,9 @@ package account
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strconv"
+	"strings"
 
 	api "DysonSphereBox/apiDefinition"
 	systemAPI "DysonSphereBox/apiDefinition/system"
@@ -184,4 +186,21 @@ func acceptAccountResponse(s requestSnapshot, update request.AuthUpdate, action 
 		emitSessionChange(systemConstant.AccountSessionChangeVerified, "账号身份已验证。")
 	}
 	return nil
+}
+
+// AccountAITransport 固定当前登录会话和应用服务端，供内置模型逐轮请求使用。
+// 边界：仅向已接入的同服务端固定路径附加 JWT，占位地址、切号和重定向均不得转发凭据。
+func AccountAITransport() func(*http.Request) (*http.Response, error) {
+	snapshot := captureRequest()
+	return func(req *http.Request) (*http.Response, error) {
+		if snapshot.client == nil || snapshot.token == "" || snapshot.ctx.Err() != nil {
+			return nil, errors.New("请先登录 DysonSphereBox 账号")
+		}
+		endpoint := systemAPI.AccountAIBaseURL
+		if req.URL.Hostname() == "api.example.com" || req.URL.Scheme != "https" || req.URL.String() != endpoint+"/chat/completions" || endpoint != strings.TrimRight(snapshot.client.BaseURL(), "/")+"/v1" {
+			return nil, errors.New("DysonSphereBox AI 服务尚未接入，请选择其他模型")
+		}
+		req.Header.Set("Authorization", "Bearer "+snapshot.token)
+		return snapshot.client.DoNoRedirect(req)
+	}
 }

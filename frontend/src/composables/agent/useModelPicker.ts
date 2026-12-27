@@ -1,6 +1,7 @@
 import {computed, ref} from 'vue'
 import {useMessage} from 'naive-ui'
-import {findAgentProvider} from '../../services/agent-providers'
+import {accountIsAuthenticated} from '../../services/system/account'
+import {accountProviderId, accountModel, findAgentProvider} from '../../services/agent-providers'
 import {parseAgentError, type AgentProviderProfile} from '../../services/agent'
 import {modelCatalogKey, useModelCatalog} from './useModelCatalog'
 import {effortOptions} from './model-effort'
@@ -8,6 +9,9 @@ import {effortOptions} from './model-effort'
 // =============== 本机选择记录 ===============
 // 说明：只保存模型身份，不缓存密钥。缓存失效时仍可使用已保存的当前模型。
 interface Choice {
+  display: string
+  builtin: boolean
+  disabled: boolean
   id: string
   name: string
   label: string
@@ -37,16 +41,21 @@ export function useModelPicker() {
   const message = useMessage()
   const query = ref('')
   const collapsed = ref(new Set<string>())
-  const manual = ref('')
-  const providers = computed(() => profiles.value.filter(p => p.baseUrl).map(profile => {
+  const account: AgentProviderProfile = {provider: accountProviderId, label: 'DysonSphereBox', baseUrl: '', model: accountModel, hasApiKey: false}
+  const providers = computed(() => [account, ...profiles.value.filter(p => p.baseUrl)].map(profile => {
     const {provider, baseUrl, model} = profile
+    const builtin = provider === accountProviderId
     const key = modelCatalogKey(provider, baseUrl)
-    const label = findAgentProvider(provider).label
-    const names = new Set([model, ...modelsFor(provider, baseUrl)].filter(Boolean))
-    return {key, label, items: Array.from(names, name => ({profile, name, label, id: JSON.stringify([key, name])}))}
+    const label = profile.label || findAgentProvider(provider).label
+    const names = builtin ? [accountModel] : profile.models?.map(m => m.id)
+      ?? [...new Set([model, ...modelsFor(provider, baseUrl)].filter(Boolean))]
+    return {key, label, items: names.map(name => ({
+      profile, name, label, id: JSON.stringify([key, name]), builtin, disabled: builtin && !accountIsAuthenticated.value,
+      display: profile.models?.find(m => m.id === name)?.label || name,
+    }))}
   }))
   const choices = computed(() => new Map(providers.value.flatMap(group => group.items.map(item => [item.id, item] as const))))
-  const current = computed(() => choices.value.get(JSON.stringify([modelCatalogKey(active.provider, active.baseUrl), active.model])))
+  const current = computed(() => choices.value.get(JSON.stringify([modelCatalogKey(active.provider, active.provider === accountProviderId ? '' : active.baseUrl), active.model])))
   const pinned = pins.values
   const groups = computed(() => {
     const keyword = query.value.trim().toLowerCase()
@@ -58,15 +67,18 @@ export function useModelPicker() {
     ].map(group => ({
       ...group,
       expanded: !!keyword || !collapsed.value.has(group.key),
-      items: group.items.filter(item => [item.name, item.label, item.profile.provider].some(s => s.toLowerCase().includes(keyword))),
+      items: group.items.filter(item => [item.display, item.name, item.label, item.profile.provider].some(s => s.toLowerCase().includes(keyword))),
     })).filter(group => group.items.length)
   })
   const effort = computed(() => current.value?.profile.efforts?.[active.model] || 'default')
-  const options = computed(() => effortOptions(active.provider, active.model))
-  const levels = computed(() => options.value ?? (manual.value === current.value?.id || effort.value !== 'default'
-    ? active.provider === 'deepseek' ? ['default', 'none', 'low', 'high', 'max']
-      : ['default', 'none', 'low', 'medium', 'high', 'xhigh', 'max']
-    : []))
+  const levels = computed(() => {
+    const profile = current.value?.profile
+    if (!profile || current.value?.builtin) return []
+    const model = profile.models?.find(m => m.id === active.model)
+    if (!model) return effortOptions(profile.preset || active.provider, active.model) ?? []
+    const keys = Object.keys(model.levels ?? {})
+    return keys.length ? ['default', ...keys] : []
+  })
 
   // 星标按钮独立于选择按钮，不触发连接切换。
   function pin(id: string) {
@@ -81,7 +93,7 @@ export function useModelPicker() {
 
   // 空等级表示仅切换模型；手动选回默认时清除请求参数。
   async function choose(item: Choice, level = '') {
-    if (switching.value || (item.id === current.value?.id && (!level || level === effort.value))) return
+    if (item.disabled || switching.value || (item.id === current.value?.id && (!level || level === effort.value))) return
     try {
       const old = current.value?.id
       await selectActiveModel(item.profile, item.name, level)
@@ -91,5 +103,5 @@ export function useModelPicker() {
       message.error(parseAgentError(error))
     }
   }
-  return {query, groups, pinned, current, effort, levels, manual, options, switching, toggle, pin, choose}
+  return {query, groups, pinned, current, effort, levels, switching, toggle, pin, choose}
 }

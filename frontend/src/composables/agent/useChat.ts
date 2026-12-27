@@ -6,6 +6,8 @@
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {taskInProgress} from './chat-message-model'
+import {accountProviderId} from '../../services/agent-providers'
+import {accountIsAuthenticated} from '../../services/system/account'
 import {syncActiveConnection, syncActiveSettings, useModelCatalog} from './useModelCatalog'
 import {
   cancelAgentSession,
@@ -346,6 +348,10 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
       message.warning('当前会话仍在运行，请等待完成或先停止')
       return
     }
+    if (modelCatalog.active.provider === accountProviderId && !accountIsAuthenticated.value) {
+      message.warning('请先登录 DysonSphereBox 账号或选择其他模型')
+      return
+    }
     if (!status.value?.configured) {
       await openSettings()
       message.warning('请先配置模型连接')
@@ -405,6 +411,7 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
       if (disposed || request !== settingsRequest) return
       settingsReady.value = true
       settings.value = current
+      syncActiveSettings(current)
       tools.value = toolList
       hasApiKey.value = current.hasApiKey
       settingsForm.value = {

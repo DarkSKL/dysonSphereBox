@@ -19,6 +19,7 @@ import (
 	agentMCP "DysonSphereBox/helper/agent/mcp"
 	agentStore "DysonSphereBox/helper/agent/store"
 	agentToolkit "DysonSphereBox/helper/agent/toolkit"
+	"DysonSphereBox/helper/system/account"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -261,6 +262,9 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	if len([]rune(trimmed)) > 4000 {
 		return errors.New("消息内容过长，请控制在 4000 字以内")
 	}
+	if s.activeProvider() == agentConstant.AccountProvider && !account.SessionState().Authenticated {
+		return errors.New("请先登录 DysonSphereBox 账号")
+	}
 	if !s.configured() {
 		return errors.New("请先配置模型连接")
 	}
@@ -351,6 +355,12 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 	}
 	s.configMu.Lock()
 	llmCfg := s.llmConfig()
+	provider := s.activeProvider()
+	if provider == agentConstant.AccountProvider {
+		llmCfg.AccountRequest = account.AccountAITransport()
+	} else if llmCfg.APIKey == "" {
+		llmCfg.APIKey = s.resolvedAPIKey(provider, llmCfg.BaseURL, "")
+	}
 	s.configMu.Unlock()
 	// DeepSeek 工具续轮需要回传当前请求的推理内容。仅在本次运行内按工具调用标识匹配，不跨会话或厂商复用。
 	reasoningByCall := make(map[string]string)

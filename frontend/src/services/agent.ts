@@ -25,7 +25,18 @@ export interface AgentStatus {
   lastError?: string
 }
 
+export interface AgentModelOption {
+  id: string
+  label: string
+  levels: Record<string, string>
+}
+
 export interface AgentProviderProfile {
+  preset?: string
+  label?: string
+  timeout?: number
+  models?: AgentModelOption[] | null
+  environment?: boolean
   efforts?: Record<string, string>
   provider: string
   baseUrl: string
@@ -57,6 +68,7 @@ export interface AgentSaveSettingsRequest {
 }
 
 export interface AgentListModelsRequest {
+  preset?: string
   provider: string
   baseUrl: string
   apiKey: string
@@ -176,6 +188,7 @@ interface AgentServiceBridge {
   GetSettings: () => Promise<AgentSettings>
   SaveSettings: (request: AgentSaveSettingsRequest) => Promise<AgentSettings>
   ListModels: (request: AgentListModelsRequest) => Promise<AgentModelList>
+  ManageProvider: (action: 'create' | 'update' | 'delete', input: AgentProviderProfile, key: string) => Promise<AgentSettings>
   SelectModel: (provider: string, baseUrl: string, model: string, effort: string) => Promise<AgentSettings>
   SetModel: (model: string) => Promise<AgentSettings>
   ListTools: () => Promise<AgentToolInfo[]>
@@ -274,6 +287,7 @@ export const getAgentStatus = (): Promise<AgentStatus> => invoke('GetStatus')
 export const getAgentSettings = (): Promise<AgentSettings> => invoke('GetSettings')
 export const saveAgentSettings = (request: AgentSaveSettingsRequest): Promise<AgentSettings> => invoke('SaveSettings', request)
 export const listAgentModels = (request: AgentListModelsRequest): Promise<AgentModelList> => invoke('ListModels', request)
+export const manageProvider = (...args: Parameters<AgentServiceBridge['ManageProvider']>): Promise<AgentSettings> => invoke('ManageProvider', ...args)
 export const selectAgentModel = (provider: string, baseUrl: string, model: string, effort: string): Promise<AgentSettings> =>
   invoke('SelectModel', provider, baseUrl, model, effort)
 export const setAgentModel = (model: string): Promise<AgentSettings> => invoke('SetModel', model)

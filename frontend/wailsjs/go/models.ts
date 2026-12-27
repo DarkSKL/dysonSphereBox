@@ -119,6 +119,7 @@ export namespace agent {
 		}
 	}
 	export class ListModelsRequest {
+	    preset: string;
 	    provider: string;
 	    baseUrl: string;
 	    apiKey: string;
@@ -129,6 +130,7 @@ export namespace agent {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.preset = source["preset"];
 	        this.provider = source["provider"];
 	        this.baseUrl = source["baseUrl"];
 	        this.apiKey = source["apiKey"];
@@ -147,6 +149,11 @@ export namespace agent {
 	    }
 	}
 	export class ProviderProfileDTO {
+	    label: string;
+	    preset: string;
+	    timeout: number;
+	    models: settings.ModelOption[];
+	    environment: boolean;
 	    efforts?: Record<string, string>;
 	    provider: string;
 	    baseUrl: string;
@@ -159,12 +166,35 @@ export namespace agent {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.label = source["label"];
+	        this.preset = source["preset"];
+	        this.timeout = source["timeout"];
+	        this.models = this.convertValues(source["models"], settings.ModelOption);
+	        this.environment = source["environment"];
 	        this.efforts = source["efforts"];
 	        this.provider = source["provider"];
 	        this.baseUrl = source["baseUrl"];
 	        this.model = source["model"];
 	        this.hasApiKey = source["hasApiKey"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class SaveSettingsRequest {
 	    provider: string;
@@ -14093,6 +14123,27 @@ export namespace server {
 	        this.ok = source["ok"];
 	        this.latencyMs = source["latencyMs"];
 	        this.message = source["message"];
+	    }
+	}
+
+}
+
+export namespace settings {
+	
+	export class ModelOption {
+	    id: string;
+	    label: string;
+	    levels: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new ModelOption(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.label = source["label"];
+	        this.levels = source["levels"];
 	    }
 	}
 

@@ -9,6 +9,9 @@ export interface AgentProviderPreset {
   readonly hint: string
 }
 
+// 内置连接只供主控选择，真实地址及授权由后端固定。
+export const accountProviderId = 'dsbox-account'
+export const accountModel = 'DysonSphereBox AI'
 export const customProviderId = 'custom'
 
 export const agentProviderPresets: readonly AgentProviderPreset[] = [

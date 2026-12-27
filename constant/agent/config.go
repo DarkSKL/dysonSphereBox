@@ -15,6 +15,10 @@ const (
 	ConfigKeyProviderProfiles = "ProviderProfiles"
 	// DefaultProviderID 职责：标识自定义 OpenAI 兼容服务；使用：旧配置缺少厂商标识时的默认值；边界：仅作为存储标识，不代表内置预设。
 	DefaultProviderID = "custom"
+	// AccountProvider 标识主控内置账号，仅作为选择项，禁止写入第三方档案。
+	AccountProvider = "dsbox-account"
+	// AccountModel 是账号模型的固定展示名，实际模型由服务端选择。
+	AccountModel = "DysonSphereBox AI"
 	// ConfigKeyBaseURL 职责：保存 OpenAI 兼容接口地址；使用：LLM 客户端拼接 /chat/completions；边界：不包含 API Key。
 	ConfigKeyBaseURL = "BaseURL"
 	// ConfigKeyModel 职责：保存模型名称；使用：LLM 请求体 model 字段；边界：为空表示未配置。

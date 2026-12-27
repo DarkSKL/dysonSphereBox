@@ -28,6 +28,8 @@ export function ListSessions():Promise<Array<agent.SessionSummaryDTO>>;
 
 export function ListTools():Promise<Array<agent.ToolInfoDTO>>;
 
+export function ManageProvider(arg1:string,arg2:agent.ProviderProfileDTO,arg3:string):Promise<agent.SettingsDTO>;
+
 export function SaveSettings(arg1:agent.SaveSettingsRequest):Promise<agent.SettingsDTO>;
 
 export function SelectModel(arg1:string,arg2:string,arg3:string,arg4:string):Promise<agent.SettingsDTO>;

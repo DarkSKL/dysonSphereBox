@@ -9,6 +9,8 @@ package system
 // 使用：helper/system/account 构造请求时引用，由 GLOBAL.ServerClient 拼接服务器基础地址。
 // 边界：只保存路径，不决定请求方法、鉴权与错误处理策略。
 const (
+	// AccountAIBaseURL 是账号模型接口占位地址，正式接入前禁止发送账号凭据。
+	AccountAIBaseURL = "https://api.example.com/v1"
 	// APIURLCaptcha 是获取验证码的接口路径（POST，公开）。
 	// 职责：描述 `POST /base/captcha` 接口的相对路径。
 	// 使用：账号验证码获取与服务器连接测试请求该接口。

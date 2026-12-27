@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
-import {BookOpen, Boxes, Database, Orbit, RefreshCw, Server, ShieldCheck, SlidersHorizontal, Sparkles, X} from '@lucide/vue'
+import {BookOpen, Boxes, Database, Orbit, Server, ShieldCheck, SlidersHorizontal, Sparkles, X} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {useControlChat} from '../../../composables/useControlChat'
-import {modelCatalogKey, useModelCatalog} from '../../../composables/agent/useModelCatalog'
-import {agentProviderPresets, findAgentProvider, normalizeProviderId} from '../../../services/agent-providers'
+import ModelManager from './model-manager.vue'
+import {normalizeProviderId} from '../../../services/agent-providers'
 import {createPet, stateLabels, type PetState} from '../../../pet/renderer'
 import {useThemeMode} from '../../../composables/useThemeMode'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
@@ -12,11 +12,11 @@ import {usePageAnimations} from '../../../composables/usePageAnimations'
 // =============== 设置导航与保存 ===============
 // 说明：界面偏好立即写入本机；连接、密钥与权限统一由后端显式保存，各厂商连接配置分别保留。
 const {resetPreferences, chat, preferences, saveChats, storageFailed, sessions, current, conversation} = useControlChat()
-const {settingsOpen, settingsReady, settingsForm, settingsSaving, settingsError, hasApiKey, enabledTools, tools, closeSettings, saveSettings} = chat
-const {catalogs, ensureCatalog, fetchModelsFor} = useModelCatalog()
+const {settingsOpen, settingsReady, settingsForm, settingsSaving, settingsError, enabledTools, tools, closeSettings, saveSettings} = chat
+
 const pages = [
   {id:'general', title:'通用设置', icon:SlidersHorizontal, hint:'调整消息展示和发送方式。'},
-  {id:'model', title:'模型服务', icon:Server, hint:'连接支持 OpenAI 接口的模型服务。'},
+  {id:'model', title:'模型管理', icon:Server, hint:'管理模型提供商、API 密钥及可用模型。'},
   {id:'persona', title:'助手个性', icon:Sparkles, hint:'自定义主控问候语和空白会话中的助手名称。'},
   {id:'pet', title:'小球交互', icon:Orbit, hint:'预览小球表情，调整主控和会话中的交互。'},
   {id:'tools', title:'工具管理', icon:Boxes, hint:'查看已注册的 MCP 工具。可用状态以已保存的权限为准。'},
@@ -40,86 +40,9 @@ const dirty = computed(() => {
     form.allowBlueprintWrite !== saved.allowBlueprintWrite || form.allowModWrite !== saved.allowModWrite ||
     form.allowMultiplayerWrite !== saved.allowMultiplayerWrite || form.allowCommunity !== saved.allowCommunity)
 })
-const providerOptions = agentProviderPresets.map(item => ({label: item.label, value: item.id}))
-const providerDrafts = ref<Record<string, {baseUrl: string; model: string}>>({})
-const manualModel = ref(false)
-const fetchingModels = ref(false)
-const providerId = computed(() => normalizeProviderId(settingsForm.value.provider))
-const providerPreset = computed(() => findAgentProvider(providerId.value))
-const catalog = computed(() => {
-  const key = modelCatalogKey(providerId.value, settingsForm.value.baseUrl)
-  return catalogs[key] ?? ensureCatalog(providerId.value, settingsForm.value.baseUrl)
-})
-const hasSavedKey = computed(() => {
-  const saved = chat.settings.value
-  if (!saved) return false
-  if (providerId.value === normalizeProviderId(saved.provider)) return hasApiKey.value
-  return saved.profiles?.some(item => normalizeProviderId(item.provider) === providerId.value && item.hasApiKey) ?? false
-})
-const modelOptions = computed(() => {
-  const models = [...catalog.value.models]
-  const currentModel = settingsForm.value.model.trim()
-  if (currentModel && !models.includes(currentModel)) models.unshift(currentModel)
-  return models.map(model => ({label: model, value: model}))
-})
 watch(settingsOpen, open => {
-  if (open) {
-    page.value = pages[0]
-    providerDrafts.value = {}
-    manualModel.value = false
-  }
+  if (open) page.value = pages[0]
 })
-watch(providerId, () => { manualModel.value = false })
-
-// =============== 厂商切换与模型拉取 ===============
-// 说明：切换厂商时只保留未保存的地址和模型草稿，密钥输入框立即清空，避免把密钥带到其他服务。
-function selectProvider(value: string): void {
-  const next = normalizeProviderId(value)
-  const current = providerId.value
-  if (next === current) return
-  providerDrafts.value[current] = {
-    baseUrl: settingsForm.value.baseUrl,
-    model: settingsForm.value.model,
-  }
-  const draft = providerDrafts.value[next]
-  const saved = chat.settings.value?.profiles?.find(item => normalizeProviderId(item.provider) === next)
-  const preset = findAgentProvider(next)
-  settingsForm.value.provider = next
-  settingsForm.value.baseUrl = draft?.baseUrl ?? saved?.baseUrl ?? preset.baseUrl
-  settingsForm.value.model = draft?.model ?? saved?.model ?? ''
-  settingsForm.value.apiKey = ''
-  manualModel.value = false
-}
-
-// fetchModelList 调用后端拉取当前表单厂商的模型列表。
-// 使用：设置页“获取模型列表”按钮；边界：请求使用当前输入密钥，密钥留空时后端仅在同一厂商且 Base URL 相同的情况下复用已保存密钥。
-async function fetchModelList(): Promise<void> {
-  const baseUrl = settingsForm.value.baseUrl.trim()
-  if (!baseUrl) {
-    message.warning('请先填写 Base URL')
-    return
-  }
-  fetchingModels.value = true
-  try {
-    const models = await fetchModelsFor({
-      provider: providerId.value,
-      baseUrl,
-      apiKey: settingsForm.value.apiKey,
-    })
-    if (!models.length) {
-      manualModel.value = true
-      message.warning('未获取到模型列表，可手动填写模型名称')
-    } else {
-      manualModel.value = false
-      message.success(`已获取 ${models.length} 个模型`)
-    }
-  } catch (error) {
-    manualModel.value = true
-    message.error(error instanceof Error ? error.message : '获取模型列表失败')
-  } finally {
-    fetchingModels.value = false
-  }
-}
 watch(page, () => { keyword.value = '' })
 const filtered = computed(() => tools.value.filter(tool => {
   const text = tool.name + ' ' + tool.description
@@ -227,58 +150,7 @@ async function exportChat(): Promise<void> {
         </template>
         <n-spin v-else-if="!settingsReady && !settingsError" class="mt-6" />
         <n-button v-else-if="!settingsReady" class="mt-6" @click="chat.openSettings()">重新加载</n-button>
-        <template v-else-if="page.id === 'model'">
-            <div class="agent-field">
-              <span>服务厂商</span>
-              <n-select :value="providerId" :options="providerOptions" :disabled="settingsSaving" @update:value="selectProvider" />
-              <p class="agent-field-hint">{{ providerPreset.hint }}</p>
-            </div>
-            <div class="agent-field">
-              <span>Base URL</span>
-              <n-input v-model:value="settingsForm.baseUrl" :placeholder="providerPreset.baseUrl || 'https://example.com/v1'" clearable :disabled="settingsSaving" />
-            </div>
-            <div class="agent-field">
-              <span>API Key</span>
-              <n-input
-                v-model:value="settingsForm.apiKey"
-                type="password"
-                show-password-on="click"
-                :placeholder="hasSavedKey ? '已保存，留空保持不变' : '输入 API Key（可留空）'"
-                clearable
-                :disabled="settingsSaving"
-              />
-            </div>
-            <div class="agent-field">
-              <span>模型</span>
-              <n-select
-                v-if="!manualModel"
-                v-model:value="settingsForm.model"
-                :options="modelOptions"
-                filterable
-                :loading="fetchingModels || catalog.loading"
-                placeholder="请先获取模型列表"
-                :disabled="settingsSaving"
-              />
-              <n-input
-                v-else
-                v-model:value="settingsForm.model"
-                placeholder="输入模型 ID，例如 gpt-4o-mini"
-                clearable
-                :disabled="settingsSaving"
-              />
-              <div class="model-actions">
-                <n-button size="small" :loading="fetchingModels || catalog.loading" :disabled="settingsSaving || !settingsForm.baseUrl.trim()" @click="fetchModelList">
-                  <template #icon><RefreshCw :size="14" /></template>获取模型列表
-                </n-button>
-                <button type="button" class="link-button" :disabled="settingsSaving" @click="manualModel = !manualModel">
-                  {{ manualModel ? '使用模型列表' : '手动填写模型' }}
-                </button>
-                <span v-if="catalog.error" role="alert" class="field-error">{{ catalog.error }}</span>
-                <span v-else-if="catalog.models.length" class="field-status">已获取 {{ catalog.models.length }} 个模型</span>
-              </div>
-            </div>
-            <p class="agent-field-hint">接口使用 OpenAI 兼容的 <code>/chat/completions</code>，模型列表按 <code>/models</code> 获取；每个厂商分别保存连接配置，密钥仅保存于本地后端，不会回显或写入日志。</p>
-        </template>
+        <ModelManager v-else-if="page.id === 'model'" />
         <template v-else-if="page.id === 'permissions'">
             <div class="agent-permission-row">
               <div>
@@ -336,12 +208,12 @@ async function exportChat(): Promise<void> {
             </div>
         </template>
       </main>
-      <footer>
+      <footer v-if="page.id !== 'model'">
         <span v-if="storageFailed" role="alert">本地偏好保存失败</span>
         <span v-else-if="remote && settingsError" role="alert">{{ settingsError }}</span>
-        <span v-else>{{ dirty ? '模型或权限有未保存的修改' : '显示偏好自动保存在本机' }}</span>
+        <span v-else>{{ dirty ? '权限有未保存的修改' : '显示偏好自动保存在本机' }}</span>
         <n-button :disabled="settingsSaving" @click="closeSettings">{{ dirty ? '放弃修改' : '完成' }}</n-button>
-        <n-button v-if="dirty || page.id === 'model' || page.id === 'permissions'" type="primary" :disabled="!dirty" :loading="settingsSaving" @click="saveSettings">保存设置</n-button>
+        <n-button v-if="dirty || page.id === 'permissions'" type="primary" :disabled="!dirty" :loading="settingsSaving" @click="saveSettings">保存设置</n-button>
       </footer>
     </div>
   </n-modal>
@@ -404,16 +276,7 @@ label, .agent-permission-row, .agent-tool-item {
   justify-content: space-between; padding: 16px 0; border-bottom: 1px solid var(--ds-border-subtle);
 }
 label:last-child, .agent-permission-row:last-child { border-bottom: 0; }
-.agent-field { display: grid; gap: 8px; margin: 20px 0; }
-.agent-field :deep(input), code { font-family: var(--ds-font-mono); }
 .agent-field-hint { margin-top: 16px; }
-.agent-field .agent-field-hint { margin-top: 0; }
-.model-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.model-actions button.link-button { padding: 0; border: 0; background: transparent; color: var(--ds-brand); font-size: 13px; }
-.model-actions button.link-button:hover { background: transparent; text-decoration: underline; }
-.model-actions button.link-button:disabled { cursor: default; opacity: .55; }
-.field-error { color: var(--ds-error); font-size: 12px; }
-.field-status { color: var(--ds-text-secondary); font-size: 12px; }
 .agent-tool-item-top { flex-wrap: wrap; margin-bottom: 6px; }
 .agent-tool-item code { font-size: 13px; }
 footer { border-top: 1px solid var(--ds-border-subtle); padding: 14px 28px; }
