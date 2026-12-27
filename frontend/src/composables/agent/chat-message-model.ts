@@ -149,6 +149,19 @@ export interface BuildAgentGroupsOptions {
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  connect_multiplayer: '连接联机大厅',
+  get_bepinex_status: '检查 BepInEx',
+  install_bepinex: '安装 BepInEx',
+  list_installed_mods: '检查已安装 Mod',
+  list_environment_mods: '检查 Mod 启用状态',
+  install_mod: '安装 Mod',
+  enable_mod: '启用并同步 Mod',
+  create_room: '创建房间',
+  join_room: '加入房间',
+  invite_room: '生成邀请',
+  close_room: '解散房间',
+  leave_room: '退出房间',
+  get_multiplayer_state: '查询联机状态',
   solve_production: '量化求解',
   start_blueprint_generation: '生成蓝图',
   get_blueprint_generation: '查询蓝图任务',
@@ -204,6 +217,16 @@ export function compactPreview(value: string, limit = 96): string {
   const flattened = (value ?? '').replace(/\s+/g, ' ').trim()
   if (!flattened) return ''
   return flattened.length > limit ? `${flattened.slice(0, limit)}…` : flattened
+}
+
+// 主控只从成功的建房、入房回执提取标识。邀请码、成员及连接状态均从实时投影读取。
+export function roomReceipt(step: AgentToolStep): {id:string; name:string; host:boolean} | null {
+  if (step.isError || !['create_room','join_room'].includes(step.toolName)) return null
+  const data = parseJSONRecord(step.result)
+  const host = step.toolName === 'create_room'
+  if (!data || data[host ? 'created' : 'joined'] !== true || !isRecord(data.room)) return null
+  const id = toText(data.room.roomId).trim()
+  return id ? {id, name:toText(data.room.name) || '联机房间', host} : null
 }
 
 export function toolDisplayName(name: string): string {

@@ -23,7 +23,7 @@ const projection = useOrbAvatar(640)
 const {petDock, settled, appearance} = usePagePetDock()
 const router = useRouter()
 const {wake, listen} = useControlPet()
-const suggestions = {catalog: examples.catalog, recipe: examples.recipe}
+const suggestions = [examples.catalog, examples.recipe, examples.multiplayer]
 const entry = ref<HTMLElement>()
 const opening = ref(false)
 const hasHistory = ref(false)
@@ -79,8 +79,9 @@ async function send(question: string): Promise<void> {
       </div>
       <div ref="entry"><Composer :key="chatScope" :busy="opening" initial @focus="wake" @typing="listen" @send="send" /></div>
       <div class="suggestions">
-        <button v-for="(example, key) in suggestions" :key="key" type="button" @click="send(example.question)">
-          <component :is="example.icon" :size="15" />{{ example.question }}
+        <button v-for="example in suggestions" :key="example.label" type="button" :disabled="opening"
+          :title="'summary' in example ? example.summary : undefined" @click="send(example.question)">
+          <component :is="example.icon" :size="15" />{{ 'summary' in example ? example.label : example.question }}
         </button>
       </div>
     </div>

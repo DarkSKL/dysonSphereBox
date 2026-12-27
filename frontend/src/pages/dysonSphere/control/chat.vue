@@ -4,6 +4,7 @@ import ChatHistory from '../../../components/dysonSphere/control/chat-history.vu
 import ChatToolbar from '../../../components/dysonSphere/control/chat-toolbar.vue'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
+import {useMessage} from 'naive-ui'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {provideControlChat} from '../../../composables/useControlChat'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
@@ -99,6 +100,15 @@ function settings(): void {
 
 // =============== 会话状态与宠物联动 ===============
 // 说明：仅对当前可见会话新完成的真实回复做分段显示，切换会话时清理动画。
+// 保存重试沿用会话授权，不自动发送，也不混入已有草稿。
+const message = useMessage()
+function retrySave(id: string): void {
+  const request = '请重试保存已生成的蓝图（任务 ID：' + id + '）。'
+  if (buffer.draft.trim() && buffer.draft !== request) message.info('请先处理输入框中的草稿，再重试保存。')
+  else buffer.draft = request
+  nextTick(() => footer.value?.querySelector('textarea')?.focus({preventScroll:true}))
+}
+
 function send(question: string): void {
   if (!busy.value) void chat.sendPrompt(question)
 }
@@ -204,7 +214,7 @@ onActivated(async () => {
       <!-- * 依赖：共享助手会话和任务状态 -->
       <!-- * 边界：操作由后端按权限执行 -->
       <div ref="messages" class="messages" role="log" aria-label="对话记录">
-        <Dialogue v-slot="{avatar}" :waiting="waiting" :partial="partial">
+        <Dialogue v-slot="{avatar}" :waiting="waiting" :partial="partial" @retry="retrySave">
           <div ref="petDock" class="orb size-10 shrink-0" :data-state="petState">
             <img v-if="petOverlayVisible" class="absolute inset-0 size-full" :src="avatar" alt="AI" />
           </div>

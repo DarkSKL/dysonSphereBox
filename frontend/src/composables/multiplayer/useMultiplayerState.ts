@@ -32,7 +32,23 @@ function report(result: MultiplayerActionResult, successText = ''): boolean {
   return ok
 }
 
+// =============== 共享房间投影 ===============
+// 主控只旁听房间变化，不触发大厅订阅或主动连接。首读与事件按版本合并。
+export function useRoomProjection() {
+  onMounted(() => {
+    if (listenerCount++ === 0) disposeListener = api.onMultiplayerState(applyState)
+  })
+  onBeforeUnmount(() => {
+    if (--listenerCount === 0 && disposeListener) {
+      disposeListener()
+      disposeListener = null
+    }
+  })
+  return {state, restore}
+}
+
 export function useMultiplayerState() {
+  useRoomProjection()
   const resolved = ref<RoomResolveResult | null>(null)
   const active = ref(false)
   const localPending = ref(new Set<string>())
@@ -263,7 +279,6 @@ export function useMultiplayerState() {
   })
 
   onMounted(() => {
-    if (listenerCount++ === 0) disposeListener = api.onMultiplayerState(applyState)
     void activate()
   })
   onActivated(() => { void activate() })
@@ -271,10 +286,6 @@ export function useMultiplayerState() {
   onBeforeUnmount(() => {
     active.value = false
     clearResolved()
-    if (--listenerCount === 0 && disposeListener) {
-      disposeListener()
-      disposeListener = null
-    }
   })
 
   return {
