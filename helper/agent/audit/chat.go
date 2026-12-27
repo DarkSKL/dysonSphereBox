@@ -176,3 +176,8 @@ func RecordCanceled(sessionID, groupID string) {
 		Data:        data,
 	})
 }
+
+// RecordLocal 记录用户管理本地推理的操作，供服务层调用，不写入连接凭据和下载链接。
+func RecordLocal(action, value string) {
+	systemHelper.RecordLogSilently(systemHelper.LogEntry{Action: action, Level: logging.Info, Source: agentConstant.LogSourceAgent, Namespace: "agent.local.manage", Handler: logging.User, Data: map[string]any{"resource": value}})
+}

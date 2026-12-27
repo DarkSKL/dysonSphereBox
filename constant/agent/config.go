@@ -17,6 +17,12 @@ const (
 	DefaultProviderID = "custom"
 	// AccountProvider 标识主控内置账号，仅作为选择项，禁止写入第三方档案。
 	AccountProvider = "dsbox-account"
+	// LocalProvider 标识盒内引擎，供选择器路由，禁止作为第三方连接编辑。
+	LocalProvider = "dsbox-local"
+	// LocalAddress 仅用于本地档案身份匹配，不用于发送请求。
+	LocalAddress = "http://local.invalid/v1"
+	// ConfigKeyLocalBackend 保存本地后端偏好，空值自动选择，不保存动态端口。
+	ConfigKeyLocalBackend = "LocalBackend"
 	// AccountModel 是账号模型的固定展示名，实际模型由服务端选择。
 	AccountModel = "DysonSphereBox AI"
 	// ConfigKeyBaseURL 职责：保存 OpenAI 兼容接口地址；使用：LLM 客户端拼接 /chat/completions；边界：不包含 API Key。

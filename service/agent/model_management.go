@@ -20,7 +20,7 @@ func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, k
 		return SettingsDTO{}, err
 	}
 	id, err := s.normalizeProvider(input.Provider)
-	if err != nil || id != input.Provider || id == agentConstant.AccountProvider || (action == "create" && (id[0] < 'a' || id[0] > 'z')) {
+	if err != nil || id != input.Provider || id == agentConstant.AccountProvider || id == agentConstant.LocalProvider || (action == "create" && (id[0] < 'a' || id[0] > 'z')) {
 		return SettingsDTO{}, errors.New("提供商 ID 无效或已保留")
 	}
 	profiles := s.providerProfiles()

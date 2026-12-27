@@ -15,6 +15,7 @@ import (
 	agentConstant "DysonSphereBox/constant/agent"
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/agent/llm"
+	"DysonSphereBox/helper/agent/localmodel"
 	agentSettings "DysonSphereBox/helper/agent/settings"
 )
 
@@ -113,6 +114,16 @@ func (s *AgentService) profilesDTO(profiles agentSettings.Profiles, activeProvid
 			APIKey:  cfg.APIKey,
 		}
 	}
+	delete(display, agentConstant.LocalProvider)
+	if root, err := localmodel.Root(); err == nil {
+		local := agentSettings.Profile{Label: "本地 GGUF", BaseURL: agentConstant.LocalAddress}
+		for _, name := range localmodel.Models(root) {
+			local.Models = append(local.Models, agentSettings.ModelOption{ID: name})
+		}
+		if len(local.Models) > 0 {
+			display[agentConstant.LocalProvider] = local
+		}
+	}
 	providers := make([]string, 0, len(display))
 	for provider := range display {
 		providers = append(providers, provider)
@@ -167,6 +178,9 @@ func (s *AgentService) SetModel(model string) (SettingsDTO, error) {
 	defer s.configMu.Unlock()
 	if core.GLOBAL.DB == nil {
 		return SettingsDTO{}, errors.New("数据库尚未就绪")
+	}
+	if s.activeProvider() == agentConstant.LocalProvider {
+		return SettingsDTO{}, errors.New("请通过本地模型列表切换")
 	}
 	if s.activeProvider() == agentConstant.AccountProvider {
 		return SettingsDTO{}, errors.New("账号模型不可编辑")

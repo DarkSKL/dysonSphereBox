@@ -262,3 +262,23 @@ type ToolInfoDTO struct {
 	// Enabled 职责：当前是否启用；使用：展示权限开关效果；边界：由当前配置决定。
 	Enabled bool `json:"enabled"`
 }
+
+// LocalModelDTO 返回本地资源状态，供设置页展示，不含路径、端口和凭据。
+type LocalModelDTO struct {
+	// Installed 表示三个入口齐全，未验证驱动。
+	Installed bool `json:"installed"`
+	// Models 为已安装模型文件名，供选择器使用。
+	Models []string `json:"models"`
+	// Backend 为下次加载使用的后端偏好。
+	Backend string `json:"backend"`
+	// Loaded 是已加载模型，未启动为空。
+	Loaded string `json:"loaded"`
+	// Running 为当前引擎后端，未启动为空。
+	Running string `json:"running"`
+	// Busy 表示加载或资源安装尚未结束。
+	Busy bool `json:"busy"`
+	// Installing 用于区分安装与模型加载。
+	Installing bool `json:"installing"`
+	// Bytes 为本次安装已读取字节数，结束后清零。
+	Bytes int64 `json:"bytes"`
+}

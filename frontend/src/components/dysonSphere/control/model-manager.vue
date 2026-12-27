@@ -10,6 +10,8 @@ import {useControlChat} from '../../../composables/useControlChat'
 import {syncActiveSettings, useModelCatalog} from '../../../composables/agent/useModelCatalog'
 import {effortOptions} from '../../../composables/agent/model-effort'
 import ModelOption from './model-option.vue'
+import LocalModel from './local-model.vue'
+import {localProviderId} from '../../../services/local-model'
 
 // =============== 连接总览和编辑草稿 ===============
 // 说明：账号连接固定只读，第三方连接按唯一 ID 管理，编辑和获取模型均不切换主控。
@@ -25,7 +27,7 @@ const creating = ref(false)
 const key = ref('')
 const expanded = ref(-1)
 const presets = agentProviderPresets.filter(p => p.id !== 'custom').map(p => ({value:p.id, label:p.label}))
-const ordered = computed(() => [...profiles.value].sort((a,b) => Number(b.provider === active.provider) - Number(a.provider === active.provider)))
+const ordered = computed(() => profiles.value.filter(p => p.provider !== localProviderId).sort((a,b) => Number(b.provider === active.provider) - Number(a.provider === active.provider)))
 const original = computed(() => !creating.value && profiles.value.find(p => p.provider === draft.value.provider))
 const sameAddress = computed(() => original.value && original.value.baseUrl === draft.value.baseUrl.trim().replace(/\/+$/, ''))
 const custom = computed(() => draft.value.preset === 'custom')
@@ -126,6 +128,7 @@ async function save(remove = false) {
         <span class="status" :class="{ready:accountIsAuthenticated}">{{ accountIsAuthenticated ? '已登录' : '未登录' }}</span>
         <small v-if="active.provider === accountProviderId" class="ml-auto">当前使用</small>
       </div>
+      <LocalModel />
       <div v-for="p in ordered" :key="p.provider" class="connection">
         <Server :size="20" />
         <div class="flex-1 min-w-0">

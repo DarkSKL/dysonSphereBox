@@ -19,6 +19,7 @@ import (
 	agentConstant "DysonSphereBox/constant/agent"
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/agent/llm"
+	"DysonSphereBox/helper/agent/localmodel"
 	agentMCP "DysonSphereBox/helper/agent/mcp"
 	agentSettings "DysonSphereBox/helper/agent/settings"
 	agentStore "DysonSphereBox/helper/agent/store"
@@ -66,6 +67,8 @@ type Dependencies struct {
 // 职责：管理配置、内存会话缓存与 SQLite 持久化、后台对话循环、MCP Host 与异步蓝图任务。
 // 边界：会话写入经 helper/agent/store 落库；蓝图任务和运行上下文仍为进程内状态；注册阶段不访问数据库、不启动 MCP。
 type AgentService struct {
+	// local 托管本地模型，供会话按需借用，退出时关闭。
+	local localmodel.Manager
 	// configMu 串行化连接切换与模型请求快照，避免跨厂商混用地址和密钥。不得持有会话锁时等待此锁。
 	configMu sync.Mutex
 	// Deps 职责：保存注入的业务服务指针；使用：工具 Handler；边界：不作为 Wails 方法暴露。
@@ -352,6 +355,16 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 		return SettingsDTO{}, err
 	}
 	modelName := strings.TrimSpace(req.Model)
+	if provider == agentConstant.LocalProvider {
+		root, err := localmodel.Root()
+		if err != nil {
+			return SettingsDTO{}, err
+		}
+		if err = localmodel.CheckModel(root, modelName); err != nil {
+			return SettingsDTO{}, err
+		}
+		baseURL, req.APIKey, effort = agentConstant.LocalAddress, "", ""
+	}
 	if len(modelName) > 200 {
 		return SettingsDTO{}, errors.New("模型名称过长")
 	}
@@ -375,7 +388,7 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	}
 	profiles := agentSettings.Clone(storedProfiles)
 	// 先同步旧激活厂商的档案，再切换或覆盖目标厂商，避免切换后丢失原厂商配置。
-	if oldProvider != agentConstant.AccountProvider && (oldCfg.BaseURL != "" || oldCfg.Model != "" || oldCfg.APIKey != "") {
+	if oldProvider != agentConstant.AccountProvider && oldProvider != agentConstant.LocalProvider && (oldCfg.BaseURL != "" || oldCfg.Model != "" || oldCfg.APIKey != "") {
 		old := profiles[oldProvider]
 		old.BaseURL, old.Model, old.APIKey = oldCfg.BaseURL, oldCfg.Model, oldCfg.APIKey
 		profiles[oldProvider] = old
@@ -402,7 +415,7 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 		}
 		efforts[modelName] = effort
 	}
-	if provider != agentConstant.AccountProvider {
+	if provider != agentConstant.AccountProvider && provider != agentConstant.LocalProvider {
 		profile := profiles[provider]
 		profile.Efforts, profile.BaseURL, profile.Model, profile.APIKey = efforts, baseURL, modelName, apiKey
 		profiles[provider] = profile
@@ -685,6 +698,7 @@ func (s *AgentService) Shutdown() {
 	for _, taskID := range s.tasks.cancelAll() {
 		s.emitTaskUpdated(taskID)
 	}
+	_ = s.local.Stop(true)
 	s.processRetiredTasks()
 	for _, taskID := range s.seedTasks.cancelAll() {
 		s.emitSeedTaskUpdated(taskID)

@@ -136,6 +136,32 @@ export namespace agent {
 	        this.apiKey = source["apiKey"];
 	    }
 	}
+	export class LocalModelDTO {
+	    installed: boolean;
+	    models: string[];
+	    backend: string;
+	    loaded: string;
+	    running: string;
+	    busy: boolean;
+	    installing: boolean;
+	    bytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LocalModelDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.installed = source["installed"];
+	        this.models = source["models"];
+	        this.backend = source["backend"];
+	        this.loaded = source["loaded"];
+	        this.running = source["running"];
+	        this.busy = source["busy"];
+	        this.installing = source["installing"];
+	        this.bytes = source["bytes"];
+	    }
+	}
 	export class ModelListDTO {
 	    models: string[];
 	

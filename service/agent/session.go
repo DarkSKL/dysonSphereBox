@@ -358,10 +358,23 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 	provider := s.activeProvider()
 	if provider == agentConstant.AccountProvider {
 		llmCfg.AccountRequest = account.AccountAITransport()
-	} else if llmCfg.APIKey == "" {
+	} else if provider != agentConstant.LocalProvider && llmCfg.APIKey == "" {
 		llmCfg.APIKey = s.resolvedAPIKey(provider, llmCfg.BaseURL, "")
 	}
 	s.configMu.Unlock()
+	if provider == agentConstant.LocalProvider {
+		cfg, err := s.acquireLocal(ctx, llmCfg.Model)
+		if err != nil {
+			if ctx.Err() != nil {
+				s.cancelRun(state)
+			} else {
+				s.failRun(state, "本地模型加载失败："+err.Error())
+			}
+			return
+		}
+		defer s.local.Release()
+		llmCfg = cfg
+	}
 	// DeepSeek 工具续轮需要回传当前请求的推理内容。仅在本次运行内按工具调用标识匹配，不跨会话或厂商复用。
 	reasoningByCall := make(map[string]string)
 	client := llm.NewClient(llmCfg)

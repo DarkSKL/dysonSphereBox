@@ -34,6 +34,10 @@ export function GetStatus() {
   return window['go']['agent']['AgentService']['GetStatus']();
 }
 
+export function InstallLocalResource(arg1, arg2, arg3, arg4) {
+  return window['go']['agent']['AgentService']['InstallLocalResource'](arg1, arg2, arg3, arg4);
+}
+
 export function ListBlueprintTasks() {
   return window['go']['agent']['AgentService']['ListBlueprintTasks']();
 }
@@ -54,6 +58,14 @@ export function ListTools() {
   return window['go']['agent']['AgentService']['ListTools']();
 }
 
+export function LoadLocalModel(arg1) {
+  return window['go']['agent']['AgentService']['LoadLocalModel'](arg1);
+}
+
+export function LocalModelStatus() {
+  return window['go']['agent']['AgentService']['LocalModelStatus']();
+}
+
 export function ManageProvider(arg1, arg2, arg3) {
   return window['go']['agent']['AgentService']['ManageProvider'](arg1, arg2, arg3);
 }
@@ -70,10 +82,18 @@ export function SendMessage(arg1, arg2) {
   return window['go']['agent']['AgentService']['SendMessage'](arg1, arg2);
 }
 
+export function SetLocalBackend(arg1) {
+  return window['go']['agent']['AgentService']['SetLocalBackend'](arg1);
+}
+
 export function SetModel(arg1) {
   return window['go']['agent']['AgentService']['SetModel'](arg1);
 }
 
 export function Shutdown() {
   return window['go']['agent']['AgentService']['Shutdown']();
+}
+
+export function StopLocalModel() {
+  return window['go']['agent']['AgentService']['StopLocalModel']();
 }
