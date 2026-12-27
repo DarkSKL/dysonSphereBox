@@ -14,6 +14,8 @@ import (
 // toolSpec 描述一个内部工具规格。
 // 使用：注册表汇总后转换为 MCP ToolSpec；边界：Handler 仍须做业务参数校验与权限二次校验。
 type toolSpec struct {
+	// Group 职责：标识按需加载分组；使用：会话筛选；边界：不参与鉴权。
+	Group string
 	// Name 职责：工具名；使用：模型路由；边界：snake_case 唯一。
 	Name string
 	// Description 职责：工具说明；使用：模型选择工具；边界：中文描述能力与边界。
@@ -51,18 +53,18 @@ func (s *AgentService) enabledToolSpecs() []toolSpec {
 
 // readOnlySpec 构造默认只读域工具规格。
 // 使用：只读域工具注册表减少重复字段；边界：仅设置通用元数据，不改变权限域。
-func (s *AgentService) readOnlySpec(name, description string, schema json.RawMessage, handler func(ctx context.Context, args json.RawMessage) (any, error)) toolSpec {
-	return s.readOnlyDomainSpec(name, description, agentConstant.DomainRead, schema, handler)
+func (s *AgentService) readOnlySpec(name, description, group string, schema json.RawMessage, handler func(ctx context.Context, args json.RawMessage) (any, error)) toolSpec {
+	return s.readOnlyDomainSpec(name, description, group, agentConstant.DomainRead, schema, handler)
 }
 
 // readOnlyDomainSpec 构造指定权限域的只读工具规格。
 // 使用：社区等受开关控制的只读工具由生成器调用；边界：ReadOnly 仅影响 annotations，是否注册仍由 Domain 决定。
-func (s *AgentService) readOnlyDomainSpec(name, description, domain string, schema json.RawMessage, handler func(ctx context.Context, args json.RawMessage) (any, error)) toolSpec {
-	return toolSpec{Name: name, Description: description, Domain: domain, ReadOnly: true, InputSchema: schema, Handler: handler}
+func (s *AgentService) readOnlyDomainSpec(name, description, group, domain string, schema json.RawMessage, handler func(ctx context.Context, args json.RawMessage) (any, error)) toolSpec {
+	return toolSpec{Name: name, Group: group, Description: description, Domain: domain, ReadOnly: true, InputSchema: schema, Handler: handler}
 }
 
 // writeSpec 构造写入工具规格。
 // 使用：各域工具文件声明权限域与破坏性提示；边界：是否注册由 enabledToolSpecs 决定。
-func (s *AgentService) writeSpec(name, description, domain string, destructive bool, schema json.RawMessage, handler func(ctx context.Context, args json.RawMessage) (any, error)) toolSpec {
-	return toolSpec{Name: name, Description: description, Domain: domain, ReadOnly: false, Destructive: destructive, InputSchema: schema, Handler: handler}
+func (s *AgentService) writeSpec(name, description, group, domain string, destructive bool, schema json.RawMessage, handler func(ctx context.Context, args json.RawMessage) (any, error)) toolSpec {
+	return toolSpec{Name: name, Group: group, Description: description, Domain: domain, ReadOnly: false, Destructive: destructive, InputSchema: schema, Handler: handler}
 }

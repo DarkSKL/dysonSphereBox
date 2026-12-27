@@ -15,7 +15,7 @@ type Session struct {
 	Title string `gorm:"column:title;type:varchar(255);not null;default:''" json:"title"`
 	// AutoTitle 职责：标记标题是否仍为占位标题；使用：重启后首条用户消息继续自动命名；边界：显式创建带标题的会话时为 false。
 	AutoTitle bool `gorm:"column:auto_title;not null;default:false" json:"autoTitle"`
-	// SystemPromptSent 职责：标记该会话是否已发送过系统提示词；使用：重启恢复后继续跳过已发送的系统提示词；边界：仅首次模型请求时由 false 置为 true，不随消息裁剪或自动标题变化。
+	// SystemPromptSent 职责：兼容历史会话标记；使用：记录曾构造提示词；边界：不影响每轮发送。
 	SystemPromptSent bool `gorm:"column:system_prompt_sent;not null;default:false" json:"systemPromptSent"`
 	// CreatedAt 职责：保存创建时间戳（毫秒）；使用：恢复会话创建顺序与 DTO 展示；边界：服务端生成，不由 GORM 自动覆盖。
 	CreatedAt int64 `gorm:"column:created_at;not null;autoCreateTime:false" json:"createdAt"`

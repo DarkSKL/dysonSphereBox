@@ -21,6 +21,7 @@ import (
 // 边界：目录树来自本次文件系统扫描，不执行数据库移动或重命名。
 // @MCP:tool
 // @MCP:name list_blueprints
+// @MCP:group blueprint
 // @MCP:description 查询本地蓝图与文件夹列表
 // @MCP:domain read
 // @MCP:access read
@@ -94,6 +95,7 @@ func (service *EnvironmentManagerService) ListBlueprints(parentId string, query 
 // 逻辑流：1. 扫描资源库定位蓝图并校验越界 => 2. 读取文本并去 BOM => 3. 按 DYBP/BLUEPRINT 分流解析并生成预览兼容编码 => 4. 裁剪建筑明细分发给前端。
 // @MCP:tool
 // @MCP:name get_blueprint_detail
+// @MCP:group blueprint
 // @MCP:description 查询本地蓝图文件的详情摘要（类型、蓝图类别、区域/建筑统计与元信息），不返回完整蓝图编码；文件夹不支持详情
 // @MCP:domain read
 // @MCP:access read

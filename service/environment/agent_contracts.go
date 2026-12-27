@@ -9,6 +9,7 @@ package environment
 // 边界：仅声明工具元数据，不读取配置、环境或开服状态。
 // @MCP:tool
 // @MCP:name get_app_status
+// @MCP:group system
 // @MCP:description 获取应用版本、配置状态、资源库计数与无头服务器状态摘要
 // @MCP:domain read
 // @MCP:access read

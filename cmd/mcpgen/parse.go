@@ -76,6 +76,7 @@ type scannedPackage struct {
 type toolRecord struct {
 	Name        string
 	Description string
+	Group       string
 	Domain      string
 	ReadOnly    bool
 	Destructive bool
@@ -683,7 +684,7 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 			continue
 		}
 		switch tag.key {
-		case "tool", "name", "description", "domain", "access", "destructive", "handler":
+		case "tool", "name", "description", "group", "domain", "access", "destructive", "handler":
 			if _, exists := single[tag.key]; exists {
 				diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("重复的 @MCP:%s 标签", tag.key)})
 				continue
@@ -751,6 +752,15 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 	}
 	if strings.ContainsAny(description, "\r\n") {
 		diags = append(diags, diagnostic{pos: location, msg: "@MCP:description 必须为单行文本"})
+	}
+	group := strings.TrimSpace(single["group"])
+	switch group {
+	case "mod", "blueprint", "multiplayer", "community", "seed", "encyclopedia", "system":
+	default:
+		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:group 必须为 mod/blueprint/multiplayer/community/seed/encyclopedia/system，当前为 %q", group)})
+	}
+	if name == "load_tools" {
+		diags = append(diags, diagnostic{pos: location, msg: "load_tools 是会话保留工具名"})
 	}
 	domain := strings.TrimSpace(single["domain"])
 	switch domain {
@@ -828,6 +838,7 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 	return toolRecord{
 		Name:        name,
 		Description: description,
+		Group:       group,
 		Domain:      domain,
 		ReadOnly:    readOnly,
 		Destructive: destructive,

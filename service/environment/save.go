@@ -24,6 +24,7 @@ import (
 // 边界：目录未定位时返回空列表；不会复制、删除或重命名存档。
 // @MCP:tool
 // @MCP:name list_saves
+// @MCP:group system
 // @MCP:description 查询本机存档列表
 // @MCP:domain read
 // @MCP:access read

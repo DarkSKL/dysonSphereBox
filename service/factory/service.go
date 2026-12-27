@@ -50,6 +50,7 @@ func (s *Service) ListDatasets() contract.DatasetResponse {
 // DescribeDataset 职责：返回当前物品与配方选项；使用：目标及人工方案控件；边界：前端不执行配方计算。
 // @MCP:tool
 // @MCP:name describe_dataset
+// @MCP:group encyclopedia
 // @MCP:description 查询数据集摘要与匹配物品列表，不返回全量配方
 // @MCP:domain read
 // @MCP:access read
@@ -68,6 +69,7 @@ func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 // Solve 职责：校验并执行量化，保存可信快照；使用：工作区量化按钮；边界：失败不缓存部分结果，不修改数据集。
 // @MCP:tool
 // @MCP:name solve_production
+// @MCP:group blueprint
 // @MCP:description 按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成
 // @MCP:domain blueprint
 // @MCP:access write
@@ -183,6 +185,7 @@ func (s *Service) Generate(req build.Request) (response contract.GenerateRespons
 // GenerateObserved 职责：在现有生成流程上追加请求级阶段观察者；使用：agent 异步蓝图任务；边界：观察者回调同步执行且不应阻塞，原 Generate 行为保持不变。
 // @MCP:tool
 // @MCP:name start_blueprint_generation
+// @MCP:group blueprint
 // @MCP:description 启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint
 // @MCP:domain blueprint
 // @MCP:access write

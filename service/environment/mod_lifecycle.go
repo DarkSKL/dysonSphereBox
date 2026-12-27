@@ -25,6 +25,7 @@ import (
 // 边界：目标文件存在且 hash 不同时返回冲突错误，不静默覆盖未知文件。
 // @MCP:tool
 // @MCP:name enable_mod
+// @MCP:group mod
 // @MCP:description 启用本地资源库中的 Mod 并同步到游戏目录
 // @MCP:domain mod
 // @MCP:access write
@@ -136,6 +137,7 @@ func (service *EnvironmentManagerService) planModEnable(id, source, root string)
 // 边界：目标文件被外部修改时拒绝删除并返回错误，避免误删用户文件。
 // @MCP:tool
 // @MCP:name disable_mod
+// @MCP:group mod
 // @MCP:description 禁用本地资源库中的 Mod
 // @MCP:domain mod
 // @MCP:access write
@@ -173,6 +175,7 @@ func (service *EnvironmentManagerService) disableModWithoutOperation(itemId stri
 // 边界：禁用失败时停止删除，避免同时丢失游戏侧和客户端侧文件。
 // @MCP:tool
 // @MCP:name delete_mod
+// @MCP:group mod
 // @MCP:description 删除本地资源库中的指定 Mod；已启用时先安全禁用并移除同步文件，删除后不可恢复
 // @MCP:domain mod
 // @MCP:access write

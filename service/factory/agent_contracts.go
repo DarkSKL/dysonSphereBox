@@ -9,6 +9,7 @@ package factory
 // 边界：仅声明工具元数据，不查询生成任务。
 // @MCP:tool
 // @MCP:name get_blueprint_generation
+// @MCP:group blueprint
 // @MCP:description 兼容与人工复查：查询异步蓝图生成任务当前摘要（不含完整蓝图文本）；任务进行中无需轮询，终态会自动通知
 // @MCP:domain read
 // @MCP:access read
@@ -22,6 +23,7 @@ func (service *Service) agentBlueprintGenerationStatusContract() {}
 // 边界：仅声明工具元数据，不取消生成任务。
 // @MCP:tool
 // @MCP:name cancel_blueprint_generation
+// @MCP:group blueprint
 // @MCP:description 取消异步蓝图生成任务并丢弃结果
 // @MCP:domain blueprint
 // @MCP:access write

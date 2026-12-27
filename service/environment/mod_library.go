@@ -31,6 +31,7 @@ import (
 // 边界：市场导入事务内也会调用，只读市场索引，启用状态与归属仍按资源 ID 和库目录匹配。
 // @MCP:tool
 // @MCP:name list_environment_mods
+// @MCP:group mod
 // @MCP:description 查询本地资源库 Mod 条目及其 itemId 与启用状态
 // @MCP:domain read
 // @MCP:access read
@@ -103,6 +104,7 @@ func (service *EnvironmentManagerService) ListMods(query string) ([]EnvironmentM
 // 边界：仅从本地导入记录补齐无根清单合集的展示信息，不读取远端市场，不修改数据库或文件状态。
 // @MCP:tool
 // @MCP:name get_mod_detail
+// @MCP:group mod
 // @MCP:description 查询本地资源库指定 Mod 的详情，包括版本、作者、依赖、支持状态与说明摘要
 // @MCP:domain read
 // @MCP:access read

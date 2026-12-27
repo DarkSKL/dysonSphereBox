@@ -150,6 +150,7 @@ func (service *HeadlessService) prepareEnvironment() (*headlessContract.Headless
 // 逻辑流：1. 调用 PrepareEnvironment => 2. 未就绪则返回 skipped 结果 => 3. 就绪后启动进程 => 4. 记录启动结果和状态观察。
 // @MCP:tool
 // @MCP:name start_headless
+// @MCP:group multiplayer
 // @MCP:description 启动 Nebula 无头服务器，前置条件不满足时返回现有错误
 // @MCP:domain mod
 // @MCP:access write
@@ -215,6 +216,7 @@ func (service *HeadlessService) StartEnvironment() (*headlessContract.HeadlessSt
 // 边界：未找到可安全停止的进程时返回跳过结果，不会误关普通游戏进程。
 // @MCP:tool
 // @MCP:name stop_headless
+// @MCP:group multiplayer
 // @MCP:description 停止 Nebula 无头服务器
 // @MCP:domain mod
 // @MCP:access write

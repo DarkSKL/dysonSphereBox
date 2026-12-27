@@ -20,6 +20,7 @@ func (service *ForumService) PostBundle(input api.PostBundleRequest) (api.PostBu
 // 边界：详情在当前会话短时复用，重新向服务端读取时隐藏或不存在的帖子返回 notFound。
 // @MCP:tool
 // @MCP:name get_forum_post
+// @MCP:group community
 // @MCP:description 读取指定论坛帖子的标题、作者、正文文本与资源摘要；只读，正文过长时截断并标记
 // @MCP:domain community
 // @MCP:access read
@@ -46,6 +47,7 @@ func (service *ForumService) PostDetail(input api.PostDetailRequest) (api.PostDe
 // 边界：PostID 必须大于 0；每条回复自带本回复的可见图片资源列表与被提及用户映射。
 // @MCP:tool
 // @MCP:name list_forum_replies
+// @MCP:group community
 // @MCP:description 分页读取指定论坛帖子的顶层回复及子回复预览摘要；只读，不执行回复或修改
 // @MCP:domain community
 // @MCP:access read

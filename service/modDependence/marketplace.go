@@ -37,6 +37,7 @@ func (service *MarketplaceService) TranslateDescriptions(texts []string, session
 // 边界：Thunderstore 使用本地缓存与分页，manual 当前返回空列表等待导入流程填充。
 // @MCP:tool
 // @MCP:name search_mods
+// @MCP:group mod
 // @MCP:description 搜索 Thunderstore Mod，返回分页摘要
 // @MCP:domain read
 // @MCP:access read

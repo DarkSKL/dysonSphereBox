@@ -89,6 +89,7 @@ func (model *EnvironmentService) CheckDysonSphereExe(dirPath string) bool {
 // 逻辑流：1. 通过 gamepath 读取并归一化已保存游戏目录 => 2. 目录异常时区分未配置与缺少 DSPGAME.exe 并记录失败日志 => 3. 调用 LaunchGame 启动进程 => 4. 记录成功或失败日志并返回结果。
 // @MCP:tool
 // @MCP:name open_game
+// @MCP:group system
 // @MCP:description 启动已保存游戏目录中的 DSPGAME.exe；不修改配置、不安装 Mod、不等待游戏退出
 // @MCP:domain mod
 // @MCP:access write

@@ -9,6 +9,7 @@ package forum
 // 边界：仅声明工具元数据；实际发布顶层回复时由 Handler 调用 PublishReply 且不传图片。
 // @MCP:tool
 // @MCP:name reply_forum_post
+// @MCP:group community
 // @MCP:description 在指定论坛帖子下发表顶层主楼回复；仅支持文本或 Markdown，不接收图片、文件路径或会话键
 // @MCP:domain community
 // @MCP:access write
@@ -25,6 +26,7 @@ func (service *ForumService) agentReplyPostContract() {}
 // 边界：仅声明工具元数据；实际回复评论时由 Handler 调用 PublishReply 并传入 replyToReplyId，不传图片。
 // @MCP:tool
 // @MCP:name reply_forum_comment
+// @MCP:group community
 // @MCP:description 回复指定论坛帖子下的某条评论并生成子回复；仅支持文本或 Markdown，不接收图片、文件路径或会话键
 // @MCP:domain community
 // @MCP:access write

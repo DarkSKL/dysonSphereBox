@@ -21,6 +21,7 @@ import (
 // 边界：蓝图目录 needConfirm 时拒绝写入；目标文件冲突时返回错误。
 // @MCP:tool
 // @MCP:name enable_blueprint
+// @MCP:group blueprint
 // @MCP:description 启用本地资源库中的指定蓝图并同步到游戏蓝图目录；目录未确认或目标冲突时失败
 // @MCP:domain blueprint
 // @MCP:access write
@@ -134,6 +135,7 @@ func (service *EnvironmentManagerService) enableBlueprintWithoutOperation(itemId
 // 边界：目标文件被修改时拒绝删除，避免覆盖玩家在游戏侧的改动。
 // @MCP:tool
 // @MCP:name disable_blueprint
+// @MCP:group blueprint
 // @MCP:description 禁用本地资源库中的指定蓝图并移除游戏侧同步文件；游戏侧文件被修改时拒绝删除
 // @MCP:domain blueprint
 // @MCP:access write

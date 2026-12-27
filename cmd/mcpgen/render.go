@@ -69,16 +69,18 @@ func renderSource(pkg string, records []toolRecord) ([]byte, error) {
 				handlerExpr = renderDirectClosure(record, alias)
 			}
 			if record.Domain == "" || record.Domain == "read" {
-				fmt.Fprintf(&builder, "\t\ts.readOnlySpec(%s, %s, %s, %s),\n",
+				fmt.Fprintf(&builder, "\t\ts.readOnlySpec(%s, %s, %s, %s, %s),\n",
 					strconv.Quote(record.Name),
 					strconv.Quote(record.Description),
+					strconv.Quote(record.Group),
 					schemaExpr,
 					handlerExpr,
 				)
 			} else {
-				fmt.Fprintf(&builder, "\t\ts.readOnlyDomainSpec(%s, %s, %s, %s, %s),\n",
+				fmt.Fprintf(&builder, "\t\ts.readOnlyDomainSpec(%s, %s, %s, %s, %s, %s),\n",
 					strconv.Quote(record.Name),
 					strconv.Quote(record.Description),
+					strconv.Quote(record.Group),
 					domainConstant(record.Domain),
 					schemaExpr,
 					handlerExpr,
@@ -86,9 +88,10 @@ func renderSource(pkg string, records []toolRecord) ([]byte, error) {
 			}
 			continue
 		}
-		fmt.Fprintf(&builder, "\t\ts.writeSpec(%s, %s, %s, %t, %s, s.%s),\n",
+		fmt.Fprintf(&builder, "\t\ts.writeSpec(%s, %s, %s, %s, %t, %s, s.%s),\n",
 			strconv.Quote(record.Name),
 			strconv.Quote(record.Description),
+			strconv.Quote(record.Group),
 			domainConstant(record.Domain),
 			record.Destructive,
 			schemaExpr,

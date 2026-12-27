@@ -740,7 +740,9 @@ func (s *AgentService) ensureHost(ctx context.Context) error {
 	}
 	specs := s.enabledToolSpecs()
 	mcpSpecs := make([]agentMCP.ToolSpec, 0, len(specs))
+	groups := make(map[string]string, len(specs))
 	for _, spec := range specs {
+		groups[spec.Name] = spec.Group
 		mcpSpecs = append(mcpSpecs, agentMCP.ToolSpec{
 			Name:        spec.Name,
 			Description: spec.Description,
@@ -783,6 +785,7 @@ func (s *AgentService) ensureHost(ctx context.Context) error {
 	tools := make([]llm.ToolDef, 0, len(definitions))
 	for _, definition := range definitions {
 		tools = append(tools, llm.ToolDef{
+			Group:       groups[definition.Name],
 			Name:        definition.Name,
 			Description: definition.Description,
 			Parameters:  definition.InputSchema,

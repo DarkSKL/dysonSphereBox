@@ -37,6 +37,7 @@ type EnvironmentOverviewSummary struct {
 // 边界：只读调用 GetOverview 并裁剪根目录字段；根目录未确认时不创建目录。
 // @MCP:tool
 // @MCP:name list_environment_overview
+// @MCP:group system
 // @MCP:description 获取本地资源库 Mod、蓝图、存档数量与环境目录摘要
 // @MCP:domain read
 // @MCP:access read

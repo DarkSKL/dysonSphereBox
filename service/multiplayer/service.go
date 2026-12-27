@@ -17,6 +17,7 @@ type MultiplayerService struct{}
 // 职责：进入联机页面时调用；使用：前端 onMounted/onActivated；边界：未登录返回 code 7，离开页面不需要断开。
 // @MCP:tool
 // @MCP:name connect_multiplayer
+// @MCP:group multiplayer
 // @MCP:description 建立并保持联机控制链路；需用户已在界面登录账号，等待连接就绪后返回状态
 // @MCP:domain multiplayer
 // @MCP:access write
@@ -28,6 +29,7 @@ func (service *MultiplayerService) Connect() ActionResult { return defaultContro
 // 职责：页面“断开”按钮；使用：前端；边界：在房间内时等同于离房/关房。
 // @MCP:tool
 // @MCP:name disconnect_multiplayer
+// @MCP:group multiplayer
 // @MCP:description 断开联机控制链路并停止自动重连
 // @MCP:domain multiplayer
 // @MCP:access write
@@ -39,6 +41,7 @@ func (service *MultiplayerService) Disconnect() ActionResult { return defaultCon
 // 职责：页面挂载与激活时恢复状态；使用：前端；边界：只读。
 // @MCP:tool
 // @MCP:name get_multiplayer_state
+// @MCP:group multiplayer
 // @MCP:description 查询联机连接、账号、大厅、当前房间、成员、邀请码与本地端口状态摘要
 // @MCP:domain read
 // @MCP:access read
@@ -49,6 +52,7 @@ func (service *MultiplayerService) GetState() State { return defaultController()
 // 职责：lobby.list；使用：大厅刷新；边界：结果同时写入投影 lobby。
 // @MCP:tool
 // @MCP:name list_lobby_rooms
+// @MCP:group multiplayer
 // @MCP:description 查询公开大厅房间列表
 // @MCP:domain read
 // @MCP:access read
@@ -72,6 +76,7 @@ func (service *MultiplayerService) LobbyWatch(on bool) ActionResult {
 // 职责：room.create；使用：创建表单；边界：等待首次地址上报完成后再发送，房间经 room.create after 进入投影。
 // @MCP:tool
 // @MCP:name create_room
+// @MCP:group multiplayer
 // @MCP:description 以当前账号创建联机房间并等待房间就绪；名称可省略自动生成，密码不会回显
 // @MCP:domain multiplayer
 // @MCP:access write
@@ -90,6 +95,7 @@ func (service *MultiplayerService) CreateRoom(request mpAPI.RoomCreateRequest) A
 // 职责：room.resolve；使用：加入前展示；边界：只读，不占名额。
 // @MCP:tool
 // @MCP:name resolve_room
+// @MCP:group multiplayer
 // @MCP:description 预览指定房间摘要与是否需要密码（roomId 与 inviteCode 二选一）
 // @MCP:domain read
 // @MCP:access read
@@ -104,6 +110,7 @@ func (service *MultiplayerService) ResolveRoom(request mpAPI.RoomResolveRequest)
 // 职责：room.join；使用：加入表单；边界：成功后本地端口与链路经投影展示。
 // @MCP:tool
 // @MCP:name join_room
+// @MCP:group multiplayer
 // @MCP:description 通过房间 ID 或邀请码加入房间并等待本地房间状态就绪；密码不会回显
 // @MCP:domain multiplayer
 // @MCP:access write
@@ -120,6 +127,7 @@ func (service *MultiplayerService) JoinRoom(request mpAPI.RoomJoinRequest) Actio
 // 职责：room.invite；使用：房主；边界：邀请码经 room.invite after 进入投影。
 // @MCP:tool
 // @MCP:name invite_room
+// @MCP:group multiplayer
 // @MCP:description 房主为当前房间生成邀请码并返回邀请码与链接
 // @MCP:domain multiplayer
 // @MCP:access write
@@ -133,6 +141,7 @@ func (service *MultiplayerService) InviteRoom() ActionResult {
 // 职责：room.leave；使用：成员；边界：房主应使用 CloseRoom。
 // @MCP:tool
 // @MCP:name leave_room
+// @MCP:group multiplayer
 // @MCP:description 以成员身份退出当前房间
 // @MCP:domain multiplayer
 // @MCP:access write
@@ -146,6 +155,7 @@ func (service *MultiplayerService) LeaveRoom() ActionResult {
 // 职责：room.close；使用：房主；边界：成员调用由服务器拒绝。
 // @MCP:tool
 // @MCP:name close_room
+// @MCP:group multiplayer
 // @MCP:description 房主关闭当前房间并解散成员连接
 // @MCP:domain multiplayer
 // @MCP:access write
@@ -159,6 +169,7 @@ func (service *MultiplayerService) CloseRoom() ActionResult {
 // 职责：room.kick；使用：房主；边界：被踢者不能再次加入本房间。
 // @MCP:tool
 // @MCP:name kick_member
+// @MCP:group multiplayer
 // @MCP:description 房主将指定 userId 的成员踢出当前房间
 // @MCP:domain multiplayer
 // @MCP:access write
@@ -174,6 +185,7 @@ func (service *MultiplayerService) KickMember(userID int64) ActionResult {
 // 职责：唤醒 failed/reconnecting 的成员链路立即重试；使用：成员；边界：房主调用返回 20209。
 // @MCP:tool
 // @MCP:name retry_link
+// @MCP:group multiplayer
 // @MCP:description 成员手动重试当前房间的数据链路连接
 // @MCP:domain multiplayer
 // @MCP:access write

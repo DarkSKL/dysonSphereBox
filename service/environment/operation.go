@@ -96,6 +96,7 @@ type environmentOperationEventPayload struct {
 // 边界：数据库未初始化或记录不存在时返回错误，不扫描文件系统。
 // @MCP:tool
 // @MCP:name get_environment_operation
+// @MCP:group system
 // @MCP:description 按操作 ID 查询环境管理操作的状态、消息与结果摘要；detail 过长时截断
 // @MCP:domain read
 // @MCP:access read

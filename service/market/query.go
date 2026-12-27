@@ -68,6 +68,7 @@ func (s *MarketService) MarketHome(key string, q api.ResourceQuery, includeMeta,
 // 边界：要求当前账号已在界面登录并完成验证，未登录直接拒绝，不回落公开游客接口；不返回详情正文与文件内容。
 // @MCP:tool
 // @MCP:name search_market_resources
+// @MCP:group community
 // @MCP:description 按关键词、资源类型、分类、作者与排序筛选查询资源市场资源摘要；需要先在界面登录并验证账号，未登录会被拒绝，不返回详情正文与文件内容
 // @MCP:domain community
 // @MCP:access read

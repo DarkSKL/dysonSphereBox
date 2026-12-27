@@ -19,6 +19,7 @@ type LogService struct{}
 // ListLogs 职责：筛选分页日志；使用：日志页、时间线与 MCP 工具；边界：数据库不可用时明确返回文件降级告警。
 // @MCP:tool
 // @MCP:name query_system_logs
+// @MCP:group system
 // @MCP:description 查询系统诊断日志，支持关键词、模块、级别、触发者、来源、会话、操作关联号与时间范围筛选并分页返回；只读，不删除日志或导出诊断包
 // @MCP:domain read
 // @MCP:access read
@@ -64,6 +65,7 @@ func (service *LogService) CreateLog(entry logging.Entry) error {
 // GetLogHealth 职责：查询采集健康和实际路径；使用：日志页、诊断导出与 MCP 工具；边界：索引未初始化明确显示。
 // @MCP:tool
 // @MCP:name get_system_log_health
+// @MCP:group system
 // @MCP:description 查询系统日志采集与索引健康状态（文件错误、后备目录、内存缓存、丢弃数与待索引数），不返回日志目录路径
 // @MCP:domain read
 // @MCP:access read

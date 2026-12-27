@@ -58,6 +58,7 @@ func (service *ForumService) Limits(input api.SessionRequest) (api.ForumLimits, 
 // 边界：CategoryID 为 0 时查询全部分类；每页最多 100 条。
 // @MCP:tool
 // @MCP:name list_forum_posts
+// @MCP:group community
 // @MCP:description 查询论坛公开帖子分页摘要，支持分类、作者、关键词、精华与排序筛选；只读，不返回帖子正文全文
 // @MCP:domain community
 // @MCP:access read

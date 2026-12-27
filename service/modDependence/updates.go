@@ -45,6 +45,7 @@ func (service *InstallerService) CheckInstalledPackageUpdates(forceRefresh bool)
 // 逻辑流：1. 校验 key => 2. 持锁并提前注册取消句柄 => 3. 解析并校验更新目标 => 4. 强制准备主包 => 5. 原子确认版本替换。
 // @MCP:tool
 // @MCP:name update_mod
+// @MCP:group mod
 // @MCP:description 将已安装的 Thunderstore Mod 更新到最新可用版本
 // @MCP:domain mod
 // @MCP:access write

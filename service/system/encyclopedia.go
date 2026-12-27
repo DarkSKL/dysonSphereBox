@@ -9,6 +9,7 @@ import encyclopediaHelper "DysonSphereBox/helper/encyclopedia"
 // 使用：MCP 工具 search_encyclopedia；边界：只返回摘要，单次最多 50 条。
 // @MCP:tool
 // @MCP:name search_encyclopedia
+// @MCP:group encyclopedia
 // @MCP:description 检索离线游戏图鉴条目（建筑、物品、配方、科技、资源），返回匹配摘要与总数；只读，不包含完整属性与关联详情
 // @MCP:domain read
 // @MCP:access read
@@ -25,6 +26,7 @@ func SearchEncyclopedia(keyword, kind, tag string, limit int) (encyclopediaHelpe
 // 使用：MCP 工具 get_encyclopedia_entry；边界：只接受已收录的 kind:id，不返回图标资源。
 // @MCP:tool
 // @MCP:name get_encyclopedia_entry
+// @MCP:group encyclopedia
 // @MCP:description 按键（kind:id，如 item:iron-ingot）查询离线图鉴条目详情、属性、关联与科技说明；只读
 // @MCP:domain read
 // @MCP:access read
@@ -39,6 +41,7 @@ func GetEncyclopediaEntry(key string) (encyclopediaHelper.EntryDetail, error) {
 // 使用：MCP 工具 search_encyclopedia_achievements；边界：只读离线资料，不读取 Steam 或玩家存档进度。
 // @MCP:tool
 // @MCP:name search_encyclopedia_achievements
+// @MCP:group encyclopedia
 // @MCP:description 检索离线 Steam 成就说明、达成条件与关联图鉴条目；只读，不读取玩家成就进度
 // @MCP:domain read
 // @MCP:access read

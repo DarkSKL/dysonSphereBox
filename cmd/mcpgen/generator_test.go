@@ -41,6 +41,7 @@ type Service struct{}
 // @MCP:name alpha
 // @MCP:description 第一个工具
 // @MCP:domain read
+// @MCP:group system
 // @MCP:access read
 // @MCP:handler toolAlpha
 // @MCP:param query {"type":"string","maxLength":100}
@@ -51,6 +52,7 @@ func (s *Service) Alpha() {}
 // @MCP:name beta
 // @MCP:description 第二个工具
 // @MCP:domain mod
+// @MCP:group mod
 // @MCP:access write
 // @MCP:destructive true
 // @MCP:handler toolBeta
@@ -95,6 +97,7 @@ type ItemList struct {
 // @MCP:name items
 // @MCP:description 返回测试条目列表
 // @MCP:domain read
+// @MCP:group system
 // @MCP:access read
 func ListItems(service *Service) (ItemList, error) {
 	return ItemList{Items: []Item{{Name: "demo"}}}, nil
@@ -227,8 +230,8 @@ func TestRunSupportsCommunityDomain(t *testing.T) {
 	output := string(data)
 	for _, want := range []string{
 		`agentConstant "DysonSphereBox/constant/agent"`,
-		`s.readOnlyDomainSpec("alpha", "第一个工具", agentConstant.DomainCommunity,`,
-		`s.writeSpec("beta", "第二个工具", agentConstant.DomainCommunity,`,
+		`s.readOnlyDomainSpec("alpha", "第一个工具", "system", agentConstant.DomainCommunity,`,
+		`s.writeSpec("beta", "第二个工具", "mod", agentConstant.DomainCommunity,`,
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("generated output missing %q:\n%s", want, output)
@@ -275,6 +278,14 @@ func TestRunValidationErrors(t *testing.T) {
 		wantMsg string
 		wantLoc string
 	}{
+		{
+			name: "invalid group",
+			mutate: func(files map[string]string) {
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "@MCP:group system", "@MCP:group unknown", 1)
+			},
+			wantMsg: "@MCP:group",
+			wantLoc: "contracts.go:",
+		},
 		{
 			name: "missing name",
 			mutate: func(files map[string]string) {

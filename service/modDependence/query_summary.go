@@ -41,6 +41,7 @@ type HeadlessStatusSummary struct {
 // 边界：只读复用环境检测并裁剪字段；检测失败时返回服务错误，不伪造状态。
 // @MCP:tool
 // @MCP:name get_headless_status
+// @MCP:group multiplayer
 // @MCP:description 查询 Nebula 无头服务器环境与进程状态摘要
 // @MCP:domain read
 // @MCP:access read
@@ -123,6 +124,7 @@ type ModUpdateSummaryList struct {
 // 边界：只读取安装器现有快照，不恢复或重启安装任务。
 // @MCP:tool
 // @MCP:name list_install_progress
+// @MCP:group mod
 // @MCP:description 查询安装进度与冲突快照
 // @MCP:domain read
 // @MCP:access read
@@ -150,6 +152,7 @@ func GetInstallProgressSummary(service *InstallerService) (InstallProgressSummar
 // 边界：复用安装器检查逻辑且不绕过缓存，不执行更新、下载或卸载。
 // @MCP:tool
 // @MCP:name check_mod_updates
+// @MCP:group mod
 // @MCP:description 检查已安装 Thunderstore Mod 的可用更新
 // @MCP:domain read
 // @MCP:access read

@@ -19,6 +19,7 @@ import (
 // 边界：目标名称冲突、真实目录未确认或旧目标被外部修改时返回错误，不要求用户先禁用。
 // @MCP:tool
 // @MCP:name rename_blueprint_item
+// @MCP:group blueprint
 // @MCP:description 重命名本地蓝图资源库中的蓝图或文件夹；已启用蓝图会同步迁移游戏侧文件
 // @MCP:domain blueprint
 // @MCP:access write
@@ -68,6 +69,7 @@ func (service *EnvironmentManagerService) renameBlueprintLibraryNode(itemId stri
 // 边界：不弹出确认流程；目标冲突、复制失败、旧目标删除失败或数据库失败时返回错误并阻止本次移动。
 // @MCP:tool
 // @MCP:name move_blueprint_item
+// @MCP:group blueprint
 // @MCP:description 移动本地蓝图资源库中的蓝图或文件夹到目标文件夹；已启用蓝图会同步迁移，不能移动到自身子目录
 // @MCP:domain blueprint
 // @MCP:access write
@@ -127,6 +129,7 @@ func (service *EnvironmentManagerService) moveBlueprintLibraryNode(itemId string
 // 边界：文件夹内存在已启用蓝图时逐个禁用，任一失败则停止删除。
 // @MCP:tool
 // @MCP:name delete_blueprint_item
+// @MCP:group blueprint
 // @MCP:description 删除本地蓝图资源库中的蓝图或文件夹；已启用蓝图会先安全禁用，删除后不可恢复
 // @MCP:domain blueprint
 // @MCP:access write

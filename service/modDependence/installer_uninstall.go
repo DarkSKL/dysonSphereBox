@@ -28,6 +28,7 @@ import (
 // 逻辑流：取得写入许可 => 核对登记与归属 => 执行文件计划和提交 => 返回逐文件处理结果。
 // @MCP:tool
 // @MCP:name uninstall_mod
+// @MCP:group mod
 // @MCP:description 卸载已安装的 Mod
 // @MCP:domain mod
 // @MCP:access write

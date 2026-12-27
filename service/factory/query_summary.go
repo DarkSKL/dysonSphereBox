@@ -23,6 +23,7 @@ type DatasetList struct {
 // 边界：状态码非 OK 时转为 Go 错误；仅返回原版数据集，不暴露全量配方。
 // @MCP:tool
 // @MCP:name list_datasets
+// @MCP:group encyclopedia
 // @MCP:description 列出可用量化数据集（一期仅原版）
 // @MCP:domain read
 // @MCP:access read

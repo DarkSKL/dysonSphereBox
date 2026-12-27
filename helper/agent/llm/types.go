@@ -80,6 +80,8 @@ func (m Message) ReasoningText() string {
 // ToolDef 描述暴露给模型的函数工具。
 // 使用：由 MCP Host 工具清单转换；边界：Parameters 必须是合法 JSON Schema 对象。
 type ToolDef struct {
+	// Group 职责：记录业务分组；使用：本地筛选；边界：不发送给模型。
+	Group string `json:"-"`
 	// Name 职责：函数名；使用：模型 tool_calls 路由；边界：snake_case 唯一。
 	Name string `json:"name"`
 	// Description 职责：函数说明；使用：模型选择工具；边界：不包含敏感配置。

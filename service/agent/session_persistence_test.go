@@ -318,10 +318,10 @@ func TestAgentServiceDeleteRunningSessionSkipsAsyncPersistence(t *testing.T) {
 	}
 }
 
-// TestAgentSessionSystemPromptSentOnlyOnce 验证系统提示词在单个会话中仅首次模型请求发送并随会话持久化。
-// 职责：覆盖首次构建模型历史包含 system 消息、后续请求不再包含、重启恢复后仍保持已发送标记以及不同会话互不影响。
+// TestAgentSessionSystemPromptEveryRound 验证系统提示词在单个会话中每轮发送并兼容历史标记。
+// 职责：覆盖首次构建模型历史包含 system 消息、后续请求继续包含、重启恢复后仍保持已发送标记以及不同会话互不影响。
 // 使用：会话历史构建与持久化回归测试；边界：直接调用 buildLLMHistoryLocked，不发起真实模型请求。
-func TestAgentSessionSystemPromptSentOnlyOnce(t *testing.T) {
+func TestAgentSessionSystemPromptEveryRound(t *testing.T) {
 	db := setupAgentSessionDB(t)
 	service := &AgentService{}
 	first, err := service.CreateSession("系统提示词会话")
@@ -347,13 +347,8 @@ func TestAgentSessionSystemPromptSentOnlyOnce(t *testing.T) {
 	if len(firstHistory) != 2 || firstHistory[0].Role != "system" || firstHistory[0].Content != agentConstant.SystemPrompt {
 		t.Fatalf("first request should include system prompt once: %+v", firstHistory)
 	}
-	if len(secondHistory) != 2 {
-		t.Fatalf("second request history length = %d, want 2", len(secondHistory))
-	}
-	for _, message := range secondHistory {
-		if message.Role == "system" {
-			t.Fatalf("second request should not include system prompt: %+v", secondHistory)
-		}
+	if len(secondHistory) != 3 || secondHistory[0].Content != agentConstant.SystemPrompt || secondHistory[0].Role != "system" {
+		t.Fatalf("missing second prompt: %+v", secondHistory)
 	}
 	var stored agentModel.Session
 	if err := db.Where("id = ?", first.ID).First(&stored).Error; err != nil {
@@ -378,12 +373,9 @@ func TestAgentSessionSystemPromptSentOnlyOnce(t *testing.T) {
 	if restoredState == nil || !restoredFlag {
 		t.Fatalf("restored session systemPromptSent = %t, want true", restoredFlag)
 	}
-	for _, message := range restoredHistory {
-		if message.Role == "system" {
-			t.Fatalf("restored session should not resend system prompt: %+v", restoredHistory)
-		}
+	if len(restoredHistory) != 3 || restoredHistory[0].Content != agentConstant.SystemPrompt {
+		t.Fatalf("missing restored prompt: %+v", restoredHistory)
 	}
-
 	second, err := reloaded.CreateSession("另一个会话")
 	if err != nil {
 		t.Fatalf("create second session: %v", err)

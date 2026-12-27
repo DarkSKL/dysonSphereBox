@@ -32,7 +32,7 @@ type sessionState struct {
 	title string
 	// autoTitle 职责：标识标题是否等待首条用户任务替换；使用：SendMessage 首次写入任务标题；边界：显式传入标题时为 false。
 	autoTitle bool
-	// systemPromptSent 职责：标识当前会话是否已发送系统提示词；使用：buildLLMHistoryLocked 首次请求携带系统提示词，后续跳过；边界：首次构造请求历史时置为 true，并通过会话持久化字段在重启后保留。
+	// systemPromptSent 职责：兼容既有会话记录；使用：记录曾构造提示词；边界：不控制后续发送。
 	systemPromptSent bool
 	// status 职责：运行状态；使用：前端展示；边界：idle/thinking/calling_tool/error。
 	status string
@@ -399,6 +399,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		}
 		groupID := state.activeGroupID
 		history := s.buildLLMHistoryLocked(state)
+		messages := append([]ChatMessage(nil), state.messages...)
 		s.mu.Unlock()
 		s.emitSessionUpdated(state.id)
 
@@ -407,12 +408,9 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 				history[i].ReasoningContent = reasoningByCall[msg.ToolCalls[0].ID]
 			}
 		}
-		tools := s.llmToolDefs()
-		systemPrompt := ""
-		if len(history) > 0 && history[0].Role == "system" {
-			systemPrompt = agentConstant.SystemPrompt
-		}
-		audit.RecordLLMRequest(state.id, groupID, round+1, llmCfg.Model, systemPrompt, history, tools)
+		catalog := toolCatalog{all: s.llmToolDefs()}
+		tools := catalog.visible(messages, groupID, s.runningGroups(state.id)...)
+		audit.RecordLLMRequest(state.id, groupID, round+1, llmCfg.Model, agentConstant.SystemPrompt, history, tools)
 		var apiTrace llm.TraceEvent
 		reply, err := client.CompleteTraced(ctx, history, tools, func(event llm.TraceEvent) {
 			if event.Phase == llm.TracePhaseResponse || event.Phase == llm.TracePhaseError {
@@ -507,7 +505,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			toolContext := agentMCP.WithAgentSessionID(ctx, state.id)
 			toolContext = agentMCP.WithAgentGroupID(toolContext, groupID)
 			toolStartedAt := time.Now()
-			content, isError, callErr := s.callMCPTool(toolContext, name, arguments)
+			content, isError, callErr := catalog.call(toolContext, s, tools, name, arguments)
 			toolDurationMs := time.Since(toolStartedAt).Milliseconds()
 			if callErr != nil {
 				content = fmt.Sprintf(`{"error":"工具协议调用失败：%s"}`, callErr.Error())
@@ -658,13 +656,12 @@ func (s *AgentService) cancelRun(state *sessionState) {
 }
 
 // buildLLMHistoryLocked 将会话消息转换为模型输入。
-// 使用：runLoop 在持有 AgentService.mu 时调用；边界：仅在会话首次请求时加入 system 提示并置位发送标记，后续请求不再发送系统提示词；保留完整工具参数，总字符超限时丢弃较早对话。
+// 使用：持锁构造每轮独立请求；边界：裁剪历史时始终保留系统提示词。
 func (s *AgentService) buildLLMHistoryLocked(state *sessionState) []llm.Message {
 	history := make([]llm.Message, 0, len(state.messages)+1)
-	if !state.systemPromptSent {
-		history = append(history, llm.Message{Role: "system", Content: agentConstant.SystemPrompt})
-		state.systemPromptSent = true
-	}
+
+	history = append(history, llm.Message{Role: "system", Content: agentConstant.SystemPrompt})
+	state.systemPromptSent = true
 	converted := make([]llm.Message, 0, len(state.messages))
 	for _, message := range state.messages {
 		switch message.Role {
