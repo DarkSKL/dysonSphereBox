@@ -80,8 +80,10 @@ const orbAvatar = computed(() => {
         <BlueprintDeliveryCard v-for="item in turn.blueprints" :key="item.taskId" :delivery="item"
           @refresh="chat.refreshTask" @open-library="openLibrary" />
         <SeedTaskCard v-for="item in turn.seedTasks" :key="item.taskId" :delivery="item" @refresh="chat.refreshSeedTask" />
-        <p v-if="i === rows.length - 1 && partial !== null">{{ partial }}</p>
-        <MarkdownContent v-else-if="turn.finalMessage?.content" :content="turn.finalMessage.content" />
+        <MarkdownContent
+          v-if="turn.finalMessage?.content"
+          :content="i === rows.length - 1 && partial !== null ? partial : turn.finalMessage.content"
+        />
       </div>
     </div>
   </article>

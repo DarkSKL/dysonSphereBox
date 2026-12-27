@@ -43,7 +43,7 @@ if %errorlevel% neq 0 (
 
 echo.
 echo [4/4] Running deploy script...
-call deploy\build.bat %VERSION%
+call deploy\build.bat %VERSION% 3
 if %errorlevel% neq 0 (
     echo.
     echo [ERROR] Deploy build failed!
