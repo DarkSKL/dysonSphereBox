@@ -38,6 +38,8 @@ type StatusDTO struct {
 // ProviderProfileDTO 描述单个已保存厂商连接配置的脱敏摘要。
 // 使用：SettingsDTO.Profiles 返回给设置页切换厂商时恢复 Base URL、模型与密钥存在状态；边界：不包含 API Key 明文。
 type ProviderProfileDTO struct {
+	// Efforts 供主控恢复每个模型的思考等级，空值表示默认。
+	Efforts map[string]string `json:"efforts,omitempty"`
 	// Provider 职责：厂商标识；使用：设置页匹配预设与草稿；边界：非空。
 	Provider string `json:"provider"`
 	// BaseURL 职责：该厂商已保存的接口地址；使用：切换厂商时回填；边界：空表示未配置。

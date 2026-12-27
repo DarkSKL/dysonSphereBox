@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import {ArrowUp, Square, ChevronDown, Cpu, LoaderCircle, RefreshCw} from '@lucide/vue'
+import {ArrowUp, Square, ChevronDown, Cpu, LoaderCircle} from '@lucide/vue'
 import type {InputInst} from 'naive-ui'
-import {useMessage} from 'naive-ui'
-import {computed, h, onActivated, onDeactivated, onMounted, reactive, ref, toRefs} from 'vue'
+import ModelPanel from './model-panel.vue'
+import {findAgentProvider} from '../../../services/agent-providers'
+import {effortLabel} from '../../../composables/agent/model-effort'
+import {computed, onActivated, onDeactivated, onMounted, reactive, ref, toRefs} from 'vue'
 import {preferences} from '../../../composables/useControlChat'
 import {modelCatalogKey, useModelCatalog} from '../../../composables/agent/useModelCatalog'
 
@@ -12,75 +14,13 @@ const props = defineProps<{busy: boolean; running?: boolean; initial: boolean; b
 const emit = defineEmits<{stop: []; focus: []; typing: []; send: [question: string]}>()
 const input = ref<InputInst>()
 const {draft} = toRefs(props.buffer ?? reactive({draft: ''}))
-const message = useMessage()
-const {active, catalogs, ensureCatalog, fetchModelsFor, selectActiveModel, refreshActiveConnection} = useModelCatalog()
+const {active, profiles, switching, refreshActiveConnection} = useModelCatalog()
 const open = ref(false)
-const switching = ref(false)
-const refreshing = ref(false)
-const catalog = computed(() => {
-  const key = modelCatalogKey(active.provider, active.baseUrl)
-  return catalogs[key] ?? ensureCatalog(active.provider, active.baseUrl)
+const providerLabel = computed(() => findAgentProvider(active.provider).label)
+const level = computed(() => {
+  const profile = profiles.value.find(p => modelCatalogKey(p.provider, p.baseUrl) === modelCatalogKey(active.provider, active.baseUrl))
+  return effortLabel(profile?.efforts?.[active.model])
 })
-const modelNames = computed(() => {
-  const models = [...catalog.value.models]
-  if (active.model && !models.includes(active.model)) models.unshift(active.model)
-  return models
-})
-const modelLabel = computed(() => active.model || (active.loaded ? '选择模型' : '加载模型…'))
-const options = computed(() => {
-  const result: Array<Record<string, unknown>> = modelNames.value.map(model => ({
-    key: `model:${model}`,
-    label: model,
-    icon: () => h(Cpu, {size: 15}),
-    disabled: switching.value,
-  }))
-  if (result.length) result.push({type: 'divider', key: 'divider'})
-  result.push({
-    key: 'action:refresh',
-    label: refreshing.value || catalog.value.loading ? '正在获取模型列表…' : '刷新模型列表',
-    icon: () => h(RefreshCw, {size: 15}),
-    disabled: refreshing.value || catalog.value.loading,
-  })
-  return result
-})
-
-// =============== 模型菜单操作 ===============
-// 说明：选择模型后立即保存为全局当前模型；刷新列表使用后端已保存的该厂商密钥，不把密钥暴露到前端。
-async function refreshModels(): Promise<void> {
-  if (!active.baseUrl) {
-    message.warning('请先在 AI 设置中配置模型服务')
-    return
-  }
-  refreshing.value = true
-  try {
-    const models = await fetchModelsFor({provider: active.provider, baseUrl: active.baseUrl, apiKey: ''})
-    message.success(models.length ? `已获取 ${models.length} 个模型` : '未获取到可用模型')
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : '获取模型列表失败')
-  } finally {
-    refreshing.value = false
-  }
-}
-
-async function selectOption(key: string | number): Promise<void> {
-  const value = String(key)
-  if (value === 'action:refresh') {
-    await refreshModels()
-    return
-  }
-  if (!value.startsWith('model:')) return
-  const model = value.slice('model:'.length)
-  if (!model || model === active.model || switching.value) return
-  switching.value = true
-  try {
-    await selectActiveModel(model)
-    message.success(`已切换模型：${model}`)
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : '切换模型失败')
-  } finally {
-    switching.value = false
-  }
-}
 
 function submit(): void {
   const question = draft.value.trim()
@@ -121,18 +61,22 @@ onDeactivated(() => { open.value = false })
       @keydown="handleKey"
     />
     <div class="composer-actions">
-      <n-dropdown
-        v-model:show="open" trigger="click" placement="top-start" :options="options"
-        scrollable style="max-height: min(320px, 45vh)"
-        :disabled="switching" keyboard @select="selectOption"
-      >
-        <button type="button" class="model" aria-haspopup="menu" :aria-expanded="open" :title="active.model ? `当前模型：${active.model}` : '选择模型'">
-          <LoaderCircle v-if="switching" class="spin" :size="15" />
-          <Cpu v-else :size="15" />
-          <span class="model-name">{{ modelLabel }}</span>
-          <ChevronDown :size="13" />
-        </button>
-      </n-dropdown>
+      <!-- ~ 模型选择：面板打开时读取本地档案，切换成功后同步所有会话。 -->
+      <n-popover v-model:show="open" trigger="click" placement="top-start" :show-arrow="false"
+        :style="{padding: 0}" @update:show="show => show && refreshActiveConnection()">
+        <template #trigger>
+          <button type="button" class="model" aria-haspopup="dialog" :aria-expanded="open"
+            :title="active.model ? [providerLabel, active.model, level].filter(Boolean).join(' / ') : '选择模型'">
+            <LoaderCircle v-if="switching" class="spin" :size="15" />
+            <Cpu v-else :size="15" />
+            <span v-if="active.model" class="provider">{{ providerLabel }} /</span>
+            <span class="model-name">{{ active.model || (active.loaded ? '选择模型' : '加载模型…') }}</span>
+            <span v-if="level" class="level">{{ level }}</span>
+            <ChevronDown :size="13" />
+          </button>
+        </template>
+        <ModelPanel v-if="open" @close="open = false" />
+      </n-popover>
       <span class="assistant-label">{{ preferences.assistant.trim() || 'AI 助手' }}</span>
       <span class="key-hint">{{ preferences.ctrlEnter ? 'Ctrl + Enter 发送' : 'Shift + Enter 换行' }}</span>
       <button v-if="running" type="button" class="send" aria-label="停止生成" title="停止生成" @click="emit('stop')">
@@ -188,7 +132,7 @@ button {
 }
 .model {
   min-width: 0;
-  max-width: min(260px, 46%);
+  max-width: min(380px, 60%);
   height: 34px;
   padding: 0 13px;
   gap: 7px;
@@ -197,6 +141,8 @@ button {
   background: var(--ds-hover-bg);
   font-size: 13px;
 }
+.model svg, .level { flex: none; }
+.provider, .level { color: var(--ds-text-secondary); white-space: nowrap; }
 .model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model:hover, .model[aria-expanded='true'] { color: var(--ds-brand); background: var(--ds-active-bg); }
 .spin { animation: spin .9s linear infinite; }
@@ -230,12 +176,12 @@ button {
 @container (max-width: 460px) {
   .composer-actions { gap: 5px; }
   .model { gap: 4px; padding-inline: 7px; font-size: 12px; }
-  .model svg:first-child { display: none; }
+  .provider, .model svg:first-child { display: none; }
 }
 @container (max-width: 340px) {
   .composer-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .assistant-label { grid-column: 1 / -1; grid-row: 1; margin-left: 6px; }
-  .model { justify-self: start; }
+  .model { max-width: 100%; justify-self: start; }
 }
 :global(.ds-page-animations-off .composer::before) { transition: none; }
 @media (prefers-reduced-motion: reduce) {

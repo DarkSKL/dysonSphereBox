@@ -64,6 +64,8 @@ type Dependencies struct {
 // 职责：管理配置、内存会话缓存与 SQLite 持久化、后台对话循环、MCP Host 与异步蓝图任务。
 // 边界：会话写入经 helper/agent/store 落库；蓝图任务和运行上下文仍为进程内状态；注册阶段不访问数据库、不启动 MCP。
 type AgentService struct {
+	// configMu 串行化连接切换与模型请求快照，避免跨厂商混用地址和密钥。不得持有会话锁时等待此锁。
+	configMu sync.Mutex
 	// Deps 职责：保存注入的业务服务指针；使用：工具 Handler；边界：不作为 Wails 方法暴露。
 	Deps Dependencies
 	// mu 职责：保护会话集合、全局运行槽位与加载状态；使用：会话读写与运行状态切换；边界：网络与工具调用不持锁。
@@ -168,11 +170,18 @@ func (s *AgentService) autoResumeSettings() (bool, int) {
 // llmConfig 根据当前配置构造 LLM 配置。
 // 使用：SendMessage 校验与 runLoop 创建客户端；边界：不记录 API Key。
 func (s *AgentService) llmConfig() llm.Config {
-	return llm.Config{
+	cfg := llm.Config{
 		BaseURL: s.readConfig(agentConstant.ConfigKeyBaseURL),
 		Model:   s.readConfig(agentConstant.ConfigKeyModel),
 		APIKey:  s.readConfig(agentConstant.ConfigKeyAPIKey),
 	}
+	provider := s.activeProvider()
+	profile := s.providerProfiles()[provider]
+	if agentSettings.SameBaseURL(profile.BaseURL, cfg.BaseURL) {
+		cfg.Effort = profile.Efforts[cfg.Model]
+		cfg.DeepSeek = provider == "deepseek"
+	}
+	return cfg
 }
 
 // configured 判断模型连接是否已配置。
@@ -266,6 +275,41 @@ func (s *AgentService) GetSettings() (SettingsDTO, error) {
 // SaveSettings 校验并保存模型连接与权限设置。
 // 使用：前端设置面板保存时调用；边界：按厂商独立保存档案，APIKey 为空仅在同厂商且 Base URL 未变化时保留旧值，逐项写入失败时按旧值补偿。
 func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	return s.saveSettings(req, "")
+}
+
+// SelectModel 切换已保存的厂商及模型，供主控选择器使用。地址过期时拒绝切换，密钥与权限沿用后端配置。
+func (s *AgentService) SelectModel(provider, baseURL, model, effort string) (SettingsDTO, error) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	settings, err := s.GetSettings()
+	if err != nil {
+		return SettingsDTO{}, err
+	}
+	if strings.TrimSpace(model) == "" || strings.TrimSpace(baseURL) == "" {
+		return SettingsDTO{}, errors.New("请先配置模型服务")
+	}
+	switch effort {
+	case "", "default", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		return SettingsDTO{}, errors.New("无效的思考等级")
+	}
+	for _, profile := range settings.Profiles {
+		if profile.Provider == provider && agentSettings.SameBaseURL(profile.BaseURL, baseURL) {
+			return s.saveSettings(SaveSettingsRequest{
+				Provider: provider, BaseURL: profile.BaseURL, Model: model,
+				AllowModWrite: settings.AllowModWrite, AllowCommunity: settings.AllowCommunity,
+				AllowBlueprintWrite: settings.AllowBlueprintWrite, AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
+			}, effort)
+		}
+	}
+	return SettingsDTO{}, errors.New("模型服务配置已变化，请重新打开选择器")
+}
+
+// saveSettings 统一保存设置和主控选择。空等级保留原值，显式默认清除该模型的覆盖。
+func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string) (SettingsDTO, error) {
 	if core.GLOBAL.DB == nil {
 		return SettingsDTO{}, errors.New("数据库尚未就绪")
 	}
@@ -300,6 +344,7 @@ func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error
 	// 先同步旧激活厂商的档案，再切换或覆盖目标厂商，避免切换后丢失原厂商配置。
 	if oldCfg.BaseURL != "" || oldCfg.Model != "" || oldCfg.APIKey != "" {
 		profiles[oldProvider] = agentSettings.Profile{
+			Efforts: profiles[oldProvider].Efforts,
 			BaseURL: oldCfg.BaseURL,
 			Model:   oldCfg.Model,
 			APIKey:  oldCfg.APIKey,
@@ -312,7 +357,20 @@ func (s *AgentService) SaveSettings(req SaveSettingsRequest) (SettingsDTO, error
 			apiKey = profile.APIKey
 		}
 	}
+	efforts := profiles[provider].Efforts
+	if !agentSettings.SameBaseURL(profiles[provider].BaseURL, baseURL) {
+		efforts = nil
+	}
+	if effort == "default" {
+		delete(efforts, modelName)
+	} else if effort != "" {
+		if efforts == nil {
+			efforts = map[string]string{}
+		}
+		efforts[modelName] = effort
+	}
 	profiles[provider] = agentSettings.Profile{
+		Efforts: efforts,
 		BaseURL: baseURL,
 		Model:   modelName,
 		APIKey:  apiKey,

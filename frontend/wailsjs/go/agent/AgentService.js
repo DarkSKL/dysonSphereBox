@@ -58,6 +58,10 @@ export function SaveSettings(arg1) {
   return window['go']['agent']['AgentService']['SaveSettings'](arg1);
 }
 
+export function SelectModel(arg1, arg2, arg3, arg4) {
+  return window['go']['agent']['AgentService']['SelectModel'](arg1, arg2, arg3, arg4);
+}
+
 export function SendMessage(arg1, arg2) {
   return window['go']['agent']['AgentService']['SendMessage'](arg1, arg2);
 }

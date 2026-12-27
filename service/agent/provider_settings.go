@@ -115,6 +115,7 @@ func (s *AgentService) profilesDTO(profiles agentSettings.Profiles, activeProvid
 	for _, provider := range providers {
 		profile := display[provider]
 		result = append(result, ProviderProfileDTO{
+			Efforts:   profile.Efforts,
 			Provider:  provider,
 			BaseURL:   profile.BaseURL,
 			Model:     profile.Model,
@@ -151,6 +152,8 @@ func (s *AgentService) ListModels(req ListModelsRequest) (ModelListDTO, error) {
 // SetModel 只切换当前全局模型并同步当前厂商档案。
 // 使用：主控或会话输入框的模型列表选择调用；边界：要求模型服务和模型名称已配置，不修改 API Key、Base URL 与工具权限，下一次提问使用新模型。
 func (s *AgentService) SetModel(model string) (SettingsDTO, error) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	if core.GLOBAL.DB == nil {
 		return SettingsDTO{}, errors.New("数据库尚未就绪")
 	}

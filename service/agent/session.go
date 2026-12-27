@@ -349,7 +349,11 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		s.failRun(state, "初始化工具环境失败："+err.Error())
 		return
 	}
+	s.configMu.Lock()
 	llmCfg := s.llmConfig()
+	s.configMu.Unlock()
+	// DeepSeek 工具续轮需要回传当前请求的推理内容。仅在本次运行内按工具调用标识匹配，不跨会话或厂商复用。
+	reasoningByCall := make(map[string]string)
 	client := llm.NewClient(llmCfg)
 	for round := 0; round < agentConstant.MaxToolRounds; round++ {
 		if ctx.Err() != nil {
@@ -375,6 +379,11 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		s.mu.Unlock()
 		s.emitSessionUpdated(state.id)
 
+		for i, msg := range history {
+			if len(msg.ToolCalls) > 0 {
+				history[i].ReasoningContent = reasoningByCall[msg.ToolCalls[0].ID]
+			}
+		}
 		tools := s.llmToolDefs()
 		systemPrompt := ""
 		if len(history) > 0 && history[0].Role == "system" {
@@ -425,6 +434,9 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			}
 			s.emitSessionUpdated(state.id)
 			return
+		}
+		if llmCfg.DeepSeek && llmCfg.Effort != "none" && reply.ReasoningContent != "" && reply.ToolCalls[0].ID != "" {
+			reasoningByCall[reply.ToolCalls[0].ID] = reply.ReasoningContent
 		}
 		infos := make([]ToolCallInfo, 0, len(reply.ToolCalls))
 		for _, call := range reply.ToolCalls {

@@ -147,6 +147,7 @@ export namespace agent {
 	    }
 	}
 	export class ProviderProfileDTO {
+	    efforts?: Record<string, string>;
 	    provider: string;
 	    baseUrl: string;
 	    model: string;
@@ -158,6 +159,7 @@ export namespace agent {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.efforts = source["efforts"];
 	        this.provider = source["provider"];
 	        this.baseUrl = source["baseUrl"];
 	        this.model = source["model"];

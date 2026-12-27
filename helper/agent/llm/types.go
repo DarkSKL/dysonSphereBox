@@ -12,6 +12,10 @@ import (
 // Config 描述一次 OpenAI 兼容接口连接配置。
 // 使用：由 AgentService 从 Agent 分组配置构造客户端；边界：APIKey 只进入请求头，不序列化给前端。
 type Config struct {
+	// Effort 控制本次推理强度，空值时请求省略该字段。
+	Effort string
+	// DeepSeek 指示使用该厂商的思考开关，仅适用于对应连接。
+	DeepSeek bool
 	// BaseURL 职责：接口前缀地址；使用：拼接 /chat/completions；边界：必须为 http/https 地址。
 	BaseURL string
 	// Model 职责：模型名称；使用：请求体 model 字段；边界：不能为空。
@@ -55,7 +59,7 @@ type Message struct {
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	// Name 职责：工具名称；使用：tool 消息可选标记；边界：不参与鉴权。
 	Name string `json:"name,omitempty"`
-	// ReasoningContent 职责：保存模型返回的思考内容字段 reasoning_content；使用：解析响应后写入思考日志；边界：不写回后续模型请求，可能为空。
+	// ReasoningContent 职责：保存模型返回的思考内容字段 reasoning_content；使用：解析响应后写入思考日志；边界：仅在 DeepSeek 同次工具续轮回传，可能为空。
 	ReasoningContent string `json:"reasoning_content,omitempty"`
 	// Reasoning 职责：保存部分兼容接口返回的思考内容字段 reasoning；使用：ReasoningText 作为兜底读取；边界：不写回后续模型请求，可能为空。
 	Reasoning string `json:"reasoning,omitempty"`

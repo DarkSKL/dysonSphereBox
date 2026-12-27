@@ -6,12 +6,15 @@ package settings
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 )
 
 // Profile 描述单个模型服务厂商连接配置。
 // 使用：AgentService 保存和恢复当前激活厂商的 Base URL、模型与密钥；边界：APIKey 只保存在后端配置中，不直接返回前端。
 type Profile struct {
+	// Efforts 按模型保存当前地址的思考等级，未设置时沿用服务默认值。
+	Efforts map[string]string `json:"efforts,omitempty"`
 	// BaseURL 职责：OpenAI 兼容接口基础地址；使用：拼接 /chat/completions 与 /models；边界：空表示该厂商尚未配置。
 	BaseURL string `json:"baseUrl"`
 	// Model 职责：当前选择的模型名称；使用：模型请求体 model 字段；边界：空表示尚未选择模型。
@@ -56,6 +59,7 @@ func Encode(profiles Profiles) (string, error) {
 func Clone(profiles Profiles) Profiles {
 	result := make(Profiles, len(profiles))
 	for provider, profile := range profiles {
+		profile.Efforts = maps.Clone(profile.Efforts)
 		result[provider] = profile
 	}
 	return result

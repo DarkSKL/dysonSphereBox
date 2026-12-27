@@ -2,12 +2,13 @@
 // 说明：在设置页、主控首页和会话输入框之间共享当前激活模型、厂商与模型列表缓存。
 // 使用：页面通过 useModelCatalog 获取状态和操作；模型列表按厂商 + Base URL 缓存到本机 localStorage。
 // 边界：不缓存 API Key；模型列表属于非敏感展示数据，获取失败保留当前模型与已有缓存。
-import {reactive} from 'vue'
+import {reactive, ref} from 'vue'
 import {
-  getAgentStatus,
+  getAgentSettings,
   listAgentModels,
   parseAgentError,
-  setAgentModel,
+  selectAgentModel,
+  type AgentProviderProfile,
   type AgentListModelsRequest,
   type AgentSettings,
   type AgentStatus,
@@ -36,6 +37,9 @@ const active = reactive<ActiveModelConnection>({
   configured: false,
   loaded: false,
 })
+const profiles = ref<AgentProviderProfile[]>([])
+const switching = ref(false)
+let revision = 0
 const catalogs = reactive<Record<string, ModelCatalogEntry>>({})
 
 // =============== 缓存键与本地缓存 ===============
@@ -96,6 +100,8 @@ export function syncActiveConnection(status: AgentStatus): void {
 }
 
 export function syncActiveSettings(settings: AgentSettings): void {
+  revision++
+  profiles.value = settings.profiles ?? []
   active.provider = normalizeProviderId(settings.provider)
   active.baseUrl = normalizeBaseUrl(settings.baseUrl)
   active.model = settings.model.trim()
@@ -108,7 +114,9 @@ export function syncActiveSettings(settings: AgentSettings): void {
 // 使用：主控首页输入框挂载时保证模型下拉与后端配置一致；边界：读取失败时保留上一次缓存状态。
 export async function refreshActiveConnection(): Promise<void> {
   try {
-    syncActiveConnection(await getAgentStatus())
+    const version = ++revision
+    const saved = await getAgentSettings()
+    if (version === revision && !switching.value) syncActiveSettings(saved)
   } catch {
     // 桌面桥接未就绪或临时失败时保持现有显示，发送时仍由后端校验配置。
   }
@@ -116,7 +124,7 @@ export async function refreshActiveConnection(): Promise<void> {
 
 // =============== 模型列表获取 ===============
 // fetchModelsFor 请求后端拉取指定厂商与地址的模型列表。
-// 使用：设置页“获取模型列表”按钮和主控模型菜单刷新操作；边界：APIKey 为空时由后端按同厂商同地址规则复用已保存密钥，失败写入目录错误并不清空旧缓存。
+// 使用：设置页“获取模型列表”按钮；边界：APIKey 为空时由后端按同厂商同地址规则复用已保存密钥，失败写入目录错误并不清空旧缓存。
 export async function fetchModelsFor(input: AgentListModelsRequest): Promise<string[]> {
   const provider = normalizeProviderId(input.provider)
   const baseUrl = normalizeBaseUrl(input.baseUrl)
@@ -142,18 +150,22 @@ export async function fetchModelsFor(input: AgentListModelsRequest): Promise<str
 }
 
 // =============== 输入框模型切换 ===============
-// selectActiveModel 将选中的模型立即保存为全局当前模型。
-// 使用：主控与会话输入框模型菜单；边界：只修改模型名称，不改变厂商、地址、密钥和权限，运行中的会话下一次提问生效。
-export async function selectActiveModel(model: string): Promise<void> {
-  const next = model.trim()
-  if (!next) throw new Error('模型名称不能为空')
-  const saved = await setAgentModel(next)
-  syncActiveSettings(saved)
+// 切换已保存连接，空等级保留该模型的设置。仅在后端写入成功后更新展示。
+export async function selectActiveModel(profile: AgentProviderProfile, model: string, effort = ''): Promise<void> {
+  if (switching.value) return
+  switching.value = true
+  try {
+    syncActiveSettings(await selectAgentModel(profile.provider, profile.baseUrl, model, effort))
+  } finally {
+    switching.value = false
+  }
 }
 
 export function useModelCatalog() {
   return {
     active,
+    profiles,
+    switching,
     catalogs,
     ensureCatalog,
     modelsFor,

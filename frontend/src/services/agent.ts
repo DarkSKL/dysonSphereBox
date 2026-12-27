@@ -26,6 +26,7 @@ export interface AgentStatus {
 }
 
 export interface AgentProviderProfile {
+  efforts?: Record<string, string>
   provider: string
   baseUrl: string
   model: string
@@ -175,6 +176,7 @@ interface AgentServiceBridge {
   GetSettings: () => Promise<AgentSettings>
   SaveSettings: (request: AgentSaveSettingsRequest) => Promise<AgentSettings>
   ListModels: (request: AgentListModelsRequest) => Promise<AgentModelList>
+  SelectModel: (provider: string, baseUrl: string, model: string, effort: string) => Promise<AgentSettings>
   SetModel: (model: string) => Promise<AgentSettings>
   ListTools: () => Promise<AgentToolInfo[]>
   CreateSession: (title: string) => Promise<AgentSession>
@@ -272,6 +274,8 @@ export const getAgentStatus = (): Promise<AgentStatus> => invoke('GetStatus')
 export const getAgentSettings = (): Promise<AgentSettings> => invoke('GetSettings')
 export const saveAgentSettings = (request: AgentSaveSettingsRequest): Promise<AgentSettings> => invoke('SaveSettings', request)
 export const listAgentModels = (request: AgentListModelsRequest): Promise<AgentModelList> => invoke('ListModels', request)
+export const selectAgentModel = (provider: string, baseUrl: string, model: string, effort: string): Promise<AgentSettings> =>
+  invoke('SelectModel', provider, baseUrl, model, effort)
 export const setAgentModel = (model: string): Promise<AgentSettings> => invoke('SetModel', model)
 export const listAgentTools = (): Promise<AgentToolInfo[]> => invoke('ListTools')
 export const createAgentSession = (title = ''): Promise<AgentSession> => invoke('CreateSession', title)

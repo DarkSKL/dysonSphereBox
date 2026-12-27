@@ -5,6 +5,8 @@ package agent
 // 边界：使用临时 SQLite 与本地 httptest 服务，不访问真实厂商接口或用户配置。
 
 import (
+	"DysonSphereBox/helper/agent/llm"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -109,5 +111,60 @@ func TestListModelsReusesSavedKey(t *testing.T) {
 	}
 	if len(result.Models) != 1 || result.Models[0] != "test-model" {
 		t.Fatalf("unexpected models: %#v", result.Models)
+	}
+}
+
+// TestSelectModelEffort 验证主控跨厂商切换和思考设置。使用本机模拟接口检查请求，不访问外部模型。
+func TestSelectModelEffort(t *testing.T) {
+	setupAgentSessionDB(t)
+	service := &AgentService{}
+	payloads := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+			t.Error(err)
+		}
+		payloads <- data
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer server.Close()
+	for _, provider := range []string{"openai", "deepseek"} {
+		if _, err := service.SaveSettings(SaveSettingsRequest{Provider: provider, BaseURL: server.URL, Model: "a", APIKey: provider, AllowCommunity: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ provider, model, level, want, thinking string }{
+		{"openai", "a", "high", "high", ""},
+		{"deepseek", "a", "none", "", "disabled"},
+		{"deepseek", "b", "max", "max", "enabled"},
+		{"openai", "b", "", "", ""},
+		{"openai", "a", "", "high", ""},
+		{"openai", "a", "default", "", ""},
+		{"deepseek", "a", "", "", "disabled"},
+	} {
+		saved, err := service.SelectModel(tc.provider, server.URL, tc.model, tc.level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := service.llmConfig()
+		if cfg.APIKey != tc.provider || !saved.AllowCommunity || cfg.Model != tc.model {
+			t.Fatal("连接或权限错误")
+		}
+		if _, err := llm.NewClient(cfg).Complete(t.Context(), []llm.Message{{Role: "user", Content: "test"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		body := <-payloads
+		effort, _ := body["reasoning_effort"].(string)
+		thinking, _ := body["thinking"].(map[string]any)
+		mode, _ := thinking["type"].(string)
+		if effort != tc.want || mode != tc.thinking || (tc.want == "" && body["reasoning_effort"] != nil) {
+			t.Fatalf("%+v: %v", tc, body)
+		}
+	}
+	if _, err := service.SelectModel("openai", server.URL+"/changed", "a", "low"); err == nil {
+		t.Fatal("不应切换到过期地址")
+	}
+	if _, err := service.SelectModel("openai", server.URL, "a", "bad"); err == nil {
+		t.Fatal("不应接受非法等级")
 	}
 }

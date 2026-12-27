@@ -41,6 +41,10 @@ func NewClient(cfg Config) *Client {
 // chatRequest 描述请求体。
 // 使用：Complete 序列化；边界：不包含流式参数。
 type chatRequest struct {
+	// Effort 指定兼容接口推理强度，默认不发送。
+	Effort string `json:"reasoning_effort,omitempty"`
+	// Thinking 仅在显式选择 DeepSeek 思考模式时发送。
+	Thinking map[string]string `json:"thinking,omitempty"`
 	// Model 职责：模型名；使用：服务端路由；边界：非空。
 	Model string `json:"model"`
 	// Messages 职责：对话历史；使用：模型上下文；边界：按顺序传递。
@@ -82,7 +86,15 @@ func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools [
 	if strings.TrimSpace(c.cfg.BaseURL) == "" || strings.TrimSpace(c.cfg.Model) == "" {
 		return Message{}, errors.New("模型连接未配置")
 	}
-	body := chatRequest{Model: c.cfg.Model, Messages: messages, Stream: false}
+	body := chatRequest{Model: c.cfg.Model, Messages: messages, Stream: false, Effort: c.cfg.Effort}
+	if c.cfg.DeepSeek && c.cfg.Effort != "" {
+		if c.cfg.Effort == "none" {
+			body.Effort = ""
+			body.Thinking = map[string]string{"type": "disabled"}
+		} else {
+			body.Thinking = map[string]string{"type": "enabled"}
+		}
+	}
 	if len(tools) > 0 {
 		body.Tools = make([]ToolDefEnvelope, 0, len(tools))
 		for _, tool := range tools {

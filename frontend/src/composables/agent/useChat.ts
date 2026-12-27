@@ -6,7 +6,7 @@
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {taskInProgress} from './chat-message-model'
-import {syncActiveConnection, useModelCatalog} from './useModelCatalog'
+import {syncActiveConnection, syncActiveSettings, useModelCatalog} from './useModelCatalog'
 import {
   cancelAgentSession,
   createAgentSession,
@@ -448,6 +448,7 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
       })
       if (disposed) return
       settings.value = saved
+      syncActiveSettings(saved)
       hasApiKey.value = saved.hasApiKey
       settingsForm.value = {
         ...form,
