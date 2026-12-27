@@ -11,6 +11,7 @@ import {requestBlueprintLibrary} from '../../../services/dysonSphere/blueprint-n
 import MarkdownContent from '../../../pages/agent/MarkdownContent.vue'
 import ExecutionLog from './execution-log.vue'
 import ReplyResults from './reply-results.vue'
+import JoinRoomTask from './join-room-task.vue'
 import RoomTask from './room-task.vue'
 import {examples} from './examples'
 import {useRoomProjection} from '../../../composables/multiplayer/useMultiplayerState'
@@ -31,6 +32,16 @@ const {preferences, turns, chat} = useControlChat()
 // =============== 联机任务 ===============
 // 同一房间多次进出仅保留最后一张实时卡片；激活时校准快照，平时由联机事件驱动。
 const {state: roomState, restore} = useRoomProjection()
+function joinReady(turn: AgentChatGroup): boolean {
+  if (turn.userMessage?.content !== examples.join.question || turn.status !== 'done' || turn.running || turn.hasError ||
+    !turn.finalMessage || turn.steps.some(step => step.isError)) return false
+  const names = turn.steps.map(step => step.toolName)
+  return names[names.length - 1] === 'get_multiplayer_state'
+    && names.indexOf('get_multiplayer_state') < names.length - 1
+    && names.includes('get_bepinex_status') && names.includes('list_installed_mods')
+    && names.lastIndexOf('get_bepinex_status') > names.lastIndexOf('install_bepinex')
+    && names.lastIndexOf('list_installed_mods') > names.lastIndexOf('install_mod')
+}
 const rooms = computed(() => {
   const latest = new Map<string, {turn:string; receipt:NonNullable<ReturnType<typeof roomReceipt>>}>()
   for (const turn of turns.value) {
@@ -59,6 +70,15 @@ const source = computed(() => accountIsAuthenticated.value && accountUser.value?
   : '')
 const {displayedUrl, handleRenderError} = usePreloadedAvatar(source, {identity: () => accountUser.value?.ID})
 const orbAvatar = useOrbAvatar()
+
+// 任务卡片包含入房表单、实时房间与蓝图/量化/种子任务结果。
+function hasTaskCards(turn: AgentChatGroup, index: number): boolean {
+  return (index === rows.value.length - 1 && joinReady(turn))
+    || rooms.value.some(room => room.turn === turn.id)
+    || turn.blueprints.length > 0
+    || turn.quants.length > 0
+    || turn.seedTasks.length > 0
+}
 </script>
 
 <template>
@@ -71,9 +91,9 @@ const orbAvatar = useOrbAvatar()
   <article v-for="(turn, i) in rows" :key="i === rows.length - 1 ? 'latest' : i">
     <div v-if="turn?.userMessage" class="user-row">
       <!-- 长快捷指令默认显示操作范围，展开可核对实际发送的完整步骤。 -->
-      <details v-if="turn.userMessage.content === examples.multiplayer.question" class="question">
-        <summary>{{ examples.multiplayer.summary }}</summary>
-        <p>{{ turn.userMessage.content.slice(examples.multiplayer.summary.length).trim() }}</p>
+      <details v-if="[examples.multiplayer.question, examples.join.question].includes(turn.userMessage.content)" class="question">
+        <summary>{{ turn.userMessage.content.split('\n')[0] }}</summary>
+        <p>{{ turn.userMessage.content.slice(turn.userMessage.content.indexOf('\n')).trim() }}</p>
       </details>
       <p v-else class="question">{{ turn.userMessage.content }}</p>
       <img class="user-avatar" :src="displayedUrl" alt="我" @error="handleRenderError" />
@@ -84,7 +104,7 @@ const orbAvatar = useOrbAvatar()
       <strong v-if="!turn">{{ preferences.assistant.trim() || 'AI 助手' }}</strong>
       <p v-if="!turn">{{ preferences.name.trim() || '工程师' }}，想聊点什么？</p>
       <div v-else :key="turn.id" class="answer">
-        <!-- 活跃任务自行显示进度，普通工具只占一行。最终回复始终在附件之前。 -->
+        <!-- 活跃任务自行显示进度，执行记录位于正文上方，任务卡片置顶吸附后紧跟正文。 -->
         <div v-if="(turn.running || (waiting && i === rows.length - 1)) && showProgress(turn)" class="tool-log" role="status">
           <LoaderCircle class="spinner" :size="14" />{{ turn.running ? turn.statusLabel : '正在思考…' }}
         </div>
@@ -92,14 +112,17 @@ const orbAvatar = useOrbAvatar()
         <div v-else-if="turn.status === 'error' && !turn.finalMessage?.content && !turn.blueprints.length && !turn.seedTasks.length" class="tool-log failed">
           <CircleAlert :size="14" />{{ turn.taskEvents.find(e => e.isError)?.errorMessage || '执行失败，请检查任务条件后重试' }}
         </div>
+        <ExecutionLog v-if="preferences.toolLog && (turn.rounds.length || turn.taskEvents.length)" :turn="turn" />
+        <div v-if="hasTaskCards(turn, i)" class="sticky-tasks">
+          <JoinRoomTask v-if="i === rows.length - 1 && joinReady(turn)" :key="turn.id" />
+          <RoomTask v-for="item in rooms.filter(room => room.turn === turn.id)" :key="item.receipt.id"
+            :receipt="item.receipt" :state="roomState" />
+          <ReplyResults :turn="turn" @refresh="chat.refreshTask" @seed="chat.refreshSeedTask"
+            @library="openLibrary" @retry="emit('retry',$event)" />
+        </div>
         <MarkdownContent v-if="turn.finalMessage?.content"
           :class="{failed:turn.finalMessage.isError || turn.finalMessage.status === 'error'}"
           :content="i === rows.length - 1 && partial !== null ? partial : turn.finalMessage.content" />
-        <RoomTask v-for="item in rooms.filter(room => room.turn === turn.id)" :key="item.receipt.id"
-          :receipt="item.receipt" :state="roomState" />
-        <ReplyResults :turn="turn" @refresh="chat.refreshTask" @seed="chat.refreshSeedTask"
-          @library="openLibrary" @retry="emit('retry',$event)" />
-        <ExecutionLog v-if="preferences.toolLog && (turn.rounds.length || turn.taskEvents.length)" :turn="turn" />
       </div>
     </div>
   </article>
@@ -127,6 +150,15 @@ const orbAvatar = useOrbAvatar()
   border: 1px solid var(--ds-border-subtle);
 }
 .answer { flex: 1; min-width: 0; padding-top: 7px; }
+// 任务卡片随正文正常滚动，暂不启用吸附置顶。
+.sticky-tasks {
+  margin-bottom: 8px;
+  padding: 4px 10px 8px;
+  border: 1px solid var(--ds-brand);
+  border-radius: 6px;
+  background: var(--ds-bg-shell);
+  box-sizing: border-box;
+}
 article + article { margin-top: 28px; }
 p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .question {

@@ -41,7 +41,7 @@ import {
 
 const TASK_LIMIT = 8
 
-export function useAgentChat(takeOpening: () => {question: string; origin?: DOMRect} | undefined) {
+export function useAgentChat(takeOpening?: () => {question: string; origin?: DOMRect} | undefined) {
   const message = useMessage()
   const status = ref<AgentStatus | null>(null)
   const settings = ref<AgentSettings | null>(null)
@@ -524,7 +524,7 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
   }
 
   async function loadInitial(): Promise<void> {
-    const opening = takeOpening()
+    const opening = takeOpening?.()
     origin.value = opening?.origin
     if (!loadedOnce || opening) initializing.value = true
     try {
@@ -550,11 +550,14 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
   }
 
   let skippedFirstActivated = false
+  // 主控首页仅复用设置，不消费首条消息、不加载任务或订阅会话事件。
   onMounted(() => {
+    if (!takeOpening) return
     subscribeEvents()
     void loadInitial()
   })
   onActivated(() => {
+    if (!takeOpening) return
     if (!skippedFirstActivated) {
       skippedFirstActivated = true
       return

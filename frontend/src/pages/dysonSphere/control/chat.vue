@@ -9,6 +9,7 @@ import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {provideControlChat} from '../../../composables/useControlChat'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {useControlPet} from '../../../composables/useControlPet'
+import {CONTROL_HOME_PATH, setControlSessionOpen} from '../../../services/control-navigation'
 import {petState} from '../../../services/box-pet'
 import Dialogue from '../../../components/dysonSphere/control/dialogue.vue'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
@@ -85,7 +86,8 @@ async function newChat(): Promise<void> {
 // 只有明确点击主控才返回入口。
 function back(): void {
   drawer.value = false
-  void router.replace('/dysonSphere/control')
+  setControlSessionOpen(false)
+  void router.replace(CONTROL_HOME_PATH)
 }
 
 function select(id: string): void {
@@ -168,9 +170,16 @@ function leaveChat(): void {
 onDeactivated(leaveChat)
 onBeforeUnmount(leaveChat)
 
+// =============== 主控入口恢复状态 ===============
+// 说明：当前选中会话变化时同步主控入口目标；离开会话页时保留已打开状态供再次进入恢复。
+watch([initializing, activeSessionId], ([loading, id]) => {
+  if (!loading) setControlSessionOpen(Boolean(id))
+}, {immediate: true})
+
 // =============== 首轮过渡 ===============
 // 说明：缓存恢复时只消费一次入口坐标，没有记录时直接显示空白会话。
 onActivated(async () => {
+  if (!initializing.value) setControlSessionOpen(Boolean(activeSessionId.value))
   if (shell.value) {
     narrow.value = shell.value.clientWidth < 880
     observer.observe(shell.value)

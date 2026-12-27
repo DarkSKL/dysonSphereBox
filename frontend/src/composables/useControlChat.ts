@@ -25,8 +25,8 @@ export function takeOpening() {
 export interface Session extends AgentSessionSummary { pinned: boolean }
 const key: InjectionKey<ReturnType<typeof provideControlChat>> = Symbol('control-chat')
 
-export function provideControlChat() {
-  const chat = useAgentChat(takeOpening)
+export function provideControlChat(mode: 'chat' | 'settings' = 'chat') {
+  const chat = useAgentChat(mode === 'chat' ? takeOpening : undefined)
   function updateLabel(id: string, changes: Labels) {
     labels.value[id] = {...labels.value[id], ...changes}
     saveChats()

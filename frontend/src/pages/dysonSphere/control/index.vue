@@ -3,13 +3,15 @@ import {petOverlayVisible} from '../../../services/pet-overlay'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {useOrbAvatar} from '../../../composables/useOrbAvatar'
 import {onActivated, onMounted, ref} from 'vue'
-import {History, MessageSquare} from '@lucide/vue'
+import {History, MessageSquare, Settings} from '@lucide/vue'
 import {listAgentSessions} from '../../../services/agent'
 import {useRouter} from 'vue-router'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
+import ChatSettings from '../../../components/dysonSphere/control/chat-settings.vue'
 import {useControlPet} from '../../../composables/useControlPet'
 import {examples} from '../../../components/dysonSphere/control/examples'
-import {preferences, chatScope, startChat, takeOpening} from '../../../composables/useControlChat'
+import {provideControlChat, chatScope, startChat, takeOpening} from '../../../composables/useControlChat'
+import {setControlSessionOpen} from '../../../services/control-navigation'
 import Flow from '../../../components/dysonSphere/control/flow.vue'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {petActivated, petBusy} from '../../../services/box-pet'
@@ -23,7 +25,8 @@ const projection = useOrbAvatar(640)
 const {petDock, settled, appearance} = usePagePetDock()
 const router = useRouter()
 const {wake, listen} = useControlPet()
-const suggestions = [examples.catalog, examples.recipe, examples.multiplayer]
+const {chat, preferences} = provideControlChat('settings')
+const suggestions = [examples.catalog, examples.recipe, examples.multiplayer, examples.join]
 const entry = ref<HTMLElement>()
 const opening = ref(false)
 const hasHistory = ref(false)
@@ -31,12 +34,16 @@ const hasHistory = ref(false)
 // 只有后端已有会话时提供继续入口，缓存恢复时重新检查。
 async function refreshHistory() {
   try {
-    hasHistory.value = (await listAgentSessions()).length > 0
+    chat.sessions.value = await listAgentSessions()
+    hasHistory.value = chat.sessions.value.length > 0
   } catch {
     hasHistory.value = false
   }
 }
-onMounted(refreshHistory)
+onMounted(() => {
+  setControlSessionOpen(false)
+  void refreshHistory()
+})
 let firstActivation = true
 onActivated(() => {
   if (!firstActivation) void refreshHistory()
@@ -85,9 +92,16 @@ async function send(question: string): Promise<void> {
         </button>
       </div>
     </div>
-    <button class="enter-chat" type="button" title="进入主控对话页面" @click="router.push('/dysonSphere/control/chat')">
-      <component :is="hasHistory ? History : MessageSquare" :size="15" />{{ hasHistory ? '继续上次对话' : '进入对话' }}
-    </button>
+    <!-- 右上角设置直接打开共享面板，保留首页输入内容。 -->
+    <div class="home-actions">
+      <button type="button" title="进入主控对话页面" @click="router.push('/dysonSphere/control/chat')">
+        <component :is="hasHistory ? History : MessageSquare" :size="15" />{{ hasHistory ? '继续上次对话' : '进入对话' }}
+      </button>
+      <button class="settings" type="button" title="AI 设置" aria-label="AI 设置" aria-haspopup="dialog" @click="chat.openSettings()">
+        <Settings :size="18" />
+      </button>
+    </div>
+    <ChatSettings />
     <div ref="petDock" class="control-pet-dock">
       <!-- 桌面小球可见时以静态球面投影保留停靠点，避免启动第二个动画实例。 -->
       <Transition name="project" :css="pageAnimationsEnabled">
@@ -184,7 +198,9 @@ async function send(question: string): Promise<void> {
 @container (max-width: 460px) {
   .control-pet-dock { left: 82%; }
 }
-.enter-chat { position: absolute; right: 20px; top: 16px; border-color: transparent; background: transparent; }
+.home-actions { position: absolute; right: 20px; top: 16px; display: flex; gap: 4px; z-index: 1; }
+.home-actions button:not(:hover) { border-color: transparent; background: transparent; }
+.home-actions .settings { width: 34px; padding: 0; justify-content: center; border-radius: 4px; }
 
 .dialogue {
   position: absolute;

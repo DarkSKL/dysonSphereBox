@@ -68,7 +68,7 @@ function name(tool: string): string {
 </template>
 
 <style scoped lang="scss">
-.execution { color:var(--ds-text-secondary); font-size:13px; margin-top:6px; }
+.execution { color:var(--ds-text-secondary); font-size:13px; margin-bottom:6px; }
 .toggle, summary { display:flex; gap:7px; align-items:center; min-height:32px; cursor:pointer; }
 .toggle:hover, summary:hover { color:var(--ds-brand); }
 .rotated, details[open] > summary > svg:last-child { transform:rotate(90deg); }
