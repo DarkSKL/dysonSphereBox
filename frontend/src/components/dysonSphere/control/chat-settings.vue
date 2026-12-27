@@ -138,7 +138,7 @@ async function exportChat(): Promise<void> {
           <h3>交互行为</h3>
           <label>聚焦输入框时唤醒<n-switch v-model:value="preferences.wake" @update:value="saveChats" /></label>
           <label>输入时显示倾听表情<n-switch v-model:value="preferences.listen" @update:value="saveChats" /></label>
-          <label>主控页自动休眠<n-select v-model:value="preferences.idle" style="width:120px"
+          <label>小球自动休眠<n-select v-model:value="preferences.idle" style="width:120px"
             :options="[0,30,90,180,300].map(value => ({value,label:value ? value+' 秒' : '关闭'}))" @update:value="saveChats" /></label>
         </template>
         <template v-else-if="page.id === 'data'">

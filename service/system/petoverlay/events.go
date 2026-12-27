@@ -32,6 +32,11 @@ func (c *petOverlayController) onCommand(args ...interface{}) {
 		return
 	}
 	switch action {
+	case "expression":
+		// 标识仅传给悬浮页，由共享表情表校验；限制长度避免异常消息占用队列。
+		if len(value) > 48 {
+			return
+		}
 	case "sync", "show", "hide", "restore":
 		if value != "" {
 			return
@@ -175,6 +180,8 @@ func (c *petOverlayController) applyEvent(event petOverlayEvent, now time.Time) 
 		}
 	case "enabled", "independent", "passthrough":
 		c.setPreference(event.action, event.value == "true")
+	case "expression":
+		c.expression = event.value
 	case "motion":
 		c.motion = event.value == "true"
 	case "show", "hide", "toggleVisible":

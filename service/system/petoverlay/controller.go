@@ -89,6 +89,8 @@ type petOverlayController struct {
 	window petMainWindow
 	policy petOverlayPolicy
 	motion bool
+	// 当前表情只用于同步窗口画面，不写入偏好或布局快照。
+	expression string
 	// receiveState 由首次 sync 开启，避免 Wails 页面装载前投递状态。
 	receiveState bool
 	lastState    petOverlayState
@@ -223,7 +225,7 @@ func (c *petOverlayController) updateNative(now time.Time) {
 	options := petwindow.Options{
 		// 收回后结束本轮原生交互，临时隐藏仍允许快捷键唤回。
 		Enabled: visible || p.Hidden, Visible: visible, Independent: p.Independent,
-		Passthrough: p.Passthrough, Size: p.Size, Motion: c.motion,
+		Passthrough: p.Passthrough, Size: p.Size, Motion: c.motion, Expression: c.expression,
 	}
 	if c.nativeExit == nil {
 		if !options.Enabled || c.nativeFailures > maxNativeRetries || now.Before(c.nativeRetryAt) {

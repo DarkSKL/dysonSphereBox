@@ -26,6 +26,8 @@ type Options struct {
 	Size string `json:"size"`
 	// Motion 同步页面动画选项，隐藏时控制器另行停止绘制。
 	Motion bool
+	// Expression 传递主窗的临时表情标识，不参与持久化。
+	Expression string
 	// Snapshot 只用于本轮首次挂载，首帧前的替换消息须保留它，后续更新留空。
 	Snapshot string
 }
@@ -54,6 +56,8 @@ type pageState struct {
 	Size string `json:"size"`
 	// Motion 同步主窗的动画偏好，暂停状态仍由页面处理。
 	Motion bool `json:"motion"`
+	// Expression 由页面按表情目录校验，未知标识恢复默认陪伴。
+	Expression string `json:"expression"`
 	// Snapshot 只在首次状态下发时填入保存的位置与工具信息。
 	Snapshot string `json:"snapshot"`
 }

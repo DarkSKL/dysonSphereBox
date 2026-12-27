@@ -1,16 +1,12 @@
-import {computed, inject, provide, ref, watch, type InjectionKey} from 'vue'
+import {computed, inject, provide, watch, type InjectionKey} from 'vue'
 import {useAgentChat} from './agent/useChat'
 import {buildAgentChatGroups} from './agent/chat-message-model'
 import {getAgentSession, type AgentSessionSummary} from '../services/agent'
-import {verifiedAccountSession} from '../services/system/account'
+import {chatScope, defaults, labels, preferences, saveChats, storageFailed, type Labels} from '../services/control-preferences'
+export {chatScope, preferences} from '../services/control-preferences'
 
 // =============== 主控首条提问 ===============
 // 说明：只在内存中跨页传递一次，切换账号时丢弃，历史由 AgentService 管理。
-export const chatScope = computed(() => {
-  const account = verifiedAccountSession.value
-  return 'dsbox:control:v1:' + (account ? JSON.stringify([account.serverKey, account.subjectId]) : 'guest')
-})
-
 let opening: {question: string; origin?: DOMRect} | undefined
 watch(chatScope, () => { opening = undefined }, {flush: 'sync'})
 
@@ -27,32 +23,7 @@ export function takeOpening() {
 // =============== 主控会话视图 ===============
 // 说明：每个聊天页共享一套事件订阅。仅偏好和会话别名写入本地，消息始终读取后端。
 export interface Session extends AgentSessionSummary { pinned: boolean }
-interface Labels {title?: string; pinned?: boolean}
 const key: InjectionKey<ReturnType<typeof provideControlChat>> = Symbol('control-chat')
-
-// 主控和会话共用显示偏好，避免缓存页面保留上个账号的称呼。
-const defaults = {stream: true, toolLog: true, expanded: true, ctrlEnter: false, name: '工程师', assistant: 'AI 助手', wake: true, listen: true, idle: 90}
-export const preferences = ref({...defaults})
-const labels = ref<Record<string, Labels>>({})
-const storageFailed = ref(false)
-const storageKey = computed(() => chatScope.value + ':display')
-watch(storageKey, name => {
-  storageFailed.value = false
-  labels.value = {}
-  preferences.value = {...defaults}
-  try {
-    const saved = JSON.parse(localStorage.getItem(name) || '{}')
-    labels.value = saved.labels ?? {}
-    Object.assign(preferences.value, saved.preferences)
-  } catch { storageFailed.value = true }
-}, {immediate: true, flush: 'sync'})
-
-function saveChats() {
-  try {
-    localStorage.setItem(storageKey.value, JSON.stringify({preferences: preferences.value, labels: labels.value}))
-    storageFailed.value = false
-  } catch { storageFailed.value = true }
-}
 
 export function provideControlChat() {
   const chat = useAgentChat(takeOpening)

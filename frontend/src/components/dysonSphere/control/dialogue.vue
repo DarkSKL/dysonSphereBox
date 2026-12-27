@@ -1,12 +1,10 @@
 <script setup lang="ts">
+import {useOrbAvatar} from '../../../composables/useOrbAvatar'
 import {LoaderCircle, CircleAlert} from '@lucide/vue'
 import {computed} from 'vue'
 import {usePreloadedAvatar} from '../../../composables/usePreloadedAvatar'
-import {useThemeMode} from '../../../composables/useThemeMode'
 import {accountIsAuthenticated, accountUser, resolveAvatarUrl} from '../../../services/system/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../../services/system/server'
-import {createRenderer} from '../../../pet/renderer/renderer'
-import {Timeline} from '../../../pet/renderer/timeline'
 import {useControlChat} from '../../../composables/useControlChat'
 import {useRouter} from 'vue-router'
 import {requestBlueprintLibrary} from '../../../services/dysonSphere/blueprint-navigation'
@@ -37,15 +35,7 @@ const source = computed(() => accountIsAuthenticated.value && accountUser.value?
   ? resolveAvatarUrl(accountUser.value.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
   : '')
 const {displayedUrl, handleRenderError} = usePreloadedAvatar(source, {identity: () => accountUser.value?.ID})
-const {themeMode} = useThemeMode()
-const orbAvatar = computed(() => {
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = 96
-  createRenderer(canvas, false)(new Timeline(false).frame(true), {
-    theme: themeMode.value, shape: 'auto', outline: false, excitation: 0, backingScale: 1,
-  })
-  return canvas.toDataURL()
-})
+const orbAvatar = useOrbAvatar()
 </script>
 
 <template>
@@ -61,7 +51,7 @@ const orbAvatar = computed(() => {
       <img class="user-avatar" :src="displayedUrl" alt="我" @error="handleRenderError" />
     </div>
     <div class="assistant-row" :class="{empty: !turn}" :aria-label="turn ? 'AI 回复' : '新对话'">
-      <slot v-if="i === rows.length - 1" />
+      <slot v-if="i === rows.length - 1" :avatar="orbAvatar" />
       <img v-else class="size-10 shrink-0" :src="orbAvatar" alt="AI" />
       <strong v-if="!turn">{{ preferences.assistant.trim() || 'AI 助手' }}</strong>
       <p v-if="!turn">{{ preferences.name.trim() || '工程师' }}，想聊点什么？</p>

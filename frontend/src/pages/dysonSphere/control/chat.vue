@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {petOverlayVisible} from '../../../services/pet-overlay'
 import ChatHistory from '../../../components/dysonSphere/control/chat-history.vue'
 import ChatToolbar from '../../../components/dysonSphere/control/chat-toolbar.vue'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch} from 'vue'
@@ -7,7 +8,7 @@ import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {provideControlChat} from '../../../composables/useControlChat'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {useControlPet} from '../../../composables/useControlPet'
-import {dispatchPetCommand, petState} from '../../../services/box-pet'
+import {petState} from '../../../services/box-pet'
 import Dialogue from '../../../components/dysonSphere/control/dialogue.vue'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 
@@ -110,23 +111,18 @@ watch(turns, () => {
   const el = messages.value
   if (!el || el.scrollHeight - el.clientHeight - el.scrollTop < 64) scrollToReply()
 })
-watch(() => chat.activeSession.value?.status, status => {
-  if (visible.value && activeRunning.value) show(status === 'calling_tool' ? 'working' : 'thinking')
-})
 watch([waiting, visible, activeSessionId], ([running, active, id], previous) => {
   if (!active) return
   if (running) {
-    show(chat.activeSession.value?.status === 'calling_tool' ? 'working' : 'thinking')
     scrollToReply()
     return
   }
   if (!previous[0] || previous[2] !== id) return
   const turn = turns.value[turns.value.length - 1]
-  if (turn?.hasError || error.value) return show('confused', 3200)
+  if (turn?.hasError || error.value) return show(null)
   const reply = turn?.finalMessage?.content
   if (!reply || turn.status === 'canceled') return show(null)
   if (!pageAnimationsEnabled.value || reduced.matches || !preferences.value.stream) return complete()
-  show('humming')
   let count = 0
   function stream(text: string): void {
     const el = messages.value
@@ -143,8 +139,7 @@ watch([waiting, visible, activeSessionId], ([running, active, id], previous) => 
 
 function complete(): void {
   partial.value = null
-  show('happy', 1800)
-  dispatchPetCommand({type: 'action', action: 'burst'})
+  show(null)
 }
 
 // 关闭动效或切页时撤销尚未执行的片段，避免旧回复覆盖下一轮。
@@ -209,8 +204,10 @@ onActivated(async () => {
       <!-- * 依赖：共享助手会话和任务状态 -->
       <!-- * 边界：操作由后端按权限执行 -->
       <div ref="messages" class="messages" role="log" aria-label="对话记录">
-        <Dialogue :waiting="waiting" :partial="partial">
-          <div ref="petDock" class="orb size-10 shrink-0" :data-state="petState" />
+        <Dialogue v-slot="{avatar}" :waiting="waiting" :partial="partial">
+          <div ref="petDock" class="orb size-10 shrink-0" :data-state="petState">
+            <img v-if="petOverlayVisible" class="absolute inset-0 size-full" :src="avatar" alt="AI" />
+          </div>
         </Dialogue>
       </div>
       <footer ref="footer">

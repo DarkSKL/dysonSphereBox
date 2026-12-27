@@ -6,7 +6,7 @@ import {useAppEvent} from '../../composables/useAppEvent'
 import {usePageAnimations} from '../../composables/usePageAnimations'
 import {useThemeMode} from '../../composables/useThemeMode'
 import {createPet, stateLabels, type Pet, type PetState} from '../../pet/renderer'
-import {dispatchPetCommand, petState} from '../../services/box-pet'
+import {dispatchPetCommand, interactWithPet, petActivated, petBusy, petState} from '../../services/box-pet'
 import {
   petOverlayCommandError, petOverlayConnection, petOverlayPending, petOverlayState,
   petOverlayVisible as overlayVisible, sendPetOverlayCommand, syncPetOverlayState,
@@ -21,24 +21,18 @@ const canvas = ref<HTMLCanvasElement>()
 const motionEnabled = ref(false)
 const dockMotion = computed(() => motionEnabled.value && !overlayVisible.value)
 const {destination, outgoing, syncAppearance} = usePetTransition(button, dockMotion)
-const sleeping = computed(() => petState.value === 'sleeping')
-const expression = ref<PetState>('sleeping')
-const fallingAsleep = computed(() => sleeping.value && expression.value === 'drowsy')
+const sleeping = computed(() => !petActivated.value && !petBusy.value)
 const petTitle = computed(() => {
-  if (sleeping.value) {
-    if (fallingAsleep.value) return '盒子宠物 · 正在入睡，双击唤醒'
-    if (expression.value === 'peeking') return '盒子宠物 · 半醒，双击唤醒'
-    return '盒子宠物 · 睡眠中，单击睁一只眼，双击唤醒'
-  }
-  const label = petState.value ? stateLabels[petState.value] : '陪伴中'
-  const greet = motionEnabled.value ? '单击打招呼，' : ''
-  return `盒子宠物 · ${label}，${greet}双击睡眠`
+  const label = stateLabels[petState.value]
+  if (petBusy.value) return '盒子宠物 · 任务反馈 · ' + label
+  return sleeping.value
+    ? `盒子宠物 · ${label}，单击睁一只眼，双击激活`
+    : `盒子宠物 · ${label}，单击随机互动，双击睡眠`
 })
 let pet: Pet | undefined
 let clickTimer: number | undefined
 
 function applyState(state: PetState | null): void {
-  clearClickTimer()
   if (state === 'sleeping') pet?.sleep()
   else pet?.setState(state)
 }
@@ -51,9 +45,8 @@ onMounted(() => {
     initialState: petState.value ?? undefined,
     autoSleep: false,
     onFrame: syncAppearance,
-    onStatus(state, reduced) {
+    onStatus(_state, reduced) {
       motionEnabled.value = !reduced
-      expression.value = state
     },
   })
   pet.setPaused(overlayVisible.value)
@@ -72,6 +65,7 @@ watch(themeMode, theme => pet?.setTheme(theme))
 watch(pageAnimationsEnabled, enabled => pet?.setMotionEnabled(enabled))
 // 同步处理状态，确保紧随其后的短动作作用在新表情上。
 watch(petState, applyState, {flush: 'sync'})
+watch(petBusy, busy => { if (busy) cancelInteraction() }, {flush: 'sync'})
 useAppEvent('pet:action:before', action => pet?.trigger(action))
 
 // 外窗实际出现后让出交互和渲染，收回时继续使用原来的画布、业务表情和时钟。
@@ -95,48 +89,36 @@ function recallPet(): void {
   else sendPetOverlayCommand('restore')
 }
 
-// =============== 唤醒、睡眠与问候 ===============
-// 说明：原生双击先产生两次单击。睡眠时首击立即睁一只眼，清醒时暂缓问候。
-// 双击或业务切换表情时同步撤销计时，避免已经唤醒后又被旧计时器送回睡眠。
-const peekDurationMs = 2000
-const greetingDelayMs = 500
-
+// =============== 唤醒、睡眠与单击互动 ===============
+// 说明：睡眠单击稍后确认，双击时撤销待播放的睁眼动画，直接播放唤醒。
 function clearClickTimer(): void {
   window.clearTimeout(clickTimer)
   clickTimer = undefined
 }
 
 function toggleSleep(): void {
-  if (overlayVisible.value) return
+  clearClickTimer()
+  if (overlayVisible.value || petBusy.value) return
   dispatchPetCommand({type: sleeping.value ? 'wake' : 'sleep'})
 }
 
 function handleClick(event: MouseEvent): void {
-  if (overlayVisible.value) return
-  // 原生按钮用回车、空格或辅助技术激活时不产生鼠标双击。
-  if (event.detail === 0) {
+  if (overlayVisible.value || petBusy.value || event.detail === 2) return
+  if (event.detail === 0 && sleeping.value) {
     toggleSleep()
-    return
-  }
-  if (event.detail !== 1) return
-  clearClickTimer()
-  if (sleeping.value) {
-    // 正在入睡时忽略双击中的第一击，避免唤醒前闪过单眼表情。
-    if (fallingAsleep.value) return
-    // 半醒只是临时表情，保留业务层的睡眠状态。关闭动画时也能显示并按时收起。
-    if (expression.value !== 'peeking') pet?.setState('peeking')
-    clickTimer = window.setTimeout(() => applyState(petState.value), peekDurationMs)
-  } else if (motionEnabled.value) {
+  } else if (sleeping.value) {
+    clearClickTimer()
     clickTimer = window.setTimeout(() => {
       clickTimer = undefined
-      dispatchPetCommand({type: 'action', action: 'greet'})
-    }, greetingDelayMs)
+      if (sleeping.value && !overlayVisible.value) interactWithPet()
+    }, 300)
+  } else {
+    interactWithPet()
   }
 }
 
 function cancelInteraction(): void {
   clearClickTimer()
-  if (sleeping.value && expression.value === 'peeking') pet?.setState('sleeping')
   clearGaze()
 }
 
@@ -147,7 +129,7 @@ let pointerX = 0
 let pointerY = 0
 
 function followPointer(event: PointerEvent): void {
-  if (sleeping.value || !dockMotion.value || !event.isPrimary || event.pointerType === 'touch') return
+  if (petBusy.value || sleeping.value || !dockMotion.value || !event.isPrimary || event.pointerType === 'touch') return
   pointerX = event.clientX
   pointerY = event.clientY
   if (!pointerFrame) pointerFrame = requestAnimationFrame(lookAtPointer)
@@ -156,7 +138,7 @@ function followPointer(event: PointerEvent): void {
 function lookAtPointer(): void {
   pointerFrame = 0
   const host = button.value?.parentElement
-  if (!host || outgoing.value || sleeping.value || !dockMotion.value) return
+  if (!host || outgoing.value || petBusy.value || sleeping.value || !dockMotion.value) return
   const {left, top, width, height} = host.getBoundingClientRect()
   if (!width || !height) return
   const x = pointerX - left - width / 2
@@ -178,28 +160,31 @@ watch(destination, clearGaze)
 <template>
   <!-- ~ 盒子宠物 -->
   <!-- * 说明：在快捷栏和主控页之间移动同一个按钮，保留表情、睡眠和动作进度 -->
-  <!-- * 交互：睡眠时单击短暂睁一只眼，清醒时单击打招呼。双击或使用回车、空格切换唤醒和睡眠 -->
+  <!-- * 交互：睡眠时单击短暂睁一只眼，清醒时单击随机表情，3 秒后回到待机。双击或使用回车、空格切换唤醒和睡眠 -->
   <!-- * 依赖：petState 提供当前显示状态，主题和动效随全局偏好更新 -->
-  <!-- * 边界：睡眠不响应悬停和问候，减少动态效果时仍能切换静态表情 -->
+  <!-- * 边界：任务反馈期间禁止互动，睡眠不响应悬停，减少动态效果时仍能切换静态表情 -->
   <div class="rail-pet-slot">
     <Teleport :to="destination ?? 'body'" :disabled="!destination">
-      <button
-        v-show="!overlayVisible"
-        ref="button"
-        type="button"
-        class="rail-pet"
-        :class="{'is-shrinking': outgoing, 'is-docked': destination}"
-        :style="outgoing"
-        aria-label="盒子宠物"
-        :aria-pressed="!sleeping"
-        :aria-description="sleeping ? '按回车或空格唤醒' : '按回车或空格进入睡眠'"
-        :title="petTitle"
-        @pointercancel="cancelInteraction"
-        @click.stop="handleClick"
-        @dblclick.stop.prevent="toggleSleep"
-      >
-        <canvas ref="canvas" aria-hidden="true" />
-      </button>
+      <Transition name="pet-transfer" :css="motionEnabled">
+        <button
+          v-show="!overlayVisible"
+          ref="button"
+          type="button"
+          class="rail-pet"
+          :class="{'is-shrinking': outgoing, 'is-docked': destination}"
+          :style="outgoing"
+          aria-label="盒子宠物"
+          :aria-pressed="petActivated"
+          :aria-disabled="petBusy"
+          :aria-description="petBusy ? '任务执行期间暂停互动' : sleeping ? '按回车或空格唤醒' : '按回车或空格随机互动'"
+          :title="petTitle"
+          @pointercancel="cancelInteraction"
+          @click.stop="handleClick"
+          @dblclick.stop.prevent="toggleSleep"
+        >
+          <canvas ref="canvas" aria-hidden="true" />
+        </button>
+      </Transition>
     </Teleport>
     <!-- ~ 悬浮宠物收回入口 -->
     <!-- * 说明：宠物在桌面时，快捷栏只显示收回按钮 -->
@@ -222,7 +207,16 @@ watch(destination, clearGaze)
 </template>
 
 <style scoped lang="scss">
+.pet-transfer-enter-active, .pet-transfer-leave-active {
+  transition: opacity .24s, scale .3s cubic-bezier(.2,.8,.3,1.2);
+  pointer-events: none;
+}
+.pet-transfer-enter-from, .pet-transfer-leave-to {
+  opacity: 0;
+  scale: .35;
+}
 .rail-pet-slot {
+  position: relative;
   width: min(56px, calc(var(--app-rail-width) - 4px));
   aspect-ratio: 1;
 }
@@ -264,6 +258,8 @@ watch(destination, clearGaze)
 }
 
 .rail-pet-recall {
+  position: absolute;
+  inset: 0;
   color: var(--ds-text-secondary);
 
   &:disabled {

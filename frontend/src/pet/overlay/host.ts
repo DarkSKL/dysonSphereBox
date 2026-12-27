@@ -8,6 +8,7 @@ export interface HostState {
   passthrough: boolean
   size: PetSize
   motion: boolean
+  expression?: string
   snapshot: string
   /** 各显示器工作区相对于虚拟桌面的比例，首项为首选屏。 */
   workAreas?: WorkArea[]

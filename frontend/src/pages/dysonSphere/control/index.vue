@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import {petOverlayVisible} from '../../../services/pet-overlay'
+import {usePageAnimations} from '../../../composables/usePageAnimations'
+import {useOrbAvatar} from '../../../composables/useOrbAvatar'
 import {onActivated, onMounted, ref} from 'vue'
 import {History, MessageSquare} from '@lucide/vue'
 import {listAgentSessions} from '../../../services/agent'
@@ -9,15 +12,17 @@ import {examples} from '../../../components/dysonSphere/control/examples'
 import {preferences, chatScope, startChat, takeOpening} from '../../../composables/useControlChat'
 import Flow from '../../../components/dysonSphere/control/flow.vue'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
-import {petState} from '../../../services/box-pet'
+import {petActivated, petBusy} from '../../../services/box-pet'
 
 definePage({meta: {layout: 'main', title: '主控', fullBleed: true, pageTransition: 'fade'}})
 
 // =============== 主控场景 ===============
 // 说明：提供宠物落点，进入、离开缓存页时由外壳原地收放，表情和动作不重置。
+const {pageAnimationsEnabled} = usePageAnimations()
+const projection = useOrbAvatar(640)
 const {petDock, settled, appearance} = usePagePetDock()
 const router = useRouter()
-const {wake, listen} = useControlPet(true)
+const {wake, listen} = useControlPet()
 const suggestions = {catalog: examples.catalog, recipe: examples.recipe}
 const entry = ref<HTMLElement>()
 const opening = ref(false)
@@ -83,7 +88,13 @@ async function send(question: string): Promise<void> {
       <component :is="hasHistory ? History : MessageSquare" :size="15" />{{ hasHistory ? '继续上次对话' : '进入对话' }}
     </button>
     <div ref="petDock" class="control-pet-dock">
-      <span v-if="settled && petState === 'sleeping'" class="pet-hint">双击唤醒</span>
+      <!-- 桌面小球可见时以静态球面投影保留停靠点，避免启动第二个动画实例。 -->
+      <Transition name="project" :css="pageAnimationsEnabled">
+        <div v-if="petOverlayVisible" class="projection" aria-hidden="true">
+          <img :src="projection" alt="" />
+        </div>
+      </Transition>
+      <span v-if="settled && !petActivated && !petBusy" class="pet-hint">双击唤醒</span>
     </div>
   </section>
 </template>
@@ -123,6 +134,35 @@ async function send(question: string): Promise<void> {
   opacity: .35;
   pointer-events: none;
   content: '';
+}
+
+.projection {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 0 14px var(--ds-brand-glow));
+}
+.projection img {
+  width: 100%;
+  opacity: .75;
+  mask-image: repeating-linear-gradient(to bottom, black 0 2px, #0004 2px 4px);
+}
+.projection::after {
+  content: '';
+  position: absolute;
+  inset: 93% 22% 0;
+  border: 1px solid var(--ds-brand);
+  border-radius: 50%;
+  background: radial-gradient(ellipse, var(--ds-brand-glow), transparent 70%);
+  box-shadow: 0 0 12px var(--ds-brand-glow);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .project-enter-active,
+  .project-leave-active {
+    transition: opacity .3s, clip-path .3s;
+    clip-path: inset(0);
+  }
+  .project-enter-from, .project-leave-to { opacity: 0; clip-path: inset(100% 0 0); }
 }
 
 .pet-hint {

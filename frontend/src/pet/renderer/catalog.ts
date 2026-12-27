@@ -95,3 +95,6 @@ export const COMPANION_STATES: readonly PetState[] = ['curious', 'bored', 'happy
 export const STILL_EYES = new Set<PetState>(['sleeping', 'peeking', 'powering-down', 'playingDead', 'snore', 'dreaming', 'snooze']);
 // 笑眼本身是闭合的，打招呼时移走指针也要保留弧度，避免自动眨眼压平笑脸。
 export const OWN_BLINK = new Set<PetState>(['waking', 'drowsy', 'spawning', 'humming', 'happy', 'laughing', 'contented', 'dizzy', 'cuddle', 'heartHands', 'nuzzle', 'yawn', 'startled', 'success', 'jump']);
+
+// Agent 任务反馈占用球体时，主窗与悬浮窗使用同一组状态判断交互锁。
+export const AGENT_FEEDBACK_STATES = ['loading', 'retry', 'offline', 'warning', 'failure', 'success'] as const satisfies readonly PetState[];

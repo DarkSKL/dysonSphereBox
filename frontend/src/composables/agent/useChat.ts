@@ -1,3 +1,4 @@
+import {petSending, petSent, petSendFailed} from '../../services/agent-pet'
 // =============== AI 助手聊天状态编排 ===============
 // 说明：维护会话列表、当前会话、设置面板、工具清单与蓝图任务，并订阅后端会话/任务事件。
 // 使用：主控会话仓库调用 useAgentChat；页面只负责渲染与用户交互。
@@ -357,6 +358,7 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
       message.warning('请先配置模型连接')
       return
     }
+    petSending()
     sending.value = true
     error.value = ''
     try {
@@ -378,7 +380,9 @@ export function useAgentChat(takeOpening: () => {question: string; origin?: DOMR
       await refreshStatus()
     } catch (caught) {
       error.value = parseAgentError(caught)
+      petSendFailed(caught)
     } finally {
+      petSent()
       sending.value = false
     }
   }

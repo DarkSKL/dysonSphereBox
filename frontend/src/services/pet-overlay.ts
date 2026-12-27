@@ -25,7 +25,7 @@ export type PetOverlaySetting = ToggleSetting | 'size'
 type PendingCommand = [action: ToggleSetting, value: boolean]
   | [action: 'size', value: PetSize]
   | [action: 'show' | 'hide' | 'restore']
-type PetOverlayCommand = PendingCommand | [action: 'motion', value: boolean]
+type PetOverlayCommand = PendingCommand | [action: 'motion', value: boolean] | [action: 'expression', value: string]
 type Connection = 'syncing' | 'ready' | 'unavailable' | 'timed-out'
 type EventBridge = {EventsOnMultiple?: unknown; EventsEmit?: unknown}
 
@@ -84,7 +84,7 @@ export function sendPetOverlayCommand(...command: PetOverlayCommand): void {
   if (!state.value?.supported || connection.value !== 'ready') return
   const [action, value] = command
   if (action === 'size' && (!isPetSize(value) || value === state.value.size)) return
-  if (action !== 'motion') {
+  if (action !== 'motion' && action !== 'expression') {
     if (pending.value) return
     pending.value = command
     commandError.value = ''

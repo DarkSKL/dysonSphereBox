@@ -428,7 +428,7 @@ func (host *windowHost) sendState() error {
 	options := host.options
 	state := pageState{
 		Visible: host.pageVisible, Independent: options.Independent,
-		Passthrough: host.passthrough, Size: options.Size, Motion: options.Motion,
+		Passthrough: host.passthrough, Size: options.Size, Motion: options.Motion, Expression: options.Expression,
 		ShortcutShift: host.shortcuts.shift, ShortcutError: host.shortcutError,
 	}
 	if host.sentState && host.lastState == state && !host.layoutDirty {

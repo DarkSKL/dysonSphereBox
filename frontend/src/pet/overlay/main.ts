@@ -1,3 +1,4 @@
+import { AGENT_FEEDBACK_STATES, isPetState, type PetState } from '../renderer/catalog'
 import { createPet } from '../renderer'
 import { petSizes } from '../size'
 import { captureOrb } from './capture'
@@ -29,6 +30,9 @@ let layout: Snapshot = { position: defaultPosition, tool: null, sizes: {} }
 let workAreas = normalizedAreas()
 let laidOutScreen = ''
 let open = false
+let expression: PetState | null = null
+let taskLocked = false
+const taskFeedback = new Set<PetState>(AGENT_FEEDBACK_STATES)
 let resizingCenter: Partial<Point> | undefined
 let lastSnapshot = ''
 let snapshotTimer: number | undefined
@@ -154,7 +158,7 @@ function saveSnapshot(): void {
 
 // =============== 环盘与卡片 ===============
 function showRing(next: boolean, keyboard = false): void {
-  if (open === next || (next && !state?.interactive)) return
+  if (open === next || (next && (!state?.interactive || taskLocked))) return
   const returnFocus = !next && ringHost.contains(document.activeElement)
   open = next
   anchor.dataset.state = open ? 'open' : 'floating'
@@ -163,7 +167,7 @@ function showRing(next: boolean, keyboard = false): void {
     pet.setState('idle')
   } else {
     pet.setExcitation(false)
-    if (layout.tool === null) pet.setState(null)
+    if (layout.tool === null || taskLocked) pet.setState(expression)
   }
   if (returnFocus) focusPet()
   petButton.setAttribute('aria-expanded', String(open))
@@ -198,7 +202,7 @@ function closeTool(): void {
   focusPet()
   shell.show(null)
   showRing(false)
-  pet.setState(null)
+  pet.setState(expression)
   renderLayout()
   saveSnapshot()
 }
@@ -215,7 +219,7 @@ const menu = createManagement(management, {
 })
 
 function showManagement(point?: Point): void {
-  if (!state?.interactive || shell.resizing || pointer.blocksMenu) return
+  if (taskLocked || !state?.interactive || shell.resizing || pointer.blocksMenu) return
   showRing(false)
   const orb = circleFor(petButton)
   menu.show(point ?? { x: orb.x + orb.r, y: orb.y }, areaAt(orb), layout.tool !== null, shell.preset)
@@ -224,7 +228,7 @@ function showManagement(point?: Point): void {
 // =============== 球体手势与菜单 ===============
 // 说明：只有松手确认后才持久化位置；拖动预览、焦点丢失和触摸长按由手势模块区分。
 const pointer = bindOrbPointer(petButton, anchor, {
-  enabled: () => !!state?.interactive && !shell.resizing,
+  enabled: () => !taskLocked && !!state?.interactive && !shell.resizing,
   toggle(keyboard) {
     menu.close()
     showRing(!open, keyboard)
@@ -257,7 +261,7 @@ anchor.addEventListener('keydown', event => {
 })
 
 field.addEventListener('pointermove', event => {
-  if (!state?.animated || !event.isPrimary || event.pointerType === 'touch' || pointer.active || shell.resizing || open) return
+  if (taskLocked || !state?.animated || !event.isPrimary || event.pointerType === 'touch' || pointer.active || shell.resizing || open) return
   const { left, top, width, height } = canvas.getBoundingClientRect()
   if (!width || !height) return
   const x = (event.clientX - left - width / 2) / width
@@ -289,7 +293,7 @@ document.addEventListener('keydown', event => {
   if (event.shiftKey && shellRoot.contains(document.activeElement)) {
     event.preventDefault()
     shell.resizeByKey(step.x, step.y)
-  } else if (document.activeElement === petButton) {
+  } else if (!taskLocked && document.activeElement === petButton) {
     event.preventDefault()
     shell.unlock()
     const center = circleFor(petButton)
@@ -335,6 +339,22 @@ function receive(next: HostState): void {
     })
     if (layout.tool !== null) pet.setState('idle')
   }
+  // 轮盘和工具卡片保留指针引导，关闭后恢复主窗最新表情。
+  const incoming = isPetState(next.expression) ? next.expression : null
+  if (incoming !== expression) {
+    const wasLocked = taskLocked
+    expression = incoming
+    taskLocked = expression !== null && taskFeedback.has(expression)
+    if (taskLocked) {
+      pointer.cancel()
+      menu.close()
+      showRing(false)
+      pet.clearGaze()
+      pet.setState(expression)
+    } else if (wasLocked || (!open && layout.tool === null)) {
+      pet.setState(expression)
+    }
+  }
   const canInteract = next.visible && !next.passthrough
   const animated = canInteract && next.motion
   state = { visible: next.visible, interactive: canInteract, animated }
@@ -357,12 +377,18 @@ function receive(next: HostState): void {
     }
     pet.clearGaze()
   }
-  petButton.inert = !canInteract
+  petButton.inert = !canInteract || taskLocked
   if (sizeChanged || topologyChanged) shell.unlock()
 
   // 显隐切换直接定位，避免暂停期间恢复上一次的展开或拖拽过渡。
   if (previous?.visible !== state.visible || previous?.interactive !== canInteract || sizeChanged || topologyChanged) field.dataset.layout = ''
   anchor.hidden = !state.visible
+  // 只缩放画布，保持外窗命中区域和拖动坐标稳定。
+  if (animated && !previous?.visible && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    canvas.animate([{opacity: 0, scale: '.35'}, {opacity: 1, scale: '1'}], {
+      duration: 320, easing: 'cubic-bezier(.2,.8,.3,1.2)',
+    })
+  }
   shell.show(canInteract ? layout.tool : null)
   renderLayout()
   regions.setEnabled(state.visible)
