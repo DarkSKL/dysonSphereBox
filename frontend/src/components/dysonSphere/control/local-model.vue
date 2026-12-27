@@ -15,12 +15,32 @@ const {active, profiles, switching, refreshActiveConnection} = useModelCatalog()
 const message = useMessage()
 const expanded = ref(false)
 const pending = ref(false)
-const kind = ref<'engine' | 'model'>('engine')
-const address = ref('')
-const digest = ref('')
-const filename = ref('')
+const open = ref('')
 const selected = ref('')
-const backends = ['auto','cuda','vulkan','cpu'].map(value => ({value, label:value === 'auto' ? '自动选择' : value === 'vulkan' ? 'Vulkan' : value.toUpperCase()}))
+const labels: Record<string, string> = {cpu:'CPU', vulkan:'Vulkan', cuda:'CUDA'}
+const groups = ['engine', 'model'] as const
+type Kind = typeof groups[number]
+const options = computed(() => {
+  const s = status.value
+  if (!s) return {engine: [], model: []}
+  const engine = ['auto', 'cpu', 'vulkan', 'cuda'].map(value => {
+    const id = value === 'auto' ? s.recommended : value
+    const label = value === 'auto' ? '自动选择 · ' + labels[id] : labels[id]
+    return {value, id, label, installed: s.engines[id], size: s.sizes[id]}
+  })
+  const model = Object.keys(s.sizes).filter(id => id.toLowerCase().endsWith('.gguf'))
+    .sort((a,b) => s.sizes[a] - s.sizes[b])
+    .map(id => ({value:id, id, label:id.slice(0,-5), installed:s.models.includes(id), size:s.sizes[id]}))
+  return {engine, model}
+})
+function size(bytes: number) {
+  return bytes >= 1073741824 ? (bytes / 1073741824).toFixed(2) + ' GiB' : (bytes / 1048576).toFixed(1) + ' MiB'
+}
+const progress = computed(() => {
+  const s = status.value
+  if (!s?.transferId) return 0
+  return Math.min(100, Math.floor(100 * s.bytes / s.sizes[s.transferId]))
+})
 const current = computed(() => active.provider === localProviderId ? active.model : '')
 const models = computed(() => (status.value?.models ?? []).map(value => ({value, label:value})))
 const model = computed(() => [selected.value, current.value, status.value?.loaded].find(name => name && status.value?.models.includes(name)) || models.value[0]?.value || '')
@@ -40,12 +60,27 @@ async function run(action: () => Promise<void>) {
   try { await action() } catch (e) { message.error(parseAgentError(e)) }
   finally { pending.value = false; await refetch() }
 }
-async function install(download: boolean) {
-  const ok = await localModel.install(kind.value, download ? address.value.trim() : '', download ? digest.value.trim() : '', filename.value.trim())
-  if (!ok) return
-  address.value = digest.value = filename.value = ''
-  await refreshActiveConnection()
-  message.success('资源已安装')
+// 下载成功后提交选择，取消和失败保留原值。导入时使用系统文件选择器。
+async function choose(kind: Kind, value: string) {
+  if (busy.value) return
+  await run(async () => {
+    const option = options.value[kind].find(item => item.value === value)
+    if (!option?.installed) {
+      const request = localModel.install(kind, value)
+      const timer = window.setTimeout(() => void refetch(), 200)
+      try {
+        if (!await request) return
+      } finally { window.clearTimeout(timer) }
+      await refreshActiveConnection()
+    }
+    if (value && kind === 'engine') await localModel.setBackend(value)
+    if (value && kind === 'model') selected.value = value
+    open.value = ''
+  })
+}
+function selection(kind: Kind) {
+  const id = kind === 'engine' ? status.value?.backend : model.value
+  return options.value[kind].find(item => item.value === id)?.label || '选择模型'
 }
 async function activate() {
   const profile = profiles.value.find(p => p.provider === localProviderId)
@@ -64,41 +99,41 @@ async function activate() {
     <div class="row">
       <Cpu :size="20" />
       <div class="flex-1 min-w-0">
-        <strong>本地 GGUF</strong><small> · 32K 上下文</small>
+        <strong>本地模型</strong><small> · 32K 上下文</small>
         <div v-if="current">当前使用 · {{ current }}</div>
         <small>{{ state }}</small>
       </div>
       <n-button size="small" @click="expanded = !expanded">{{ expanded ? '收起' : '管理' }}</n-button>
     </div>
     <div v-if="expanded && status" class="body">
-      <label>推理后端（下次加载生效）
-        <n-select :disabled="busy" :options="backends" :value="status.backend" @update:value="v => run(() => localModel.setBackend(v))" />
-      </label>
-      <label>模型
-        <n-select :value="model || null" placeholder="请先安装 GGUF 模型" :options="models" :disabled="busy || !models.length" @update:value="v => selected = v" />
-      </label>
+      <!-- ~ 资源选择：下载期间保留列表，进度跟随实际资源，自动选择与推荐后端共享进度。 -->
+      <div v-for="kind in groups" :key="kind" class="picker">
+        <div class="row justify-between">
+          <strong>{{ kind === 'engine' ? '推理后端' : '模型' }}</strong>
+        </div>
+        <button type="button" class="trigger" :aria-expanded="open === kind" @click="open = open === kind ? '' : kind">
+          <span>{{ selection(kind) }}</span><span aria-hidden="true">{{ open === kind ? '▴' : '▾' }}</span>
+        </button>
+        <div v-if="open === kind" class="choices" @keydown.esc="open = ''">
+          <button v-for="item in options[kind]" :key="item.value" type="button" class="choice"
+            :class="{chosen: item.value === (kind === 'engine' ? status.backend : model)}"
+            :disabled="busy"
+            @click="choose(kind, item.value)">
+            <span class="name">{{ item.label }}</span>
+            <small>{{ size(item.size) }}</small>
+            <small :class="{ready:item.installed}">{{ item.id === status.transferId ? (progress === 100 ? '安装中' : progress + '%') : item.installed ? '已安装' : '未下载' }}</small>
+            <progress v-if="item.id === status.transferId" :value="progress" max="100" :aria-label="item.label" />
+          </button>
+        </div>
+          <n-button text size="small" :disabled="busy || (kind === 'engine' && !!status.loaded)" @click="choose(kind, '')">
+            {{ kind === 'engine' ? '导入 ZIP' : '导入 GGUF' }}
+          </n-button>
+      </div>
       <div class="row">
         <n-button size="small" type="primary" :disabled="busy || !model || !status.installed || current === model" @click="run(activate)">设为当前</n-button>
         <n-button size="small" :disabled="busy || !model || !status.installed" @click="run(() => localModel.load(model))">预加载</n-button>
         <n-button v-if="status.busy || status.loaded" size="small" @click="run(localModel.stop)">{{ status.busy ? '取消任务' : '卸载模型' }}</n-button>
       </div>
-      <!-- ~ 引擎和模型分别安装，网络下载必须验证摘要。 -->
-      <strong>安装资源</strong>
-      <n-radio-group v-model:value="kind" :disabled="busy" @update:value="address = digest = filename = ''">
-        <n-radio-button value="engine">引擎</n-radio-button>
-        <n-radio-button value="model">模型</n-radio-button>
-      </n-radio-group>
-      <small>{{ kind === 'engine' ? '仅安装可信来源的 CPU、Vulkan、CUDA 三合一 ZIP。安装会替换原引擎。' : '请选择支持 32K 上下文和工具调用的单文件 GGUF，导入会复制到本地资源库。' }}</small>
-      <n-button block :disabled="busy || (kind === 'engine' && !!status.loaded)" @click="run(() => install(false))">从本地导入 {{ kind === 'engine' ? 'ZIP' : 'GGUF' }}</n-button>
-      <details>
-        <summary>通过下载链接安装</summary>
-        <div class="inputs">
-          <n-input v-model:value="address" placeholder="HTTPS 文件直链" />
-          <n-input v-model:value="digest" placeholder="发布方提供的 SHA-256" />
-          <n-input v-if="kind === 'model'" v-model:value="filename" placeholder="保存为，例如 model.gguf" />
-          <n-button :disabled="busy || !address.trim() || !digest.trim() || (kind === 'model' ? !filename.trim() : !!status.loaded)" @click="run(() => install(true))">下载并安装</n-button>
-        </div>
-      </details>
     </div>
   </section>
 </template>
@@ -106,8 +141,17 @@ async function activate() {
 <style scoped>
 .local { border: 1px solid var(--ds-border-default); border-radius: 6px; margin-bottom: 12px; padding: 14px; overflow-wrap: anywhere; }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.body, .inputs, label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 12px; }
+.body, .picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 12px; }
 .body { border-top: 1px solid var(--ds-border-subtle); }
 small { color: var(--ds-text-secondary); font-size: 12px; }
-summary { cursor: pointer; }
+.trigger, .choice { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; text-align: left; color: inherit; background: transparent; cursor: pointer; }
+.trigger { justify-content: space-between; }
+.trigger, .choices { border: 1px solid var(--ds-border-default); border-radius: 4px; }
+.choices { max-height: 224px; overflow-y: auto; }
+.choice { position: relative; flex-wrap: wrap; }
+.choice:hover, .chosen { background: var(--ds-bg-panel-elevated); }
+.choice:disabled { cursor: default; }
+.name { flex: 1; min-width: 100px; }
+.ready { color: var(--ds-success); }
+progress { flex-basis: 100%; height: 5px; accent-color: var(--ds-brand); }
 </style>

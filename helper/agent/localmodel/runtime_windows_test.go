@@ -108,7 +108,7 @@ func TestEngineLifecycle(t *testing.T) {
 	}
 }
 
-// TestResourceInstall 验证校验失败、目录穿越、三后端安装与失败保护，不修改实际资源库。
+// TestResourceInstall 验证校验失败、目录穿越、独立后端安装与失败保护，不修改实际资源库。
 func TestResourceInstall(t *testing.T) {
 	root := t.TempDir()
 	var m Manager
@@ -131,14 +131,14 @@ func TestResourceInstall(t *testing.T) {
 		t.Fatal("重复导入覆盖了模型")
 	}
 	archive := filepath.Join(root, "engine.zip")
-	for _, backends := range [][]string{{"cpu", "cuda", "vulkan"}, {"cpu"}} {
+	for _, files := range [][]string{{"llama-server.exe"}, {"llama-server.exe", "ggml-vulkan.dll"}, {"cpu/llama-server.exe", "cuda/llama-server.exe", "vulkan/llama-server.exe"}} {
 		f, err := os.Create(archive)
 		if err != nil {
 			t.Fatal(err)
 		}
 		z := zip.NewWriter(f)
-		for _, backend := range backends {
-			w, err := z.Create(backend + "/llama-server.exe")
+		for _, name := range files {
+			w, err := z.Create(name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,8 +149,11 @@ func TestResourceInstall(t *testing.T) {
 		}
 		f.Close()
 		err = m.Install(root, "engine", archive, "", "", "")
-		if (err == nil) != (len(backends) == 3) || !Installed(root) {
+		if (err == nil) != (len(files) != 3) || !Installed(root, "cpu") {
 			t.Fatal("引擎安装结果异常", err)
 		}
+	}
+	if !Installed(root, "vulkan") || Installed(root, "cuda") {
+		t.Fatal("独立后端安装状态错误")
 	}
 }

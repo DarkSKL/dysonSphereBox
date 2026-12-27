@@ -34,8 +34,8 @@ export function GetStatus() {
   return window['go']['agent']['AgentService']['GetStatus']();
 }
 
-export function InstallLocalResource(arg1, arg2, arg3, arg4) {
-  return window['go']['agent']['AgentService']['InstallLocalResource'](arg1, arg2, arg3, arg4);
+export function InstallLocalResource(arg1, arg2) {
+  return window['go']['agent']['AgentService']['InstallLocalResource'](arg1, arg2);
 }
 
 export function ListBlueprintTasks() {

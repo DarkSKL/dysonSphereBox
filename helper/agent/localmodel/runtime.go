@@ -31,14 +31,15 @@ type Manager struct {
 	users               int
 	closed              bool
 	installing          bool
+	transferID          string
 	bytes               atomic.Int64
 }
 
 // Transfer 返回安装标志与已读取字节数，仅供设置页进度展示。
-func (m *Manager) Transfer() (bool, int64) {
+func (m *Manager) Transfer() (bool, int64, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.installing, m.bytes.Load()
+	return m.installing, m.bytes.Load(), m.transferID
 }
 
 // Backend 规范化后端配置，供保存与加载共用，空值使用自动选择。
@@ -151,14 +152,15 @@ func (m *Manager) Acquire(ctx context.Context, root, model, preference string) (
 
 // start 按选择顺序尝试后端，供首次加载使用，手动模式不自动回退。
 func start(ctx context.Context, root, model, pref string) (*process, llm.Config, string, error) {
-	order := []string{pref}
-	if pref == "auto" {
-		order = []string{"cuda", "vulkan", "cpu"}
-	}
+	order := BackendOrder(pref)
 	var failures []string
 	for _, backend := range order {
 		if ctx.Err() != nil {
 			return nil, llm.Config{}, "", ctx.Err()
+		}
+		if !installedBackend(root, backend) {
+			failures = append(failures, backend+"：未安装引擎")
+			continue
 		}
 		p, cfg, err := startOne(ctx, root, model, backend)
 		if err == nil {

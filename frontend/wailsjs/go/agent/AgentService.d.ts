@@ -18,7 +18,7 @@ export function GetSettings():Promise<agent.SettingsDTO>;
 
 export function GetStatus():Promise<agent.StatusDTO>;
 
-export function InstallLocalResource(arg1:string,arg2:string,arg3:string,arg4:string):Promise<boolean>;
+export function InstallLocalResource(arg1:string,arg2:string):Promise<boolean>;
 
 export function ListBlueprintTasks():Promise<Array<agent.BlueprintTaskDTO>>;
 

@@ -137,7 +137,11 @@ export namespace agent {
 	    }
 	}
 	export class LocalModelDTO {
+	    sizes: Record<string, number>;
+	    engines: Record<string, boolean>;
+	    transferId: string;
 	    installed: boolean;
+	    recommended: string;
 	    models: string[];
 	    backend: string;
 	    loaded: string;
@@ -152,7 +156,11 @@ export namespace agent {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sizes = source["sizes"];
+	        this.engines = source["engines"];
+	        this.transferId = source["transferId"];
 	        this.installed = source["installed"];
+	        this.recommended = source["recommended"];
 	        this.models = source["models"];
 	        this.backend = source["backend"];
 	        this.loaded = source["loaded"];

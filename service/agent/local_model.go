@@ -3,9 +3,11 @@ package agent
 // 文件职责：协调本地推理的资源安装、设置和手动启停。使用：模型管理面板与会话循环。边界：引擎管理仅允许用户操作，连接密钥不返回前端。
 
 import (
+	resourceAPI "DysonSphereBox/apiDefinition/agent"
 	"context"
 	"errors"
-	"strings"
+	"os"
+	"path/filepath"
 
 	agentConstant "DysonSphereBox/constant/agent"
 	"DysonSphereBox/core"
@@ -23,32 +25,75 @@ func (s *AgentService) LocalModelStatus() (LocalModelDTO, error) {
 	}
 	backend, _ := localmodel.Backend(s.readConfig(agentConstant.ConfigKeyLocalBackend))
 	model, running, busy := s.local.Status()
-	installing, n := s.local.Transfer()
-	return LocalModelDTO{Installed: localmodel.Installed(root), Models: localmodel.Models(root), Backend: backend, Loaded: model, Running: running, Busy: busy, Installing: installing, Bytes: n}, nil
+	installing, n, id := s.local.Transfer()
+	sizes := map[string]int64{}
+	engines := map[string]bool{}
+	for key, files := range resourceAPI.LocalEngineResources {
+		engines[key] = localmodel.Installed(root, key)
+		for _, file := range files {
+			sizes[key] += file.Size
+		}
+	}
+	for name, file := range resourceAPI.LocalModelResources {
+		sizes[name] = file.Size
+	}
+	models := localmodel.Models(root)
+	for _, name := range models {
+		if info, e := os.Stat(filepath.Join(root, "models", name)); e == nil {
+			sizes[name] = info.Size()
+		}
+	}
+	return LocalModelDTO{Sizes: sizes, Engines: engines, TransferID: id, Installed: localmodel.Installed(root, backend), Models: models, Backend: backend, Recommended: localmodel.PreferredBackend("auto"), Loaded: model, Running: running, Busy: busy, Installing: installing, Bytes: n}, nil
 }
 
-// InstallLocalResource 安装引擎或模型，空地址打开原生选择器，取消选择不写入资源。
-func (s *AgentService) InstallLocalResource(kind, address, digest, name string) (bool, error) {
+// InstallLocalResource 安装引擎或模型，下载使用内置资源，导入打开原生选择器。
+func (s *AgentService) InstallLocalResource(kind, selection string) (bool, error) {
 	root, err := localmodel.Root()
 	if err != nil {
 		return false, err
 	}
-	address = strings.TrimSpace(address)
+	if kind != "engine" && kind != "model" {
+		return false, errors.New("未知资源类型")
+	}
+	var resource resourceAPI.LocalResource
+	name := ""
 	path := ""
-	if address == "" {
+	if selection != "" {
+		name = selection
+		if kind == "engine" {
+			preference, e := localmodel.Backend(selection)
+			if e != nil {
+				return false, e
+			}
+			name = localmodel.PreferredBackend(preference)
+			if localmodel.Installed(root, name) {
+				return true, nil
+			}
+			resource = resourceAPI.LocalEngineResources[name][0]
+		} else {
+			var ok bool
+			resource, ok = resourceAPI.LocalModelResources[name]
+			if !ok {
+				return false, errors.New("未知模型资源")
+			}
+			if localmodel.CheckModel(root, name) == nil {
+				return true, nil
+			}
+		}
+	} else {
 		if core.GLOBAL.RuntimeContext == nil {
 			return false, errors.New("桌面尚未就绪")
 		}
 		filter := runtime.FileFilter{DisplayName: "GGUF 模型", Pattern: "*.gguf"}
 		if kind == "engine" {
-			filter = runtime.FileFilter{DisplayName: "三合一引擎", Pattern: "*.zip"}
+			filter = runtime.FileFilter{DisplayName: "引擎 ZIP", Pattern: "*.zip"}
 		}
 		path, err = runtime.OpenFileDialog(core.GLOBAL.RuntimeContext, runtime.OpenDialogOptions{Title: "选择可信的本地 AI 资源", Filters: []runtime.FileFilter{filter}})
 		if err != nil || path == "" {
 			return false, err
 		}
 	}
-	err = s.local.Install(root, kind, path, address, strings.TrimSpace(digest), strings.TrimSpace(name))
+	err = s.local.Install(root, kind, path, resource.URL, resource.SHA256, name)
 	if err != nil {
 		return false, err
 	}
@@ -75,10 +120,11 @@ func (s *AgentService) acquireLocal(ctx context.Context, model string) (llm.Conf
 	if err != nil {
 		return llm.Config{}, err
 	}
-	if !localmodel.Installed(root) {
-		return llm.Config{}, errors.New("请先安装完整的三合一引擎")
+	backend, _ := localmodel.Backend(s.readConfig(agentConstant.ConfigKeyLocalBackend))
+	if !localmodel.Installed(root, backend) {
+		return llm.Config{}, errors.New("请先下载或导入对应的本地引擎")
 	}
-	cfg, err := s.local.Acquire(ctx, root, model, s.readConfig(agentConstant.ConfigKeyLocalBackend))
+	cfg, err := s.local.Acquire(ctx, root, model, backend)
 	if err == nil {
 		audit.RecordLocal("使用本地模型", model)
 	}

@@ -1,8 +1,9 @@
 package localmodel
 
-// 文件职责：校验与暂存本地 AI 资源。使用：设置页安装和模型目录查询。边界：仅允许固定目录内的单文件模型及完整三后端包，不执行下载内容。
+// 文件职责：校验与暂存本地 AI 资源。使用：设置页安装和模型目录查询。边界：仅允许固定目录内的单文件模型及独立后端包，不执行下载内容。
 
 import (
+	resourceAPI "DysonSphereBox/apiDefinition/agent"
 	"DysonSphereBox/helper/environment"
 	"DysonSphereBox/helper/modDependence/fileops"
 	"context"
@@ -56,15 +57,45 @@ func Models(root string) []string {
 	return result
 }
 
-// Installed 检查三种后端入口，供安装前后检查，不启动程序。
-func Installed(root string) bool {
-	for _, backend := range []string{"cpu", "cuda", "vulkan"} {
-		info, err := os.Lstat(filepath.Join(root, "engine", backend, "llama-server.exe"))
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return false
+// installedBackend 检查指定后端入口，供安装与运行使用，不启动程序。
+func installedBackend(root, backend string) bool {
+	info, err := os.Lstat(filepath.Join(root, "engine", backend, "llama-server.exe"))
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+// Installed 检查偏好下是否有兼容的已安装引擎，自动模式允许使用已有后端。
+func Installed(root, preference string) bool {
+	for _, backend := range BackendOrder(preference) {
+		if installedBackend(root, backend) {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// packageBackend 识别单后端平铺 ZIP，供导入校验，拒绝混合后端包。
+func packageBackend(dir string) (string, error) {
+	has := func(name string) bool {
+		info, err := os.Stat(filepath.Join(dir, name))
+		return err == nil && info.Mode().IsRegular() && info.Size() > 0
+	}
+	if !has("llama-server.exe") {
+		return "", errors.New("引擎 ZIP 根目录须包含 llama-server.exe")
+	}
+	cuda, vulkan := has("ggml-cuda.dll"), has("ggml-vulkan.dll")
+	if cuda && vulkan {
+		return "", errors.New("请选择单个后端引擎包")
+	}
+	if cuda {
+		if !has("cudart64_12.dll") && !has("cudart64_13.dll") {
+			return "", errors.New("CUDA 引擎包缺少 CUDA 运行库")
+		}
+		return "cuda", nil
+	}
+	if vulkan {
+		return "vulkan", nil
+	}
+	return "cpu", nil
 }
 
 // source 打开用户选定的本地文件或 HTTPS 下载，远程必须提供发布方摘要，拒绝降级跳转。
@@ -81,6 +112,7 @@ func source(ctx context.Context, path, address, digest string) (io.ReadCloser, e
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("Accept", "application/octet-stream")
 	client := http.Client{Timeout: 3 * time.Hour, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if r.URL.Scheme != "https" || len(via) > 8 {
 			return http.ErrUseLastResponse
@@ -138,7 +170,7 @@ func copyResource(ctx context.Context, r io.Reader, path, digest string, limit i
 // Install 管理一次独占安装，供设置页调用。先在同盘暂存并校验，替换引擎失败时恢复旧目录。
 func (m *Manager) Install(root, kind, path, address, digest, name string) error {
 	m.mu.Lock()
-	if m.closed || m.done != nil || m.users != 0 || kind == "engine" && m.proc != nil {
+	if m.closed || m.done != nil || m.users != 0 || kind == "engine" && m.proc != nil && (path != "" || name == m.backend) {
 		m.mu.Unlock()
 		return errors.New("请先停止本地任务并卸载引擎")
 	}
@@ -146,6 +178,9 @@ func (m *Manager) Install(root, kind, path, address, digest, name string) error 
 	m.cancel = cancel
 	m.done = make(chan struct{})
 	m.installing = true
+	if path == "" {
+		m.transferID = name
+	}
 	m.mu.Unlock()
 	defer func() {
 		cancel()
@@ -153,6 +188,7 @@ func (m *Manager) Install(root, kind, path, address, digest, name string) error 
 		close(m.done)
 		m.done = nil
 		m.installing = false
+		m.transferID = ""
 		m.bytes.Store(0)
 		m.mu.Unlock()
 	}()
@@ -209,13 +245,37 @@ func (m *Manager) Install(root, kind, path, address, digest, name string) error 
 		}
 		return os.Rename(staged, dest)
 	}
-	target := filepath.Join(root, "engine")
 	next := filepath.Join(stage, "engine")
-	if err = fileops.ExtractZipArchiveWithContext(ctx, file, next, nil); err != nil {
+	if err = fileops.ExtractZipArchiveWithLimit(ctx, file, next, 1<<30, nil); err != nil {
 		return err
 	}
-	if !Installed(stage) {
-		return errors.New("引擎包须在根目录包含 cpu、vulkan、cuda 三套 llama-server.exe")
+	// CUDA 引擎和运行库共享暂存目录，全部校验完成后一起提交。
+	if path == "" && name == "cuda" {
+		offset := m.bytes.Load()
+		runtime := resourceAPI.LocalEngineResources[name][1]
+		body, err := source(ctx, "", runtime.URL, runtime.SHA256)
+		if err != nil {
+			return err
+		}
+		defer body.Close()
+		archive := filepath.Join(stage, "runtime.zip")
+		if err = copyResource(ctx, body, archive, runtime.SHA256, runtime.Size, func(n int64) { m.bytes.Store(offset + n) }); err != nil {
+			return err
+		}
+		if err = fileops.ExtractZipArchiveWithLimit(ctx, archive, next, 1<<30, nil); err != nil {
+			return err
+		}
+	}
+	backend, err := packageBackend(next)
+	if err != nil {
+		return err
+	}
+	if name != "" && name != backend {
+		return errors.New("引擎包后端与下载配置不一致")
+	}
+	target := filepath.Join(root, "engine", backend)
+	if err = os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

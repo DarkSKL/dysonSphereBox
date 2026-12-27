@@ -116,7 +116,7 @@ func (s *AgentService) profilesDTO(profiles agentSettings.Profiles, activeProvid
 	}
 	delete(display, agentConstant.LocalProvider)
 	if root, err := localmodel.Root(); err == nil {
-		local := agentSettings.Profile{Label: "本地 GGUF", BaseURL: agentConstant.LocalAddress}
+		local := agentSettings.Profile{Label: "本地模型", BaseURL: agentConstant.LocalAddress}
 		for _, name := range localmodel.Models(root) {
 			local.Models = append(local.Models, agentSettings.ModelOption{ID: name})
 		}

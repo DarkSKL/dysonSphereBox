@@ -265,8 +265,17 @@ type ToolInfoDTO struct {
 
 // LocalModelDTO 返回本地资源状态，供设置页展示，不含路径、端口和凭据。
 type LocalModelDTO struct {
-	// Installed 表示三个入口齐全，未验证驱动。
+	// Sizes 记录下载包或用户导入文件的实际字节数。
+	Sizes map[string]int64 `json:"sizes"`
+	// Engines 表示各后端是否已安装。
+	Engines map[string]bool `json:"engines"`
+	// TransferID 标识当前下载项，空值代表无网络下载。
+	TransferID string `json:"transferId"`
+
+	// Installed 表示当前偏好下存在可用的引擎入口。
 	Installed bool `json:"installed"`
+	// Recommended 为自动检测或手动选择的下载后端。
+	Recommended string `json:"recommended"`
 	// Models 为已安装模型文件名，供选择器使用。
 	Models []string `json:"models"`
 	// Backend 为下次加载使用的后端偏好。

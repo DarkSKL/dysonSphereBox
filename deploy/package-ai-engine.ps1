@@ -1,11 +1,10 @@
-# 职责：将同一版本的三套 Windows 运行时打成一个引擎包。
-# 使用：传入已解压、含依赖与许可的三个目录，输出 ZIP 和下载校验值。
+# 职责：将一种 Windows 后端运行时打成独立引擎包。
+# 使用：传入已解压、含依赖与许可的对应目录，输出 ZIP 和下载校验值。
 # 边界：不下载二进制、不收录模型、不覆盖已有发布物。
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$CpuDir,
-    [Parameter(Mandatory)][string]$VulkanDir,
-    [Parameter(Mandatory)][string]$CudaDir,
+    [Parameter(Mandatory)][ValidateSet('cpu','vulkan','cuda')][string]$Backend,
+    [Parameter(Mandatory)][string]$RuntimeDir,
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$OutputZip
 )
@@ -15,7 +14,8 @@ $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 if ([IO.Path]::GetExtension($target) -ne '.zip' -or (Test-Path -LiteralPath $target)) {
     throw '请指定尚不存在的 .zip 输出文件'
 }
-$inputs = [ordered]@{ cpu = $CpuDir; vulkan = $VulkanDir; cuda = $CudaDir }
+$inputs = [ordered]@{}
+$inputs[$Backend] = $RuntimeDir
 $files = [ordered]@{}
 $total = 0L
 foreach ($backend in $inputs.Keys) {
@@ -24,12 +24,13 @@ foreach ($backend in $inputs.Keys) {
         throw "$backend 缺少 llama-server.exe"
     }
     foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse) {
-        if ($file.Extension -eq '.gguf' -or $file.Length -gt 512MB -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        if ($file.Extension -eq '.gguf' -or $file.Length -gt 1GB -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
             throw "不支持打包 $($file.FullName)"
         }
         $total += $file.Length
         $name = $file.FullName.Substring($root.Length).TrimStart('\').Replace('\', '/')
-        $files["$backend/$name"] = $file.FullName
+        if ($name -eq 'manifest.json') { continue }
+        $files[$name] = $file.FullName
     }
 }
 if ($total -gt (2GB - 1MB) -or $files.Count -ge 10000) { throw '超出盒子 ZIP 解压上限，请移除无关文件' }
@@ -41,7 +42,7 @@ try {
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $files[$name], $name)
         }
         $writer = [IO.StreamWriter]::new($zip.CreateEntry('manifest.json').Open())
-        try { $writer.Write((@{version=$Version; backends=@($inputs.Keys)} | ConvertTo-Json)) }
+        try { $writer.Write((@{version=$Version; backend=$Backend} | ConvertTo-Json)) }
         finally { $writer.Dispose() }
     } finally { $zip.Dispose() }
     [IO.File]::Move($temp, $target)
