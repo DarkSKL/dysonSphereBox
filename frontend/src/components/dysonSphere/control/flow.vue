@@ -119,7 +119,7 @@ onBeforeUnmount(stop)
   width: 100%;
   height: 100%;
   pointer-events: none;
-  mask-image: radial-gradient(ellipse 43% 44% at 27% 50%, transparent 16%, rgb(0 0 0 / .08) 52%, black 100%);
+  mask-image: radial-gradient(ellipse 48% 54% at 50% 56%, transparent 18%, rgb(0 0 0 / .12) 56%, black 100%);
   opacity: 0;
 }
 .control-flow.is-visible { opacity: 1; transition: opacity .5s ease; }
