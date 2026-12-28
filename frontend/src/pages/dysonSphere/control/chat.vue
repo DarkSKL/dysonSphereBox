@@ -18,7 +18,7 @@ import {roomReceipt} from '../../../composables/agent/chat-message-model'
 import Dialogue from '../../../components/dysonSphere/control/dialogue.vue'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 
-definePage({meta: {layout: 'main', title: '主控对话', keepAlive: true, fullBleed: true, pageTransition: 'fade'}})
+definePage({meta: {layout: 'main', title: '主控对话', keepAlive: true, fullBleed: true}})
 
 // =============== 单栏会话与长对话溯源 ===============
 // 说明：缓存页仅维护输入、长对话溯源状态与轻量因果动效，离开后停止局部动效，后台会话继续执行。

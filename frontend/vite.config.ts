@@ -7,6 +7,7 @@ import vue from '@vitejs/plugin-vue'
 import Components from 'unplugin-vue-components/vite'
 import {NaiveUiResolver} from 'unplugin-vue-components/resolvers'
 import {modelCompressionPlugin} from './tools/model-compression/vite-plugin.mjs'
+import {petOverlayWatchPlugin} from './tools/pet-overlay-watch.mjs'
 import {barrelImportOptimizerPlugin} from './tools/vite-barrel-optimizer/plugin.mjs'
 
 // 默认头像位于 frontend 外的 client/resources，开发服务器只额外允许读取该目录；
@@ -129,6 +130,7 @@ export default defineConfig(({command}) => ({
         return {code, map: {mappings: ''}}
       },
     },
+    petOverlayWatchPlugin(),
     modelCompressionPlugin(),
     ...vuePlugins(command),
     barrelImportOptimizerPlugin(),

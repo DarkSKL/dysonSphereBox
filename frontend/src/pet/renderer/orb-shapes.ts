@@ -42,6 +42,8 @@ export function isPetShape(value: unknown): value is PetShape {
   return value === 'auto' || value === 'none' || (typeof value === 'string' && Object.hasOwn(glyphs, value))
 }
 
+// =============== 手选球缘图案 ===============
+// 说明：沿用每种图形的遮罩、扫光、轨迹和描边。大面积底纹等比收至球冠。
 const background = new Set(['arch', 'horseshoe', 'blob', 'squircle'])
 const masks = new Map<string, Uint8ClampedArray>()
 
@@ -100,9 +102,9 @@ export function drawShape(s: Surface, p: Pose, id: GlyphId, age: number,
   const data = mask(id, glyph)
   const t = reduced ? .83 : age
   const cycle = t % 2.54
-  let x = 0, y = backdrop ? 0 : .653, angle = 0
+  let x = 0, y = -.91, angle = 0
   let scale = 1
-  let opacity = backdrop ? .79 : 1
+  let opacity = (backdrop ? .79 : 1) * p.power
   let stretch = 1
   switch (id) {
     case 'blob':
@@ -118,24 +120,25 @@ export function drawShape(s: Surface, p: Pose, id: GlyphId, age: number,
       break
     case 'shield': stretch = 1 + .295 * (1 - ease(0, .59, t)); break
     case 'horseshoe': angle = t * .77; break
-    case 'cloud': x = .218 * Math.sin(1.12 * t); y = -.623; break
+    case 'cloud': x = .218 * Math.sin(1.12 * t); y = -.81; break
     case 'teardrop':
       x = p.x + p.gap + .116
-      y = p.y + .324 + .389 * ease(.04, 1.77, cycle)
+      y = -.99 + .26 * ease(.04, 1.77, cycle)
       opacity *= .9
       break
     case 'leaf': stretch = .25 + .75 * Math.abs(Math.cos(3 * Math.log(1 + t))); break
     case 'clover': angle = .08 * Math.cos(t * 3); break
     case 'heart': scale *= .925 + .158 * pulse(t % 2.15, .31, .43); break
-    case 'sparkle': x = .635; y = -.477; scale *= .79 + .33 * pulse(t % 2.15, 0, .53); break
+    case 'sparkle': x = .635; y = -.762; scale *= .79 + .33 * pulse(t % 2.15, 0, .53); break
     case 'star6': angle = .188 * Math.sin(2.31 * t); break
   }
   if (opacity < .005) return
+  if (backdrop) scale *= .31
 
   const cos = Math.cos(angle), sin = Math.sin(angle)
   const dx = w * scale * stretch, dy = h * scale
   // 图形缩放和旋转共用一套采样网格，压缩时连续收窄，避免整列点阵跳变。
-  const step = backdrop ? (outline ? .024 : .031) : (outline ? .018 : .025)
+  const step = (outline ? .018 : .025) * (backdrop ? 3 : 1)
   const nx = Math.max(6, Math.ceil(w / step)), ny = Math.max(6, Math.ceil(h / step))
   const dot = Math.sqrt(dx * dy / (nx * ny)) * (outline || s.small ? .586 : .468)
   const [base, hot] = s.palette.inks[tone]
@@ -168,5 +171,5 @@ export function drawShape(s: Surface, p: Pose, id: GlyphId, age: number,
     s.fill(i === 2 ? hot : base, clamp(opacity * alpha))
   }
   if (id === 'house' && !outline)
-    s.dot(x, y + dy * .44, .033, hot, ease(.38, .83, t))
+    s.dot(x, y + dy * .44, .033, hot, opacity * ease(.38, .83, t))
 }

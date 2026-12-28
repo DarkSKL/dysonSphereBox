@@ -17,7 +17,7 @@ import Flow from '../../../components/dysonSphere/control/flow.vue'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {petActivated, petBusy} from '../../../services/box-pet'
 
-definePage({meta: {layout: 'main', title: '主控', fullBleed: true, pageTransition: 'fade'}})
+definePage({meta: {layout: 'main', title: '主控', fullBleed: true}})
 
 // =============== 主控居中单轴场景 ===============
 // 说明：采用单一中轴构图（纯原生球体 → 问候语 → 与对话页同宽的输入栏 → 快捷入口），
