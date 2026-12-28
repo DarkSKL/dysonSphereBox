@@ -3,14 +3,14 @@ import {petOverlayVisible} from '../../../services/pet-overlay'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {useOrbAvatar} from '../../../composables/useOrbAvatar'
 import {nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
-import {ArrowRight, Settings} from '@lucide/vue'
+import {ArrowRight, PanelLeftOpen, Settings} from '@lucide/vue'
 import {useRouter} from 'vue-router'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 import ChatSettings from '../../../components/dysonSphere/control/chat-settings.vue'
 import {useControlPet} from '../../../composables/useControlPet'
 import {examples} from '../../../components/dysonSphere/control/examples'
 import {
-  chatScope, provideControlChat, startChat, takeChatEntry, takeHomeReturn, takeOpening,
+  chatScope, openChatHistory, provideControlChat, startChat, takeChatEntry, takeHomeReturn, takeOpening,
 } from '../../../composables/useControlChat'
 import {CONTROL_CHAT_PATH, setControlSessionOpen} from '../../../services/control-navigation'
 import Flow from '../../../components/dysonSphere/control/flow.vue'
@@ -30,6 +30,7 @@ const {wake, listen} = useControlPet()
 const {chat, preferences} = provideControlChat('settings')
 const suggestions = [examples.multiplayer, examples.catalog, examples.recipe, examples.join]
 const entry = ref<HTMLElement>()
+const historyBtnRef = ref<HTMLElement>()
 const settingsBtnRef = ref<HTMLElement>()
 const welcomeRef = ref<HTMLElement>()
 const chipsRef = ref<HTMLElement>()
@@ -62,6 +63,12 @@ async function playReverseReturn(): Promise<void> {
       {transform: `translate3d(${dx}px, ${dy}px, 0)`},
       {transform: 'translate3d(0, 0, 0)'},
     ], {duration: 420, easing: easeOut}))
+  }
+  if (historyBtnRef.value) {
+    returnAnimations.push(historyBtnRef.value.animate([
+      {opacity: 0, transform: 'translate3d(-52px, 0, 0) rotate(24deg)'},
+      {opacity: 1, transform: 'translate3d(0, 0, 0) rotate(0deg)'},
+    ], {duration: 290, delay: 125, easing: easeOut, fill: 'backwards'}))
   }
   if (settingsBtnRef.value) {
     returnAnimations.push(settingsBtnRef.value.animate([
@@ -112,6 +119,13 @@ onActivated(() => {
 onDeactivated(cancelReturnAnimations)
 onBeforeUnmount(cancelReturnAnimations)
 
+// =============== 会话列表入口 ===============
+// 说明：复用对话页历史会话面板图标，点击后携带输入台起点进入对话页并展开会话列表。
+function openHistory(): void {
+  openChatHistory(entry.value?.getBoundingClientRect())
+  void router.push(CONTROL_CHAT_PATH)
+}
+
 // =============== 提问发射 ===============
 // 说明：记录问题与输入台起点坐标，提交后进入会话页触发共享元素直移与页面组装动效。
 async function send(question: string): Promise<void> {
@@ -144,7 +158,10 @@ async function send(question: string): Promise<void> {
 
     <!-- ~ 顶部轻操作栏 -->
     <header class="home-topbar">
-      <button ref="settingsBtnRef" class="settings-btn" type="button" title="AI 设置" aria-label="AI 设置" aria-haspopup="dialog" @click="chat.openSettings()">
+      <button ref="historyBtnRef" class="topbar-btn history-btn" type="button" title="打开会话列表" aria-label="打开会话列表" @click="openHistory">
+        <PanelLeftOpen :size="17" />
+      </button>
+      <button ref="settingsBtnRef" class="topbar-btn settings-btn" type="button" title="AI 设置" aria-label="AI 设置" aria-haspopup="dialog" @click="chat.openSettings()">
         <Settings :size="17" />
       </button>
     </header>
@@ -233,7 +250,7 @@ async function send(question: string): Promise<void> {
   z-index: 2;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 12px;
   pointer-events: none;
 
@@ -242,7 +259,7 @@ async function send(question: string): Promise<void> {
   }
 }
 
-.settings-btn {
+.topbar-btn {
   display: grid;
   place-items: center;
   width: 32px;
@@ -529,6 +546,10 @@ async function send(question: string): Promise<void> {
         visibility: hidden !important;
       }
 
+      .history-btn {
+        animation: ds-ctrl-fly-left 190ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+      }
+
       .settings-btn {
         animation: ds-ctrl-fly-right 190ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
       }
@@ -615,6 +636,13 @@ async function send(question: string): Promise<void> {
   to {
     opacity: 0;
     transform: translate3d(18px, 42px, 0) scale(0.93);
+  }
+}
+
+@keyframes ds-ctrl-fly-left {
+  to {
+    opacity: 0;
+    transform: translate3d(-60px, 0, 0) rotate(-24deg);
   }
 }
 

@@ -391,6 +391,13 @@ async function enterChat(): Promise<void> {
   if (entry?.mode === 'prompt' && entry.question) {
     selectedTurnId.value = '__launching__'
   }
+  if (entry?.mode === 'history') {
+    if (narrow.value) drawer.value = true
+    else {
+      preferences.value.expanded = true
+      saveChats()
+    }
+  }
 
   await nextTick()
   updateScrollFlag()

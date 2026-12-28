@@ -9,7 +9,7 @@ export {chatScope, preferences} from '../services/control-preferences'
 // 说明：只在内存中跨页传递一次坐标与触发原因（提问发射 / 历史接续 / 返回主控），切换账号时清空。
 // 边界：不持久化到 localStorage，也不自动重发历史提问。
 export interface ControlTransitionSnapshot {
-  mode: 'prompt'
+  mode: 'prompt' | 'history'
   question?: string
   origin?: DOMRect
 }
@@ -28,6 +28,11 @@ watch(chatScope, () => {
 export function startChat(question: string, origin?: DOMRect): void {
   opening = {question, origin}
   chatEntry = {mode: 'prompt', question, origin}
+}
+
+/** 主控首页点击会话列表入口时记录输入台起点，进入对话页后展开历史会话列表。 */
+export function openChatHistory(origin?: DOMRect): void {
+  chatEntry = {mode: 'history', origin}
 }
 
 /** 对话页点击“返回主控”时记录底部输入框坐标，触发逆向抬升归位动画。 */
