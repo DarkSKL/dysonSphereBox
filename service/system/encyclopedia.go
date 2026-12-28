@@ -11,6 +11,9 @@ import encyclopediaHelper "DysonSphereBox/helper/encyclopedia"
 // @MCP:name search_encyclopedia
 // @MCP:group encyclopedia
 // @MCP:description 检索离线游戏图鉴条目（建筑、物品、配方、科技、资源），返回匹配摘要与总数；只读，不包含完整属性与关联详情
+// @MCP:displayName 搜索游戏图鉴
+// @MCP:prompt 适用场景：当用户需要「搜索游戏图鉴」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolSearchEncyclopedia
@@ -28,6 +31,9 @@ func SearchEncyclopedia(keyword, kind, tag string, limit int) (encyclopediaHelpe
 // @MCP:name get_encyclopedia_entry
 // @MCP:group encyclopedia
 // @MCP:description 按键（kind:id，如 item:iron-ingot）查询离线图鉴条目详情、属性、关联与科技说明；只读
+// @MCP:displayName 查询图鉴条目
+// @MCP:prompt 适用场景：当用户需要「查询图鉴条目」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetEncyclopediaEntry
@@ -43,6 +49,9 @@ func GetEncyclopediaEntry(key string) (encyclopediaHelper.EntryDetail, error) {
 // @MCP:name search_encyclopedia_achievements
 // @MCP:group encyclopedia
 // @MCP:description 检索离线 Steam 成就说明、达成条件与关联图鉴条目；只读，不读取玩家成就进度
+// @MCP:displayName 搜索游戏成就
+// @MCP:prompt 适用场景：当用户需要「搜索游戏成就」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolSearchEncyclopediaAchievements

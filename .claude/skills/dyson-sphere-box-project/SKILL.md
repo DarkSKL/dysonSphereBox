@@ -333,6 +333,7 @@ Any capability that the built-in AI assistant may operate through MCP must be de
   - `@MCP:name`: stable external name in snake_case (`^[a-z][a-z0-9_]*$`); must be unique. Keep existing names when moving code.
   - `@MCP:description`: Chinese description of what the tool does and its important boundaries or side effects; never include secrets, tokens, or user data.
   - `@MCP:domain`: permission domain, one of `read`, `community`, `mod`, `blueprint`, `multiplayer`.
+  - `@MCP:group`: business group for on-demand tool loading, one of `mod`, `blueprint`, `multiplayer`, `community`, `seed`, `encyclopedia`, `system`; required, validated by `cmd/mcpgen`, and independent from the permission `domain`.
   - `@MCP:access`: `read` or `write`. `read` requires `@MCP:domain read` or `@MCP:domain community`; `write` requires a non-`read` domain.
   - `@MCP:destructive`: required for write tools (`true` or `false`); read tools may omit it or set `false` only.
   - `@MCP:handler`: unexported `*AgentService` handler method name that implements the tool; optional only for simple zero-input read-only direct-call queries.
@@ -344,6 +345,7 @@ Any capability that the built-in AI assistant may operate through MCP must be de
 - Keep the generated JSON Schema consistent with the handler's `agentToolkit.Decode` validation and default/range checks. Schemas only guide the model; handlers remain responsible for rejecting unknown fields and invalid values.
 - Write tools must still enforce `allowDomain` permission inside the handler (unless a shared wrapper explicitly owns that check) and must return Chinese error strings.
 - After adding or editing annotations, run `go generate ./service/agent` and then `go test ./service/agent ./cmd/mcpgen`. Do not silence, skip, or hand patch a generation failure.
+- `service/agent/testdata/mcp_tools_baseline.json` is a hand-maintained regression baseline snapshot, not written by `cmd/mcpgen`. When tool metadata or fields change, manually sync that JSON and the `baselineTool` struct/comparison in `service/agent/tools_generated_test.go` (including `group`).
 
 Read-only example:
 
@@ -354,6 +356,7 @@ Read-only example:
 // @MCP:name search_mods
 // @MCP:description 搜索 Thunderstore Mod，返回分页摘要
 // @MCP:domain read
+// @MCP:group mod
 // @MCP:access read
 // @MCP:handler toolSearchMods
 // @MCP:param keyword {"maxLength":100,"minLength":1,"type":"string"}
@@ -370,6 +373,7 @@ Write example:
 // @MCP:name install_mod
 // @MCP:description 从 Thunderstore 解析并安装指定 Mod，支持取消
 // @MCP:domain mod
+// @MCP:group mod
 // @MCP:access write
 // @MCP:destructive false
 // @MCP:handler toolInstallMod

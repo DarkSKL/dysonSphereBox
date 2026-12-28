@@ -74,15 +74,19 @@ type scannedPackage struct {
 // toolRecord 职责：描述一个经校验的 MCP 工具契约。
 // 使用：renderSource；边界：字段均为生成注册代码所需的最小元数据。
 type toolRecord struct {
-	Name        string
-	Description string
-	Group       string
-	Domain      string
-	ReadOnly    bool
-	Destructive bool
-	Schema      string
-	Handler     string
-	Pos         token.Position
+	Name         string
+	DisplayName  string
+	Description  string
+	Group        string
+	Domain       string
+	Prompt       string
+	Dependencies []string
+	Hidden       bool
+	ReadOnly     bool
+	Destructive  bool
+	Schema       string
+	Handler      string
+	Pos          token.Position
 	// ContractDir/ContractPackage/ContractImportPath/ContractReceiver/ContractMethod 记录契约来源。
 	ContractDir        string
 	ContractPackage    string
@@ -157,6 +161,7 @@ func run(opts options) error {
 	dependencies := collectDependencies(agentPackage)
 	records, contractDiags := collectContracts(contracts)
 	diags = append(diags, contractDiags...)
+	diags = append(diags, validateDependencies(records)...)
 	diags = append(diags, bindHandlers(records, handlers, dependencies, agentPackage)...)
 	if len(diags) > 0 {
 		return diags
@@ -676,6 +681,8 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 	single := make(map[string]string)
 	params := make(map[string]string)
 	var required []string
+	var prompts []string
+	var dependencies []string
 	var schemaRaw string
 	hasTool := false
 	for _, tag := range rawTags {
@@ -684,7 +691,7 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 			continue
 		}
 		switch tag.key {
-		case "tool", "name", "description", "group", "domain", "access", "destructive", "handler":
+		case "tool", "name", "displayName", "description", "group", "domain", "access", "destructive", "hidden", "handler":
 			if _, exists := single[tag.key]; exists {
 				diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("重复的 @MCP:%s 标签", tag.key)})
 				continue
@@ -692,6 +699,29 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 			single[tag.key] = strings.TrimSpace(tag.value)
 			if tag.key == "tool" {
 				hasTool = true
+			}
+		case "prompt":
+			line := strings.TrimSpace(tag.value)
+			if line == "" {
+				diags = append(diags, diagnostic{pos: location, msg: "@MCP:prompt 不能为空"})
+				continue
+			}
+			if strings.ContainsAny(line, "\r\n") {
+				diags = append(diags, diagnostic{pos: location, msg: "@MCP:prompt 每条标签必须为单行文本"})
+				continue
+			}
+			prompts = append(prompts, line)
+		case "depends":
+			for _, item := range strings.Split(tag.value, ",") {
+				name := strings.TrimSpace(item)
+				if name == "" {
+					continue
+				}
+				if !validToolName(name) {
+					diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:depends 引用的工具名 %q 不合法", name)})
+					continue
+				}
+				dependencies = append(dependencies, name)
 			}
 		case "param":
 			name, fragment, ok := splitParamTag(tag.value)
@@ -746,12 +776,43 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 	} else if !validToolName(name) {
 		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("工具名 %q 必须为 snake_case（小写字母开头，仅含小写字母、数字与下划线）", name)})
 	}
+	displayName := strings.TrimSpace(single["displayName"])
+	if displayName == "" {
+		diags = append(diags, diagnostic{pos: location, msg: "缺少 @MCP:displayName"})
+	}
+	if strings.ContainsAny(displayName, "\r\n") {
+		diags = append(diags, diagnostic{pos: location, msg: "@MCP:displayName 必须为单行文本"})
+	}
 	description := strings.TrimSpace(single["description"])
 	if description == "" {
 		diags = append(diags, diagnostic{pos: location, msg: "缺少 @MCP:description"})
 	}
 	if strings.ContainsAny(description, "\r\n") {
 		diags = append(diags, diagnostic{pos: location, msg: "@MCP:description 必须为单行文本"})
+	}
+	if len(prompts) == 0 {
+		diags = append(diags, diagnostic{pos: location, msg: "缺少 @MCP:prompt（每个工具必须维护独立提示词）"})
+	}
+	hidden := false
+	if raw, exists := single["hidden"]; exists {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "true":
+			hidden = true
+		case "false":
+			hidden = false
+		default:
+			diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:hidden 只能为 true 或 false，当前为 %q", raw)})
+		}
+	}
+	seenDependency := make(map[string]bool)
+	uniqueDependencies := make([]string, 0, len(dependencies))
+	for _, item := range dependencies {
+		if seenDependency[item] {
+			diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:depends 引用的工具 %q 重复", item)})
+			continue
+		}
+		seenDependency[item] = true
+		uniqueDependencies = append(uniqueDependencies, item)
 	}
 	group := strings.TrimSpace(single["group"])
 	switch group {
@@ -836,16 +897,48 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 		return toolRecord{}, diagnosticList{{pos: location, msg: fmt.Sprintf("生成输入 Schema 失败：%v", err)}}
 	}
 	return toolRecord{
-		Name:        name,
-		Description: description,
-		Group:       group,
-		Domain:      domain,
-		ReadOnly:    readOnly,
-		Destructive: destructive,
-		Schema:      schema,
-		Handler:     handler,
-		Pos:         location,
+		Name:         name,
+		DisplayName:  displayName,
+		Description:  description,
+		Group:        group,
+		Domain:       domain,
+		Prompt:       strings.Join(prompts, "\n"),
+		Dependencies: uniqueDependencies,
+		Hidden:       hidden,
+		ReadOnly:     readOnly,
+		Destructive:  destructive,
+		Schema:       schema,
+		Handler:      handler,
+		Pos:          location,
 	}, diags
+}
+
+// validateDependencies 校验工具依赖声明必须指向已存在且未隐藏的其他工具。
+// 职责：阻止依赖自引用、未知工具或隐藏工具造成提示词与能力边界泄露。
+// 使用：run 在收集全部契约后调用；边界：只校验声明关系，不推导运行期调用顺序。
+func validateDependencies(records []toolRecord) diagnosticList {
+	var diags diagnosticList
+	byName := make(map[string]toolRecord, len(records))
+	for _, record := range records {
+		byName[record.Name] = record
+	}
+	for _, record := range records {
+		for _, dependency := range record.Dependencies {
+			if dependency == record.Name {
+				diags = append(diags, diagnostic{pos: record.Pos, msg: fmt.Sprintf("工具 %s 不能依赖自身", record.Name)})
+				continue
+			}
+			target, exists := byName[dependency]
+			if !exists {
+				diags = append(diags, diagnostic{pos: record.Pos, msg: fmt.Sprintf("@MCP:depends 引用了不存在的工具 %q", dependency)})
+				continue
+			}
+			if target.Hidden {
+				diags = append(diags, diagnostic{pos: record.Pos, msg: fmt.Sprintf("工具 %s 不能声明依赖隐藏工具 %q", record.Name, dependency)})
+			}
+		}
+	}
+	return diags
 }
 
 // splitParamTag 职责：拆分 @MCP:param 的参数名与 JSON 片段。

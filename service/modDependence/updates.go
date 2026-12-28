@@ -47,6 +47,9 @@ func (service *InstallerService) CheckInstalledPackageUpdates(forceRefresh bool)
 // @MCP:name update_mod
 // @MCP:group mod
 // @MCP:description 将已安装的 Thunderstore Mod 更新到最新可用版本
+// @MCP:displayName 更新模组
+// @MCP:prompt 适用场景：当用户需要「更新模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标对象与影响范围，明确不可恢复风险；严格按真实执行回执反馈，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive true

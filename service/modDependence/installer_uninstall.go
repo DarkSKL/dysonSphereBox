@@ -30,6 +30,9 @@ import (
 // @MCP:name uninstall_mod
 // @MCP:group mod
 // @MCP:description 卸载已安装的 Mod
+// @MCP:displayName 卸载模组
+// @MCP:prompt 适用场景：当用户需要「卸载模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标 Mod 与卸载范围；按真实返回说明是否成功，不影响未确认的文件。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive true

@@ -89,8 +89,16 @@ type AgentService struct {
 	host *agentMCP.Host
 	// hostTools 职责：当前暴露给模型的工具定义；使用：每轮模型请求；边界：随 Host 重建。
 	hostTools []llm.ToolDef
-	// hostSignature 职责：当前 Host 的权限签名；使用：检测权限开关变化；边界：空表示未初始化。
+	// hostSignature 职责：当前 Host 的可见性签名；使用：检测高级隐藏配置或工具注册集合变化；边界：普通执行权限变化不重建 Host；空表示未初始化。
 	hostSignature string
+	// visibilityFileOverride 职责：测试注入的高级隐藏配置文件路径；使用：隔离测试文件；边界：生产环境为空时使用环境变量或可执行文件同目录配置。
+	visibilityFileOverride string
+	// permissionVersion 职责：执行权限配置版本；使用：权限保存后清理提示词缓存；边界：仅进程内递增。
+	permissionVersion atomic.Uint64
+	// promptCacheMu 职责：保护系统提示词缓存；使用：PromptBuilder 读写缓存；边界：不与会话锁嵌套。
+	promptCacheMu sync.Mutex
+	// promptCache 职责：按用户、会话与权限/可见性版本缓存动态系统提示词；使用：避免每轮重复拼接；边界：不返回前端、不跨用户共享。
+	promptCache map[string]cachedSystemPrompt
 	// lastError 职责：最近一次配置、运行或会话持久化错误；使用：状态展示；边界：不包含密钥。
 	lastError string
 	// idSeq 职责：生成进程内唯一标识；使用：会话、消息、任务 ID；边界：进程重启后重新计数。
@@ -206,8 +214,8 @@ func (s *AgentService) configured() bool {
 	return strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.Model) != ""
 }
 
-// allowDomain 判断指定权限域是否已开启。
-// 使用：工具注册过滤与 Handler 二次校验；边界：read 域始终允许，community 等域按配置开关决定。
+// allowDomain 判断指定权限域是否已开启（工具自身执行权限）。
+// 使用：统一权限网关、Handler 二次校验与权限状态展示；边界：read 域始终允许，community/mod/blueprint/multiplayer 按配置开关决定，缺失或非法值默认拒绝。
 func (s *AgentService) allowDomain(domain string) bool {
 	switch domain {
 	case agentConstant.DomainRead:
@@ -460,6 +468,10 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 		}
 		written++
 	}
+	// 权限开关保存后立即递增版本、清空提示词缓存并中止来源权限已关闭的运行中异步任务。
+	s.permissionVersion.Add(1)
+	s.clearPromptCache()
+	s.cancelUnauthorizedAsyncTasks()
 	s.mu.Lock()
 	s.lastError = ""
 	s.mu.Unlock()
@@ -493,19 +505,34 @@ func (s *AgentService) ListBlueprintTasks() []BlueprintTaskDTO {
 	return result
 }
 
-// ListTools 返回当前权限下可用的工具清单。
-// 使用：前端设置或能力展示；边界：不初始化 MCP Host，不执行工具。
+// ListTools 返回经过高级隐藏过滤后的工具清单与当前执行权限状态。
+// 使用：前端设置或能力展示；边界：不初始化 MCP Host，不执行工具；隐藏工具与隐藏配置不暴露给前端，受限工具仍展示但 Enabled=false。
 func (s *AgentService) ListTools() ([]ToolInfoDTO, error) {
-	specs := s.allToolSpecs()
+	snapshot, err := s.loadVisibilitySnapshot()
+	if err != nil {
+		return nil, err
+	}
+	specs := s.visibleToolSpecs()
 	result := make([]ToolInfoDTO, 0, len(specs))
 	for _, spec := range specs {
+		enabled := s.isToolAvailable(spec, snapshot)
+		status := "disabled"
+		if enabled {
+			status = "enabled"
+		} else if !s.groupPermissionEnabled(spec.Group) {
+			status = "group_disabled"
+		}
 		result = append(result, ToolInfoDTO{
-			Name:        spec.Name,
-			Description: spec.Description,
-			Domain:      spec.Domain,
-			ReadOnly:    spec.ReadOnly,
-			Destructive: spec.Destructive,
-			Enabled:     s.allowDomain(spec.Domain),
+			Name:          spec.Name,
+			DisplayName:   toolDisplayName(spec),
+			Description:   spec.Description,
+			Group:         spec.Group,
+			GroupName:     toolGroupDisplayName(spec.Group),
+			Domain:        spec.Domain,
+			ReadOnly:      spec.ReadOnly,
+			Destructive:   spec.Destructive,
+			Enabled:       enabled,
+			PermissionKey: status,
 		})
 	}
 	return result, nil
@@ -712,22 +739,27 @@ func (s *AgentService) Shutdown() {
 	s.hostTools = nil
 	s.hostSignature = ""
 	s.hostMu.Unlock()
+	s.permissionVersion.Add(1)
+	s.clearPromptCache()
 }
 
-// hostSignatureForConfig 计算当前权限下的 Host 签名。
-// 使用：检测权限开关变化后重建 MCP Host；边界：只反映工具可见性，不包含密钥。
+// hostSignatureForConfig 计算当前可见性配置下的 Host 签名。
+// 使用：检测高级隐藏配置或注册工具集合变化后重建 MCP Host；边界：普通执行权限关闭不改变注册集合，仅由网关实时拒绝；不包含密钥。
 func (s *AgentService) hostSignatureForConfig() string {
-	return fmt.Sprintf("%t|%t|%t|%t",
-		s.allowDomain(agentConstant.DomainMod),
-		s.allowDomain(agentConstant.DomainBlueprint),
-		s.allowDomain(agentConstant.DomainMultiplayer),
-		s.allowDomain(agentConstant.DomainCommunity))
+	signature, err := s.visibilitySignature()
+	if err != nil {
+		return ""
+	}
+	return signature
 }
 
-// ensureHost 按当前权限延迟构建或重建 MCP Host 与模型工具定义。
-// 使用：会话循环开始前调用；边界：权限变化时关闭旧 Host；失败返回中文错误。
+// ensureHost 按当前可见性延迟构建或重建 MCP Host 与模型工具定义。
+// 使用：会话循环开始前调用；边界：非隐藏工具始终注册（包括受限工具）以统一返回权限错误；隐藏工具不注册；配置异常返回中文错误。
 func (s *AgentService) ensureHost(ctx context.Context) error {
-	signature := s.hostSignatureForConfig()
+	signature, err := s.visibilitySignature()
+	if err != nil {
+		return fmt.Errorf("读取工具可见性配置失败：%w", err)
+	}
 	s.hostMu.Lock()
 	defer s.hostMu.Unlock()
 	if s.host != nil && s.hostSignature == signature {
@@ -738,7 +770,7 @@ func (s *AgentService) ensureHost(ctx context.Context) error {
 		s.host = nil
 		s.hostTools = nil
 	}
-	specs := s.enabledToolSpecs()
+	specs := s.visibleToolSpecs()
 	mcpSpecs := make([]agentMCP.ToolSpec, 0, len(specs))
 	groups := make(map[string]string, len(specs))
 	for _, spec := range specs {
@@ -754,6 +786,7 @@ func (s *AgentService) ensureHost(ctx context.Context) error {
 	}
 	hostOptions := agentMCP.HostOptions{
 		TasksEnabled: s.tasksExtensionEnabled(),
+		Authorize:    s.authorizeMCPToolCall,
 		Tasks: agentMCP.TaskHandlers{
 			Get:            s.getMCPTask,
 			Update:         s.updateMCPTask,
@@ -809,12 +842,38 @@ func (s *AgentService) callMCPTool(ctx context.Context, name string, arguments j
 	return host.Call(ctx, name, arguments)
 }
 
-// llmToolDefs 返回当前 Host 缓存的模型工具定义副本。
-// 使用：runLoop 构造模型请求；边界：未初始化时返回空切片。
+// llmToolDefs 返回当前 Host 缓存的全量可见工具定义副本。
+// 使用：工具目录过滤与回归测试；边界：包含非隐藏但当前受限的工具定义，模型请求前必须再经过 currentToolDefs 过滤。
 func (s *AgentService) llmToolDefs() []llm.ToolDef {
 	s.hostMu.Lock()
 	defer s.hostMu.Unlock()
 	result := make([]llm.ToolDef, len(s.hostTools))
 	copy(result, s.hostTools)
+	return result
+}
+
+// currentToolDefs 返回本轮允许发送给模型的可执行工具定义。
+// 使用：runLoop 每轮构造工具目录；边界：实时结合高级隐藏与执行权限，关闭权限或隐藏变更后下一轮立即生效，不需要新建会话。
+func (s *AgentService) currentToolDefs() []llm.ToolDef {
+	snapshot, err := s.loadVisibilitySnapshot()
+	if err != nil {
+		return nil
+	}
+	specByName := make(map[string]toolSpec)
+	for _, spec := range s.allToolSpecs() {
+		specByName[spec.Name] = spec
+	}
+	cached := s.llmToolDefs()
+	result := make([]llm.ToolDef, 0, len(cached))
+	for _, definition := range cached {
+		spec, exists := specByName[definition.Name]
+		if !exists || snapshot.isHidden(spec) || !s.isToolAvailable(spec, snapshot) {
+			continue
+		}
+		if definition.Group == "" {
+			definition.Group = spec.Group
+		}
+		result = append(result, definition)
+	}
 	return result
 }

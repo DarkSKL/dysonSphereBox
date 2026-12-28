@@ -52,6 +52,9 @@ func (s *Service) ListDatasets() contract.DatasetResponse {
 // @MCP:name describe_dataset
 // @MCP:group encyclopedia
 // @MCP:description 查询数据集摘要与匹配物品列表，不返回全量配方
+// @MCP:displayName 查询数据集摘要
+// @MCP:prompt 适用场景：当用户需要「查询数据集摘要」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolDescribeDataset
@@ -71,6 +74,9 @@ func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 // @MCP:name solve_production
 // @MCP:group blueprint
 // @MCP:description 按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成
+// @MCP:displayName 生产量化求解
+// @MCP:prompt 适用场景：当用户需要「生产量化求解」相关能力时使用。
+// @MCP:prompt 使用规则：先确认目标物品与每分钟产量，物品歧义时列出候选继续澄清；结果中的 planId 仅用于后续蓝图生成，不得编造生产方案。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false
@@ -187,6 +193,10 @@ func (s *Service) Generate(req build.Request) (response contract.GenerateRespons
 // @MCP:name start_blueprint_generation
 // @MCP:group blueprint
 // @MCP:description 启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint
+// @MCP:displayName 启动蓝图生成
+// @MCP:prompt 适用场景：当用户需要「启动蓝图生成」相关能力时使用。
+// @MCP:prompt 使用规则：必须先完成量化求解并取得有效 planId；启动后等待系统任务通知，不要反复轮询进度；未收到成功回执不得宣称蓝图已生成。
+// @MCP:depends solve_production
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false

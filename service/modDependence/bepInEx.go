@@ -38,6 +38,9 @@ type BepInExService struct {
 // @MCP:name install_bepinex
 // @MCP:group mod
 // @MCP:description 安装 BepInEx 前置框架到当前游戏目录；已满足时跳过或修复，不卸载已安装 Mod
+// @MCP:displayName 安装 BepInEx
+// @MCP:prompt 适用场景：当用户需要「安装 BepInEx」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive false
@@ -78,6 +81,9 @@ func (service *BepInExService) installFramework(expectedGameDir *string) (*bepin
 // @MCP:name uninstall_bepinex
 // @MCP:group mod
 // @MCP:description 卸载当前游戏目录中的 BepInEx 前置框架并清理对应安装与同步记录；不会删除游戏本体
+// @MCP:displayName 卸载 BepInEx
+// @MCP:prompt 适用场景：当用户需要「卸载 BepInEx」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认卸载范围，不会删除游戏本体；按真实返回说明结果。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive true
@@ -145,6 +151,9 @@ func (service *BepInExService) frameworkGameDir(expectedGameDir *string) (string
 // @MCP:name update_bepinex
 // @MCP:group mod
 // @MCP:description 更新或补装 BepInEx 前置框架；当前已安装时跳过，不删除已安装 Mod
+// @MCP:displayName 更新 BepInEx
+// @MCP:prompt 适用场景：当用户需要「更新 BepInEx」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标对象与影响范围，明确不可恢复风险；严格按真实执行回执反馈，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive true
@@ -208,6 +217,9 @@ func (service *BepInExService) GetLatestVersion() (*bepinexContract.BepInExPacka
 // @MCP:name get_bepinex_status
 // @MCP:group mod
 // @MCP:description 查询当前游戏目录 BepInEx 前置框架的安装状态、版本与缺失文件；只读，不执行安装修复
+// @MCP:displayName 查询 BepInEx 状态
+// @MCP:prompt 适用场景：当用户需要「查询 BepInEx 状态」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetBepInExStatus

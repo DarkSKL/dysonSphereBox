@@ -21,6 +21,9 @@ type LogService struct{}
 // @MCP:name query_system_logs
 // @MCP:group system
 // @MCP:description 查询系统诊断日志，支持关键词、模块、级别、触发者、来源、会话、操作关联号与时间范围筛选并分页返回；只读，不删除日志或导出诊断包
+// @MCP:displayName 查询系统日志
+// @MCP:prompt 适用场景：当用户需要「查询系统日志」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolQuerySystemLogs
@@ -67,6 +70,9 @@ func (service *LogService) CreateLog(entry logging.Entry) error {
 // @MCP:name get_system_log_health
 // @MCP:group system
 // @MCP:description 查询系统日志采集与索引健康状态（文件错误、后备目录、内存缓存、丢弃数与待索引数），不返回日志目录路径
+// @MCP:displayName 查询日志健康状态
+// @MCP:prompt 适用场景：当用户需要「查询日志健康状态」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetSystemLogHealth

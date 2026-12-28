@@ -23,7 +23,7 @@ func RecordLLMRequest(sessionID, groupID string, round int, model, systemPrompt 
 	data["round"] = round
 	data["messageCount"] = len(history)
 	if value := strings.TrimSpace(systemPrompt); value != "" {
-		data["systemPrompt"] = clippedText(value, agentConstant.LogContentMaxBytes)
+		data["systemPrompt"] = clippedText(redactedText(value), agentConstant.LogContentMaxBytes)
 	}
 	historyData := make([]map[string]interface{}, 0, len(history))
 	for _, message := range history {
@@ -32,7 +32,7 @@ func RecordLLMRequest(sessionID, groupID string, round int, model, systemPrompt 
 		}
 		item := map[string]interface{}{
 			"role":    message.Role,
-			"content": clippedText(message.Content, agentConstant.LogHistoryContentMaxBytes),
+			"content": clippedText(redactedText(message.Content), agentConstant.LogHistoryContentMaxBytes),
 		}
 		if value := strings.TrimSpace(message.ToolCallID); value != "" {
 			item["toolCallId"] = value
@@ -44,7 +44,7 @@ func RecordLLMRequest(sessionID, groupID string, round int, model, systemPrompt 
 			toolCalls := make([]map[string]interface{}, 0, len(message.ToolCalls))
 			for _, call := range message.ToolCalls {
 				callItem := map[string]interface{}{
-					"arguments": clippedText(call.Function.Arguments, agentConstant.LogArgumentsMaxBytes),
+					"arguments": clippedText(redactedText(call.Function.Arguments), agentConstant.LogArgumentsMaxBytes),
 					"name":      strings.TrimSpace(call.Function.Name),
 				}
 				if value := strings.TrimSpace(call.ID); value != "" {
@@ -76,8 +76,8 @@ func RecordLLMRequest(sessionID, groupID string, round int, model, systemPrompt 
 			toolNames = append(toolNames, name)
 		}
 		item := map[string]interface{}{
-			"description": clippedText(tool.Description, agentConstant.LogToolDescriptionMaxBytes),
-			"parameters":  clippedText(string(tool.Parameters), agentConstant.LogToolSchemaMaxBytes),
+			"description": clippedText(redactedText(tool.Description), agentConstant.LogToolDescriptionMaxBytes),
+			"parameters":  clippedText(redactedText(string(tool.Parameters)), agentConstant.LogToolSchemaMaxBytes),
 		}
 		if name != "" {
 			item["name"] = name
@@ -163,6 +163,6 @@ func RecordAPIError(sessionID, groupID string, round int, model, endpoint string
 		Handler:     handlerForGroup(groupID),
 		OperationID: groupID,
 		Data:        data,
-		Error:       errText,
+		Error:       redactedText(errText),
 	})
 }

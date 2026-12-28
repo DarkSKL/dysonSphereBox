@@ -23,6 +23,9 @@ import (
 // @MCP:name enable_blueprint
 // @MCP:group blueprint
 // @MCP:description 启用本地资源库中的指定蓝图并同步到游戏蓝图目录；目录未确认或目标冲突时失败
+// @MCP:displayName 启用蓝图
+// @MCP:prompt 适用场景：当用户需要「启用蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false
@@ -137,6 +140,9 @@ func (service *EnvironmentManagerService) enableBlueprintWithoutOperation(itemId
 // @MCP:name disable_blueprint
 // @MCP:group blueprint
 // @MCP:description 禁用本地资源库中的指定蓝图并移除游戏侧同步文件；游戏侧文件被修改时拒绝删除
+// @MCP:displayName 禁用蓝图
+// @MCP:prompt 适用场景：当用户需要「禁用蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false

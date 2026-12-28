@@ -246,21 +246,29 @@ type BlueprintTaskDTO struct {
 	FinishedAt int64 `json:"finishedAt,omitempty"`
 }
 
-// ToolInfoDTO 描述一个可用工具。
-// 使用：ListTools 返回给前端展示权限与能力；边界：不包含 Handler。
+// ToolInfoDTO 描述一个前端可见工具及其执行权限状态。
+// 使用：ListTools 返回给前端展示权限与能力；边界：不包含 Handler、隐藏配置、提示词、参数 Schema 或内部权限原因。
 type ToolInfoDTO struct {
 	// Name 职责：工具名称；使用：展示；边界：snake_case。
 	Name string `json:"name"`
+	// DisplayName 职责：工具显示名称；使用：前端标题与权限说明；边界：来自工具元数据，缺失时回退为 Name。
+	DisplayName string `json:"displayName"`
 	// Description 职责：工具说明；使用：展示；边界：来自注册表。
 	Description string `json:"description"`
+	// Group 职责：业务分组标识；使用：前端分组展示；边界：不暴露隐藏配置。
+	Group string `json:"group"`
+	// GroupName 职责：业务分组显示名称；使用：前端展示；边界：未知分组回退为分组标识。
+	GroupName string `json:"groupName"`
 	// Domain 职责：权限域；使用：展示只读/写入类别；边界：read/community/mod/blueprint/multiplayer。
 	Domain string `json:"domain"`
 	// ReadOnly 职责：是否只读；使用：展示；边界：仅提示。
 	ReadOnly bool `json:"readOnly"`
 	// Destructive 职责：是否破坏性；使用：展示；边界：仅提示。
 	Destructive bool `json:"destructive"`
-	// Enabled 职责：当前是否启用；使用：展示权限开关效果；边界：由当前配置决定。
+	// Enabled 职责：当前是否可执行；使用：展示权限开关效果；边界：同时受组权限与工具权限控制，隐藏工具不会出现在列表。
 	Enabled bool `json:"enabled"`
+	// PermissionKey 职责：权限状态分类；使用：前端提示受限原因；边界：enabled/disabled/group_disabled，不包含内部配置键或拒绝详情。
+	PermissionKey string `json:"permissionKey"`
 }
 
 // LocalModelDTO 返回本地资源状态，供设置页展示，不含路径、端口和凭据。

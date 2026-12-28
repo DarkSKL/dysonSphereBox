@@ -23,6 +23,9 @@ import (
 // @MCP:name list_blueprints
 // @MCP:group blueprint
 // @MCP:description 查询本地蓝图与文件夹列表
+// @MCP:displayName 查询蓝图列表
+// @MCP:prompt 适用场景：当用户需要「查询蓝图列表」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListBlueprints
@@ -97,6 +100,9 @@ func (service *EnvironmentManagerService) ListBlueprints(parentId string, query 
 // @MCP:name get_blueprint_detail
 // @MCP:group blueprint
 // @MCP:description 查询本地蓝图文件的详情摘要（类型、蓝图类别、区域/建筑统计与元信息），不返回完整蓝图编码；文件夹不支持详情
+// @MCP:displayName 查询蓝图详情
+// @MCP:prompt 适用场景：当用户需要「查询蓝图详情」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetBlueprintDetail

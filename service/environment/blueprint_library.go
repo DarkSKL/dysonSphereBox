@@ -21,6 +21,9 @@ import (
 // @MCP:name rename_blueprint_item
 // @MCP:group blueprint
 // @MCP:description 重命名本地蓝图资源库中的蓝图或文件夹；已启用蓝图会同步迁移游戏侧文件
+// @MCP:displayName 重命名蓝图
+// @MCP:prompt 适用场景：当用户需要「重命名蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false
@@ -71,6 +74,9 @@ func (service *EnvironmentManagerService) renameBlueprintLibraryNode(itemId stri
 // @MCP:name move_blueprint_item
 // @MCP:group blueprint
 // @MCP:description 移动本地蓝图资源库中的蓝图或文件夹到目标文件夹；已启用蓝图会同步迁移，不能移动到自身子目录
+// @MCP:displayName 移动蓝图
+// @MCP:prompt 适用场景：当用户需要「移动蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false
@@ -131,6 +137,9 @@ func (service *EnvironmentManagerService) moveBlueprintLibraryNode(itemId string
 // @MCP:name delete_blueprint_item
 // @MCP:group blueprint
 // @MCP:description 删除本地蓝图资源库中的蓝图或文件夹；已启用蓝图会先安全禁用，删除后不可恢复
+// @MCP:displayName 删除蓝图
+// @MCP:prompt 适用场景：当用户需要「删除蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标蓝图或文件夹；删除后不可恢复，必须先根据真实回执确认结果。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive true

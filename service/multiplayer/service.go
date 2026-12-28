@@ -19,6 +19,9 @@ type MultiplayerService struct{}
 // @MCP:name connect_multiplayer
 // @MCP:group multiplayer
 // @MCP:description 建立并保持联机控制链路；需用户已在界面登录账号，等待连接就绪后返回状态
+// @MCP:displayName 连接联机服务
+// @MCP:prompt 适用场景：当用户需要「连接联机服务」相关能力时使用。
+// @MCP:prompt 使用规则：需要用户已在界面登录账号；连接未就绪或失败时如实反馈，不得声称已连接。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive false
@@ -31,6 +34,9 @@ func (service *MultiplayerService) Connect() ActionResult { return defaultContro
 // @MCP:name disconnect_multiplayer
 // @MCP:group multiplayer
 // @MCP:description 断开联机控制链路并停止自动重连
+// @MCP:displayName 断开联机服务
+// @MCP:prompt 适用场景：当用户需要「断开联机服务」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive false
@@ -43,6 +49,9 @@ func (service *MultiplayerService) Disconnect() ActionResult { return defaultCon
 // @MCP:name get_multiplayer_state
 // @MCP:group multiplayer
 // @MCP:description 查询联机连接、账号、大厅、当前房间、成员、邀请码与本地端口状态摘要
+// @MCP:displayName 查询联机状态
+// @MCP:prompt 适用场景：当用户需要「查询联机状态」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetMultiplayerState
@@ -54,6 +63,9 @@ func (service *MultiplayerService) GetState() State { return defaultController()
 // @MCP:name list_lobby_rooms
 // @MCP:group multiplayer
 // @MCP:description 查询公开大厅房间列表
+// @MCP:displayName 查询联机大厅
+// @MCP:prompt 适用场景：当用户需要「查询联机大厅」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListLobbyRooms
@@ -78,6 +90,9 @@ func (service *MultiplayerService) LobbyWatch(on bool) ActionResult {
 // @MCP:name create_room
 // @MCP:group multiplayer
 // @MCP:description 以当前账号创建联机房间并等待房间就绪；名称可省略自动生成，密码不会回显
+// @MCP:displayName 创建联机房间
+// @MCP:prompt 适用场景：当用户需要「创建联机房间」相关能力时使用。
+// @MCP:prompt 使用规则：创建前确认房间名称、成员上限与端口等参数；密码不会回显，未获成功回执不得宣称房间已创建。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive false
@@ -97,6 +112,9 @@ func (service *MultiplayerService) CreateRoom(request mpAPI.RoomCreateRequest) A
 // @MCP:name resolve_room
 // @MCP:group multiplayer
 // @MCP:description 预览指定房间摘要与是否需要密码（roomId 与 inviteCode 二选一）
+// @MCP:displayName 查询房间概要
+// @MCP:prompt 适用场景：当用户需要「查询房间概要」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolResolveRoom
@@ -112,6 +130,9 @@ func (service *MultiplayerService) ResolveRoom(request mpAPI.RoomResolveRequest)
 // @MCP:name join_room
 // @MCP:group multiplayer
 // @MCP:description 通过房间 ID 或邀请码加入房间并等待本地房间状态就绪；密码不会回显
+// @MCP:displayName 加入联机房间
+// @MCP:prompt 适用场景：当用户需要「加入联机房间」相关能力时使用。
+// @MCP:prompt 使用规则：加入前确认房间 ID 或邀请码；房间不存在或密码错误时如实反馈，不得虚构房间状态。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive false
@@ -129,6 +150,9 @@ func (service *MultiplayerService) JoinRoom(request mpAPI.RoomJoinRequest) Actio
 // @MCP:name invite_room
 // @MCP:group multiplayer
 // @MCP:description 房主为当前房间生成邀请码并返回邀请码与链接
+// @MCP:displayName 生成房间邀请
+// @MCP:prompt 适用场景：当用户需要「生成房间邀请」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive false
@@ -143,6 +167,9 @@ func (service *MultiplayerService) InviteRoom() ActionResult {
 // @MCP:name leave_room
 // @MCP:group multiplayer
 // @MCP:description 以成员身份退出当前房间
+// @MCP:displayName 离开联机房间
+// @MCP:prompt 适用场景：当用户需要「离开联机房间」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive false
@@ -157,6 +184,9 @@ func (service *MultiplayerService) LeaveRoom() ActionResult {
 // @MCP:name close_room
 // @MCP:group multiplayer
 // @MCP:description 房主关闭当前房间并解散成员连接
+// @MCP:displayName 关闭联机房间
+// @MCP:prompt 适用场景：当用户需要「关闭联机房间」相关能力时使用。
+// @MCP:prompt 使用规则：仅房主可执行；关闭房间会解散成员连接，须先确认用户意图。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive true
@@ -171,6 +201,9 @@ func (service *MultiplayerService) CloseRoom() ActionResult {
 // @MCP:name kick_member
 // @MCP:group multiplayer
 // @MCP:description 房主将指定 userId 的成员踢出当前房间
+// @MCP:displayName 踢出房间成员
+// @MCP:prompt 适用场景：当用户需要「踢出房间成员」相关能力时使用。
+// @MCP:prompt 使用规则：仅房主可执行，执行前确认目标成员 userId；按真实回执说明是否成功。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive true
@@ -187,6 +220,9 @@ func (service *MultiplayerService) KickMember(userID int64) ActionResult {
 // @MCP:name retry_link
 // @MCP:group multiplayer
 // @MCP:description 成员手动重试当前房间的数据链路连接
+// @MCP:displayName 重试联机链路
+// @MCP:prompt 适用场景：当用户需要「重试联机链路」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain multiplayer
 // @MCP:access write
 // @MCP:destructive false

@@ -27,6 +27,9 @@ import (
 // @MCP:name enable_mod
 // @MCP:group mod
 // @MCP:description 启用本地资源库中的 Mod 并同步到游戏目录
+// @MCP:displayName 启用模组
+// @MCP:prompt 适用场景：当用户需要「启用模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive false
@@ -139,6 +142,9 @@ func (service *EnvironmentManagerService) planModEnable(id, source, root string)
 // @MCP:name disable_mod
 // @MCP:group mod
 // @MCP:description 禁用本地资源库中的 Mod
+// @MCP:displayName 禁用模组
+// @MCP:prompt 适用场景：当用户需要「禁用模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive false
@@ -177,6 +183,9 @@ func (service *EnvironmentManagerService) disableModWithoutOperation(itemId stri
 // @MCP:name delete_mod
 // @MCP:group mod
 // @MCP:description 删除本地资源库中的指定 Mod；已启用时先安全禁用并移除同步文件，删除后不可恢复
+// @MCP:displayName 删除模组
+// @MCP:prompt 适用场景：当用户需要「删除模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标 Mod；删除后不可恢复，必须先根据真实回执确认结果。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive true

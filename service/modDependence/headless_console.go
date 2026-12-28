@@ -24,6 +24,9 @@ import (
 // @MCP:name read_headless_log
 // @MCP:group multiplayer
 // @MCP:description 读取无头服务器日志尾部，最多 200 行且返回文本不超过 4 KiB
+// @MCP:displayName 读取无头服务器日志
+// @MCP:prompt 适用场景：当用户需要「读取无头服务器日志」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolReadHeadlessLog
@@ -78,6 +81,9 @@ func (service *HeadlessService) ExportServerLog(source string) (string, error) {
 // @MCP:name list_headless_archives
 // @MCP:group multiplayer
 // @MCP:description 列出开服可选的本地服务器存档名称、大小与修改时间；只读，不修改开服配置
+// @MCP:displayName 查询开服存档
+// @MCP:prompt 适用场景：当用户需要「查询开服存档」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListHeadlessArchives

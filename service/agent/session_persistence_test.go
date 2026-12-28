@@ -328,26 +328,33 @@ func TestAgentSessionSystemPromptEveryRound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create first session: %v", err)
 	}
+	systemPrompt, promptErr := service.buildSystemPrompt("local", first.ID)
+	if promptErr != nil {
+		t.Fatalf("build system prompt: %v", promptErr)
+	}
+	if strings.TrimSpace(systemPrompt) == "" || strings.Contains(systemPrompt, "{{") {
+		t.Fatalf("system prompt was not dynamically rendered: %q", systemPrompt)
+	}
 	service.mu.Lock()
 	firstState := service.sessions[first.ID]
 	_, appendErr := service.appendMessageLocked(firstState, ChatMessage{Role: "user", Content: "你好", Kind: "user", Status: "done"})
 	var firstHistory []agentLLM.Message
 	if appendErr == nil {
-		firstHistory = service.buildLLMHistoryLocked(firstState)
+		firstHistory = service.buildLLMHistoryLocked(firstState, systemPrompt)
 		_, appendErr = service.appendMessageLocked(firstState, ChatMessage{Role: "user", Content: "继续", Kind: "user", Status: "done"})
 	}
 	var secondHistory []agentLLM.Message
 	if appendErr == nil {
-		secondHistory = service.buildLLMHistoryLocked(firstState)
+		secondHistory = service.buildLLMHistoryLocked(firstState, systemPrompt)
 	}
 	service.mu.Unlock()
 	if appendErr != nil {
 		t.Fatalf("append messages: %v", appendErr)
 	}
-	if len(firstHistory) != 2 || firstHistory[0].Role != "system" || firstHistory[0].Content != agentConstant.SystemPrompt {
+	if len(firstHistory) != 2 || firstHistory[0].Role != "system" || firstHistory[0].Content != systemPrompt {
 		t.Fatalf("first request should include system prompt once: %+v", firstHistory)
 	}
-	if len(secondHistory) != 3 || secondHistory[0].Content != agentConstant.SystemPrompt || secondHistory[0].Role != "system" {
+	if len(secondHistory) != 3 || secondHistory[0].Content != systemPrompt || secondHistory[0].Role != "system" {
 		t.Fatalf("missing second prompt: %+v", secondHistory)
 	}
 	var stored agentModel.Session
@@ -362,28 +369,36 @@ func TestAgentSessionSystemPromptEveryRound(t *testing.T) {
 	if _, err := reloaded.GetSession(first.ID); err != nil {
 		t.Fatalf("restore first session: %v", err)
 	}
+	restoredPrompt, promptErr := reloaded.buildSystemPrompt("local", first.ID)
+	if promptErr != nil {
+		t.Fatalf("build restored system prompt: %v", promptErr)
+	}
 	reloaded.mu.Lock()
 	restoredState := reloaded.sessions[first.ID]
 	var restoredHistory []agentLLM.Message
 	if restoredState != nil {
-		restoredHistory = reloaded.buildLLMHistoryLocked(restoredState)
+		restoredHistory = reloaded.buildLLMHistoryLocked(restoredState, restoredPrompt)
 	}
 	restoredFlag := restoredState != nil && restoredState.systemPromptSent
 	reloaded.mu.Unlock()
 	if restoredState == nil || !restoredFlag {
 		t.Fatalf("restored session systemPromptSent = %t, want true", restoredFlag)
 	}
-	if len(restoredHistory) != 3 || restoredHistory[0].Content != agentConstant.SystemPrompt {
+	if len(restoredHistory) != 3 || restoredHistory[0].Content != restoredPrompt {
 		t.Fatalf("missing restored prompt: %+v", restoredHistory)
 	}
 	second, err := reloaded.CreateSession("另一个会话")
 	if err != nil {
 		t.Fatalf("create second session: %v", err)
 	}
+	secondPrompt, promptErr := reloaded.buildSystemPrompt("local", second.ID)
+	if promptErr != nil {
+		t.Fatalf("build second system prompt: %v", promptErr)
+	}
 	reloaded.mu.Lock()
-	secondHistory = reloaded.buildLLMHistoryLocked(reloaded.sessions[second.ID])
+	secondHistory = reloaded.buildLLMHistoryLocked(reloaded.sessions[second.ID], secondPrompt)
 	reloaded.mu.Unlock()
-	if len(secondHistory) != 1 || secondHistory[0].Role != "system" || secondHistory[0].Content != agentConstant.SystemPrompt {
+	if len(secondHistory) != 1 || secondHistory[0].Role != "system" || secondHistory[0].Content != secondPrompt {
 		t.Fatalf("new session should send system prompt first: %+v", secondHistory)
 	}
 }

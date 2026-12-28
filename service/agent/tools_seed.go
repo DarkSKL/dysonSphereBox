@@ -352,7 +352,7 @@ func (s *AgentService) startSeedTask(ctx context.Context, kind, message string, 
 		cancel:         cancel,
 		done:           done,
 	})
-	s.registerTaskNotice(taskID, ownerSessionID, agentMCP.AgentGroupIDFromContext(ctx), ownerMCPID)
+	s.registerTaskNotice(taskID, ownerSessionID, agentMCP.AgentGroupIDFromContext(ctx), ownerMCPID, agentMCP.AgentToolNameFromContext(ctx))
 	s.emitSeedTaskUpdated(taskID)
 	current, exists := s.seedTasks.get(taskID)
 	if !exists {

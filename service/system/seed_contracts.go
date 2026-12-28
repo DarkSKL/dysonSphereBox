@@ -11,6 +11,9 @@ package system
 // @MCP:name start_seed_search_task
 // @MCP:group seed
 // @MCP:description 启动异步种子区间搜索并返回任务句柄。默认在 00000000–99999999 内命中 32 个种子后停搜；用户要求扫完整个区间时传 stopAfterHits=-1。maxHits 仅限制返回条数。支持找恒星（mode=star，默认规则匹配出生恒星）和找星系（mode=galaxy，支持 Composite/CompositeAnd/CompositeOr 统计）；完成后自动通知，可用 get_seed_task 复查、cancel_seed_task 取消并取回部分结果
+// @MCP:displayName 启动种子搜索任务
+// @MCP:prompt 适用场景：当用户需要「启动种子搜索任务」相关能力时使用。
+// @MCP:prompt 使用规则：启动前确认种子区间、命中上限与筛选规则；任务完成后等待自动通知，不要反复轮询；未要求时不要擅自扫描完整区间。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolStartSeedSearchTask
@@ -34,6 +37,9 @@ func (service *SeedService) agentStartSeedSearchTaskContract() {}
 // @MCP:name start_seed_galaxy_query_task
 // @MCP:group seed
 // @MCP:description 启动异步单种子星系查询任务并立即返回任务句柄；支持 starSelector、include 与 planetFilter 筛选，省略时默认查询种子 00000001、第 1 颗恒星和完整内容；rule 不能为空对象，若提供必须包含 type 与完整规则；结果按 limits 与筛选条件裁剪并标记 truncated；完成后自动通知，可用 get_seed_task 复查、cancel_seed_task 取消
+// @MCP:displayName 启动星系查询任务
+// @MCP:prompt 适用场景：当用户需要「启动星系查询任务」相关能力时使用。
+// @MCP:prompt 使用规则：启动前确认 seed、恒星选择规则与输出上限；规则必须符合参数结构；完成后等待自动通知，人工复查使用 get_seed_task。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolStartSeedGalaxyQueryTask
@@ -52,6 +58,9 @@ func (service *SeedService) agentStartSeedGalaxyQueryTaskContract() {}
 // @MCP:name get_seed_task
 // @MCP:group seed
 // @MCP:description 人工复查异步种子查询任务状态、进度、错误和成功结果；任务完成会自动通知，无需反复轮询
+// @MCP:displayName 查询种子任务
+// @MCP:prompt 适用场景：当用户需要「查询种子任务」相关能力时使用。
+// @MCP:prompt 使用规则：仅用于人工复查或通知降级，不要对进行中的任务反复轮询；任务终态以系统通知为准。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetSeedTask
@@ -66,6 +75,9 @@ func (service *SeedService) agentGetSeedTaskContract() {}
 // @MCP:name cancel_seed_task
 // @MCP:group seed
 // @MCP:description 取消指定的异步种子任务。区间搜索停止后返回已确认进度、命中统计和部分候选结果（恒星模式按原参数返回恒星摘要）；单种子查询直接取消
+// @MCP:displayName 取消种子任务
+// @MCP:prompt 适用场景：当用户需要「取消种子任务」相关能力时使用。
+// @MCP:prompt 使用规则：取消前确认任务标识；区间任务取消后可能返回部分结果，须如实说明已完成与未完成部分。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolCancelSeedTask

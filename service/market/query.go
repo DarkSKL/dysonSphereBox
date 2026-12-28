@@ -70,6 +70,9 @@ func (s *MarketService) MarketHome(key string, q api.ResourceQuery, includeMeta,
 // @MCP:name search_market_resources
 // @MCP:group community
 // @MCP:description 按关键词、资源类型、分类、作者与排序筛选查询资源市场资源摘要；需要先在界面登录并验证账号，未登录会被拒绝，不返回详情正文与文件内容
+// @MCP:displayName 搜索资源市场
+// @MCP:prompt 适用场景：当用户需要「搜索资源市场」相关能力时使用。
+// @MCP:prompt 使用规则：查询前需要用户已在界面登录并验证账号；未登录被拒绝时明确说明原因，不得编造资源列表。
 // @MCP:domain community
 // @MCP:access read
 // @MCP:handler toolSearchMarketResources

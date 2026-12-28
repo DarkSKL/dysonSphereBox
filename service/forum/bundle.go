@@ -22,6 +22,9 @@ func (service *ForumService) PostBundle(input api.PostBundleRequest) (api.PostBu
 // @MCP:name get_forum_post
 // @MCP:group community
 // @MCP:description 读取指定论坛帖子的标题、作者、正文文本与资源摘要；只读，正文过长时截断并标记
+// @MCP:displayName 查询论坛帖子
+// @MCP:prompt 适用场景：当用户需要「查询论坛帖子」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain community
 // @MCP:access read
 // @MCP:handler toolGetForumPost
@@ -49,6 +52,9 @@ func (service *ForumService) PostDetail(input api.PostDetailRequest) (api.PostDe
 // @MCP:name list_forum_replies
 // @MCP:group community
 // @MCP:description 分页读取指定论坛帖子的顶层回复及子回复预览摘要；只读，不执行回复或修改
+// @MCP:displayName 查询论坛回复列表
+// @MCP:prompt 适用场景：当用户需要「查询论坛回复列表」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain community
 // @MCP:access read
 // @MCP:handler toolListForumReplies

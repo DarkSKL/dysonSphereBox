@@ -25,6 +25,9 @@ type DatasetList struct {
 // @MCP:name list_datasets
 // @MCP:group encyclopedia
 // @MCP:description 列出可用量化数据集（一期仅原版）
+// @MCP:displayName 查询数据集列表
+// @MCP:prompt 适用场景：当用户需要「查询数据集列表」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 func GetDatasetList(service *Service) (DatasetList, error) {

@@ -482,11 +482,15 @@ export namespace agent {
 	
 	export class ToolInfoDTO {
 	    name: string;
+	    displayName: string;
 	    description: string;
+	    group: string;
+	    groupName: string;
 	    domain: string;
 	    readOnly: boolean;
 	    destructive: boolean;
 	    enabled: boolean;
+	    permissionKey: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ToolInfoDTO(source);
@@ -495,11 +499,15 @@ export namespace agent {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
+	        this.displayName = source["displayName"];
 	        this.description = source["description"];
+	        this.group = source["group"];
+	        this.groupName = source["groupName"];
 	        this.domain = source["domain"];
 	        this.readOnly = source["readOnly"];
 	        this.destructive = source["destructive"];
 	        this.enabled = source["enabled"];
+	        this.permissionKey = source["permissionKey"];
 	    }
 	}
 

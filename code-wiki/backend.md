@@ -21,7 +21,7 @@
 | [`feedback`](../service/feedback/feedback.go) | `FeedbackService` | 星系反馈页面的业务桥接；远端契约在 [`apiDefinition/feedback`](../apiDefinition/feedback/) |
 | [`cocreator`](../service/cocreator/) | `CoCreatorService` | 共创与账号治理相关桥接，依赖盒子服务器 |
 | [`sponsor`](../service/sponsor/sponsor.go) | `SponsorService` | 赞助核验、建链与订单认领，依赖盒子服务器 |
-| [`agent`](../service/agent/service.go) | `AgentService.SendMessage` / `GetSession` / `ListTools` / `CancelSession` | 会话、模型端点、工具授权及后台任务；通过注入的业务服务执行工具 |
+| [`agent`](../service/agent/service.go) | `AgentService.SendMessage` / `GetSession` / `ListTools` / `CancelSession` | 会话、模型端点、动态系统提示词、统一权限网关与后台任务；可见性/执行权限/提示词分离管理，隐藏配置仅开发/服务端维护 |
 
 图鉴另有 [`service/system/encyclopedia.go`](../service/system/encyclopedia.go) 中的只读 `SearchEncyclopedia`、`GetEncyclopediaEntry`、`SearchEncyclopediaAchievements`：这些是供 AI 等后端调用的包级函数；图鉴页有自己的本地目录读取路径。
 

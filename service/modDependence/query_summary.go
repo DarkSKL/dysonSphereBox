@@ -43,6 +43,9 @@ type HeadlessStatusSummary struct {
 // @MCP:name get_headless_status
 // @MCP:group multiplayer
 // @MCP:description 查询 Nebula 无头服务器环境与进程状态摘要
+// @MCP:displayName 查询无头服务器状态
+// @MCP:prompt 适用场景：当用户需要「查询无头服务器状态」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 func GetHeadlessStatusSummary(service *HeadlessService) (HeadlessStatusSummary, error) {
@@ -126,6 +129,9 @@ type ModUpdateSummaryList struct {
 // @MCP:name list_install_progress
 // @MCP:group mod
 // @MCP:description 查询安装进度与冲突快照
+// @MCP:displayName 查询安装进度
+// @MCP:prompt 适用场景：当用户需要「查询安装进度」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 func GetInstallProgressSummary(service *InstallerService) (InstallProgressSummaryList, error) {
@@ -154,6 +160,9 @@ func GetInstallProgressSummary(service *InstallerService) (InstallProgressSummar
 // @MCP:name check_mod_updates
 // @MCP:group mod
 // @MCP:description 检查已安装 Thunderstore Mod 的可用更新
+// @MCP:displayName 检查模组更新
+// @MCP:prompt 适用场景：当用户需要「检查模组更新」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 func GetInstalledModUpdates(service *InstallerService) (ModUpdateSummaryList, error) {

@@ -36,10 +36,12 @@ AI 工具 → Go SeedService.Execute → seed:mcpRequest → seed-mcp-bridge
 
 1. [`chat.vue`](../frontend/src/pages/agent/chat.vue) 创建或读取会话；[`AgentService.SendMessage`](../service/agent/session.go) 持久化输入并发起后台对话循环。状态更新通过 `agent:sessionUpdated` 提示前端按 ID 回读。
 2. [`helper/agent/llm.Client`](../helper/agent/llm/client.go) 对接用户配置的模型端点。对话状态保存在本地；模型的对话与工具调用上下文通过配置的模型端点处理。
-3. [`helper/agent/mcp.NewHost`](../helper/agent/mcp/host.go) 在应用进程内用内存传输连接 MCP 客户端与服务端。工具列表先按权限域过滤，调用时仍需参数验证和业务校验。只读 `read` 域常驻；社区域中的只读工具也受社区域开关约束。
-4. [`service.RegisterServices`](../service/enter.go) 注入同一组业务实例，使 AI 调用复用工厂快照、模组任务、环境权限与事务。自定义工具处理器位于 `service/agent/tools_*.go`，通过注入的类型或业务包函数执行。
-5. 蓝图生成与种子任务可异步返回任务句柄；[`tasks_mcp.go`](../service/agent/tasks_mcp.go) 处理任务所有权、查询、取消与终态通知。会话持久化和后台任务运行态是独立边界，应用退出会调用 `AgentService.Shutdown`。
+3. [`helper/agent/mcp.NewHost`](../helper/agent/mcp/host.go) 在应用进程内用内存传输连接 MCP 客户端与服务端。非隐藏工具始终注册；普通权限关闭仍可被 AI 感知，但不发送可执行定义且由统一网关拒绝。高级隐藏工具不注册、不进入工具目录、系统提示词和前端列表，直接调用返回通用 `TOOL_UNAVAILABLE`。
+4. [`service/agent/permission.go`](../service/agent/permission.go) 实现统一权限网关，依次校验身份、会话、存在性、隐藏、组权限、工具权限、依赖、参数 Schema 与安全限制；错误统一为 `PERMISSION_DENIED`/`TOOL_UNAVAILABLE` 并带 `action: STOP`。调度层在权限不足时阻止重试和依赖工具执行，保留同批次独立已授权任务，且权限恢复后不自动恢复已中止的敏感操作。
+5. [`service/agent/prompt_builder.go`](../service/agent/prompt_builder.go) 按九段顺序动态生成约 1400 字的精简系统提示词：只输出工具组权限状态、可用工具组的简短能力说明与系统规范，不包含独立的受限工具说明段，不逐项罗列工具名称、描述、提示词或长 Schema；完整参数定义由本轮模型工具清单承载，隐藏工具完全不参与；提示词按用户/会话/权限版本缓存，权限保存后立即生效。工具组公共提示词位于 [`tool_groups.go`](../service/agent/tool_groups.go) 且不引用具体工具名。
+6. [`service.RegisterServices`](../service/enter.go) 注入同一组业务实例，使 AI 调用复用工厂快照、模组任务、环境权限与事务。自定义工具处理器位于 `service/agent/tools_*.go`，通过注入的类型或业务包函数执行。
+7. 蓝图生成与种子任务可异步返回任务句柄；[`tasks_mcp.go`](../service/agent/tasks_mcp.go) 处理任务所有权、查询、取消与终态通知。会话持久化和后台任务运行态是独立边界，应用退出会调用 `AgentService.Shutdown`。
 
 ### 扩展 MCP 工具
 
-直接在业务声明上维护 `@MCP:*` 注解，包括名称、描述、权限域、读写类型和输入 Schema。无参只读查询满足生成器约束时可以直接生成调用；有参数、聚合或异步任务使用未导出的 `AgentService` 处理器，并继续验证输入与权限。`go generate ./service/agent` 通过 [`cmd/mcpgen`](../cmd/mcpgen/) 生成 [`zz_mcp_tools.gen.go`](../service/agent/zz_mcp_tools.gen.go)。维护源注解和处理器，并运行 `go test ./service/agent ./cmd/mcpgen`。
+直接在业务声明上维护 `@MCP:*` 注解，包括名称、显示名（`displayName`）、描述、独立提示词（可重复 `prompt`）、业务分组（`group`）、权限域、读写类型、可选依赖（`depends`）、开发侧隐藏（`hidden`）和输入 Schema。无参只读查询满足生成器约束时可以直接生成调用；有参数、聚合或异步任务使用未导出的 `AgentService` 处理器，并继续验证输入与权限。`go generate ./service/agent` 通过 [`cmd/mcpgen`](../cmd/mcpgen/) 生成 [`zz_mcp_tools.gen.go`](../service/agent/zz_mcp_tools.gen.go)；新增或删除工具时提示词随注册表自动增删。开发侧高级隐藏也可通过可执行文件同目录的 `agent-visibility.json`（或 `DSBOX_AGENT_VISIBILITY_FILE`）配置 `hiddenGroups`/`hiddenTools`，不提供前端界面。维护源注解和处理器，并运行 `go test ./service/agent ./cmd/mcpgen`。

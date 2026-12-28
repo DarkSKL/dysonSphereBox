@@ -15,6 +15,7 @@ import (
 type baselineTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
+	Group       string          `json:"group"`
 	Domain      string          `json:"domain"`
 	ReadOnly    bool            `json:"readOnly"`
 	Destructive bool            `json:"destructive"`
@@ -68,7 +69,7 @@ func TestGeneratedToolsMatchBaseline(t *testing.T) {
 		if !exists {
 			t.Fatalf("tool #%d %s is not in baseline", index, spec.Name)
 		}
-		if spec.Description != base.Description || spec.Domain != base.Domain || spec.ReadOnly != base.ReadOnly || spec.Destructive != base.Destructive {
+		if spec.Description != base.Description || spec.Group != base.Group || spec.Domain != base.Domain || spec.ReadOnly != base.ReadOnly || spec.Destructive != base.Destructive {
 			t.Fatalf("tool %s mismatch:\n got=%+v\nwant=%+v", spec.Name, spec, base)
 		}
 		gotSchema := canonicalJSON(t, spec.InputSchema)

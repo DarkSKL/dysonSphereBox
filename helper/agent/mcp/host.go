@@ -240,9 +240,20 @@ func (h *Host) invokeTool(ctx context.Context, spec ToolSpec, request *sdk.CallT
 		clientCaps = request.ClientCapabilities()
 	}
 	ctx = withTaskOwnerID(ctx, ownerID)
+	ctx = WithAgentToolName(ctx, spec.Name)
 	if meta != nil {
 		if sessionID, ok := meta[MetaKeyAgentSessionID].(string); ok && sessionID != "" {
 			ctx = WithAgentSessionID(ctx, sessionID)
+		}
+		if groupID, ok := meta[MetaKeyAgentGroupID].(string); ok && groupID != "" {
+			ctx = WithAgentGroupID(ctx, groupID)
+		}
+	}
+	// 服务端执行前再次经过统一网关，防止绕过 Host.Call 的协议直连路径执行受限工具。
+	if h.opts.Authorize != nil {
+		decision := h.opts.Authorize(ctx, spec.Name, arguments)
+		if !decision.Allowed {
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: decision.Content}}, IsError: true}, nil
 		}
 	}
 	output, callErr := spec.Handler(ctx, arguments)
@@ -308,9 +319,23 @@ func (host *Host) Call(ctx context.Context, name string, arguments json.RawMessa
 	if len(arguments) == 0 {
 		arguments = json.RawMessage("{}")
 	}
+	// 所有执行入口先经过统一权限网关，隐藏或受限工具在这里返回标准结构化结果，不进入协议调用。
+	if host.opts.Authorize != nil {
+		decision := host.opts.Authorize(ctx, name, arguments)
+		if !decision.Allowed {
+			return decision.Content, true, nil
+		}
+	}
 	params := &sdk.CallToolParams{Name: name, Arguments: arguments}
+	meta := sdk.Meta{}
 	if sessionID := AgentSessionIDFromContext(ctx); sessionID != "" {
-		params.Meta = sdk.Meta{MetaKeyAgentSessionID: sessionID}
+		meta[MetaKeyAgentSessionID] = sessionID
+	}
+	if groupID := AgentGroupIDFromContext(ctx); groupID != "" {
+		meta[MetaKeyAgentGroupID] = groupID
+	}
+	if len(meta) > 0 {
+		params.Meta = meta
 	}
 	result, err := host.session.CallTool(ctx, params)
 	if err != nil {

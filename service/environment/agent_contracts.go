@@ -11,6 +11,9 @@ package environment
 // @MCP:name get_app_status
 // @MCP:group system
 // @MCP:description 获取应用版本、配置状态、资源库计数与无头服务器状态摘要
+// @MCP:displayName 查询应用状态
+// @MCP:prompt 适用场景：当用户需要「查询应用状态」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetAppStatus

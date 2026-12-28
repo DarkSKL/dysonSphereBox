@@ -62,6 +62,8 @@ const (
 	LogArgumentsMaxBytes = 4 * 1024
 	// LogOutputMaxBytes 职责：限制工具结果与任务通知内容的日志字节上限；使用：MCP 结果和通知日志；边界：超出时追加截断标记。
 	LogOutputMaxBytes = 15 * 1024
+	// LogReasonMaxBytes 职责：限制权限拒绝原因等审计说明的日志字节上限；使用：MCP 权限审计；边界：超出时追加截断标记。
+	LogReasonMaxBytes = 1024
 	// LogToolCallsMaxItems 职责：限制单条中间回复日志保存的工具调用条数；使用：RecordAssistantToolCalls 裁剪列表；边界：超出时只保留前若干项并标记截断。
 	LogToolCallsMaxItems = 32
 	// LogToolsMaxItems 职责：限制模型请求日志保存的可用工具条数；使用：RecordLLMRequest 裁剪工具集；边界：超出时只保留前若干项并标记截断。

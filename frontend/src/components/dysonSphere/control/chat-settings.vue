@@ -45,7 +45,7 @@ watch(settingsOpen, open => {
 })
 watch(page, () => { keyword.value = '' })
 const filtered = computed(() => tools.value.filter(tool => {
-  const text = tool.name + ' ' + tool.description
+  const text = tool.displayName + ' ' + tool.name + ' ' + tool.groupName + ' ' + tool.description
   if (page.value.id === 'knowledge' && !(tool.readOnly && /dataset|recipe|item|encyclopedia|图鉴|配方|物品|数据集/.test(text))) return false
   return text.toLowerCase().includes(keyword.value.trim().toLowerCase())
 }))
@@ -180,7 +180,7 @@ async function exportChat(): Promise<void> {
               </div>
               <n-switch v-model:value="settingsForm.allowCommunity" :disabled="settingsSaving" />
             </div>
-            <p class="agent-field-hint">除基础只读查询外默认全部关闭；社区开关同时控制论坛只读查询与回复写入。关闭后对应工具不会出现在模型可用工具清单中。</p>
+            <p class="agent-field-hint">除基础只读查询外默认全部关闭；社区开关同时控制论坛只读查询、回复与资源市场。关闭后对应工具仍会向 AI 说明功能与权限状态，但不会发送可执行参数定义，后端也会拒绝实际调用。</p>
         </template>
         <template v-else>
           <div class="flex items-center gap-3 my-4">
@@ -197,11 +197,12 @@ async function exportChat(): Promise<void> {
                 :class="{'is-disabled': !tool.enabled}"
               >
                 <div class="agent-tool-item-top">
+                  <strong>{{ tool.displayName }}</strong>
                   <code>{{ tool.name }}</code>
                   <n-tag size="small" :bordered="false" :type="tool.enabled ? (tool.readOnly ? 'default' : 'info') : 'default'">
-                    {{ domainLabel(tool.domain) }}{{ tool.destructive ? ' · 破坏性' : '' }}
+                    {{ tool.groupName || domainLabel(tool.domain) }}{{ tool.destructive ? ' · 破坏性' : '' }}
                   </n-tag>
-                  <span v-if="!tool.enabled" class="agent-tool-disabled">未启用</span>
+                  <span v-if="!tool.enabled" class="agent-tool-disabled">{{ tool.permissionKey === 'group_disabled' ? '工具组未开启' : '未启用' }}</span>
                 </div>
                 <p>{{ tool.description }}</p>
               </div>

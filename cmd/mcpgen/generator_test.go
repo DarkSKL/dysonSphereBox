@@ -39,7 +39,10 @@ type Service struct{}
 // Alpha 职责：承载第一个工具契约。
 // @MCP:tool
 // @MCP:name alpha
+// @MCP:displayName 阿尔法工具
 // @MCP:description 第一个工具
+// @MCP:prompt 适用场景：测试查询
+// @MCP:prompt 使用规则：按真实结果回答
 // @MCP:domain read
 // @MCP:group system
 // @MCP:access read
@@ -50,7 +53,10 @@ func (s *Service) Alpha() {}
 // Beta 职责：承载第二个工具契约。
 // @MCP:tool
 // @MCP:name beta
+// @MCP:displayName 贝塔工具
 // @MCP:description 第二个工具
+// @MCP:prompt 适用场景：测试写入
+// @MCP:prompt 使用规则：确认参数后执行
 // @MCP:domain mod
 // @MCP:group mod
 // @MCP:access write
@@ -95,7 +101,10 @@ type ItemList struct {
 // 使用：生成器直调测试。
 // @MCP:tool
 // @MCP:name items
+// @MCP:displayName 测试条目
 // @MCP:description 返回测试条目列表
+// @MCP:prompt 适用场景：列出测试条目
+// @MCP:prompt 使用规则：只依据真实返回结果
 // @MCP:domain read
 // @MCP:group system
 // @MCP:access read
@@ -148,8 +157,8 @@ func TestRunGeneratesToolsFromBusinessContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := string(data)
-	alpha := strings.Index(output, `readOnlySpec("alpha"`)
-	beta := strings.Index(output, `writeSpec("beta"`)
+	alpha := strings.Index(output, `readOnlySpec(toolMeta{Name: "alpha"`)
+	beta := strings.Index(output, `writeSpec(toolMeta{Name: "beta"`)
 	if alpha < 0 || beta < 0 {
 		t.Fatalf("generated output missing tools:\n%s", output)
 	}
@@ -160,6 +169,8 @@ func TestRunGeneratesToolsFromBusinessContracts(t *testing.T) {
 		`s.toolAlpha`,
 		`s.toolBeta`,
 		`agentConstant.DomainMod`,
+		`DisplayName: "阿尔法工具"`,
+		`Prompt: "适用场景：测试查询\n使用规则：按真实结果回答"`,
 		`"第一个工具"`,
 		`\"query\":{\"maxLength\":100,\"type\":\"string\"}`,
 		`\"additionalProperties\":false`,
@@ -193,7 +204,7 @@ func TestRunGeneratesDirectCallAdapter(t *testing.T) {
 	}
 	output := string(data)
 	for _, want := range []string{
-		`s.readOnlySpec("items"`,
+		`s.readOnlySpec(toolMeta{Name: "items"`,
 		`business.ListItems(s.Deps.Business)`,
 		`s.Deps.Business == nil`,
 		`errors.New("业务服务不可用")`,
@@ -230,8 +241,9 @@ func TestRunSupportsCommunityDomain(t *testing.T) {
 	output := string(data)
 	for _, want := range []string{
 		`agentConstant "DysonSphereBox/constant/agent"`,
-		`s.readOnlyDomainSpec("alpha", "第一个工具", "system", agentConstant.DomainCommunity,`,
-		`s.writeSpec("beta", "第二个工具", "mod", agentConstant.DomainCommunity,`,
+		`s.readOnlyDomainSpec(toolMeta{Name: "alpha", DisplayName: "阿尔法工具", Description: "第一个工具", Group: "system"`,
+		`agentConstant.DomainCommunity,`,
+		`s.writeSpec(toolMeta{Name: "beta", DisplayName: "贝塔工具", Description: "第二个工具", Group: "mod"`,
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("generated output missing %q:\n%s", want, output)
@@ -421,7 +433,7 @@ func (s *AgentService) toolHidden(ctx context.Context, args json.RawMessage) (an
 		{
 			name: "read access wrong domain",
 			mutate: func(files map[string]string) {
-				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name alpha\n// @MCP:description 第一个工具\n// @MCP:domain read", "// @MCP:name alpha\n// @MCP:description 第一个工具\n// @MCP:domain mod", 1)
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:domain read", "// @MCP:domain mod", 1)
 			},
 			wantMsg: "@MCP:access read",
 			wantLoc: "contracts.go:",
@@ -432,6 +444,55 @@ func (s *AgentService) toolHidden(ctx context.Context, args json.RawMessage) (an
 				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name alpha\n", "// @MCP:name alpha\n// @MCP:oops value\n", 1)
 			},
 			wantMsg: "未知的 @MCP 标签",
+			wantLoc: "contracts.go:",
+		},
+		{
+			name: "missing displayName",
+			mutate: func(files map[string]string) {
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:displayName 阿尔法工具\n", "", 1)
+			},
+			wantMsg: "缺少 @MCP:displayName",
+			wantLoc: "contracts.go:",
+		},
+		{
+			name: "missing prompt",
+			mutate: func(files map[string]string) {
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:prompt 适用场景：测试查询\n// @MCP:prompt 使用规则：按真实结果回答\n", "", 1)
+			},
+			wantMsg: "缺少 @MCP:prompt",
+			wantLoc: "contracts.go:",
+		},
+		{
+			name: "invalid hidden",
+			mutate: func(files map[string]string) {
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name alpha\n", "// @MCP:name alpha\n// @MCP:hidden maybe\n", 1)
+			},
+			wantMsg: "@MCP:hidden",
+			wantLoc: "contracts.go:",
+		},
+		{
+			name: "unknown dependency",
+			mutate: func(files map[string]string) {
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name alpha\n", "// @MCP:name alpha\n// @MCP:depends missing_tool\n", 1)
+			},
+			wantMsg: "不存在的工具",
+			wantLoc: "contracts.go:",
+		},
+		{
+			name: "self dependency",
+			mutate: func(files map[string]string) {
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name alpha\n", "// @MCP:name alpha\n// @MCP:depends alpha\n", 1)
+			},
+			wantMsg: "不能依赖自身",
+			wantLoc: "contracts.go:",
+		},
+		{
+			name: "dependency on hidden tool",
+			mutate: func(files map[string]string) {
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name beta\n", "// @MCP:name beta\n// @MCP:hidden true\n", 1)
+				files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name alpha\n", "// @MCP:name alpha\n// @MCP:depends beta\n", 1)
+			},
+			wantMsg: "不能声明依赖隐藏工具",
 			wantLoc: "contracts.go:",
 		},
 	}
@@ -482,6 +543,47 @@ func TestRunPackageMismatch(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "包名不匹配") {
 		t.Fatalf("expected package mismatch error, got %v", err)
 	}
+}
+
+// TestRunRendersHiddenAndDependencyMetadata 职责：校验 depends 与 hidden 标签写入生成元数据。
+// 使用：生成器回归测试；边界：只验证生成文本包含对应字段，不编译真实业务包。
+func TestRunRendersHiddenAndDependencyMetadata(t *testing.T) {
+	t.Run("depends", func(t *testing.T) {
+		files := map[string]string{
+			"agent/stub.go":         agentStubSource,
+			"business/contracts.go": contractStubSource,
+		}
+		files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name alpha\n", "// @MCP:name alpha\n// @MCP:depends beta\n", 1)
+		root := writeTree(t, files)
+		if err := run(defaultOptions(root)); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, "agent", "zz_mcp_tools.gen.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), `Dependencies: []string{"beta"}`) {
+			t.Fatalf("generated output missing dependency metadata:\n%s", data)
+		}
+	})
+	t.Run("hidden", func(t *testing.T) {
+		files := map[string]string{
+			"agent/stub.go":         agentStubSource,
+			"business/contracts.go": contractStubSource,
+		}
+		files["business/contracts.go"] = strings.Replace(files["business/contracts.go"], "// @MCP:name beta\n", "// @MCP:name beta\n// @MCP:hidden true\n", 1)
+		root := writeTree(t, files)
+		if err := run(defaultOptions(root)); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, "agent", "zz_mcp_tools.gen.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "Hidden: true") {
+			t.Fatalf("generated output missing hidden metadata:\n%s", data)
+		}
+	})
 }
 
 // TestRunRequiresContractDirs 职责：校验未提供业务契约目录时拒绝生成。

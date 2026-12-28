@@ -66,7 +66,7 @@ func TestToolCatalogPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.host.Close()
-	c := toolCatalog{all: s.llmToolDefs()}
+	c := toolCatalog{all: s.currentToolDefs()}
 	first := c.visible(nil, "one")
 	if len(first) != 6 {
 		t.Fatalf("initial tools: %d", len(first))

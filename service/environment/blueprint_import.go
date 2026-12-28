@@ -24,6 +24,9 @@ import (
 // @MCP:name create_blueprint_folder
 // @MCP:group blueprint
 // @MCP:description 在本地蓝图资源库中创建文件夹；parentId 为空表示根目录，不会启用或删除现有蓝图
+// @MCP:displayName 创建蓝图文件夹
+// @MCP:prompt 适用场景：当用户需要「创建蓝图文件夹」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false
@@ -167,6 +170,10 @@ func (service *EnvironmentManagerService) QuickImportBlueprint(parentId string, 
 // @MCP:name save_generated_blueprint
 // @MCP:group blueprint
 // @MCP:description 将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试
+// @MCP:displayName 保存生成蓝图
+// @MCP:prompt 适用场景：当用户需要「保存生成蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：只能在对应生成任务成功后保存；保存失败可使用同一 taskId 重试，未成功前不得宣称已保存到资源库。
+// @MCP:depends start_blueprint_generation
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive true

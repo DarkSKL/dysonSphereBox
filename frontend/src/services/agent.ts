@@ -80,11 +80,15 @@ export interface AgentModelList {
 
 export interface AgentToolInfo {
   name: string
+  displayName: string
   description: string
+  group: string
+  groupName: string
   domain: 'read' | 'community' | 'mod' | 'blueprint' | 'multiplayer' | string
   readOnly: boolean
   destructive: boolean
   enabled: boolean
+  permissionKey: 'enabled' | 'disabled' | 'group_disabled' | string
 }
 
 export interface AgentToolCallInfo {

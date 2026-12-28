@@ -37,8 +37,20 @@ const (
 	ConfigKeyAllowBlueprintWrite = "AllowBlueprintWrite"
 	// ConfigKeyAllowMultiplayerWrite 职责：控制联机域写入工具是否注册；使用：工具过滤与 Handler 二次校验；边界：默认关闭。
 	ConfigKeyAllowMultiplayerWrite = "AllowMultiplayerWrite"
-	// ConfigKeyAllowCommunity 职责：控制社区域全部论坛工具是否注册；使用：工具过滤与 Handler 二次校验；边界：默认关闭，覆盖论坛只读查询与回复写入。
+	// ConfigKeyAllowCommunity 职责：控制社区域全部社区工具执行权限；使用：统一权限网关与 Handler 二次校验；边界：默认关闭，覆盖论坛只读查询、回复与资源市场；关闭时工具仍可被感知但不可执行。
 	ConfigKeyAllowCommunity = "AllowCommunity"
+	// ConfigKeyAllowGroupMod 职责：Mod 业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护，不提供前端界面；关闭时组内全部工具不可执行。
+	ConfigKeyAllowGroupMod = "AllowGroupMod"
+	// ConfigKeyAllowGroupBlueprint 职责：蓝图业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护；关闭时组内全部工具不可执行。
+	ConfigKeyAllowGroupBlueprint = "AllowGroupBlueprint"
+	// ConfigKeyAllowGroupMultiplayer 职责：联机业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护；关闭时组内全部工具不可执行。
+	ConfigKeyAllowGroupMultiplayer = "AllowGroupMultiplayer"
+	// ConfigKeyAllowGroupSeed 职责：种子业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护；关闭时组内全部工具不可执行。
+	ConfigKeyAllowGroupSeed = "AllowGroupSeed"
+	// ConfigKeyAllowGroupEncyclopedia 职责：百科业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护；关闭时组内全部工具不可执行。
+	ConfigKeyAllowGroupEncyclopedia = "AllowGroupEncyclopedia"
+	// ConfigKeyAllowGroupSystem 职责：系统业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护；关闭时组内全部工具不可执行。
+	ConfigKeyAllowGroupSystem = "AllowGroupSystem"
 	// ConfigKeyTasksExtensionEnabled 职责：控制 MCP Tasks 扩展与主动通知是否启用；使用：Host 构建与降级；边界：空值默认启用。
 	ConfigKeyTasksExtensionEnabled = "TasksExtensionEnabled"
 	// ConfigKeyAutoResumeEnabled 职责：控制任务终态通知后是否自动恢复对话；使用：会话自动继续策略；边界：空值默认启用。

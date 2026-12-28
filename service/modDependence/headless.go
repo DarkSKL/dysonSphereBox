@@ -152,6 +152,9 @@ func (service *HeadlessService) prepareEnvironment() (*headlessContract.Headless
 // @MCP:name start_headless
 // @MCP:group multiplayer
 // @MCP:description 启动 Nebula 无头服务器，前置条件不满足时返回现有错误
+// @MCP:displayName 启动无头服务器
+// @MCP:prompt 适用场景：当用户需要「启动无头服务器」相关能力时使用。
+// @MCP:prompt 使用规则：启动前确认前置条件；条件不满足时按返回错误说明原因，不得声称服务器已启动。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive false
@@ -218,6 +221,9 @@ func (service *HeadlessService) StartEnvironment() (*headlessContract.HeadlessSt
 // @MCP:name stop_headless
 // @MCP:group multiplayer
 // @MCP:description 停止 Nebula 无头服务器
+// @MCP:displayName 停止无头服务器
+// @MCP:prompt 适用场景：当用户需要「停止无头服务器」相关能力时使用。
+// @MCP:prompt 使用规则：停止前确认用户意图；按真实返回说明服务器状态。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive true

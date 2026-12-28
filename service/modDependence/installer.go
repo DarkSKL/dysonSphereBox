@@ -37,6 +37,9 @@ type InstallerService struct{}
 // @MCP:name install_mod
 // @MCP:group mod
 // @MCP:description 从 Thunderstore 解析并安装指定 Mod，支持取消
+// @MCP:displayName 安装模组
+// @MCP:prompt 适用场景：当用户需要「安装模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive false
@@ -54,6 +57,9 @@ func (service *InstallerService) InstallRemotePackage(pack modAPI.RemoteModPacka
 // @MCP:name continue_install
 // @MCP:group mod
 // @MCP:description 继续处理安装冲突（overwrite 覆盖 / skip 跳过 / fail 失败）
+// @MCP:displayName 继续安装冲突
+// @MCP:prompt 适用场景：当用户需要「继续安装冲突」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标对象与影响范围，明确不可恢复风险；严格按真实执行回执反馈，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive true
@@ -78,6 +84,9 @@ func (service *InstallerService) ContinueRemotePackageInstall(packageKey, action
 // @MCP:name cancel_install
 // @MCP:group mod
 // @MCP:description 取消指定 packageKey 的安装
+// @MCP:displayName 取消安装
+// @MCP:prompt 适用场景：当用户需要「取消安装」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive false
@@ -98,6 +107,9 @@ func (service *InstallerService) ListInstalledPackageKeys() ([]string, error) {
 // @MCP:name list_installed_mods
 // @MCP:group mod
 // @MCP:description 查询已安装 Mod 列表（最多 100 条）
+// @MCP:displayName 查询已安装模组
+// @MCP:prompt 适用场景：当用户需要「查询已安装模组」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListInstalledMods

@@ -91,6 +91,9 @@ func (model *EnvironmentService) CheckDysonSphereExe(dirPath string) bool {
 // @MCP:name open_game
 // @MCP:group system
 // @MCP:description 启动已保存游戏目录中的 DSPGAME.exe；不修改配置、不安装 Mod、不等待游戏退出
+// @MCP:displayName 启动游戏
+// @MCP:prompt 适用场景：当用户需要「启动游戏」相关能力时使用。
+// @MCP:prompt 使用规则：启动前确认用户已配置有效游戏目录；仅启动游戏本体，不修改配置或安装 Mod，按真实返回说明结果。
 // @MCP:domain mod
 // @MCP:access write
 // @MCP:destructive false

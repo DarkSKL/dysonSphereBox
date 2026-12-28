@@ -33,6 +33,9 @@ import (
 // @MCP:name list_environment_mods
 // @MCP:group mod
 // @MCP:description 查询本地资源库 Mod 条目及其 itemId 与启用状态
+// @MCP:displayName 查询本地模组列表
+// @MCP:prompt 适用场景：当用户需要「查询本地模组列表」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolListEnvironmentMods
@@ -106,6 +109,9 @@ func (service *EnvironmentManagerService) ListMods(query string) ([]EnvironmentM
 // @MCP:name get_mod_detail
 // @MCP:group mod
 // @MCP:description 查询本地资源库指定 Mod 的详情，包括版本、作者、依赖、支持状态与说明摘要
+// @MCP:displayName 查询模组详情
+// @MCP:prompt 适用场景：当用户需要「查询模组详情」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetModDetail

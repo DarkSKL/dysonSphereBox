@@ -11,6 +11,9 @@ package factory
 // @MCP:name get_blueprint_generation
 // @MCP:group blueprint
 // @MCP:description 兼容与人工复查：查询异步蓝图生成任务当前摘要（不含完整蓝图文本）；任务进行中无需轮询，终态会自动通知
+// @MCP:displayName 查询蓝图生成任务
+// @MCP:prompt 适用场景：当用户需要「查询蓝图生成任务」相关能力时使用。
+// @MCP:prompt 使用规则：仅用于人工复查或任务通知降级，不要主动轮询进行中的任务；等待自动通知后根据真实摘要继续原任务。
 // @MCP:domain read
 // @MCP:access read
 // @MCP:handler toolGetBlueprintGeneration
@@ -25,6 +28,9 @@ func (service *Service) agentBlueprintGenerationStatusContract() {}
 // @MCP:name cancel_blueprint_generation
 // @MCP:group blueprint
 // @MCP:description 取消异步蓝图生成任务并丢弃结果
+// @MCP:displayName 取消蓝图生成
+// @MCP:prompt 适用场景：当用户需要「取消蓝图生成」相关能力时使用。
+// @MCP:prompt 使用规则：取消前确认目标任务标识；取消后结果被丢弃，须按真实返回说明任务状态。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false

@@ -11,6 +11,9 @@ package forum
 // @MCP:name reply_forum_post
 // @MCP:group community
 // @MCP:description 在指定论坛帖子下发表顶层主楼回复；仅支持文本或 Markdown，不接收图片、文件路径或会话键
+// @MCP:displayName 回复论坛帖子
+// @MCP:prompt 适用场景：当用户需要「回复论坛帖子」相关能力时使用。
+// @MCP:prompt 使用规则：回复前确认帖子与正文内容；仅提交文本或 Markdown，不包含图片、文件路径或会话凭据，未获成功回执不得宣称已回复。
 // @MCP:domain community
 // @MCP:access write
 // @MCP:destructive false
@@ -28,6 +31,9 @@ func (service *ForumService) agentReplyPostContract() {}
 // @MCP:name reply_forum_comment
 // @MCP:group community
 // @MCP:description 回复指定论坛帖子下的某条评论并生成子回复；仅支持文本或 Markdown，不接收图片、文件路径或会话键
+// @MCP:displayName 回复论坛评论
+// @MCP:prompt 适用场景：当用户需要「回复论坛评论」相关能力时使用。
+// @MCP:prompt 使用规则：回复前确认帖子、目标评论与正文内容；仅提交文本或 Markdown，未获成功回执不得宣称已回复。
 // @MCP:domain community
 // @MCP:access write
 // @MCP:destructive false

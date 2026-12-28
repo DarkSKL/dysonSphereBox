@@ -59,6 +59,7 @@ func renderSource(pkg string, records []toolRecord) ([]byte, error) {
 	builder.WriteString("\treturn []toolSpec{\n")
 	for _, record := range records {
 		schemaExpr := fmt.Sprintf("json.RawMessage(%s)", strconv.Quote(record.Schema))
+		metaExpr := renderToolMeta(record)
 		if record.ReadOnly {
 			handlerExpr := "s." + record.Handler
 			if record.Handler == "" {
@@ -69,18 +70,14 @@ func renderSource(pkg string, records []toolRecord) ([]byte, error) {
 				handlerExpr = renderDirectClosure(record, alias)
 			}
 			if record.Domain == "" || record.Domain == "read" {
-				fmt.Fprintf(&builder, "\t\ts.readOnlySpec(%s, %s, %s, %s, %s),\n",
-					strconv.Quote(record.Name),
-					strconv.Quote(record.Description),
-					strconv.Quote(record.Group),
+				fmt.Fprintf(&builder, "\t\ts.readOnlySpec(%s, %s, %s),\n",
+					metaExpr,
 					schemaExpr,
 					handlerExpr,
 				)
 			} else {
-				fmt.Fprintf(&builder, "\t\ts.readOnlyDomainSpec(%s, %s, %s, %s, %s, %s),\n",
-					strconv.Quote(record.Name),
-					strconv.Quote(record.Description),
-					strconv.Quote(record.Group),
+				fmt.Fprintf(&builder, "\t\ts.readOnlyDomainSpec(%s, %s, %s, %s),\n",
+					metaExpr,
 					domainConstant(record.Domain),
 					schemaExpr,
 					handlerExpr,
@@ -88,10 +85,8 @@ func renderSource(pkg string, records []toolRecord) ([]byte, error) {
 			}
 			continue
 		}
-		fmt.Fprintf(&builder, "\t\ts.writeSpec(%s, %s, %s, %s, %t, %s, s.%s),\n",
-			strconv.Quote(record.Name),
-			strconv.Quote(record.Description),
-			strconv.Quote(record.Group),
+		fmt.Fprintf(&builder, "\t\ts.writeSpec(%s, %s, %t, %s, s.%s),\n",
+			metaExpr,
 			domainConstant(record.Domain),
 			record.Destructive,
 			schemaExpr,
@@ -104,6 +99,29 @@ func renderSource(pkg string, records []toolRecord) ([]byte, error) {
 		return nil, fmt.Errorf("格式化生成代码失败：%w", err)
 	}
 	return formatted, nil
+}
+
+// renderToolMeta 职责：把工具契约元数据渲染为 toolMeta 字面量。
+// 使用：renderSource 构造工具规格；边界：提示词与说明按 Go 字符串转义，依赖按声明顺序输出。
+func renderToolMeta(record toolRecord) string {
+	parts := []string{
+		"Name: " + strconv.Quote(record.Name),
+		"DisplayName: " + strconv.Quote(record.DisplayName),
+		"Description: " + strconv.Quote(record.Description),
+		"Group: " + strconv.Quote(record.Group),
+		"Prompt: " + strconv.Quote(record.Prompt),
+	}
+	if len(record.Dependencies) > 0 {
+		items := make([]string, 0, len(record.Dependencies))
+		for _, dependency := range record.Dependencies {
+			items = append(items, strconv.Quote(dependency))
+		}
+		parts = append(parts, "Dependencies: []string{"+strings.Join(items, ", ")+"}")
+	}
+	if record.Hidden {
+		parts = append(parts, "Hidden: true")
+	}
+	return "toolMeta{" + strings.Join(parts, ", ") + "}"
 }
 
 // collectImportsForRender 职责：收集生成文件所需的标准库与项目导入，并分配稳定别名。

@@ -17,8 +17,12 @@ import (
 )
 
 // MetaKeyAgentSessionID 是 Host 在 tools/call 的 _meta 中传递的聊天会话标识键。
-// 使用：AgentService 发起工具调用时注入；边界：仅内部 in-memory Host 使用，不作为鉴权凭据。
+// 使用：AgentService 发起工具调用时注入；边界：仅内部 in-memory Host 使用，后端仍按可信会话存储校验有效性。
 const MetaKeyAgentSessionID = "DysonSphereBox/agentSessionId"
+
+// MetaKeyAgentGroupID 是 Host 在 tools/call 的 _meta 中传递的用户请求组标识键。
+// 使用：任务通知与消息关联；边界：不作为鉴权凭据，后端从可信会话状态读取权限。
+const MetaKeyAgentGroupID = "DysonSphereBox/agentGroupId"
 
 // 任务状态常量组：与 MCP Tasks 扩展的任务生命周期状态保持一致。
 const (
@@ -84,13 +88,28 @@ type TaskHandlers struct {
 	OnNotification func(ctx context.Context, task TaskDetailed)
 }
 
-// HostOptions 配置内置 Host 的 Tasks 扩展行为。
-// 使用：AgentService.ensureHost；边界：零值保持旧工具行为。
+// ToolAuthorization 描述统一权限网关的一次校验结果。
+// 职责：把拒绝原因与返回给模型的 JSON 传达给 Host；使用：Host.Call 与 invokeTool 拦截；边界：Reason 仅用于内部审计，不发送给模型。
+type ToolAuthorization struct {
+	Allowed bool
+	Content string
+	Code    string
+	Reason  string
+}
+
+// ToolAuthorizeFunc 是 Host 在执行工具前调用的统一权限网关回调。
+// 职责：集中校验身份、会话、存在性、隐藏、权限与参数；使用：HostOptions.Authorize；边界：回调返回 Allowed=false 时 Host 不得进入协议调用或业务 Handler。
+type ToolAuthorizeFunc func(ctx context.Context, name string, arguments json.RawMessage) ToolAuthorization
+
+// HostOptions 配置内置 Host 的 Tasks 扩展行为与权限网关。
+// 使用：AgentService.ensureHost；边界：零值保持旧工具行为，未提供 Authorize 时不做额外网关拦截。
 type HostOptions struct {
 	// TasksEnabled 职责：启用 MCP Tasks 扩展协商；使用：Server/Client 能力声明与任务订阅。
 	TasksEnabled bool
 	// Tasks 职责：任务回调集合；使用：tasks/get|update|cancel、订阅过滤与通知接收。
 	Tasks TaskHandlers
+	// Authorize 职责：统一权限网关回调；使用：Host.Call 与 invokeTool 执行前校验；边界：缺失时不拦截。
+	Authorize ToolAuthorizeFunc
 }
 
 // agentSessionIDKey 是聊天会话 ID 的上下文键；使用：Host.Call 提取并写入 _meta。
@@ -101,6 +120,28 @@ type agentGroupIDKey struct{}
 
 // taskOwnerIDKey 是 MCP 会话归属 ID 的上下文键；使用：Host 工具入口注入、业务 Handler 读取。
 type taskOwnerIDKey struct{}
+
+// agentToolNameKey 是当前工具调用名称的上下文键；使用：Host 工具入口注入、业务 Handler 记录任务来源；边界：不作为权限凭据。
+type agentToolNameKey struct{}
+
+// WithAgentToolName 将工具名放入上下文。
+// 使用：Host.invokeTool 调用 Handler 前注入；边界：仅用于任务来源与审计，不参与权限判定。
+func WithAgentToolName(ctx context.Context, name string) context.Context {
+	if strings.TrimSpace(name) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, agentToolNameKey{}, name)
+}
+
+// AgentToolNameFromContext 读取当前执行的工具名。
+// 使用：异步任务登记来源工具；边界：缺失返回空字符串。
+func AgentToolNameFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(agentToolNameKey{}).(string)
+	return value
+}
 
 // WithAgentSessionID 将聊天会话 ID 放入上下文。
 // 使用：AgentService.runLoop 调用工具前；边界：仅用于任务归属与通知路由。

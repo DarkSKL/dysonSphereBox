@@ -20,12 +20,13 @@ type taskNoticeRecord struct {
 	sessionID         string
 	groupID           string
 	mcpID             string
+	toolName          string
 	terminalProcessed bool
 }
 
-// registerTaskNotice 登记任务创建时的聊天会话与 MCP 会话归属。
-// 使用：start_blueprint_generation 创建任务后立即调用；边界：先到先得，不覆盖已有归属。
-func (s *AgentService) registerTaskNotice(taskID, sessionID, groupID, mcpID string) {
+// registerTaskNotice 登记任务创建时的聊天会话、MCP 会话归属与来源工具。
+// 使用：start_blueprint_generation 等异步工具创建任务后立即调用；边界：先到先得，不覆盖已有归属；终止通知自动恢复前会按来源工具复查当前权限。
+func (s *AgentService) registerTaskNotice(taskID, sessionID, groupID, mcpID, toolName string) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return
@@ -40,12 +41,71 @@ func (s *AgentService) registerTaskNotice(taskID, sessionID, groupID, mcpID stri
 			sessionID: strings.TrimSpace(sessionID),
 			groupID:   strings.TrimSpace(groupID),
 			mcpID:     strings.TrimSpace(mcpID),
+			toolName:  strings.TrimSpace(toolName),
 		}
 		s.noticeOrder = append(s.noticeOrder, taskID)
 		for len(s.noticeOrder) > agentConstant.TaskNoticeRetention {
 			oldest := s.noticeOrder[0]
 			s.noticeOrder = s.noticeOrder[1:]
 			delete(s.noticeRecords, oldest)
+		}
+	}
+}
+
+// taskSourceToolExecutable 复查创建异步任务的工具当前是否仍可执行。
+// 使用：任务终态通知触发自动恢复前；边界：来源工具未知时为兼容旧任务返回 true；隐藏或权限关闭返回 false，阻止敏感操作自动恢复。
+func (s *AgentService) taskSourceToolExecutable(taskID string) bool {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return true
+	}
+	s.noticeMu.Lock()
+	record := s.noticeRecords[taskID]
+	toolName := ""
+	if record != nil {
+		toolName = record.toolName
+	}
+	s.noticeMu.Unlock()
+	if toolName == "" {
+		return true
+	}
+	spec, exists := s.findToolSpec(toolName)
+	if !exists {
+		return false
+	}
+	snapshot, err := s.loadVisibilitySnapshot()
+	if err != nil {
+		return false
+	}
+	if snapshot.isHidden(spec) {
+		return false
+	}
+	return s.isToolExecutable(spec)
+}
+
+// cancelUnauthorizedAsyncTasks 在权限变更后中止来源工具已不可执行的运行中异步任务。
+// 使用：SaveSettings 保存权限后调用；边界：只取消存在来源工具记录且当前隐藏/权限拒绝的任务，终态任务跳过。
+func (s *AgentService) cancelUnauthorizedAsyncTasks() {
+	for _, task := range s.tasks.list() {
+		if task.terminal() {
+			continue
+		}
+		if !s.taskSourceToolExecutable(task.ID) {
+			if _, changed := s.tasks.cancel(task.ID); changed {
+				s.emitTaskUpdated(task.ID)
+				audit.RecordTaskCancel(s.taskSessionOwner(task.ID), s.taskGroupOwner(task.ID), task.ID)
+			}
+		}
+	}
+	for _, task := range s.seedTasks.list() {
+		if task.terminal() {
+			continue
+		}
+		if !s.taskSourceToolExecutable(task.ID) {
+			if _, changed := s.seedTasks.cancel(task.ID); changed {
+				s.emitSeedTaskUpdated(task.ID)
+				audit.RecordTaskCancel(s.taskSessionOwner(task.ID), s.taskGroupOwner(task.ID), task.ID)
+			}
 		}
 	}
 }
