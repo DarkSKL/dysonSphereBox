@@ -5,18 +5,51 @@ import {getAgentSession, type AgentSessionSummary} from '../services/agent'
 import {chatScope, defaults, labels, preferences, saveChats, storageFailed, type Labels} from '../services/control-preferences'
 export {chatScope, preferences} from '../services/control-preferences'
 
-// =============== 主控首条提问 ===============
-// 说明：只在内存中跨页传递一次，切换账号时丢弃，历史由 AgentService 管理。
-let opening: {question: string; origin?: DOMRect} | undefined
-watch(chatScope, () => { opening = undefined }, {flush: 'sync'})
+// =============== 主控 ↔ 对话双向因果过渡快照 ===============
+// 说明：只在内存中跨页传递一次坐标与触发原因（提问发射 / 历史接续 / 返回主控），切换账号时清空。
+// 边界：不持久化到 localStorage，也不自动重发历史提问。
+export interface ControlTransitionSnapshot {
+  mode: 'prompt'
+  question?: string
+  origin?: DOMRect
+}
 
+let opening: {question: string; origin?: DOMRect} | undefined
+let chatEntry: ControlTransitionSnapshot | undefined
+let homeReturnOrigin: DOMRect | undefined
+
+watch(chatScope, () => {
+  opening = undefined
+  chatEntry = undefined
+  homeReturnOrigin = undefined
+}, {flush: 'sync'})
+
+/** 主控提交首条提问时记录问题与输入框起点，触发中心向底部的垂直因果落位。 */
 export function startChat(question: string, origin?: DOMRect): void {
   opening = {question, origin}
+  chatEntry = {mode: 'prompt', question, origin}
+}
+
+/** 对话页点击“返回主控”时记录底部输入框坐标，触发逆向抬升归位动画。 */
+export function returnToHome(origin?: DOMRect): void {
+  homeReturnOrigin = origin
 }
 
 export function takeOpening() {
   const result = opening
   opening = undefined
+  return result
+}
+
+export function takeChatEntry(): ControlTransitionSnapshot | undefined {
+  const result = chatEntry
+  chatEntry = undefined
+  return result
+}
+
+export function takeHomeReturn(): DOMRect | undefined {
+  const result = homeReturnOrigin
+  homeReturnOrigin = undefined
   return result
 }
 

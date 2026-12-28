@@ -2,63 +2,130 @@
 import {petOverlayVisible} from '../../../services/pet-overlay'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {useOrbAvatar} from '../../../composables/useOrbAvatar'
-import {onActivated, onMounted, ref} from 'vue'
-import {History, MessageSquare, Settings} from '@lucide/vue'
-import {listAgentSessions} from '../../../services/agent'
+import {nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
+import {ArrowRight, Settings} from '@lucide/vue'
 import {useRouter} from 'vue-router'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 import ChatSettings from '../../../components/dysonSphere/control/chat-settings.vue'
 import {useControlPet} from '../../../composables/useControlPet'
 import {examples} from '../../../components/dysonSphere/control/examples'
-import {provideControlChat, chatScope, startChat, takeOpening} from '../../../composables/useControlChat'
-import {setControlSessionOpen} from '../../../services/control-navigation'
+import {
+  chatScope, provideControlChat, startChat, takeChatEntry, takeHomeReturn, takeOpening,
+} from '../../../composables/useControlChat'
+import {CONTROL_CHAT_PATH, setControlSessionOpen} from '../../../services/control-navigation'
 import Flow from '../../../components/dysonSphere/control/flow.vue'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {petActivated, petBusy} from '../../../services/box-pet'
 
-definePage({meta: {layout: 'main', title: '主控', fullBleed: true, pageTransition: 'fade'}})
+definePage({meta: {layout: 'main', title: '主控', fullBleed: true}})
 
-// =============== 主控场景 ===============
-// 说明：提供宠物落点，进入、离开缓存页时由外壳原地收放，表情和动作不重置。
+// =============== 主控居中单轴场景 ===============
+// 说明：采用单一中轴构图（纯原生球体 → 问候语 → 与对话页同宽的输入栏 → 快捷入口），
+//       让主控到对话的切换成为无横向畸变的垂直因果沉降。
 const {pageAnimationsEnabled} = usePageAnimations()
 const projection = useOrbAvatar(640)
 const {petDock, settled, appearance} = usePagePetDock()
 const router = useRouter()
 const {wake, listen} = useControlPet()
 const {chat, preferences} = provideControlChat('settings')
-const suggestions = [examples.catalog, examples.recipe, examples.multiplayer, examples.join]
+const suggestions = [examples.multiplayer, examples.catalog, examples.recipe, examples.join]
 const entry = ref<HTMLElement>()
+const settingsBtnRef = ref<HTMLElement>()
+const welcomeRef = ref<HTMLElement>()
+const chipsRef = ref<HTMLElement>()
 const opening = ref(false)
-const hasHistory = ref(false)
+const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
+let returnAnimations: Animation[] = []
 
-// 只有后端已有会话时提供继续入口，缓存恢复时重新检查。
-async function refreshHistory() {
-  try {
-    chat.sessions.value = await listAgentSessions()
-    hasHistory.value = chat.sessions.value.length > 0
-  } catch {
-    hasHistory.value = false
+function cancelReturnAnimations(): void {
+  returnAnimations.forEach(item => item.cancel())
+  returnAnimations = []
+}
+
+// =============== 逆向因果组装动画（对话 → 主控） ===============
+// 说明：在对话页四周部件解体撤出后，共享输入台自底部精确坐标平滑抬升归位（420ms）；
+//       右上设置钮自右缘滑入、问候主副标题自上方错峰落定、
+//       下方 4 枚快捷芯片由左右两侧向上聚拢卡位，营造清晰的“页面重新组装”机械节奏。
+async function playReverseReturn(): Promise<void> {
+  const from = takeHomeReturn()
+  if (!from || reduced.matches || !pageAnimationsEnabled.value) return
+  await nextTick()
+  const el = entry.value
+  if (!el?.isConnected) return
+  cancelReturnAnimations()
+  const easeOut = 'cubic-bezier(0.22, 1, 0.36, 1)'
+  const to = el.getBoundingClientRect()
+  const dx = (from.left + from.width / 2) - (to.left + to.width / 2)
+  const dy = from.top - to.top
+  if (Math.hypot(dx, dy) > 2) {
+    returnAnimations.push(el.animate([
+      {transform: `translate3d(${dx}px, ${dy}px, 0)`},
+      {transform: 'translate3d(0, 0, 0)'},
+    ], {duration: 420, easing: easeOut}))
+  }
+  if (settingsBtnRef.value) {
+    returnAnimations.push(settingsBtnRef.value.animate([
+      {opacity: 0, transform: 'translate3d(52px, 0, 0) rotate(-24deg)'},
+      {opacity: 1, transform: 'translate3d(0, 0, 0) rotate(0deg)'},
+    ], {duration: 290, delay: 125, easing: easeOut, fill: 'backwards'}))
+  }
+  const heading = welcomeRef.value?.querySelector<HTMLElement>('h1')
+  const subtitle = welcomeRef.value?.querySelector<HTMLElement>('p')
+  if (heading) {
+    returnAnimations.push(heading.animate([
+      {opacity: 0, transform: 'translate3d(0, -34px, 0) scale(0.96)'},
+      {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
+    ], {duration: 300, delay: 135, easing: easeOut, fill: 'backwards'}))
+  }
+  if (subtitle) {
+    returnAnimations.push(subtitle.animate([
+      {opacity: 0, transform: 'translate3d(0, -22px, 0)'},
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+    ], {duration: 280, delay: 175, easing: easeOut, fill: 'backwards'}))
+  }
+  if (chipsRef.value) {
+    const chips = chipsRef.value.querySelectorAll<HTMLElement>('.suggestion-chip')
+    const mid = (chips.length - 1) / 2
+    chips.forEach((chip, index) => {
+      const sideX = index < mid ? -18 : 18
+      const dist = Math.abs(index - mid)
+      returnAnimations.push(chip.animate([
+        {opacity: 0, transform: `translate3d(${sideX}px, 34px, 0) scale(0.93)`},
+        {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
+      ], {duration: 290, delay: 150 + Math.round(dist * 34), easing: easeOut, fill: 'backwards'}))
+    })
   }
 }
+
 onMounted(() => {
   setControlSessionOpen(false)
-  void refreshHistory()
-})
-let firstActivation = true
-onActivated(() => {
-  if (!firstActivation) void refreshHistory()
-  firstActivation = false
+  void playReverseReturn()
 })
 
-// 记录输入框起点，仅在首条消息提交时触发跨页位移动画。
+let firstActivation = true
+onActivated(() => {
+  if (!firstActivation) {
+    void playReverseReturn()
+  }
+  firstActivation = false
+})
+onDeactivated(cancelReturnAnimations)
+onBeforeUnmount(cancelReturnAnimations)
+
+// =============== 提问发射 ===============
+// 说明：记录问题与输入台起点坐标，提交后进入会话页触发共享元素直移与页面组装动效。
 async function send(question: string): Promise<void> {
   if (opening.value) return
   opening.value = true
   try {
     startChat(question, entry.value?.getBoundingClientRect())
-    if (await router.push('/dysonSphere/control/chat')) takeOpening()
+    if (await router.push(CONTROL_CHAT_PATH)) {
+      takeOpening()
+      takeChatEntry()
+    }
   } catch (error) {
     takeOpening()
+    takeChatEntry()
     throw error
   } finally {
     opening.value = false
@@ -67,16 +134,43 @@ async function send(question: string): Promise<void> {
 </script>
 
 <template>
-  <!-- ~ 主控工作台 -->
-  <!-- * 说明：沿用外壳星空，在左侧中央对话，宠物悬浮在画面右侧 -->
-  <!-- * 交互：直接操作从快捷栏移入的宠物，发送后进入独立会话 -->
-  <!-- * 依赖：usePagePetDock 关联外壳中的唯一宠物实例 -->
-  <!-- * 边界：全幅页面不滚动，缩放时由容器尺寸确定球体大小 -->
+  <!-- ~ 主控工作台（居中单轴构图） -->
+  <!-- * 说明：沿用外壳星空与点阵数字雨，按“球体 → 问候 → 同宽输入台 → 快捷入口”垂直居中排布 -->
+  <!-- * 交互：提交提问时主控元素分向撤出，输入台与球体直接位移落入对话页，对话页组件错峰组装就位 -->
+  <!-- * 依赖：usePagePetDock 关联唯一原生宠物实例，不叠加任何额外球体特效 -->
+  <!-- * 边界：全幅页面不滚动，高宽受限时按容器查询平滑压缩纵向间距 -->
   <section class="control-scene" aria-label="主控">
     <Flow :signal="Number(opening)" :anchor="settled ? petDock : null" :appearance="appearance" />
-    <div class="dialogue">
-      <div class="welcome">
-        <h1>你好，<span>{{ preferences.name.trim() || '工程师' }}</span>
+
+    <!-- ~ 顶部轻操作栏 -->
+    <header class="home-topbar">
+      <button ref="settingsBtnRef" class="settings-btn" type="button" title="AI 设置" aria-label="AI 设置" aria-haspopup="dialog" @click="chat.openSettings()">
+        <Settings :size="17" />
+      </button>
+    </header>
+
+    <!-- ~ 中央焦点主轴 -->
+    <div class="focal-column">
+      <!-- ~ 原生球体停靠位（零额外 CSS 光晕与圆环特效） -->
+      <div class="orb-stage">
+        <div ref="petDock" class="control-pet-dock">
+          <Transition name="project" :css="pageAnimationsEnabled">
+            <div v-if="petOverlayVisible" class="projection" aria-hidden="true">
+              <img :src="projection" alt="" />
+            </div>
+          </Transition>
+        </div>
+        <span
+          class="pet-hint"
+          :class="{'is-visible': settled && !petActivated && !petBusy}"
+          :aria-hidden="!(settled && !petActivated && !petBusy)"
+        >双击唤醒</span>
+      </div>
+
+      <!-- ~ 居中问候区 -->
+      <div ref="welcomeRef" class="welcome">
+        <h1>
+          你好，<span>{{ preferences.name.trim() || '工程师' }}</span>
           <svg class="spark" viewBox="0 0 50 50" fill="currentColor" aria-hidden="true">
             <path d="M 20 7 C 22 19 26 23 38 25 C 26 27 22 31 20 43 C 18 31 14 27 2 25 C 14 23 18 19 20 7" />
             <path d="M 39 0 Q 40 9 49 10 Q 40 11 39 20 Q 38 11 29 10 Q 38 9 39 0" />
@@ -84,33 +178,31 @@ async function send(question: string): Promise<void> {
         </h1>
         <p>今天想一起探索什么？</p>
       </div>
-      <div ref="entry"><Composer :key="chatScope" :busy="opening" initial @focus="wake" @typing="listen" @send="send" /></div>
-      <div class="suggestions">
-        <button v-for="example in suggestions" :key="example.label" type="button" :disabled="opening"
-          :title="'summary' in example ? example.summary : undefined" @click="send(example.question)">
-          <component :is="example.icon" :size="15" />{{ 'summary' in example ? example.label : example.question }}
+
+      <!-- ~ 共享输入台 -->
+      <div ref="entry" class="entry-anchor">
+        <Composer :key="chatScope" :busy="opening" initial @focus="wake" @typing="listen" @send="send" />
+      </div>
+
+      <!-- ~ 居中快捷指令行 -->
+      <div ref="chipsRef" class="suggestions">
+        <button
+          v-for="example in suggestions"
+          :key="example.label"
+          type="button"
+          class="suggestion-chip"
+          :disabled="opening"
+          :title="'summary' in example ? example.summary : undefined"
+          @click="send(example.question)"
+        >
+          <component :is="example.icon" class="chip-icon" :size="14" aria-hidden="true" />
+          <span>{{ 'summary' in example ? example.label : example.question }}</span>
+          <ArrowRight class="chip-arrow" :size="12" aria-hidden="true" />
         </button>
       </div>
     </div>
-    <!-- 右上角设置直接打开共享面板，保留首页输入内容。 -->
-    <div class="home-actions">
-      <button type="button" title="进入主控对话页面" @click="router.push('/dysonSphere/control/chat')">
-        <component :is="hasHistory ? History : MessageSquare" :size="15" />{{ hasHistory ? '继续上次对话' : '进入对话' }}
-      </button>
-      <button class="settings" type="button" title="AI 设置" aria-label="AI 设置" aria-haspopup="dialog" @click="chat.openSettings()">
-        <Settings :size="18" />
-      </button>
-    </div>
+
     <ChatSettings />
-    <div ref="petDock" class="control-pet-dock">
-      <!-- 桌面小球可见时以静态球面投影保留停靠点，避免启动第二个动画实例。 -->
-      <Transition name="project" :css="pageAnimationsEnabled">
-        <div v-if="petOverlayVisible" class="projection" aria-hidden="true">
-          <img :src="projection" alt="" />
-        </div>
-      </Transition>
-      <span v-if="settled && !petActivated && !petBusy" class="pet-hint">双击唤醒</span>
-    </div>
   </section>
 </template>
 
@@ -119,10 +211,12 @@ async function send(question: string): Promise<void> {
   --control-highlight: var(--ds-info);
   position: absolute;
   inset: 0;
-  // 聚焦多行输入框时 WebKit 会尝试滚动祖先容器，装饰光影超出画面也不能形成滚动范围。
   overflow: clip;
   container-type: size;
   isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: color-mix(in srgb, var(--ds-bg-shell) 36%, transparent);
 }
 
@@ -130,144 +224,410 @@ async function send(question: string): Promise<void> {
   --control-highlight: color-mix(in srgb, var(--ds-brand-hover), var(--ds-text-primary) 38%);
 }
 
-.control-pet-dock {
-  --pet-size: min(24cqw, 39cqh, 360px);
+// =============== 顶部轻操作栏 ===============
+.home-topbar {
   position: absolute;
-  top: 50%;
-  left: 78%;
-  width: var(--pet-size);
-  height: var(--pet-size);
-  transform: translate(-50%, -50%);
+  top: 16px;
+  left: 20px;
+  right: 20px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  pointer-events: none;
+
+  > button {
+    pointer-events: auto;
+  }
 }
 
-.control-pet-dock::before {
-  position: absolute;
-  z-index: -1;
-  inset: -90%;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, var(--ds-brand-glow), transparent 85%);
-  opacity: .35;
-  pointer-events: none;
-  content: '';
+.settings-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 110ms ease-out;
+
+  &:hover {
+    color: var(--ds-text-primary);
+    background: var(--ds-active-bg);
+    border-color: var(--ds-border-subtle);
+  }
+
+  &:active {
+    transform: scale(0.95);
+  }
+}
+
+// =============== 中央焦点主轴 ===============
+.focal-column {
+  position: relative;
+  z-index: 1;
+  width: min(760px, 90cqw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 12px;
+  color: var(--ds-text-primary);
+}
+
+.orb-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 34px;
+}
+
+.control-pet-dock {
+  --pet-size: clamp(104px, min(20cqw, 25cqh), 156px);
+  position: relative;
+  width: var(--pet-size);
+  height: var(--pet-size);
 }
 
 .projection {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  filter: drop-shadow(0 0 14px var(--ds-brand-glow));
 }
+
 .projection img {
   width: 100%;
-  opacity: .75;
-  mask-image: repeating-linear-gradient(to bottom, black 0 2px, #0004 2px 4px);
+  height: 100%;
+  opacity: 0.78;
 }
-.projection::after {
-  content: '';
-  position: absolute;
-  inset: 93% 22% 0;
-  border: 1px solid var(--ds-brand);
-  border-radius: 50%;
-  background: radial-gradient(ellipse, var(--ds-brand-glow), transparent 70%);
-  box-shadow: 0 0 12px var(--ds-brand-glow);
-}
+
 @media (prefers-reduced-motion: no-preference) {
   .project-enter-active,
   .project-leave-active {
-    transition: opacity .3s, clip-path .3s;
-    clip-path: inset(0);
+    transition: opacity 240ms ease-out, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .project-enter-from, .project-leave-to { opacity: 0; clip-path: inset(100% 0 0); }
+  .project-enter-from,
+  .project-leave-to {
+    opacity: 0;
+    transform: scale(0.94);
+  }
 }
 
+// 绝对定位脱离文档流，避免球体落位 settled 切换时把居中主轴和球体顶高 10px 产生落地抖动。
 .pet-hint {
   position: absolute;
-  top: 105%;
-  width: 100%;
-  text-align: center;
-  font-size: 12px;
-  color: var(--ds-text-secondary);
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translate3d(-50%, 4px, 0);
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
   pointer-events: none;
-}
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 200ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 
-@container (max-aspect-ratio: 6/5) {
-  .control-pet-dock {
-    --pet-size: min(25cqw, 36cqh, 290px);
+  &.is-visible {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0);
   }
 }
-@container (max-width: 460px) {
-  .control-pet-dock { left: 82%; }
-}
-.home-actions { position: absolute; right: 20px; top: 16px; display: flex; gap: 4px; z-index: 1; }
-.home-actions button:not(:hover) { border-color: transparent; background: transparent; }
-.home-actions .settings { width: 34px; padding: 0; justify-content: center; border-radius: 4px; }
 
-.dialogue {
-  position: absolute;
-  top: 50%;
-  left: 31%;
-  width: min(49%, 736px);
-  transform: translate(-50%, -50%);
-  color: var(--ds-text-primary);
+.welcome {
+  text-align: center;
+  margin-bottom: 24px;
 }
-.welcome { margin: 0 0 32px 4px; }
-h1, button, .suggestions { display: flex; align-items: center; }
-h1 { font-size: 44px; font-weight: 700; line-height: 1.35; margin: 0; }
-h1 span {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+
+.welcome h1 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  margin: 0;
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.28;
+}
+
+.welcome h1 span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: linear-gradient(110deg, var(--control-highlight), var(--ds-brand));
   background-clip: text;
   color: transparent;
 }
-.spark { width: .98em; margin: -.15em 0 0 .28em; color: var(--control-highlight); }
-.spark path + path { color: var(--ds-brand); transform-origin: 39px 10px; animation: twinkle 4s ease-in-out infinite; }
-.welcome p { margin-top: 7px; font-size: 24px; line-height: 1.55; color: var(--ds-text-secondary); }
-button {
+
+.spark {
+  flex: none;
+  width: 0.82em;
+  margin: -0.1em 0 0 0.24em;
+  color: var(--control-highlight);
+}
+
+.spark path + path {
+  color: var(--ds-brand);
+  transform-origin: 39px 10px;
+  animation: twinkle 4.2s ease-in-out infinite;
+}
+
+.welcome p {
+  margin: 7px 0 0;
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ds-text-secondary);
+}
+
+.entry-anchor {
+  width: 100%;
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin-top: 16px;
+  width: 100%;
+}
+
+.suggestion-chip {
+  display: inline-flex;
+  align-items: center;
   gap: 7px;
   min-height: 34px;
   padding: 5px 13px;
   border: 1px solid var(--ds-border-subtle);
-  border-radius: 36px;
-  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 48%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 62%, transparent);
+  backdrop-filter: blur(8px);
   color: var(--ds-text-secondary);
-  font-size: 13px;
-  transition: background-color .2s, border-color .2s, color .2s;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 110ms ease-out;
+
+  &:hover:enabled {
+    color: var(--ds-text-primary);
+    border-color: var(--ds-border-strong);
+    background: var(--ds-bg-panel-elevated);
+
+    .chip-arrow {
+      opacity: 0.9;
+      transform: translateX(3px);
+    }
+  }
+
+  &:active:enabled {
+    transform: scale(0.97);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
 }
-button:hover { color: var(--ds-text-primary); border-color: var(--ds-border-strong); background: var(--ds-active-bg); }
-.suggestions { flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-.suggestions svg { color: var(--control-highlight); }
-.suggestions button:nth-child(2) svg { color: var(--ds-brand); }
-@keyframes twinkle { 50% { transform: scale(.5) rotate(45deg); opacity: .65; } }
-@container (max-width: 1100px) {
-  h1 { font-size: 38px; }
-  .welcome p { font-size: 22px; }
+
+.chip-icon {
+  flex: none;
+  color: var(--control-highlight);
 }
-@container (max-width: 850px) {
-  .dialogue { left: 30%; width: 51%; }
-  h1 { font-size: 34px; }
-  .welcome { margin-bottom: 24px; }
-  .welcome p { font-size: 19px; }
-  .suggestions { gap: 6px; margin-top: 14px; }
-  .suggestions button { padding-inline: 9px; font-size: 12px; }
+
+.suggestion-chip:nth-child(2) .chip-icon {
+  color: var(--ds-brand);
 }
-@container (max-width: 620px) {
-  .dialogue { width: 53%; left: 30%; }
-  h1 { font-size: 28px; }
-  .welcome p { font-size: 16px; }
-  .suggestions { gap: 4px; }
-  .suggestions button { padding-inline: 5px; }
+
+.chip-arrow {
+  flex: none;
+  opacity: 0.35;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease-out;
 }
-@container (max-width: 460px) {
-  .dialogue { width: 58%; left: 33%; }
-  h1 { font-size: min(26px, 7cqw); }
+
+@keyframes twinkle {
+  50% {
+    transform: scale(0.55) rotate(45deg);
+    opacity: 0.65;
+  }
+}
+
+// =============== 响应式与宽屏容器适配 ===============
+@container (min-width: 1280px) {
+  .focal-column { width: clamp(820px, 62cqw, 1040px); }
+}
+
+@container (min-width: 1680px) {
+  .focal-column { width: clamp(960px, 58cqw, 1140px); }
+}
+
+@container (min-width: 1360px) and (min-height: 800px) {
+  .control-pet-dock { --pet-size: 164px; }
+  .welcome h1 { font-size: 40px; }
+  .welcome p { font-size: 18px; }
+  .suggestions { gap: 11px; margin-top: 18px; }
+}
+
+@container (max-width: 760px) {
+  .welcome h1 { font-size: 30px; }
+  .welcome p { font-size: 15px; }
+  .suggestions { gap: 7px; }
+  .suggestion-chip { padding: 4px 11px; font-size: 12px; }
+}
+
+@container (max-height: 600px) {
+  .orb-stage { margin-bottom: 24px; }
+  .control-pet-dock { --pet-size: clamp(84px, 19cqh, 124px); }
+  .welcome { margin-bottom: 16px; }
+  .welcome h1 { font-size: 28px; }
   .welcome p { font-size: 14px; }
+  .suggestions { margin-top: 12px; }
 }
-@container (max-height: 540px) {
-  .welcome { margin-bottom: 18px; }
+
+@container (max-width: 480px) {
+  .home-topbar { top: 12px; left: 12px; right: 12px; }
+  .welcome h1 { font-size: 24px; }
+  .chip-arrow { display: none; }
 }
-:global(.ds-page-animations-off .dialogue *) { animation: none !important; transition: none !important; }
+
+:global(.ds-page-animations-off .control-scene *) {
+  animation: none !important;
+  transition: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .dialogue * { animation: none !important; transition: none !important; }
+  .control-scene * {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 </style>
 
+<style lang="scss">
+// =============== 主控 ↔ 对话双向因果叠层过渡（非 scoped 确保关键帧名与全局选择器严格一致） ===============
+// 说明：退场页以绝对定位浮于 (0, 0) 并透明化自身底板，绝不把入场页挤到视口下方；
+//       根节点采用确定性 animation 触发 animationend，旧输入框立即隐藏交棒，其余组件按空间方向飞出消失。
+@media (prefers-reduced-motion: no-preference) {
+  // 主控 → 对话：主控各部件按各自边缘解体撤出（右上向右、标题向上、芯片向左右下方散开）。
+  .app-route-viewport:has(.ds-page-fade-enter-active .chat) {
+    .ds-page-fade-leave-active:has(.control-scene) {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      display: block;
+      pointer-events: none;
+      transition: none;
+      animation: ds-ctrl-home-leave-hold 300ms linear forwards;
+    }
+
+    .ds-page-fade-leave-active .control-scene {
+      background: transparent !important;
+
+      .entry-anchor {
+        visibility: hidden !important;
+      }
+
+      .settings-btn {
+        animation: ds-ctrl-fly-right 190ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+      }
+
+      .welcome h1 {
+        animation: ds-ctrl-fly-up 210ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+      }
+
+      .welcome p {
+        animation: ds-ctrl-fly-up-soft 195ms cubic-bezier(0.32, 0, 0.67, 0) 18ms forwards;
+      }
+
+      .suggestion-chip:nth-child(1) {
+        animation: ds-ctrl-fly-down-left 200ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+      }
+
+      .suggestion-chip:nth-child(2) {
+        animation: ds-ctrl-fly-down-left 200ms cubic-bezier(0.32, 0, 0.67, 0) 24ms forwards;
+      }
+
+      .suggestion-chip:nth-child(3) {
+        animation: ds-ctrl-fly-down-right 200ms cubic-bezier(0.32, 0, 0.67, 0) 24ms forwards;
+      }
+
+      .suggestion-chip:nth-child(4) {
+        animation: ds-ctrl-fly-down-right 200ms cubic-bezier(0.32, 0, 0.67, 0) 48ms forwards;
+      }
+
+      .pet-hint,
+      .control-flow {
+        animation: ds-ctrl-fade-out 160ms ease-out forwards;
+      }
+    }
+  }
+
+  // 对话 → 主控：主控页入场直接位于 (0, 0)，保持瞬时清晰不闪烁。
+  .app-route-viewport:has(.ds-page-fade-leave-active .chat) {
+    .ds-page-fade-enter-active:has(.control-scene) {
+      transition: opacity 220ms ease-out;
+    }
+
+    .ds-page-fade-enter-from:has(.control-scene) {
+      opacity: 0.92;
+    }
+  }
+
+  .ds-page-animations-off .app-route-viewport .ds-page-fade-leave-active:has(.control-scene) {
+    display: none !important;
+    animation: none !important;
+  }
+}
+
+@keyframes ds-ctrl-home-leave-hold {
+  0%, 92% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes ds-ctrl-fly-up {
+  to {
+    opacity: 0;
+    transform: translate3d(0, -48px, 0) scale(0.96);
+  }
+}
+
+@keyframes ds-ctrl-fly-up-soft {
+  to {
+    opacity: 0;
+    transform: translate3d(0, -34px, 0);
+  }
+}
+
+@keyframes ds-ctrl-fly-down-left {
+  to {
+    opacity: 0;
+    transform: translate3d(-18px, 42px, 0) scale(0.93);
+  }
+}
+
+@keyframes ds-ctrl-fly-down-right {
+  to {
+    opacity: 0;
+    transform: translate3d(18px, 42px, 0) scale(0.93);
+  }
+}
+
+@keyframes ds-ctrl-fly-right {
+  to {
+    opacity: 0;
+    transform: translate3d(60px, 0, 0) rotate(24deg);
+  }
+}
+
+@keyframes ds-ctrl-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+</style>

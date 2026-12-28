@@ -9,7 +9,7 @@ import {preferences} from '../../../composables/useControlChat'
 import {modelCatalogKey, useModelCatalog} from '../../../composables/agent/useModelCatalog'
 
 // =============== 对话输入与模型选择 ===============
-// 说明：移除工具示例下拉，左下角改为当前模型列表；缓存页保留未发送的草稿，中文输入法确认候选项时不触发发送。
+// 说明：主控与对话页共用同一输入栏；左下角承载模型选择与思考等级面板，右下角承载三态形变发送/停止键。
 const props = defineProps<{busy: boolean; running?: boolean; initial: boolean; buffer?: {draft: string}}>()
 const emit = defineEmits<{stop: []; focus: []; typing: []; send: [question: string]}>()
 const input = ref<InputInst>()
@@ -21,6 +21,11 @@ const profile = computed(() => profiles.value.find(p => modelCatalogKey(p.provid
 const providerLabel = computed(() => profile.value?.label || findAgentProvider(active.provider).label)
 const displayName = computed(() => profile.value?.models?.find(m => m.id === active.model)?.label || active.model)
 const level = computed(() => builtin.value ? 'Auto' : effortLabel(profile.value?.efforts?.[active.model]))
+const sendVisualState = computed<'running' | 'busy' | 'ready' | 'idle'>(() => {
+  if (props.running) return 'running'
+  if (props.busy) return 'busy'
+  return draft.value.trim() ? 'ready' : 'idle'
+})
 
 function submit(): void {
   const question = draft.value.trim()
@@ -43,10 +48,10 @@ onDeactivated(() => { open.value = false })
 
 <template>
   <!-- ~ 对话输入栏 -->
-  <!-- * 说明：文字输入和模型选择共用一条操作栏 -->
-  <!-- * 交互：回车或 Ctrl+Enter 发送，模型菜单可切换当前模型或刷新列表 -->
+  <!-- * 说明：克制磨砂平层卡片承载文字输入、模型切换和三态发送控制 -->
+  <!-- * 交互：聚焦细边提亮、模型按钮箭头平滑旋转、发送键在空态/就绪/生成中顺滑形变 -->
   <!-- * 依赖：父级持有会话与提问进度，模型目录状态来自 useModelCatalog -->
-  <!-- * 边界：提问中允许继续编辑草稿，空白或重复提交不会发送 -->
+  <!-- * 边界：中文输入法选词期间回车不提交，空白或忙碌态防重复触发 -->
   <form class="composer" @submit.prevent="submit">
     <n-input
       ref="input"
@@ -61,30 +66,62 @@ onDeactivated(() => { open.value = false })
       @keydown="handleKey"
     />
     <div class="composer-actions">
-      <!-- ~ 模型选择：面板打开时读取本地档案，切换成功后同步所有会话。 -->
-      <n-popover v-model:show="open" trigger="click" placement="top-start" :show-arrow="false"
-        :style="{padding: 0}" @update:show="show => show && refreshActiveConnection()">
+      <!-- ~ 模型选择：锚定左下角弹出本地模型目录与思考等级滑动条 -->
+      <n-popover
+        v-model:show="open"
+        trigger="click"
+        placement="top-start"
+        :show-arrow="false"
+        :style="{padding: 0}"
+        @update:show="show => show && refreshActiveConnection()"
+      >
         <template #trigger>
-          <button type="button" class="model" aria-haspopup="dialog" :aria-expanded="open"
-            :title="active.model ? [builtin ? '' : providerLabel, active.model, level].filter(Boolean).join(' / ') : '选择模型'">
-            <LoaderCircle v-if="switching" class="spin" :size="15" />
-            <Cpu v-else :size="15" />
+          <button
+            type="button"
+            class="model"
+            aria-haspopup="dialog"
+            :aria-expanded="open"
+            :title="active.model ? [builtin ? '' : providerLabel, active.model, level].filter(Boolean).join(' / ') : '选择模型'"
+          >
+            <LoaderCircle v-if="switching" class="spin" :size="14" />
+            <Cpu v-else :size="14" />
             <span v-if="active.model && !builtin" class="provider">{{ providerLabel }} /</span>
             <span class="model-name">{{ displayName || (active.loaded ? '选择模型' : '加载模型…') }}</span>
             <span v-if="level" class="level">{{ level }}</span>
-            <ChevronDown :size="13" />
+            <ChevronDown class="chev" :class="{'is-open': open}" :size="13" />
           </button>
         </template>
         <ModelPanel v-if="open" @close="open = false" />
       </n-popover>
+
       <span class="assistant-label">{{ preferences.assistant.trim() || 'AI 助手' }}</span>
-      <span class="key-hint">{{ preferences.ctrlEnter ? 'Ctrl + Enter 发送' : 'Shift + Enter 换行' }}</span>
-      <button v-if="running" type="button" class="send" aria-label="停止生成" title="停止生成" @click="emit('stop')">
-        <Square :size="15" fill="currentColor" />
+      <span class="key-hint">{{ preferences.ctrlEnter ? 'Ctrl + Enter 发送' : 'Enter 发送' }}</span>
+
+      <button
+        v-if="running"
+        type="button"
+        class="send is-running"
+        aria-label="停止生成"
+        title="停止生成"
+        @click="emit('stop')"
+      >
+        <Transition name="send-glyph" mode="out-in">
+          <Square key="stop" :size="13" fill="currentColor" />
+        </Transition>
       </button>
-      <button v-else type="submit" class="send" :disabled="!draft.trim() || busy" aria-label="发送" :title="preferences.ctrlEnter ? '发送（Ctrl + Enter）' : '发送（Enter）'">
-        <LoaderCircle v-if="busy" :size="17" />
-        <ArrowUp v-else :size="21" :stroke-width="2.3" />
+      <button
+        v-else
+        type="submit"
+        class="send"
+        :class="`is-${sendVisualState}`"
+        :disabled="!draft.trim() || busy"
+        aria-label="发送"
+        :title="preferences.ctrlEnter ? '发送（Ctrl + Enter）' : '发送（Enter）'"
+      >
+        <Transition name="send-glyph" mode="out-in">
+          <LoaderCircle v-if="busy" key="busy" class="spin" :size="16" />
+          <ArrowUp v-else key="go" :size="18" :stroke-width="2.3" />
+        </Transition>
       </button>
     </div>
   </form>
@@ -93,99 +130,250 @@ onDeactivated(() => { open.value = false })
 <style scoped lang="scss">
 .composer {
   position: relative;
-  padding: 20px 16px 15px;
-  border-radius: 22px;
-  background: linear-gradient(120deg, var(--ds-acrylic-edge), transparent),
-    color-mix(in srgb, var(--ds-bg-panel-elevated) 67%, transparent);
-  backdrop-filter: blur(24px) saturate(130%);
-  box-shadow: 0 16px 58px -24px var(--ds-border-default), inset 0 1px var(--ds-acrylic-edge);
-  transition: box-shadow .32s;
+  padding: 16px 15px 12px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(118%);
+  box-shadow: 0 12px 34px -22px rgb(0 0 0 / 0.22);
+  transition: border-color 180ms ease-out, box-shadow 220ms ease-out, background-color 180ms ease-out;
+
+  &:focus-within {
+    border-color: var(--ds-border-strong);
+    background: color-mix(in srgb, var(--ds-bg-panel-elevated) 92%, transparent);
+    box-shadow: 0 12px 38px -22px var(--ds-brand-glow);
+  }
 }
-// 说明：玻璃边缘的反光只保留在细描边上，避免文字区域随背景闪动。
-.composer::before {
-  position: absolute;
-  inset: 0;
-  padding: 1px;
-  border-radius: inherit;
-  background: linear-gradient(128deg, var(--control-highlight), var(--ds-border-default) 36%, var(--ds-border-default) 66%, var(--ds-brand));
-  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
-  mask-composite: exclude;
-  opacity: .56;
-  content: '';
-  pointer-events: none;
-  transition: opacity .25s;
+
+.composer :deep(.n-input) {
+  background: transparent;
+  box-shadow: none;
+  font-size: 15px;
+  line-height: 1.65;
 }
-.composer:focus-within::before { opacity: 1; }
-.composer:focus-within { box-shadow: 0 12px 56px -24px var(--ds-brand-glow), inset 0 1px var(--ds-acrylic-edge); }
-.composer :deep(.n-input) { background: transparent; box-shadow: none; font-size: 16px; line-height: 1.7; }
-.composer :deep(.n-input-wrapper) { padding: 0 7px; }
-.composer :deep(.n-input__textarea-el), .composer :deep(.n-input__textarea-mirror) { padding-block: 0; }
-.composer :deep(.n-input__placeholder) { padding-block: 0; color: var(--ds-text-secondary); }
-.composer-actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+
+.composer :deep(.n-input-wrapper) {
+  padding: 0 4px;
+}
+
+.composer :deep(.n-input__textarea-el),
+.composer :deep(.n-input__textarea-mirror) {
+  padding-block: 0;
+}
+
+.composer :deep(.n-input__placeholder) {
+  padding-block: 0;
+  color: var(--ds-text-muted);
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
 button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 30px;
   cursor: pointer;
-  transition: color .2s, background-color .2s, transform .2s, box-shadow .2s;
+  transition: color 140ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out, transform 120ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease-out, box-shadow 180ms ease-out;
 }
+
 .model {
   min-width: 0;
-  max-width: min(380px, 60%);
-  height: 34px;
-  padding: 0 13px;
-  gap: 7px;
+  max-width: min(360px, 58%);
+  height: 31px;
+  padding: 0 10px;
+  gap: 6px;
   color: var(--ds-text-primary);
   border: 1px solid var(--ds-border-default);
+  border-radius: 6px;
   background: var(--ds-hover-bg);
-  font-size: 13px;
+  font-size: 12.5px;
+
+  &:hover,
+  &[aria-expanded='true'] {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-active-bg);
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
 }
-.model svg, .level { flex: none; }
-.provider, .level { color: var(--ds-text-secondary); white-space: nowrap; }
-.model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model:hover, .model[aria-expanded='true'] { color: var(--ds-brand); background: var(--ds-active-bg); }
-.spin { animation: spin .9s linear infinite; }
-@keyframes spin { to { transform: rotate(1turn); } }
-.assistant-label, .key-hint { font-size: 12px; color: var(--ds-text-secondary); }
-.assistant-label { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer:not(:focus-within) .key-hint { display: none; }
+
+.model svg,
+.level {
+  flex: none;
+}
+
+.provider,
+.level {
+  color: var(--ds-text-secondary);
+  white-space: nowrap;
+}
+
+.level {
+  font-family: var(--ds-font-mono);
+  font-size: 11px;
+}
+
+.model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chev {
+  color: var(--ds-text-muted);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.is-open {
+    transform: rotate(180deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.assistant-label,
+.key-hint {
+  font-size: 12px;
+  color: var(--ds-text-muted);
+}
+
+.assistant-label {
+  margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.key-hint {
+  font-family: var(--ds-font-mono);
+  font-size: 11px;
+  opacity: 0.72;
+}
+
 .send {
   flex: none;
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 6px;
   color: var(--ds-brand-contrast-text);
-  background: linear-gradient(125deg, var(--control-highlight), var(--ds-brand));
-  box-shadow: 0 3px 18px -4px var(--ds-brand-glow);
+  background: var(--ds-brand);
+
+  &.is-idle {
+    opacity: 0.36;
+    cursor: default;
+  }
+
+  &.is-ready:hover:enabled {
+    transform: translateY(-1px);
+    box-shadow: 0 5px 16px -4px var(--ds-brand-glow);
+  }
+
+  &:active:enabled {
+    transform: scale(0.93);
+  }
+
+  &.is-running {
+    border-radius: 50%;
+  }
+
+  &:disabled {
+    box-shadow: none;
+  }
 }
-.send:hover:enabled { transform: translateY(-2px); box-shadow: 0 3px 24px -3px var(--ds-brand-glow); }
-.send:active:enabled { transform: scale(.94); }
-.send:disabled { cursor: default; opacity: .72; box-shadow: none; }
-@container (max-width: 850px) {
-  .composer { padding: 16px 13px 13px; border-radius: 18px; }
-  .composer-actions { margin-top: 10px; }
-  .key-hint { display: none; }
+
+.send-glyph-enter-active,
+.send-glyph-leave-active {
+  transition: opacity 110ms ease-out, transform 130ms cubic-bezier(0.22, 1, 0.36, 1), filter 110ms ease-out;
 }
-@container (max-width: 600px) {
-  .composer { padding: 13px 10px 10px; }
-  .composer :deep(.n-input) { font-size: 14px; }
-  .composer-actions { gap: 8px; margin-top: 6px; }
-  .model { padding-inline: 10px; }
-  .send { width: 32px; height: 32px; }
+
+.send-glyph-enter-from,
+.send-glyph-leave-to {
+  opacity: 0.2;
+  filter: blur(1.5px);
+  transform: scale(0.8);
 }
-@container (max-width: 460px) {
-  .composer-actions { gap: 5px; }
-  .model { gap: 4px; padding-inline: 7px; font-size: 12px; }
-  .provider, .model svg:first-child { display: none; }
+
+@container (max-width: 720px) {
+  .composer {
+    padding: 13px 12px 10px;
+    border-radius: 10px;
+  }
+  .composer-actions {
+    margin-top: 9px;
+  }
+  .key-hint {
+    display: none;
+  }
 }
+
+@container (max-width: 520px) {
+  .composer :deep(.n-input) {
+    font-size: 14px;
+  }
+  .composer-actions {
+    gap: 7px;
+  }
+  .model {
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+  .send {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@container (max-width: 420px) {
+  .provider,
+  .model svg:first-child {
+    display: none;
+  }
+}
+
 @container (max-width: 340px) {
-  .composer-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-  .assistant-label { grid-column: 1 / -1; grid-row: 1; margin-left: 6px; }
-  .model { max-width: 100%; justify-self: start; }
+  .composer-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .assistant-label {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin-left: 4px;
+  }
+  .model {
+    max-width: 100%;
+    justify-self: start;
+  }
 }
-:global(.ds-page-animations-off .composer::before) { transition: none; }
+
+:global(.ds-page-animations-off) .composer,
+:global(.ds-page-animations-off) .composer * {
+  transition: none !important;
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  button, .composer, .composer::before { transition: none; }
-  .spin { animation: none; }
+  .composer,
+  .composer * {
+    transition: none !important;
+    animation: none !important;
+  }
 }
 </style>

@@ -46,7 +46,7 @@ export const stateLabels = {
   eager: '期待',
   contented: '满足',
   // 搞怪互动
-  tongue: '吐舌',
+  tongue: '俏皮眨眼',
   grimace: '鬼脸',
   playingDead: '装死',
   sneaking: '偷看',
@@ -59,7 +59,7 @@ export const stateLabels = {
   heartHands: '比心',
   nuzzle: '蹭蹭',
   // 睡眠行为
-  yawn: '打哈欠',
+  yawn: '困倦眯眼',
   snore: '打呼噜',
   dreaming: '做梦',
   startled: '惊醒',

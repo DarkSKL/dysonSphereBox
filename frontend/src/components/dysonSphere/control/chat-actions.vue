@@ -84,8 +84,18 @@ function confirm(): void {
 
 <style scoped lang="scss">
 .chat-menu-trigger {
-  display: grid; place-items: center; flex: none; width: 32px; height: 32px;
-  color: var(--ds-text-secondary); border-radius: 4px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, color 140ms ease-out, transform 100ms ease-out;
 }
 .chat-menu-trigger:hover, .chat-menu-trigger[aria-expanded=true] { background: var(--ds-active-bg); color: var(--ds-text-primary); }
+.chat-menu-trigger:active { transform: scale(0.94); }
 </style>

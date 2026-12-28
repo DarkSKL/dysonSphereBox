@@ -17,7 +17,7 @@ export interface PetOptions {
   playbackRate?: () => number;
   theme?: PetTheme;
   motionEnabled?: boolean;
-  /** 为桌面悬浮球启用黑金点阵和镜片材质。 */
+  /** 为桌面悬浮球启用独立镜片高光和小尺寸超采样。 */
   instrument?: boolean;
   /** 首帧就绘制指定的表情，避免睡眠启动时短暂睁眼。 */
   initialState?: PetState | null;
@@ -38,7 +38,7 @@ export interface Pet {
   setState(id: PetState | null): void;
   /** 从清醒状态逐渐入睡，切换表情或恢复陪伴可以中断。 */
   sleep(): void;
-  /** 接受图形 id、auto（随表情）或 none（关闭）。 */
+  /** 指定上半球图形，auto 和 none 均不叠加手选图形。 */
   setShape(id: PetShape): void;
   setOutline(value: boolean): void;
   setPaused(value: boolean): void;
@@ -71,7 +71,7 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
   let reduced = !motionEnabled || motion.matches;
   let destroyed = false;
   let inView = true;
-  let hasSize = false;
+  let ready = false;
   let frameId: number | undefined;
   let previousTime: number | undefined;
   let resolution: MediaQueryList | undefined;
@@ -96,7 +96,7 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
   let reportedReduced: boolean | undefined;
 
   function notify(): void {
-    if (!options.onStatus) return;
+    if (destroyed || !options.onStatus) return;
     const state = timeline.displayState(reduced);
     if (reportedState === state && reportedReduced === reduced) return;
     reportedState = state;
@@ -105,7 +105,7 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
   }
 
   function visible(): boolean {
-    return !destroyed && !doc.hidden && inView && hasSize;
+    return !destroyed && !doc.hidden && inView && ready;
   }
 
   function running(): boolean {
@@ -116,18 +116,25 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
     draw(timeline.frame(reduced), appearance);
   }
 
+  // 宿主可在 onFrame 内暂停或销毁，回调结束后再检查是否仍需下一帧。
+  function schedule(): void {
+    if (frameId === undefined && running()) frameId = view.requestAnimationFrame(tick);
+  }
+
   function tick(now: number): void {
     frameId = undefined;
     if (!running()) {
       previousTime = undefined;
       return;
     }
-    const delta = Math.max(0, now - (previousTime ?? now)) / 1000 * (options.playbackRate?.() ?? 1);
+    const rate = options.playbackRate?.() ?? 1;
+    const elapsed = Math.max(0, now - (previousTime ?? now)) / 1000;
+    const delta = elapsed * (Number.isFinite(rate) ? Math.max(0, rate) : 1);
     previousTime = now;
     timeline.tick(delta);
     if (excitationAge < excitationDuration) advanceExcitation(delta);
     paint();
-    frameId = view.requestAnimationFrame(tick);
+    schedule();
     notify();
   }
 
@@ -146,8 +153,8 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
       if (!visible() || reduced) {
         timeline.clearGaze(true);
       }
-    } else if (frameId === undefined) {
-      frameId = view.requestAnimationFrame(tick);
+    } else {
+      schedule();
     }
     if (visible()) {
       paint();
@@ -158,7 +165,8 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
   // 在同一次变更中更新动画和宿主状态，避免动画帧提前读到新偏好。
   function onMotionChange(): void {
     const next = !motionEnabled || motion.matches;
-    if (next !== reduced) timeline.settleMotion(next);
+    if (destroyed || next === reduced) return;
+    timeline.settleMotion(next);
     reduced = next;
     refresh();
   }
@@ -169,13 +177,16 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
     }
     // 按布局尺寸分配像素，原地收放时的临时缩放不改变画布清晰度。
     const { clientWidth: width, clientHeight: height } = canvas;
-    hasSize = width > 0 && height > 0;
-    if (hasSize && !doc.hidden && inView) {
+    const wasReady = ready;
+    ready = width > 0 && height > 0 && inView && !doc.hidden;
+    if (ready) {
       const ratio = view.devicePixelRatio || 1;
-      // 悬浮球给独立灯珠超采样，灯珠间距仍按 CSS 尺寸计算。
-      appearance.backingScale = instrument ? Math.max(2, ratio) : ratio;
-      const w = Math.max(1, Math.round(width * appearance.backingScale));
-      const h = Math.max(1, Math.round(height * appearance.backingScale));
+      const scale = instrument ? Math.max(2, ratio) : ratio;
+      const w = Math.max(1, Math.round(width * scale));
+      const h = Math.max(1, Math.round(height * scale));
+      // 窗口与布局观察器可能同时通知。重回视口时即使尺寸相同也必须补画首帧。
+      if (wasReady && scale === appearance.backingScale && canvas.width === w && canvas.height === h) return;
+      appearance.backingScale = scale;
       if (canvas.width !== w) {
         canvas.width = w;
       }
@@ -188,6 +199,7 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
 
   // 跨显示器移动时 CSS 尺寸可能不变，需要重新监听当前像素比。
   function watchResolution(): void {
+    if (destroyed) return;
     resolution?.removeEventListener('change', watchResolution);
     resolution = view.matchMedia(`(resolution: ${view.devicePixelRatio}dppx)`);
     resolution.addEventListener('change', watchResolution);
@@ -195,8 +207,9 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
   }
 
   const sizes = new view.ResizeObserver(resize);
-  const visibility = new view.IntersectionObserver(([entry]) => {
-    if (entry) {
+  const visibility = new view.IntersectionObserver((entries) => {
+    const entry = entries[entries.length - 1];
+    if (!destroyed && entry && inView !== entry.isIntersecting) {
       inView = entry.isIntersecting;
       resize();
     }

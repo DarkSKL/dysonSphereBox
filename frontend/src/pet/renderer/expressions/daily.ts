@@ -1,63 +1,77 @@
 import type { PetState } from '../catalog'
-import { clamp, ease } from '../orb-surface'
+import { ease } from '../orb-surface'
 import { pulse, wink, type Expression } from './context'
 
 // =============== 日常陪伴 ===============
-// 说明：仅更新本帧姿态，动作调度和画布绘制由外层处理。
+// 说明：短促移眼后留出读表情的停顿；指针接管时，待机的小幅自主扫视让位给跟随。
 export const daily = {
-  idle({ p, l, r, time, gaze }) {
-    const rest = 1 - ease(0, .18, Math.abs(gaze))
-    p.yaw = rest * .028 * Math.sin(time * .88)
-    l.h = r.h = .555 + .009 * Math.sin(time * 2.43)
+  idle({ p, l, r, time, gaze, linger }) {
+    const rest = 1 - ease(0, .23, Math.abs(gaze))
+    const a = time % 9.4
+    const glance = ease(2.7, 2.81, a) - ease(3.55, 3.74, a)
+    const settle = ease(2.91, 3.24, a) - ease(3.78, 4.19, a)
+    p.x = .116 * glance * rest
+    p.yaw = .033 * settle * rest
+    p.y -= .024 * glance * rest
+    l.h = r.h = .65 + .008 * Math.sin(time * 1.65)
+    l.lid = .064 * linger * rest
   },
 
-  curious({ p, l, r, gaze, both, brow, go, hold, breathe, linger }) {
-    // 指针横越中线时平滑改变朝向，先睁大双眼再歪头。
-    const side = 2 * ease(-.58, .14, gaze) - 1
-    const open = go(.066, .326)
-    const tilt = go(.274, .733) - .32 * go(1.76, 2.64)
-    const peek = hold(.045, .213, 1.78, 2.44)
-    both(.293 + .036 * open, .533 + .082 * open + .015 * breathe)
-    r.h += .038 * side
-    l.h -= .038 * side
-    l.y = .027 * side
-    r.y = -.027 * side
-    p.x = (.063 + .132 * peek) * side
-    p.y = -.087 - .042 * peek
-    p.follow = .76
-    p.roll = -(.211 * tilt + .054 * linger) * side
-    p.lift += .041 * tilt
-    const lift = hold(.388, .63, 1.4, 1.99)
-    brow(r, lift * clamp(side), .097, .04)
-    brow(l, lift * clamp(-side), .097, .04)
+  curious({ p, l, r, gaze, both, go, hold, linger }) {
+    // 近侧眼先探出去，远侧稍眯，头歪过去后再凑近确认。
+    const side = 2 * ease(-.56, .08, gaze) - 1
+    const spot = hold(.03, .16, 1.79, 2.04)
+    const tilt = go(.25, .65) - .55 * go(1.94, 2.54)
+    const near = hold(.58, .76, 1.37, 1.71)
+    both(.34 + .025 * near, .64 + .04 * spot)
+    l.h -= .09 * side * tilt
+    r.h += .09 * side * tilt
+    l.lid = .23 * (1 + side) * tilt
+    r.lid = .23 * (1 - side) * tilt
+    p.x = side * (.18 * spot + .067 * near + .05 * linger)
+    p.y -= .105 * spot
+    p.follow = .62
+    p.roll -= side * (.225 * tilt + .04 * linger)
+    p.lift += .048 * tilt + .029 * near
   },
 
-  bored({ p, both, lids, go, hold, breathe, linger }) {
-    const roll = hold(.28, .64, .967, 1.46)
-    const over = hold(.62, 1.15, 1.61, 2.22)
-    both(.336, .451)
-    lids(.941 - .472 * roll + .052 * breathe, 0, -.014, .118)
-    p.x = .155 + .16 * go(1.14, 1.49) - .39 * over - .123 * linger
-    p.y = -.058 - .28 * roll + .061 * go(1.42, 2.04)
-    p.nod = .053 - .082 * over
-    p.roll = .067 * go(.98, 1.54)
-    p.power = .815
-    p.follow = .19
+  bored({ p, l, both, lids, go, hold, linger }) {
+    const up = hold(.24, .43, 1.03, 1.48)
+    const across = go(.53, .75) - .55 * go(1.56, 1.91)
+    const slump = go(1.19, 1.82)
+    both(.368, .53)
+    lids(.92 - .31 * up + .19 * slump, 0, -.014, .08)
+    l.lid += .17 * across
+    p.x = -.19 + .43 * across - .072 * linger
+    p.y = -.12 - .209 * up + .093 * slump
+    p.nod = -.071 * hold(.42, .73, 1.13, 1.73) + .054 * slump
+    p.roll += .106 * go(.76, 1.48)
+    p.lift -= .051 * slump
+    p.power = .85
+    p.follow = .14
   },
 
-  playful({ p, l, r, t, both, beat, hold, breathe, linger }) {
-    const chase = hold(.036, .321, .724, 1.181) - .83 * hold(.788, 1.22, 1.636, 2.043)
-    p.x = .316 * chase + .112 * linger
-    p.y += .124 * pulse(t, .266, .742) - .073 * pulse(t, 1.078, .784)
-    p.roll = .224 * chase + .067 * beat(.453)
-    both(.283, .544 + .014 * breathe)
-    wink(l, t, .296, .441, .108)
-    r.y -= .058 * pulse(t, .351, .637)
+  playful({ p, l, r, t, both, hold, linger }) {
+    const dart = hold(.03, .19, .93, 1.13) - .88 * hold(1.02, 1.19, 1.7, 1.96)
+    const turn = hold(.21, .53, 1.02, 1.39) - .77 * hold(1.31, 1.59, 1.84, 2.26)
+    both(.332, .637)
+    wink(l, t, .46, .69, .136)
+    r.lower = .28 * hold(.48, .67, .92, 1.2)
+    p.x = .263 * dart + .084 * linger
+    p.roll += .191 * turn
+    p.lift += .074 * pulse(t, .32, .81) + .042 * pulse(t, 1.22, .74)
+    p.follow = .37
   },
 
-  humming({ p, both, beat }) {
-    both(.32, .072, -.076 - .024 * beat(1.22))
-    p.roll = .118 * beat(.61)
-    p.nod = .079 * beat(1.22)
+  humming({ p, l, r, t, both, go }) {
+    // 两个短音接一记拖长音，留下轻轻摇头的尾韵。
+    const note = pulse(t, .05, .43) + .83 * pulse(t, .52, .46) + .68 * pulse(t, 1.06, .95)
+    const sway = go(.13, .53) - 2 * go(.63, 1.16) + go(1.31, 2.23)
+    both(.41, .101, .066 + .039 * note)
+    l.tilt = r.tilt = -.092 * sway
+    p.roll += .152 * sway + .027 * Math.sin(t * 2.6)
+    p.nod = -.066 * note
+    p.lift += .046 * note
+    p.follow = .16
   },
 } satisfies Partial<Record<PetState, Expression>>

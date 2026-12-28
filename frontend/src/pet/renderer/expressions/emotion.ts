@@ -1,233 +1,275 @@
 import type { PetState } from '../catalog'
 import { mix } from '../orb-surface'
-import { blink, hop, pulse, wink, type Expression } from './context'
+import { blink, close, hop, pulse, wink, type Expression } from './context'
 
 // =============== 情绪反应 ===============
-// 说明：仅更新本帧姿态，动作调度和画布绘制由外层处理。
+// 说明：先用眼形和视线交代反应，再让球体跟上。主动作只演一次，长按只留呼吸和小幅回看。
 export const emotion = {
-  excited({ p, l, t, both, lids, hold, breathe, linger }) {
-    const jump = hop(t, .135, .495) + .76 * hop(t, .71, .48)
-    const prep = pulse(t, 0, .24)
-    p.lift += .111 * jump - .032 * prep
-    p.y -= .062 + jump * .052
-    p.tone = 'bright'
-    both(.311 + .012 * jump, .62 + .078 * jump + .016 * breathe)
-    lids(.46 * prep, 0, 0, .22 * prep)
-    p.gap = .36
-    p.roll += .06 * pulse(t, .53, .83) - .04 * linger
-    const grin = hold(1.35, 1.71, 2.33, 2.77)
-    both(mix(l.w, .394, grin), mix(l.h, .102, grin), .141 * grin)
+  excited({ p, l, r, t, both, go, hold, linger }) {
+    const gather = pulse(t, 0, .32)
+    const leap = hop(t, .21, .49) + .68 * hop(t, .78, .42)
+    const delight = hold(1.26, 1.49, 1.86, 2.12)
+    both(.354 + .027 * leap, .684 + .083 * go(.14, .28) - .082 * go(1.18, 1.54))
+    l.lower = r.lower = .53 * gather
+    close(l, delight, .163)
+    close(r, delight, .143)
+    p.y -= .089 * go(.12, .23) - .055 * go(1.31, 1.53)
+    p.lift += .144 * leap - .047 * gather + .024 * linger
+    p.roll += .091 * pulse(t, .29, .52) - .074 * pulse(t, .79, .48)
+    p.follow = .43
   },
 
-  surprised({ p, t, both, go, hold, breathe, linger }) {
-    const recoil = pulse(t, .036, .29)
-    const release = go(.97, 1.37)
-    p.tone = 'bright'
-    p.follow = .06 + .26 * release
-    p.lift = .05 + recoil * .041 + release * .015 * breathe
-    p.roll = 0
-    p.gap = .357
-    p.y = -.082 + .052 * release
-    const size = .45 + .056 * recoil - .041 * release
-    both(size, size + .02 + .009 * release * breathe)
-    blink(p, pulse(t, 1.08, .189))
-    p.x = .083 * hold(1.37, 1.51, 2.1, 2.43) - .046 * linger
+  surprised({ p, t, both, go, hold, linger }) {
+    // 睁圆后整机定住，等消化了才眨一下眼、重新对焦。
+    const snap = go(.018, .115)
+    const recoil = pulse(t, .109, .3)
+    const release = go(1.06, 1.42)
+    const size = .53 + .042 * recoil - .062 * release
+    both(mix(.33, size, snap), mix(.65, size, snap) + .073 * release)
+    p.gap = .378
+    p.y -= .065 * snap
+    p.lift = .081 * go(.11, .26) + .044 * recoil + release * (p.lift - .062)
+    p.nod = -.075 * recoil
+    p.roll *= release
+    p.follow = .19 * release
+    blink(p, pulse(t, 1.055, .21))
+    p.x = .134 * hold(1.29, 1.42, 1.81, 2.13) - .047 * linger
   },
 
-  suspicious({ p, l, r, both, lids, brow, hold, breathe, linger }) {
-    const look = hold(.083, .25, 1.97, 2.57)
-    const check = hold(.63, .85, 1.28, 1.59)
-    p.x = -.137 - .239 * look + .093 * linger
-    p.y = -.115
-    p.follow = .21
-    p.roll = -.012 * look
-    p.yaw = .082 * hold(.26, .62, 1.96, 2.69)
-    both(.382, .463)
-    lids(1.09 + .084 * check + .035 * breathe, 0, 0, .182)
-    l.lid -= .085
-    r.lid += .102
-    l.x = -.023 * hold(.022, .138, .25, .42)
-    brow(r, .82 * hold(.34, .5, 1.68, 2.21), .082, .002)
+  suspicious({ p, l, r, both, go, hold, linger }) {
+    const glance = go(.04, .17) - .43 * go(1.86, 2.21)
+    const narrow = go(.23, .51)
+    const check = hold(.94, 1.09, 1.38, 1.58)
+    both(.385, .54)
+    l.lid = .36 + .25 * narrow + .42 * check
+    l.slope = -.36 * narrow
+    l.y = -.064 * narrow
+    r.lid = .29 + .96 * narrow - .16 * check
+    r.slope = -.16 * narrow
+    r.lower = .08
+    r.y = -.042
+    p.x = -.315 * glance + .163 * check + .063 * linger
+    p.y = -.119
+    p.yaw = .092 * hold(.24, .53, 1.47, 1.83)
+    p.roll += .069 * narrow
+    p.follow = .12
   },
 
-  angry({ p, l, r, both, lids, brow, hold, breathe, linger }) {
-    const press = hold(.084, .34, .79, 1.62) + .29 * linger
+  angry({ p, both, lids, go, hold, linger }) {
+    const cut = go(.055, .24)
+    const press = hold(.31, .51, 1.04, 1.61) + .19 * linger
+    both(.43, .508)
+    lids(.81 * cut + .19 * press, .91 * cut, -.018 * cut, .08 * cut)
     p.tone = 'red'
-    p.gap = .325 - .034 * press
-    p.y = -.062 + .053 * press
-    p.nod = .058 * press
-    p.follow = .38
-    p.lift -= .037 * press
-    both(.425, .452 - .029 * press)
-    lids(.722 + .208 * press + .038 * breathe, .666 + .081 * press, -.014, .085)
-    for (const side of [-1, 1])
-      brow(side < 0 ? l : r, .93, .08 + .026 * (1 - press), .009, -side * .717)
+    p.gap -= .043 * cut + .033 * press
+    p.y = -.13 + .046 * press
+    p.nod = .079 * press
+    p.lift -= .055 * press
+    p.follow = .34
   },
 
-  happy({ p, r, t, go, breathe, linger, smile }) {
-    const grin = go(.039, .318)
-    smile(.88 + grin * .099 + .017 * breathe)
-    p.nod = .093 * pulse(t, .172, .54)
-    p.lift += .044 * hop(t, .1, .66)
-    p.gap += .018 * grin
-    p.roll += .042 * linger
-    r.bow += .015 * pulse(t, .31, .85)
+  happy({ p, l, r, t, go, linger }) {
+    // 两边笑意错开，右眼笑得更高。
+    close(l, go(.115, .39), .127)
+    close(r, go(.044, .28), .162)
+    r.y -= .055 * go(.16, .36)
+    p.roll -= .063 * go(.24, .59) + .032 * linger
+    p.lift += .081 * hop(t, .23, .69)
+    p.nod = .071 * pulse(t, .66, .53)
+    p.follow = .46
   },
 
-  confused({ p, l, r, both, brow, go, hold, breathe, linger }) {
-    const left = hold(.115, .289, .544, .798)
-    const right = hold(.575, .854, 1.201, 1.513)
-    const doubt = go(1.05, 1.436) - .27 * go(2.31, 2.84)
-    p.x = -.231 * left + .236 * right - .074 * linger
-    p.y = -.063
-    p.roll = -.099 * hold(.278, .53, .74, 1.064) + .144 * go(.914, 1.506)
-    p.follow = .294
-    both(.318, .504)
-    l.lid = .24 * left + .052 * doubt
-    r.lid = .32 * right + .734 * doubt + .036 * breathe
-    l.y = -.046 * doubt
-    r.y = .026 * doubt
-    brow(l, go(.861, 1.21), .096 + .102 * doubt + .037 * linger, .086, -.172)
+  confused({ p, l, r, go, hold, linger }) {
+    const left = hold(.06, .21, .45, .59)
+    const right = hold(.5, .65, 1.19, 1.41)
+    const puzzle = go(.45, .71) - .36 * go(1.84, 2.32)
+    p.x = -.213 * left + .207 * right - .064 * linger
+    p.roll += -.106 * hold(.22, .42, .62, .88) + .186 * go(.71, 1.06)
+    p.follow = .23
+    l.w += .046 * puzzle
+    l.h += .058 * puzzle
+    l.y -= .079 * puzzle
+    r.w -= .048 * puzzle
+    r.h -= .206 * puzzle
+    r.lid = .57 * puzzle
+    r.slope = .33 * puzzle
+    r.y += .026 * puzzle
   },
 
-  proud({ p, l, r, t, both, lids, brow, go, hold, breathe, linger }) {
-    // 用外侧眉毛的不对称表现得意，眼睑保持平缓。
-    const chin = go(.092, .556) - .42 * go(1.87, 2.53)
-    const glance = hold(.511, .735, 1.566, 2.194)
-    const lift = go(.344, .682) - .56 * go(1.701, 2.393)
-    both(.384, .477)
-    lids(.907 + .035 * breathe, 0, .012, .058)
-    l.lid += .148
-    l.curve = .038
-    r.lid -= .084 * lift
-    r.y = -.048 * lift
-    r.tilt = -.089
-    brow(r, .61 + .39 * lift, .1 + .064 * lift + .031 * linger, .067, -.131)
-    p.x = .056 + .23 * glance + .082 * linger
-    r.x = .026 * hold(.481, .584, .7, .842)
-    p.y = -.116 - .051 * chin
-    p.nod = -.062 * chin
-    p.lift += .059 * chin
-    p.roll = -.066 * chin
-    p.follow = .29
-    wink(l, t, 1.037, .363, .091)
+  proud({ p, l, r, t, both, lids, go, hold, linger }) {
+    const chin = go(.24, .66) - .34 * go(1.83, 2.36)
+    const glance = hold(.08, .24, 1.55, 1.88)
+    both(.393, .522)
+    lids(.86, 0, .021, .19)
+    r.lid -= .32 * glance
+    r.slope = -.41 * glance
+    r.y -= .042 * glance
+    p.x = .21 * glance + .048 * linger
+    p.y -= .147 * chin
+    p.nod = -.097 * chin
+    p.lift += .067 * chin
+    p.roll -= .079 * chin
+    p.follow = .2
+    wink(l, t, .96, .43, .105)
   },
 
-  lovestruck({ p, r, t, both, lids }) {
-    const beat = pulse(t % .84, .21, .19) + .55 * pulse(t % .84, .44, .15)
+  lovestruck({ p, t, both, go, linger }) {
+    // 心形由眼内遮罩绘制。初见时放大两次，保持时只做轻微起伏。
+    const beat = pulse(t, .09, .29) + .6 * pulse(t, .421, .24) + .15 * linger
+    both(.48 + .045 * beat, .51 + .045 * beat)
     p.tone = 'pink'
     p.follow = .16
-    p.roll = .09 * Math.sin(3.74 * t) - .045
-    p.y = -.084 - .03 * beat
-    p.lift += .042 * beat
-    p.gap = .323
-    both(.412 + .031 * beat, .54)
-    lids(1.02 + .09 * Math.sin(3.74 * t) - .17 * beat, -.22, -.034, .086)
-    r.lid += .064
+    p.roll -= .093 * go(.33, .72)
+    p.y -= .055 + .041 * beat
+    p.lift += .064 * (pulse(t, .17, .31) + .55 * pulse(t, .5, .27))
   },
 
-  shy({ p, l, r, t, both, lids, go, hold, linger }) {
-    const hide = go(.022, .28) - .58 * go(1.154, 1.51)
-    const peek = hold(1.077, 1.31, 1.81, 2.277)
-    p.x = -.304 * hide + .27 * peek + .121 * linger
-    p.y = -.024 + .158 * hide - .11 * peek
-    p.yaw = -.071 * hold(.231, .66, 1.58, 2.37)
-    p.roll = .123 * hide
-    p.gap = .304
-    p.follow = .181
-    both(.219, .408)
-    lids(.47 * hide, -.099, .012)
-    l.lid += .22 * peek
-    r.y -= .038 * peek
-    wink(l, t, .284, .379, -.037)
-    wink(r, t, .327, .345, -.037)
+  shy({ p, l, r, both, go, hold, linger }) {
+    const hide = go(.03, .24) - .57 * go(1.27, 1.68)
+    const peek = hold(.59, .756, 1.15, 1.34) + .61 * hold(1.71, 1.9, 2.35, 2.66)
+    const duck = go(.22, .54) - .55 * go(1.41, 1.93)
+    both(.292, .5)
+    l.lid = .58 * hide + .38 * peek
+    r.lid = .58 * hide - .41 * peek
+    l.slope = -.25 * hide
+    r.slope = .17 * hide
+    r.y = -.043 * peek
+    close(l, hold(.18, .341, .56, .81), -.046)
+    close(r, hold(.21, .39, .49, .67), -.046)
+    p.x = -.262 * hide + .387 * peek + .084 * linger
+    p.y += .196 * hide - .207 * peek
+    p.yaw = -.111 * duck
+    p.nod = .108 * duck
+    p.roll += .16 * duck
+    p.gap = .318
+    p.follow = .08
   },
 
-  sad({ p, l, r, t, both, lids, brow, go, linger }) {
-    const drop = go(.129, .694) - .42 * go(2.24, 2.879)
-    const catchBreath = pulse(t, 1.22, .653) + .47 * linger
-    both(.351, .478)
-    lids(.484 + .219 * drop, -.528, -.048, .075 + .16 * catchBreath)
-    l.tilt = -.079
-    r.tilt = .079
-    l.hollow = r.hollow = .49 + .2 * drop + .087 * catchBreath
-    brow(l, .86, .118, .052, -.467)
-    brow(r, .86, .118, .052, .467)
-    p.y = -.047 + .139 * drop - .044 * catchBreath
-    p.gap = .311
-    p.lift -= .071 * drop
-    p.nod = .052 * drop
-    p.follow = .26
+  sad({ p, l, r, t, both, lids, go, linger }) {
+    const sink = go(.24, .82)
+    const sigh = pulse(t, 1.14, .79) + .27 * linger
+    both(.359, .533)
+    lids(.58 + .28 * sink, -.61, -.022, .19 * sigh)
+    l.tilt = -.12
+    r.tilt = .12
+    p.y += .13 * sink - .04 * sigh
+    p.gap = .335
+    p.lift -= .084 * sink + .019 * sigh
+    p.nod = .084 * sink
+    p.power = 1 - .28 * sink
+    p.follow = .15
   },
 
-  laughing({ p, t, both, beat, breathe }) {
-    const jump = hop(t, .124, .414) + .786 * hop(t, .584, .372) + .56 * hop(t, .993, .335)
-    p.lift += jump * .108
-    p.roll += .079 * beat(2.14) * Math.exp(-t * 1.23)
-    p.gap = .376
-    p.nod = -.067 * jump + .03 * pulse(t, 1.317, .422)
-    both(.461, .118 - .05 * jump + .009 * breathe, .177 + .057 * jump)
-    p.tone = 'bright'
+  laughing({ p, t, both, go, linger }) {
+    // 先挤眼再弹起，三拍依次缩短、减弱，最后只保留笑弧。
+    const laugh = (delay: number) => pulse(t, .045 + delay, .4)
+      + .76 * pulse(t, .493 + delay, .35) + .49 * pulse(t, .906 + delay, .32)
+    const squeeze = laugh(0)
+    const jump = laugh(.103)
+    both(.451 - .031 * squeeze, .12 - .028 * squeeze, .174 + .064 * squeeze + .013 * linger)
+    p.lift += .138 * jump
+    p.nod = -.095 * jump + .062 * pulse(t, 1.26, .37)
+    p.roll += .112 * jump * (1 - 2 * go(.48, .62) + 2 * go(.91, 1.05))
+    p.gap = .393
+    p.follow = .27
   },
 
-  scared({ p, l, r, t, both, beat, go, hold, breathe, linger }) {
-    const flinch = go(.032, .14) - .48 * go(1.119, 1.73)
-    const tremor = Math.exp(-1.973 * t) + .179 * pulse(t, 1.29, .531)
-    both(.267 - .042 * flinch, .431 + .012 * breathe)
-    l.hollow = r.hollow = .98
-    p.gap = .312 - .057 * flinch
-    p.y = -.09 + .016 * tremor * beat(6.7)
-    p.x = .029 * tremor * beat(8.3) - .181 * hold(1.201, 1.396, 1.954, 2.37) + .067 * linger
-    p.lift -= .074 * flinch
-    p.follow = .123
-    p.tone = 'bright'
+  scared({ p, l, r, both, go, hold, linger }) {
+    const shrink = go(.042, .161)
+    const retreat = go(.19, .46) - .33 * go(1.69, 2.24)
+    const scan = hold(.23, .353, 1.02, 1.17) - .62 * hold(1.1, 1.25, 1.68, 1.92)
+    both(.37 - .112 * shrink, .56 - .23 * shrink)
+    l.hollow = r.hollow = shrink
+    p.gap -= .083 * shrink
+    p.x = -.272 * scan + .059 * linger
+    p.y -= .112 * shrink
+    p.yaw = .117 * retreat
+    p.roll += .103 * retreat
+    p.lift = -.106 * retreat + .012 * linger
+    p.follow = .09
   },
 
-  wronged({ p, both, lids, beat }) {
-    both(.29, .47 + .018 * beat(4))
-    lids(.16, -.17)
-    p.y = .04
-    p.roll = -.08
-    p.tone = 'ice'
+  wronged({ p, l, r, both, lids, go, hold, linger }) {
+    // 眼角耷拉，忍住后向上求证，亮度从下垂的眼缘逐渐蓄起。
+    const plead = go(.39, .72) - .41 * go(1.69, 2.07)
+    const well = go(.23, 1.02)
+    both(.391, .638)
+    lids(.57 - .18 * plead, -.52, -.041, .123 * hold(1.07, 1.28, 1.43, 1.73))
+    l.hollow = r.hollow = .59 * well
+    l.y = .034
+    p.power = .63 + .37 * well
+    p.y = .081 - .221 * plead - .039 * linger
+    p.gap = .317
+    p.nod = .079 * go(.14, .45)
+    p.roll -= .081 * plead
+    p.lift -= .048 * go(.16, .55)
+    p.follow = .17
   },
 
-  tsundere({ p, l, brow, go }) {
-    const turn = go(.18, .4)
-    p.x = .19 * turn
-    p.y = -.15
-    p.roll = .17 * turn
+  tsundere({ p, l, r, go, hold, linger }) {
+    const away = go(.051, .195) - .24 * go(1.84, 2.19)
+    const turn = go(.23, .5)
+    const peek = hold(1.09, 1.231, 1.58, 1.73) + .24 * linger
+    l.lid = .82 * away - .51 * peek
+    l.slope = .53 * away
+    close(r, go(.17, .35), -.071)
+    p.x = .266 * away - .347 * peek
+    p.y -= .146 * away
+    p.roll += .182 * turn
+    p.yaw = .068 * turn
+    p.follow = .08
+  },
+
+  disgusted({ p, l, r, both, go, hold, linger }) {
+    const wince = hold(.036, .186, .261, .48)
+    const turn = go(.265, .633) - .26 * go(1.66, 2.11)
+    both(.363 - .094 * wince, .494 - .249 * wince)
+    l.lid = .4 + .59 * turn
+    l.slope = .35 * turn
+    l.lower = .31 * turn
+    r.lid = .38 - .17 * turn
+    r.slope = -.42 * turn
+    r.y = -.091 * turn
+    p.x = -.229 * go(.119, .292) + .047 * linger
+    p.yaw = .188 * turn
+    p.roll -= .193 * turn
+    p.lift -= .066 * wince
     p.follow = .1
-    brow(l, 1, .12, .08, .16)
-    l.lid = .34
-  },
-
-  disgusted({ p, r, lids, beat }) {
-    lids(.46, .18, -.025)
-    r.lower = .24
-    p.x = -.15
-    p.roll = -.14 + .035 * beat(1.4)
-    p.gap = .39
   },
 
   speechless({ p, both, go }) {
-    both(.32, .095)
-    p.lift = 0
-    p.follow = .05
-    p.y = -.05 + .09 * go(.36, .87)
+    const flat = go(.133, .793)
+    both(.329 + .096 * flat, .616 - .507 * flat)
+    p.y += .083 * go(.42, .81)
+    p.lift *= 1 - flat
+    p.roll *= 1 - flat
+    p.follow = 0
   },
 
-  eager({ p, l, r, both, beat }) {
-    both(.35, .62)
-    l.star = r.star = .8
-    p.lift += .064 * Math.abs(beat(.92))
-    p.tone = 'gold'
+  eager({ p, l, r, t, both, go, hold, linger }) {
+    // 星芒先后点亮，留少许椭圆厚度托住小尺寸的四个尖角。光退后睁大眼凑近等答复。
+    const shine = hold(.292, .467, 1.164, 1.419)
+    const flash = pulse(t, .387, .286) + .88 * pulse(t, .667, .306)
+    const near = go(1.137, 1.614)
+    both(.33 + .171 * shine + .039 * flash + .076 * near, .65 + .036 * shine + .059 * flash + .101 * near)
+    l.star = .87 * shine
+    r.star = .87 * hold(.352, .516, 1.193, 1.452)
+    p.power = 1 - .19 * shine + .19 * flash
+    p.gap -= .061 * near
+    p.y -= .113 * go(.126, .283) + .035 * linger
+    p.lift += .051 * go(.42, .901) - .033 * near
+    p.nod = -.055 * go(.291, .567) + .103 * near
+    p.follow = .37
   },
 
-  contented({ p, smile, breathe }) {
-    smile(.96)
-    p.gap = .31
-    p.nod = .072 + .036 * breathe
-    p.roll = .034 * breathe
-    p.tone = 'honey'
+  contented({ p, l, r, go, breathe }) {
+    const stretch = go(.29, 1.42)
+    close(l, go(.058, .64), .077)
+    close(r, go(.15, .736), .077)
+    l.w = r.w = .367 + .088 * stretch
+    p.gap = .332 + .065 * stretch
+    p.nod = -.058 * stretch + .021 * breathe
+    p.lift += .053 * stretch - .082 * go(1.27, 2.37)
+    p.follow = .12
   },
 } satisfies Partial<Record<PetState, Expression>>

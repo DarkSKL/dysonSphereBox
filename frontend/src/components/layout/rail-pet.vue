@@ -20,7 +20,7 @@ const button = ref<HTMLButtonElement>()
 const canvas = ref<HTMLCanvasElement>()
 const motionEnabled = ref(false)
 const dockMotion = computed(() => motionEnabled.value && !overlayVisible.value)
-const {destination, outgoing, syncAppearance} = usePetTransition(button, dockMotion)
+const {destination, outgoing, flying, syncAppearance} = usePetTransition(button, dockMotion)
 const sleeping = computed(() => !petActivated.value && !petBusy.value)
 const petTitle = computed(() => {
   const label = stateLabels[petState.value]
@@ -171,7 +171,7 @@ watch(destination, clearGaze)
           ref="button"
           type="button"
           class="rail-pet"
-          :class="{'is-shrinking': outgoing, 'is-docked': destination}"
+          :class="{'is-shrinking': outgoing, 'is-docked': destination, 'is-flying': flying}"
           :style="outgoing"
           aria-label="盒子宠物"
           :aria-pressed="petActivated"
@@ -234,10 +234,16 @@ watch(destination, clearGaze)
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
+  transform-origin: center center;
 }
 
 .rail-pet.is-shrinking {
   pointer-events: none;
+}
+
+.rail-pet.is-flying {
+  pointer-events: none;
+  will-change: transform;
 }
 
 .rail-pet.is-docked canvas {
@@ -246,6 +252,12 @@ watch(destination, clearGaze)
 
 :root[data-theme='dark'] .rail-pet.is-docked canvas {
   filter: drop-shadow(0 0 16px color-mix(in srgb, var(--ds-brand) 14%, transparent));
+}
+
+// 飞行缩放期间关闭大倍率滤镜阴影重栅格化，确保纯 GPU 合成层零抖动。
+.rail-pet.is-flying canvas,
+:root[data-theme='dark'] .rail-pet.is-flying canvas {
+  filter: none;
 }
 
 .rail-pet:focus-visible {

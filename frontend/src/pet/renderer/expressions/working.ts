@@ -1,99 +1,138 @@
 import type { PetState } from '../catalog'
-import { clamp, ease, TAU } from '../orb-surface'
-import { blink, hop, pulse, type Expression } from './context'
+import { ease } from '../orb-surface'
+import { hop, pulse, type Expression } from './context'
 
-// =============== 任务与通信 ===============
-// 说明：仅更新本帧姿态，动作调度和画布绘制由外层处理。
+// =============== 倾听与思考 ===============
+// 先用视线确定方向，球体稍后跟上。任务持续时，短暂移开视线再重新聚焦。
 export const working = {
-  listening({ p, r, t, both, go, hold, breathe, linger }) {
-    both(.367, .564 + .01 * breathe)
-    p.gap = .322
-    p.nod = .073 * go(.226, .603) + .062 * pulse(t % 3.88, 1.318, .49)
-    p.y = -.112
-    p.roll = -.119 * go(.132, .471) + .042 * linger
-    r.y = -.037 * hold(.345, .638, 1.621, 2.067)
+  listening({ p, l, r, t, both, go }) {
+    const nod = pulse(t % 3.14, 1.138, .385)
+    both(.337, .666)
+    l.h -= .088
+    l.y = .052
+    r.y = -.049
+    r.h += .062
+    p.gap = .362
+    p.x = .092
+    p.y = -.11
+    p.roll = -.197 * go(.075, .26) + .044 * nod
+    p.nod = .086 * nod
+    p.follow = .32
   },
 
-  thinking({ p, r, t, both, lids, go, breathe, linger }) {
-    both(.377, .577)
-    lids(.124, 0, 0, .031)
-    r.lid += .238 + .077 * linger
-    p.x = .193 * go(.08, .32) - .157 * pulse(t % 4.76, 2.071, .811)
-    p.y = -.271 + .037 * breathe
-    p.roll = -.097 * go(.22, .62)
-    p.follow = .124
+  thinking({ p, r, t, both, lids, go }) {
+    const reconsider = pulse(t % 3.78, 2.125, .512)
+    both(.329, .571)
+    lids(.195, -.122, .015, .071)
+    r.lid += .573 - .23 * reconsider
+    r.slope = -.235
+    p.gap = .354
+    p.x = .205 - .205 * reconsider
+    p.y = -.253 + .047 * reconsider
+    p.roll = -.124 * go(.107, .317)
+    p.follow = 0
   },
 
   searching({ p, t, both, lids }) {
-    const a = t % 3.4
-    const step = (a % 1.7) / 1.7
-    p.x = (a < 1.7 ? -1 : 1) * .203 * Math.cos(Math.PI * clamp(step / .66))
-    p.y = -.073 + .083 * pulse(a, 1.73, 1.166)
-    p.tone = 'cyan'
-    p.follow = .09
-    both(.381, .557)
-    lids(.107 + .223 * pulse(step, .647, .337))
+    // 左、中、右三个落点。中间只停一拍，快速扫过后在两端收紧上睑。
+    const a = t % 3.04
+    const scan = (delay: number) => ease(.433 + delay, .565 + delay, a)
+      + ease(.701 + delay, .846 + delay, a) - 2 * ease(1.65 + delay, 1.891 + delay, a)
+    const lock = pulse(a, .847, .43) + pulse(a, 1.905, .45)
+    both(.353, .527)
+    lids(.358 + .297 * lock, .233, 0, .098)
+    p.gap = .353
+    p.x = .257 * (scan(0) - 1)
+    p.y = -.132 + .109 * (ease(1.65, 1.89, a) - ease(2.58, 2.79, a))
+    p.roll = .087 * (scan(.114) - 1)
+    p.follow = 0
   },
 
-  working({ p, t, both, lids }) {
-    const a = t % 2
-    both(.397, .578)
-    lids(.318 + .071 * pulse(a, .75, .546), .129, 0, .049)
-    p.y = -.067 + .071 * (ease(.12, 1.69, a) - ease(1.71, 2, a))
-    p.nod = .067 * pulse(a, .671, .572)
-    p.follow = .181
-    p.tone = 'mint'
+  working({ p, t, both, lids, go }) {
+    const check = pulse(t % 2.31, .698, .328)
+    both(.363, .581)
+    lids(.476 + .178 * check, .54, -.012, .071)
+    p.gap = .349
+    p.y = -.061 + .043 * check
+    p.nod = .077 * go(.088, .229) + .054 * pulse(t % 2.31, .787, .307)
+    p.follow = .068
   },
 
-  dictating({ p, t, both, beat }) {
-    both(.381, .561 + .015 * beat(.856))
-    p.y = -.117
-    p.follow = .165
-    p.tone = 'mauve'
-    p.nod = .049 * pulse(t % 2.74, 1.79, .532)
+  dictating({ p, l, r, both, t, go }) {
+    const a = t % 2.15
+    const phrase = pulse(a, .015, .282) + .72 * pulse(a, .34, .236) + pulse(a, .677, .31)
+    both(.326, .549)
+    l.h += .144 * phrase
+    r.h -= .129 * phrase
+    r.lid = .213
+    p.gap = .37
+    p.y = -.122
+    p.roll = .109 * go(.083, .221)
+    p.nod = .087 * pulse(a, 1.09, .349)
+    p.follow = .107
   },
 
   writing({ p, t, both, lids }) {
-    const a = (t % 3.2) < 2.49 ? t % 3.2 % .83 : 0
-    p.x = -.106 + .212 * (clamp(a / .678) - ease(.68, .83, a))
-    p.y = -.051 + .038 * Math.sin(t * TAU / 3.2)
-    p.follow = .085
-    both(.386, .579)
-    lids(.16 + .145 * pulse(a, .679, .151))
+    const a = t % 2.52
+    const stroke = a % .84
+    const line = ease(.707, .837, a) + ease(1.547, 1.677, a) - 2 * ease(2.387, 2.52, a)
+    both(.328, .54)
+    lids(.499 + .303 * pulse(stroke, .68, .16), .142, -.015)
+    p.gap = .361
+    p.x = -.169 + .338 * (ease(.021, .64, stroke) - ease(.697, .84, stroke))
+    p.y = .007 + .059 * line
+    p.roll = .092
+    p.follow = 0
   },
 
-  sending({ p, t, both, lids }) {
-    const a = t % 1.4
-    p.gap += .041 * (ease(.067, .558, a) - ease(.939, 1.347, a))
-    p.roll += .059 * pulse(a, .196, .784)
-    p.follow = .157
-    both(.391, .556)
-    lids(.297 * pulse(a, .121, .573))
-    p.tone = 'honey'
+  // =============== 通信与提醒 ===============
+  // 发送向外追随，接收向内收拢，上传向上挑起。提醒只看向消息来源。
+  sending({ p, l, r, t, both, go }) {
+    const push = pulse(t % 1.92, .025, .33)
+    both(.352, .496)
+    l.lid = .464 + .307 * push
+    l.slope = .37
+    r.lid = .177
+    p.gap = .39 + .034 * push
+    p.x = .196 + .078 * push
+    p.y = -.127
+    p.roll = -.137 * go(.085, .258)
+    p.yaw = -.082 * pulse(t, .109, .279)
+    p.follow = 0
   },
 
-  receiving({ p, t, both }) {
-    const a = t % 1.42
-    p.gap -= .046 * (ease(.11, .99, a) - ease(1.12, 1.42, a))
-    p.follow = .16
-    both(.391, .558)
-    blink(p, pulse(a, 1.129, .194))
-    p.tone = 'blue'
+  receiving({ p, t, both, lids, go }) {
+    const catchUp = pulse(t % 1.92, .091, .299)
+    both(.354 + .042 * catchUp, .618 - .171 * catchUp)
+    lids(.082, -.196, .021, .163)
+    p.gap = .316 - .04 * catchUp
+    p.y = .049 + .071 * catchUp
+    p.nod = .093 * pulse(t, .159, .296)
+    p.roll = .079 * go(.151, .331)
+    p.follow = 0
   },
 
-  uploading({ p, t, both }) {
-    p.y = -.127 - .085 * pulse(t % 1.404, .176, .985)
-    p.tone = 'cyan'
-    p.follow = .134
-    both(.373, .598)
+  uploading({ p, t, both, lids, go }) {
+    const send = pulse(t % 1.79, .015, .384)
+    both(.309, .623 + .078 * send)
+    lids(0, 0, 0, .224)
+    p.gap = .364
+    p.y = -.203 - .101 * send
+    p.lift += .094 * hop(t, .098, .419)
+    p.nod = -.04 * go(.128, .312)
+    p.follow = 0
   },
 
-  alerting({ p, t, both, hold, linger }) {
-    const snap = pulse(t, .014, .386) + .56 * pulse(t, .538, .453)
-    both(.362 + .047 * snap, .57 + .07 * snap)
-    p.y = -.134 - .054 * snap
-    p.lift += .042 * hop(t, 0, .49)
-    p.tone = 'honey'
-    p.x = -.106 * hold(.453, .69, 1.462, 1.817) + .082 * linger
+  alerting({ p, l, r, t, both, go }) {
+    const snap = pulse(t, .049, .229) + .68 * pulse(t, .428, .247)
+    both(.348 + .04 * snap, .675 + .062 * snap)
+    l.y = -.046
+    r.h -= .128
+    p.gap = .388
+    p.x = -.178
+    p.y = -.152
+    p.roll = .139 * go(.093, .246)
+    p.lift += .091 * hop(t, .093, .289) + .048 * hop(t, .465, .231)
+    p.follow = .121
   },
 } satisfies Partial<Record<PetState, Expression>>
