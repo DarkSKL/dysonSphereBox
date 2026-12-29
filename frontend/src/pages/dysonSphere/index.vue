@@ -12,12 +12,12 @@ import {
   useHomeSphereConfig,
 } from '../../composables/dysonSphere/useHomeSphereConfig'
 import {useSponsorAccess} from '../../composables/system/useSponsorAccess'
-import {usePersonalWallpaper, useThemeParts} from '../../services/theme/port'
+import {useThemeHomeScene, useThemeParts} from '../../services/theme/port'
 
 definePage({ meta: { layout: 'main', title: '首页', fullBleed: true } })
 
 const message = useMessage()
-const hideScene = usePersonalWallpaper()
+const homeScene = computed(useThemeHomeScene())
 const themeParts = useThemeParts()
 const home = computed(() => themeParts().get('game.home.results')?.props)
 const greeting = computed(() => themeParts().get('game.home.title')?.props?.text ?? home.value?.text ?? '欢迎回来，工程师')
@@ -162,9 +162,11 @@ onBeforeUnmount(() => {
   <!-- * 交互：文字层与遮罩让出场景操作，右侧悬浮抽屉覆盖在场景之上且不改变画布尺寸，支持边调参数边操作戴森球 -->
   <!-- * 依赖：依赖 SphereScene、SphereDrawer、useHomeSphereConfig 与 useHomeSphereBlueprint -->
   <!-- * 边界：页面使用 overflow: clip 锁定为内容区大小，防止聚焦或动画触发滚动位移，不与场景滚轮缩放冲突 -->
-  <section class="home" aria-label="戴森球主页">
+  <section class="home" aria-label="戴森球主页" :class="{'over-wallpaper': homeScene?.overWallpaper}"
+    :style="{'--home-scene-opacity': homeScene?.opacity}">
     <SphereScene
-      v-if="!hideScene()"
+      v-if="homeScene?.opacity"
+      :over-wallpaper="homeScene.overWallpaper"
       ref="scene"
       class="home-scene"
       :params="resolvedParams"
@@ -173,7 +175,7 @@ onBeforeUnmount(() => {
       @ready="restore"
       @available="setAvailable"
     />
-    <div v-if="!hideScene()" class="home-scrim" aria-hidden="true" />
+    <div v-if="homeScene?.opacity && !homeScene.overWallpaper && !themeParts().has('game.home.scene')" class="home-scrim" aria-hidden="true" />
 
     <div class="home-copy" :data-position="home?.textPosition">
       <p v-show="!home?.hideBrand" class="home-eyebrow">DYSON SPHERE BOX</p>

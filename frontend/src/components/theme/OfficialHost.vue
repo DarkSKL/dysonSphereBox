@@ -5,7 +5,8 @@ import {officialPage} from '../../services/theme/official-page'
 import {provideInstanceRoute} from '../../services/theme/instance-router'
 import {usePortVariables} from '../../services/theme/port-variables'
 import {contextViewKey, type ContextView} from '../../services/theme/port'
-import {themePortKey, themePartsKey, ownsKeysKey, hasWallpaperKey, type ThemeParts, type ThemePort} from '../../services/theme/port'
+import type {HomeScene} from '../../services/theme/background'
+import {themePortKey, themePartsKey, ownsKeysKey, homeSceneKey, type ThemeParts, type ThemePort} from '../../services/theme/port'
 import {providePetDock} from '../../composables/layout/usePetDock'
 import {byModule, pagePath} from '../../services/theme/catalog'
 import {accountSessionKey, requestOpenAccountModal} from '../../services/system/account'
@@ -13,7 +14,7 @@ import {accountSessionKey, requestOpenAccountModal} from '../../services/system/
 // =============== 每份业务实例只启动一次 ===============
 // 说明：Teleports 保留原来的依赖注入、表单状态、确认流程和组件生命周期。
 // 边界：只在正式使用时加载。社区内容按原工作区门禁挂载，失效时销毁，独立设计器不引用此入口。
-const props = defineProps<{module: string; slug?: string; port: ThemePort; parts: ThemeParts; popup: boolean; ownsKeys: boolean; first?: HTMLElement; scene?: number}>()
+const props = defineProps<{module: string; slug?: string; port: ThemePort; parts: ThemeParts; popup: boolean; ownsKeys: boolean; first?: HTMLElement; scene?: HomeScene}>()
 const emit = defineEmits<{close: []; failed: [reason: string]}>()
 const after = ref<HTMLElement>()
 const host = ref<HTMLElement>()
@@ -32,7 +33,7 @@ provide(themePartsKey, () => props.parts)
 provide(ownsKeysKey, () => props.ownsKeys)
 // 主控副本只使用自己的停靠上下文，不移动原有快捷栏的宠物或改动桌面宠物。
 if (props.module === 'game.chat' || props.module === 'game.control') providePetDock()
-if (props.module === 'game.home') provide(hasWallpaperKey, () => !props.parts.has('game.home.scene') && (!output.value || props.scene === 0))
+if (props.module === 'game.home') provide(homeSceneKey, () => props.scene)
 const achievement = props.parts.has('encyclopedia.achievements') || props.parts.has('encyclopedia.achievementFilter')
 provideInstanceRoute(pagePath(props.module, props.slug) + (achievement ? '?category=achievement' : ''))
 onErrorCaptured((err, _instance, info) => {
@@ -63,7 +64,7 @@ onErrorCaptured((err, _instance, info) => {
     <div v-else class="theme-gate" role="alert"><CircleAlert :size="16" />{{ failure }}</div>
   </Teleport>
   <Teleport v-else-if="destination" :to="destination">
-    <div ref="host" class="theme-official" :data-business="module" :style="scene == null ? undefined : {'--home-scene-opacity': scene}">
+    <div ref="host" class="theme-official" :data-business="module">
       <KeepAlive :max="1">
         <component :is="view" :key="module.startsWith('community.') ? accountSessionKey : module" />
       </KeepAlive>

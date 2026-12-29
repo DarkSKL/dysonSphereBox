@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import {nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {loadHomeSphereConfig} from '../../../composables/dysonSphere/useHomeSphereConfig'
 import {useThemeMode} from '../../../composables/useThemeMode'
+import {useWallpaperTone} from '../../../services/theme/wallpaper-color'
 import type {BlueprintAppearance, SphereBlueprint} from '../../../packages/dyson-sphere/src/blueprint'
 import {
   createDysonSphere,
@@ -17,6 +18,8 @@ interface SphereSceneProps {
   readonly interaction: DysonInteraction
   /** 蓝图外观显示开关 */
   readonly appearance: BlueprintAppearance
+  /** 由主题提供壁纸时只绘制前景球体，取消壁纸可原地恢复星空。 */
+  readonly overWallpaper?: boolean
 }
 
 const props = defineProps<SphereSceneProps>()
@@ -27,6 +30,8 @@ const emit = defineEmits<{
 const containerRef = ref<HTMLDivElement | null>(null)
 const contextLost = ref(false)
 const {themeMode, loadThemeMode} = useThemeMode()
+const wallpaperTone = useWallpaperTone()
+const sceneTheme = computed(() => (props.overWallpaper && wallpaperTone()) || themeMode.value)
 let controller: DysonSphereController | null = null
 let blueprintMode = false
 let restoredFrame = 0
@@ -41,10 +46,12 @@ onMounted(async () => {
     return
   }
   controller = createDysonSphere(containerRef.value, {
-    theme: themeMode.value,
+    transparent: true,
+    theme: sceneTheme.value,
     params: props.params,
     interaction: props.interaction,
   })
+  controller.setBackgroundVisible(!props.overWallpaper)
   controller.setBlueprintAppearance(props.appearance)
   emit('ready', controller.supported)
 })
@@ -58,9 +65,10 @@ onBeforeUnmount(() => {
 
 // =============== 外部状态同步 ===============
 // 说明：只读应用主题与外部参数驱动场景；主题切换立即生效避免与圆形揭示动画冲突。
+watch(() => props.overWallpaper, value => controller?.setBackgroundVisible(!value))
 watch(() => props.appearance, value => controller?.setBlueprintAppearance(value))
 
-watch(themeMode, (mode) => {
+watch(sceneTheme, (mode) => {
   controller?.setTheme(mode, true)
 })
 

@@ -4,7 +4,7 @@ import {ChevronLeft, Columns2, Copy, Crop, House, Rows2, Trash2} from '@lucide/v
 import {useStudio} from './store'
 import {byType} from '../services/theme/catalog'
 import type {Appearance, Layer, Surface} from '../services/theme/types'
-import {homeLevel, innerLevel} from '../services/theme/background'
+import {homeScene, innerLevel} from '../services/theme/background'
 import QuickBackground from './QuickBackground.vue'
 import QuickNavigation from './QuickNavigation.vue'
 import TitleBarFields from './TitleBarFields.vue'
@@ -23,7 +23,7 @@ const layer = computed(() => selected.value || quick.sole)
 const official = computed(() => byType.get(selected.value?.type ?? ''))
 const title = computed(() => selected.value ? quick.label(selected.value) : page.value?.title)
 const home = computed(() => selected.value ? selected.value.type === 'game.home.results' ? selected.value : undefined : quick.home)
-const showScene = computed(() => home.value && homeLevel(home.value, innerLevel(page.value, innerLevel(model.doc))) > 0)
+const showScene = computed(() => home.value && homeScene(home.value, innerLevel(page.value, innerLevel(model.doc))).opacity > 0)
 const linked = computed(() => quick.links.find(l => l.item.page === page.value?.id))
 const start = computed(() => page.value?.id === (model.doc.home || model.doc.pages?.[0]?.id))
 const panel = computed(() => model.inspector === 'properties' ? 'here' : model.inspector === 'navigation' ? 'nav' : model.inspector)

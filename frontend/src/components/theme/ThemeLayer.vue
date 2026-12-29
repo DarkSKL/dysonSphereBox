@@ -3,7 +3,7 @@ import {computed, onBeforeUnmount, onMounted, ref} from 'vue'
 import {RotateCw} from '@lucide/vue'
 import {byType, containers, isTarget} from '../../services/theme/catalog'
 import {effectiveLayout, frameStyle, layoutStyles, paint} from '../../services/theme/layout'
-import {backdropStyle, homeLevel, innerLevel, panelPaint, readingSurface, tint, type BackgroundLevel} from '../../services/theme/background'
+import {backdropStyle, innerLevel, panelPaint, readingSurface, tint, type BackgroundLevel} from '../../services/theme/background'
 import {mediaUrl, useSurface} from '../../services/theme/surface'
 import {useControlStyle} from '../../services/theme/items'
 import {glyph} from '../../services/theme/icons'
@@ -29,7 +29,6 @@ const hidden = computed(() => props.concealed || props.node.hidden)
 const interactive = computed(() => !design.value && !official.value && isTarget(props.node))
 const picture = computed(() => mediaUrl(surface.media, props.node.props?.source))
 const level = computed(() => innerLevel(props.node, props.base))
-const scene = computed(() => props.node.type === 'game.home.results' ? homeLevel(props.node, props.base) : 1)
 const basePaint = computed(() => {
   if (official.value) return {...panelPaint(level.value.panel),
     ...(official.value.part.kind === 'results' ? readingSurface(props.node, props.base) : {})}
@@ -104,7 +103,7 @@ onBeforeUnmount(() => {
       <template v-else-if="official">
         <div v-if="surface.mode === 'live'" ref="mount" class="theme-port" :data-port="official.part.kind"
           :class="{'activity-view': official.module.id === 'community.activity' && official.part.kind !== 'results'}" />
-        <ControlSample v-else-if="!hidden" :node="node" :level="scene" />
+        <ControlSample v-else-if="!hidden" :node="node" :base="base" />
       </template>
       <img v-else-if="node.type === 'image' && picture && !hidden" :src="picture" :alt="node.props?.text || ''" draggable="false"
         :style="{objectFit: node.props?.fit === 'stretch' ? 'fill' : node.props?.fit ?? 'cover'}"

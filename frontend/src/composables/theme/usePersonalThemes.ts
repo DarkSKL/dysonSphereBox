@@ -17,6 +17,7 @@ export function usePersonalThemes(commands: {sponsor: () => void; notifications:
   const router = useRouter()
   const message = useMessage()
   const {sponsorVerification} = useSponsorAccess()
+  const ready = ref(false)
   const open = ref(false)
   const state = shallowRef<LibraryState>()
   const theme = shallowRef<Theme>()
@@ -32,6 +33,8 @@ export function usePersonalThemes(commands: {sponsor: () => void; notifications:
   let request = 0
   let lastVerify = 0
   let previousAccount = ''
+  let disposed = false
+  let startupTimer = 0
   const revision = computed(() => session.value + '/' + state.value?.applied?.id + '/' + state.value?.applied?.revision)
 
   function clear() {
@@ -54,8 +57,8 @@ export function usePersonalThemes(commands: {sponsor: () => void; notifications:
     message.warning('已回到官方界面。' + reason)
   }
 
-  async function reload(verify = false, apply = false) {
-    if (!accountSessionReady.value) return
+  async function reload(verify = false, apply = false, startup = false) {
+    if (disposed || (!startup && (!ready.value || !accountSessionReady.value))) return
     const token = ++request
     busy.value = true
     error.value = ''
@@ -85,7 +88,26 @@ export function usePersonalThemes(commands: {sponsor: () => void; notifications:
     }
   }
 
+  // 首屏只读已核验过的本机快照，路由切到主题首页后再挂载界面。联网校验不阻塞启动。
+  // 防止宿主或路由异常导致窗口无法使用。超时后仍可在账号就绪时刷新。
+  function finishStartup() {
+    if (disposed || ready.value) return
+    window.clearTimeout(startupTimer)
+    ready.value = true
+    if (accountSessionReady.value) refreshSoon()
+  }
+  async function bootstrap() {
+    startupTimer = window.setTimeout(finishStartup, 5000)
+    try {
+      await router.isReady()
+      if (!ready.value && !disposed) await reload(false, false, true)
+    } finally {
+      finishStartup()
+    }
+  }
+
   function refreshSoon() {
+    if (!ready.value) return
     window.clearTimeout(retryTimer)
     retryTimer = window.setTimeout(() => { void reload(true) }, 90)
   }
@@ -129,6 +151,7 @@ export function usePersonalThemes(commands: {sponsor: () => void; notifications:
     if (id && state.value && !activePage.value) void router.replace('/dysonSphere')
   })
   onMounted(() => {
+    void bootstrap()
     window.addEventListener('online', refreshSoon)
     window.addEventListener('focus', onFocus)
     timer = window.setInterval(() => {
@@ -138,11 +161,13 @@ export function usePersonalThemes(commands: {sponsor: () => void; notifications:
     }, 4000)
   })
   onBeforeUnmount(() => {
+    disposed = true
+    window.clearTimeout(startupTimer)
     request++
     window.removeEventListener('online', refreshSoon)
     window.removeEventListener('focus', onFocus)
     window.clearInterval(timer)
     window.clearTimeout(retryTimer)
   })
-  return {open, openLibrary, state, session, busy, theme, revision, custom, activePage, error, navigate, reload, restore}
+  return {ready, open, openLibrary, state, session, busy, theme, revision, custom, activePage, error, navigate, reload, restore}
 }

@@ -97,6 +97,23 @@ func (s *ThemeService) recheck(session string, level int64) (model.ThemePermit, 
 	return g, nil
 }
 
+// restoreLocalPermit 职责：在首屏读取前恢复主窗已有的本机资格；使用：数据库就绪后执行一次。
+// 边界：只接受仍匹配本机登录、服务器和已知账号的票据。保持离线权限，设计器仍需独立在线核验。
+func (s *ThemeService) restoreLocalPermit() {
+	if s.designer || core.GLOBAL.DB == nil {
+		return
+	}
+	state := account.SessionState()
+	if !state.Ready || !state.Authenticated || state.NeedChangePassword {
+		return
+	}
+	local, err := access.Current(core.GLOBAL.DB, "", 1)
+	if err != nil || state.ServerKey != local.Server || (state.Verified && state.SubjectID != local.Subject) {
+		return
+	}
+	s.pin(local, false, "当前未联网核验，可使用本机已保存的主题")
+}
+
 // refresh 职责：串行获取服务端有效档位并区分断网和明确拒绝；使用：登录、恢复、赞助成功、启动与主动操作；边界：不将会话令牌返回到前端。
 // 逻辑流：1. 读取本机资格 => 2. 使用真实服务器核验 => 3. 拒绝旧登录结果 => 4. 同步窗口和入口。
 func (s *ThemeService) refresh() error {
@@ -185,9 +202,12 @@ func (s *ThemeService) refresh() error {
 	if err != nil {
 		return err
 	}
-	before, _, _ := s.snapshot()
+	before, wasOnline, _ := s.snapshot()
 	if current.Session != before.Session {
 		s.dropPreview()
+	}
+	// 本机票据可能已在首屏恢复，首次在线核验仍需清理过期素材。
+	if !wasOnline || current.Session != before.Session {
 		dir := media.Directory(s.base, current.Owner)
 		media.CleanExpired(dir)
 		_ = library.Reclaim(db, current.Owner, dir, time.Now())

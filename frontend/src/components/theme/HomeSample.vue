@@ -3,13 +3,14 @@ import {computed, defineAsyncComponent} from 'vue'
 import {Settings2} from '@lucide/vue'
 import {useBuildCycle} from '../../composables/dysonSphere/useBuildCycle'
 import {useHomeSphereConfig} from '../../composables/dysonSphere/useHomeSphereConfig'
+import {homeScene, type BackgroundLevel} from '../../services/theme/background'
 import {useSurface} from '../../services/theme/surface'
 import type {Layer} from '../../services/theme/types'
 
 // =============== 与原首页对应的只读视觉 ===============
 // 复用正式页面的文字样式和场景，不挂载包含账号校验、抽屉、蓝图写入的业务首页。
 const SphereSample = defineAsyncComponent(() => import('./SphereSample.vue'))
-const props = defineProps<{node: Layer; level: number}>()
+const props = defineProps<{node: Layer; base?: BackgroundLevel}>()
 const surface = useSurface()
 const {progress} = useBuildCycle()
 const current = useHomeSphereConfig()
@@ -22,14 +23,14 @@ function here(part: string) {
   if (!whole.value) return key.value === part
   return !props.node.instance || !surface.parts.get(props.node.instance)?.has('game.home.' + part)
 }
-const scene = computed(() => here('scene') && props.level > 0)
+const scene = computed(() => homeScene(props.node, props.base))
 </script>
 <template>
   <!-- ~ 拆出的部件在原位置留空，独立放置时仍使用同样的文字和建造周期 -->
-  <div class="sample-home" :class="{home: whole, 'home-fragment': !whole}" :style="{'--home-scene-opacity':level}">
-    <template v-if="scene">
-      <SphereSample class="home-scene" :progress="progress" :config="config" />
-      <div v-if="whole" class="home-scrim" aria-hidden="true" />
+  <div class="sample-home" :class="{home: whole, 'home-fragment': !whole, 'over-wallpaper':scene.overWallpaper}" :style="{'--home-scene-opacity':scene.opacity}">
+    <template v-if="here('scene') && scene.opacity > 0">
+      <SphereSample class="home-scene" :progress="progress" :config="config" :over-wallpaper="scene.overWallpaper" />
+      <div v-if="whole && !scene.overWallpaper" class="home-scrim" aria-hidden="true" />
     </template>
     <div v-if="whole || !['scene','edit','settings'].includes(key)" :class="{'home-copy': whole}" :data-position="node.props?.textPosition">
       <p v-if="here('eyebrow') && !node.props?.hideBrand" class="home-eyebrow">DYSON SPHERE BOX</p>

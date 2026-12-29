@@ -99,6 +99,8 @@ export interface DysonQualityPreset {
 
 /** createDysonSphere 的配置 */
 export interface DysonSphereOptions {
+  /** 允许以透明画布将球体合成到外部壁纸上，默认保留原有不透明画布。 */
+  transparent?: boolean;
   /** 初始参数，未指定的项使用 DEFAULT_PARAMS */
   params?: Partial<DysonSphereParams>;
   /** 初始主题，默认 'dark' */
@@ -136,6 +138,8 @@ export interface DysonSphereController {
 
   /** 切换主题；默认约 400ms 平滑过渡，immediate 为 true 时立即切换 */
   setTheme(theme: DysonTheme, immediate?: boolean): void;
+  /** 透明画布可随时切换内置星空，不重新创建球壳和控制器。 */
+  setBackgroundVisible(visible: boolean): void;
   getTheme(): DysonTheme;
 
   /** 局部更新交互开关 */

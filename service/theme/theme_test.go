@@ -263,7 +263,16 @@ func TestThemeWorkflow(t *testing.T) {
 	// 同一账号断网并重启。已有主题可查看、切换、恢复；新导入需要服务器确认。
 	tier.Store(-1)
 	core.GLOBAL.Configure = core.InitConfigure()
-	restart := &ThemeService{base: base, ready: ready}
+	// 首屏只读本地，不能依赖网络同步或向设计器发放临时权限。
+	reopened := &ServiceGroup{ThemeService: ThemeService{ready: ready}}
+	reopened.Start(ctx)
+	defer reopened.Shutdown()
+	restart := &reopened.ThemeService
+	initial, err := restart.GetState(false)
+	must(err)
+	if initial.Online || initial.Session != session || initial.Applied == nil || initial.Applied.ID != id {
+		t.Fatal("主窗在网络校验前未恢复已应用的主题")
+	}
 	offline, err := restart.GetState(true)
 	must(err)
 	if offline.Online || offline.Session != session || offline.Applied == nil || offline.Applied.ID != id {
@@ -290,6 +299,12 @@ func TestThemeWorkflow(t *testing.T) {
 		t.Fatalf("升级后主题作用域错误：%+v", second)
 	}
 	companion := &ThemeService{base: base, ready: ready, designer: true}
+	companion.restoreLocalPermit()
+	coldDesigner, err := companion.GetState(false)
+	must(err)
+	if coldDesigner.Session != "" || coldDesigner.Applied != nil || len(coldDesigner.Works) > 0 {
+		t.Fatal("设计器未在线核验就读取了主题")
+	}
 	if _, err = companion.OpenWork(session, id, false); err == nil {
 		t.Fatal("复制入口绕过二次验证")
 	}
@@ -568,6 +583,13 @@ func TestThemeWorkflow(t *testing.T) {
 	switchUser(17)
 	valid := snapshot(true)
 	must(core.GLOBAL.Configure.ServerAddress.Set("http://127.0.0.1:12345"))
+	foreign := &ThemeService{base: base, ready: ready}
+	foreign.restoreLocalPermit()
+	empty, err := foreign.GetState(false)
+	must(err)
+	if empty.Session != "" || empty.Applied != nil || len(empty.Works) > 0 {
+		t.Fatal("换服后首屏读取了原服务器的主题")
+	}
 	if _, e := main.GetState(false); !errors.Is(e, access.ErrChanged) {
 		t.Fatalf("切换服务器后沿用旧档位：%v", e)
 	}

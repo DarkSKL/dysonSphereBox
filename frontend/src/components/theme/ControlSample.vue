@@ -8,6 +8,7 @@ import ItemSamples from './ItemSamples.vue'
 import WorkspaceSample from './WorkspaceSample.vue'
 import {useSurface} from '../../services/theme/surface'
 import type {Layer} from '../../services/theme/types'
+import type {BackgroundLevel} from '../../services/theme/background'
 
 // =============== 无副作用的样例数据 ===============
 // 说明：设计和预览不挂载真实页面、不订阅通知、不提交任务。查询、分页与详情按实例隔离。
@@ -17,7 +18,7 @@ const CommunitySample = defineAsyncComponent(() => import('./CommunitySample.vue
 const ConsoleSample = defineAsyncComponent(() => import('./ConsoleSample.vue'))
 const ChronicleSample = defineAsyncComponent(() => import('./ChronicleSample.vue'))
 const editor = useItemEditor()
-const props = defineProps<{node: Layer; level: number}>()
+const props = defineProps<{node: Layer; base?: BackgroundLevel}>()
 const surface = useSurface()
 const official = computed(() => byType.get(props.node.type)!)
 const part = computed(() => official.value.part)
@@ -94,7 +95,7 @@ function hint() {
 
 <template>
   <!-- ~ 模拟交互限制在当前预览 -->
-  <HomeSample v-if="module.id === 'game.home'" :node="node" :level="level" />
+  <HomeSample v-if="module.id === 'game.home'" :node="node" :base="base" />
   <AtlasSample v-else-if="original && module.id==='encyclopedia'" />
   <CatalogSample v-else-if="original && markets.has(module.id)" :module="module.id" />
   <CommunitySample v-else-if="original && social.has(module.id)" :module="module.id" />

@@ -2,9 +2,9 @@
 import {computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, provide, reactive, ref, shallowReactive, watch} from 'vue'
 import {businessKey, byType} from '../../services/theme/catalog'
 import {visibleParts} from '../../services/theme/starter'
-import {homeLevel, innerLevel, readingSurface, windowPainted, type BackgroundLevel} from '../../services/theme/background'
+import {homeScene, innerLevel, readingSurface, windowPainted, type BackgroundLevel, type HomeScene} from '../../services/theme/background'
 import {contentPaint, effectiveLayout, layoutStyles} from '../../services/theme/layout'
-import {wallpaperText} from '../../services/theme/wallpaper-color'
+import {wallpaperText, wallpaperTone, wallpaperToneKey} from '../../services/theme/wallpaper-color'
 import {sphereSnapshotKey, surfaceKey, type SurfaceContext} from '../../services/theme/surface'
 import type {Layer, MediaScope, Navigation, SurfaceMode, Target, Theme, TitleSelection} from '../../services/theme/types'
 import ThemeLayer from './ThemeLayer.vue'
@@ -32,6 +32,7 @@ const activeInstance = ref('')
 const page = computed(() => props.theme.pages?.find(p => p.id === props.pageId))
 const wallpaper = computed(() => windowPainted(props.theme,page.value))
 const autoInk = ref<string>()
+if (props.mode !== 'live') provide(wallpaperToneKey, () => wallpaper.value ? wallpaperTone(autoInk.value) : undefined)
 // 只设了壁纸的主题保留盒子原生页面。预览复用真实首页视觉，不创建页面、不写入实例。
 const originalHome: Layer = {id: 'original-home', type: 'game.home.results'}
 const themeBase = computed(() => innerLevel(props.theme))
@@ -65,7 +66,7 @@ interface Host {
   parts: Map<string, Layer>
   slug?: string
   first?: HTMLElement
-  scene?: number
+  scene?: HomeScene
 }
 const hosts = computed(() => {
   const registry = new Map<string, Host>()
@@ -83,7 +84,10 @@ const hosts = computed(() => {
       const instance: Host = registry.get(key) ?? {module: mod.id, slots: new Map(), parts: new Map()}
       if (!hidden) instance.first ??= el
       instance.slug ||= node.props?.slug
-      if (node.type === 'game.home.results') instance.scene = homeLevel(node, base)
+      // 拆出的球体以自己的图层为准，不受同实例首页面板的背景设置影响。
+      if (node.type === 'game.home.scene' || (node.type === 'game.home.results' && !instance.parts.has('game.home.scene'))) {
+        instance.scene = homeScene(node, base)
+      }
       instance.parts.set(node.type, node)
       instance.slots.set(node.type, el)
       registry.set(key, instance)
@@ -169,7 +173,7 @@ onBeforeUnmount(() => {
           :style="{...dimensions, ...layoutStyles(layout), ...readingSurface(page,themeBase), ...contentPaint(page.style)}">
           <ThemeLayer v-for="node in page.children" :key="node.id" :parent="layout" :node="node" :base="pageBase" />
         </div>
-        <HomeSample v-else-if="mode !== 'live'" :node="originalHome" :level="homeLevel(originalHome, pageBase)" />
+        <HomeSample v-else-if="mode !== 'live'" :node="originalHome" :base="pageBase" />
         <slot v-if="mode === 'design' && page && !page.children?.length" name="empty" />
         <div v-show="!page" class="official-slot"><slot /></div>
       </div>

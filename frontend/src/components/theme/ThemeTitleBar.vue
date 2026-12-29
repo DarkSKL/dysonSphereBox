@@ -42,17 +42,15 @@ const topStyle = computed(() => ({
   '--window-edge':contrast(foreground.value),
 }))
 
-// 同色或复杂壁纸上也要能找到恢复入口。根据前景明度为按钮选取对比底，不改变入口的点击范围。
+// 顶栏控件共用透明底和悬停反馈。复杂壁纸上靠文字与图标的反色阴影保持可读。
 function contrast(ink?: string) {
   return ink ? contrastingColor(ink) : isDark.value ? '#000' : '#fff'
 }
 function itemStyle(item:TitleBarItem) {
   const ink = item.color || foreground.value
-  const tone = contrast(ink)
   return {
     '--part-size':(item.size ?? titleSize(item.type))+'px', '--part-ink':ink || 'var(--top-text)',
-    '--part-edge':tone, '--part-pad':item.type === 'themes' && (ink || props.wallpaper || config.value.backgroundColor)
-      ? `color-mix(in srgb, ${tone} ${ink ? 90 : 68}%, transparent)` : 'transparent',
+    '--part-edge':contrast(ink),
   }
 }
 function titleOf(item:TitleBarItem) {
@@ -194,7 +192,7 @@ onBeforeUnmount(() => { observer?.disconnect(); modeObserver?.disconnect() })
 button, .is-action { --wails-draggable:no-drag; cursor:pointer; }
 .is-action { flex:none; }
 .top-button, .window-control-button, .top-part :deep(.notification-trigger) {
-  display:inline-flex; align-items:center; justify-content:center; gap:5px; color:inherit; font:inherit; background:var(--part-pad,transparent);
+  display:inline-flex; align-items:center; justify-content:center; gap:5px; color:inherit; font:inherit; background:transparent;
   border:0; border-radius:var(--top-radius); width:auto; height:min(calc(var(--top-height) - 4px),max(32px,calc(var(--part-size,14px) + 10px)));
   min-width:max(32px,calc(var(--part-size,14px) + 10px)); padding:0 6px;
   &:disabled { opacity:.6; cursor:default; }

@@ -103,9 +103,13 @@ try {
   // 简易调整与进阶编辑必须只维护一份作品。检查菜单、模块、背景和独立副本在撤销时是否一起恢复。
   const {starterTheme, modulePage, previewDocument, previewModule, visibleParts} = await vite.ssrLoadModule('/src/services/theme/starter.ts')
   const {createQuick, pageLinks} = await vite.ssrLoadModule('/src/studio/quick.ts')
-  const {innerLevel, homeLevel, readingSurface, windowPainted} = await vite.ssrLoadModule('/src/services/theme/background.ts')
+  const {innerLevel, homeScene, readingSurface, windowPainted} = await vite.ssrLoadModule('/src/services/theme/background.ts')
   const {defaultTitleBar, titleKinds, titleIssue, titleOpacity, titleZone} = await vite.ssrLoadModule('/src/services/theme/title-bar.ts')
   const {contentPaint} = await vite.ssrLoadModule('/src/services/theme/layout.ts')
+  const {wallpaperTone} = await vite.ssrLoadModule('/src/services/theme/wallpaper-color.ts')
+  assert.equal(wallpaperTone(),undefined)
+  assert.equal(wallpaperTone('#19191C'),'light')
+  assert.equal(wallpaperTone('#FFFFFF'),'dark')
   assert.deepEqual(guideSchema.titleBarItem.properties.type.enum,titleKinds)
   assert.equal(titleIssue({version:1}),'')
   assert.equal(titleIssue(starterTheme()),'')
@@ -199,20 +203,30 @@ try {
   model.undo()
   assert.ok(!quick.links[0].item.hidden)
   const home = quick.home
-  assert.equal(homeLevel(home),1)
+  assert.deepEqual(homeScene(home),{opacity:1,overWallpaper:false})
+  // 只换壁纸不删除原版球体。正式首页、设计器和导入预览使用同一份计算结果。
+  for (const source of ['assets/photo.png','assets/sky.jpg','assets/stars.mp4']) {
+    const wallpaper = innerLevel({background:{source}})
+    assert.deepEqual(homeScene(undefined,wallpaper),{opacity:1,overWallpaper:true})
+    assert.deepEqual(homeScene(home,wallpaper),{opacity:1,overWallpaper:true})
+    assert.deepEqual(homeScene({...home, background:{source}}),{opacity:1,overWallpaper:true})
+    assert.deepEqual(homeScene({type:'game.home.scene'},wallpaper),{opacity:1,overWallpaper:true})
+    assert.equal(homeScene({...home,props:{sceneOpacity:0}},wallpaper).opacity,0)
+    assert.equal(homeScene({...home,props:{sceneOpacity:.6}},innerLevel({style:{backgroundOpacity:0}},wallpaper)).opacity,.6)
+  }
   home.props = {text:'大家好', hideProgress:true, hideBrand:true, textPosition:'bottom-right', titleSize:36}
   model.page.style = {backgroundOpacity:0}
-  assert.equal(homeLevel(home,innerLevel(model.page)),0)
+  assert.equal(homeScene(home,innerLevel(model.page)).opacity,0)
   model.page.style = {backgroundOpacity:.45}
-  assert.equal(homeLevel(home,innerLevel(model.page)),.45)
+  assert.equal(homeScene(home,innerLevel(model.page)).opacity,.45)
   model.page.background = {source:'assets/photo.png'}
-  assert.equal(homeLevel(home,innerLevel(model.page)),0)
+  assert.deepEqual(homeScene(home,innerLevel(model.page)),{opacity:1,overWallpaper:true})
   home.props.sceneOpacity = .25
-  assert.equal(homeLevel(home,innerLevel(model.page)),.25 * .45)
+  assert.equal(homeScene(home,innerLevel(model.page)).opacity,.25)
   model.page.style.backgroundOpacity = 0
-  assert.equal(homeLevel(home,innerLevel(model.page)),0)
+  assert.equal(homeScene(home,innerLevel(model.page)).opacity,.25)
   delete model.page.style.backgroundOpacity
-  assert.equal(homeLevel(home,innerLevel(model.page)),.25)
+  assert.equal(homeScene(home,innerLevel(model.page)).opacity,.25)
   keep('自定义首页背景',model.doc)
   const before = model.json
   quick.addModule('game.home')

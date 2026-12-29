@@ -1,12 +1,12 @@
 import type {CSSProperties} from 'vue'
 import type {Appearance, Layer, Surface} from './types'
 
-// 用户自己的底色或图片优先于原生面板与首页场景。明确指定的背景明暗不会改变前景的不透明度。
+// 用户自己的底色或图片优先于原生面板和内置星空。
 export const hasPaint = (s?: Surface) => !!(s?.background || s?.style?.backgroundColor || s?.style?.gradientTo)
 // 透明页透出全局背景，顶部栏和导航据此选择透明或原版底色。
 export const windowPainted = (theme?: Surface, page?: Surface) =>
   [theme,page].some(s => hasPaint(s) && s?.style?.backgroundOpacity !== 0)
-// 背景图、原生面板、戴森球是三个独立的层。即使用户手动调过场景强度，页面的“透明”也要生效。
+// 每层分别继承面板底色、原生背景透明度和外部壁纸状态。
 export interface BackgroundLevel {
   panel: number
   opacity: number
@@ -21,9 +21,20 @@ export function innerLevel(surface?: Surface, inherited?: BackgroundLevel): Back
     custom: painted || !!inherited?.custom,
   }
 }
-export function homeLevel(node: Layer, inherited?: BackgroundLevel) {
+// =============== 首页球体与星空 ===============
+// 原版首页、设计画布和正式模块共用。换壁纸只替换星空，球体由用户单独控制。
+// 没有外部壁纸时保留原有场景整体淡出效果。单独放置的球体沿用其图层透明度。
+export interface HomeScene {
+  opacity: number
+  overWallpaper: boolean
+}
+export function homeScene(node?: Layer, inherited?: BackgroundLevel): HomeScene {
   const level = innerLevel(node, inherited)
-  return (node.props?.sceneOpacity ?? (level.custom ? 0 : 1)) * level.opacity
+  const strength = node?.props?.sceneOpacity ?? 1
+  return {
+    opacity: level.custom || node?.type === 'game.home.scene' ? strength : strength * level.opacity,
+    overWallpaper: level.custom,
+  }
 }
 export function tint(color: string, opacity = 1): string {
   return opacity === 1 ? color : `color-mix(in srgb, ${color} ${opacity * 100}%, transparent)`

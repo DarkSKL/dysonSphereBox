@@ -78,6 +78,7 @@ func (g *ServiceGroup) StartDesigner(ctx context.Context, onLock func()) {
 func (g *ServiceGroup) start(ctx context.Context, onLock func()) {
 	s := &g.ThemeService
 	s.base = filepath.Dir(core.GLOBAL.DBPath)
+	s.restoreLocalPermit()
 	watch, cancel := context.WithCancel(ctx)
 	s.stop = cancel
 	if s.designer && onLock != nil {

@@ -33,8 +33,8 @@
   transform: translateY(-50%);
 }
 
-// 首页直接透出整窗壁纸时使用自动配色。各级手动文字色优先，不影响自带球体场景。
-.home:not(:has(.home-scene)) .home-copy {
+// 首页文字跟随壁纸的明暗，球体开关不改变文字颜色。各级手动文字色优先。
+.home.over-wallpaper .home-copy, .home:not(:has(.home-scene)) .home-copy {
   .home-title, .home-progress-value { color:var(--theme-chosen-color,var(--wallpaper-ink,var(--ds-text-primary))); }
   .home-eyebrow, .home-progress { color:var(--theme-chosen-color,var(--wallpaper-ink,var(--ds-text-secondary))); }
 }

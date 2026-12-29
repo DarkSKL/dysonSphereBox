@@ -2,7 +2,7 @@
 import {computed} from 'vue'
 import {ChevronRight, RotateCcw} from '@lucide/vue'
 import {useStudio} from './store'
-import {homeLevel, innerLevel} from '../services/theme/background'
+import {homeScene, innerLevel} from '../services/theme/background'
 import type {Layer} from '../services/theme/types'
 import RangeField from './RangeField.vue'
 import ColorField from './ColorField.vue'
@@ -30,17 +30,16 @@ function resetPlacement() {
   delete props.node.props.titleSize
 }
 const base = computed(() => innerLevel(model.page, innerLevel(model.doc)))
-const scene = computed(() => homeLevel(props.node, base.value) > 0)
+const scene = computed(() => homeScene(props.node, base.value).opacity > 0)
 function toggle(show: boolean) {
   model.transaction(() => {
-    if (show) {
+    if (show && !innerLevel(props.node, base.value).custom) {
       if (props.node.style?.backgroundOpacity === 0) delete props.node.style.backgroundOpacity
       if (quick.simple && !quick.active && model.page?.style?.backgroundOpacity === 0) delete model.page.style.backgroundOpacity
       // 只解除当前编辑范围的透明效果，不改动其他页面或全局壁纸。
       if (innerLevel(props.node, base.value).opacity === 0) (props.node.style ??= {}).backgroundOpacity = 1
     }
-    const overPhoto = innerLevel(props.node, base.value).custom
-    ;(props.node.props ??= {}).sceneOpacity = show ? (overPhoto ? .35 : 1) : 0
+    ;(props.node.props ??= {}).sceneOpacity = show ? 1 : 0
   })
 }
 function reset() {

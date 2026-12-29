@@ -1,8 +1,8 @@
 import type {Surface} from './types'
-import type {CSSProperties} from 'vue'
+import {inject, type CSSProperties, type InjectionKey} from 'vue'
 
 // =============== 整窗背景上的文字颜色 ===============
-// 根据相对亮度选择对比度较高的黑或白。显式设定的前景色只用于推导保护底色。
+// 根据相对亮度选择对比度较高的黑或白。显式设定的前景色只用于推导反色阴影。
 function luminance(red: number, green: number, blue: number) {
   function linear(value: number) {
     const v = value / 255
@@ -14,6 +14,15 @@ export function contrastingColor(ink: string) {
   const hex = ink.length === 4 ? ink.slice(1).split('').map(c => c+c).join('') : ink.slice(1)
   const part = (index: number) => parseInt(hex.slice(index,index+2),16)
   return luminance(part(0),part(2),part(4)) > .179 ? '#000000' : '#FFFFFF'
+}
+
+// 主窗与预览各自采样，避免外层壁纸影响嵌套预览。亮壁纸采用日间球壳，防止夜间叠加发光过曝。
+export type WallpaperTone = 'light' | 'dark'
+export const wallpaperToneKey: InjectionKey<() => WallpaperTone | undefined> = Symbol('wallpaper-tone')
+export const useWallpaperTone = () => inject(wallpaperToneKey, () => undefined)
+export function wallpaperTone(ink?: string): WallpaperTone | undefined {
+  if (!ink) return
+  return contrastingColor(ink) === '#000000' ? 'dark' : 'light'
 }
 
 // 把自动配色限制在透明的导航与无独立底色的首页，其他模块仍沿用日夜模式。

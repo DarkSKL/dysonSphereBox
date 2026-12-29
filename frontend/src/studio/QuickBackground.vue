@@ -54,9 +54,6 @@ async function pick() {
     s.background = {source:file, fit: old?.fit === 'contain' || old?.fit === 'stretch' ? old.fit : 'cover',
       x: old?.x, y: old?.y}
     if (s.style?.backgroundOpacity === 0) delete s.style.backgroundOpacity
-    // 换壁纸时退回自动场景，可用“显示戴森球场景”重新叠加。全局操作不改写各页的单独设置。
-    const home = props.home
-    if (home?.props?.sceneOpacity && !home.locked) delete home.props.sceneOpacity
   })
 }
 function setColor(value?: string) {

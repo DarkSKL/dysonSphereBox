@@ -39,9 +39,9 @@ import ThemeTitleBar from '../components/theme/ThemeTitleBar.vue'
 import {titleHeight} from '../services/theme/title-bar'
 import type {TitleCommand} from '../services/theme/types'
 import {contentPaint} from '../services/theme/layout'
-import {hasPaint, windowPainted} from '../services/theme/background'
-import {wallpaperText} from '../services/theme/wallpaper-color'
-import {hasWallpaperKey} from '../services/theme/port'
+import {homeScene, innerLevel, windowPainted} from '../services/theme/background'
+import {wallpaperText, wallpaperTone, wallpaperToneKey} from '../services/theme/wallpaper-color'
+import {homeSceneKey} from '../services/theme/port'
 import {modOperations} from '../services/dysonSphere/mod/installed-mod-repository'
 import {formatErrorMessage} from '../utils/format'
 import RailPet from '../components/layout/rail-pet.vue'
@@ -230,12 +230,14 @@ const personal = usePersonalThemes({
 const {open: themesOpen, theme: personalTheme, session: themeSession, custom: customLayout, activePage} = personal
 const wallpaper = computed(() => windowPainted(personalTheme.value ?? undefined, activePage.value))
 const autoInk = ref<string>()
-provide(hasWallpaperKey, () => wallpaper.value || hasPaint(personalTheme.value ?? undefined) || personalTheme.value?.style?.backgroundOpacity === 0)
+const wallTone = computed(() => wallpaper.value ? wallpaperTone(autoInk.value) : undefined)
+provide(wallpaperToneKey, () => wallTone.value)
+provide(homeSceneKey, () => homeScene(undefined, innerLevel(personalTheme.value ?? undefined)))
 // 壁纸独立铺在整窗底层，原生页面和自定义页面都只设置内容外观。
 const nativePageStyle = computed(() => {
   const theme = personalTheme.value
   if (customLayout.value || !theme) return
-  return {...contentPaint(theme.style), '--home-scene-opacity': theme.style?.backgroundOpacity}
+  return contentPaint(theme.style)
 })
 // 安装任务属于设备。即使新主题没有模组列表，也能从固定标题栏回到原有冲突处理流程。
 const installerHint = computed(() => {
@@ -607,8 +609,13 @@ function runTitleCommand(type: TitleCommand, event: MouseEvent) {
 </script>
 
 <template>
-  <div class="app-shell" :class="{'is-global-context': !currentWorkspace, 'is-sidebar-collapsed': isSidebarCollapsed,
-    'has-custom-layout': customLayout, 'has-custom-wallpaper': wallpaper}" :style="wallpaper ? wallpaperText(autoInk) : undefined">
+  <!-- ~ 首屏在本地主题和目标路由确定后一次挂载，避免短暂显示原版导航并启动错误的页面。 -->
+  <div v-if="!personal.ready.value" class="app-opening" role="status">
+    <OrbitalLoader size="sm" inline label="正在打开盒子…" />
+  </div>
+  <div v-else class="app-shell" :class="{'is-global-context': !currentWorkspace, 'is-sidebar-collapsed': isSidebarCollapsed,
+    'has-custom-layout': customLayout, 'has-custom-wallpaper': wallpaper,
+    'opposite-wallpaper': wallTone && (wallTone === 'dark') !== isDarkMode}" :style="wallpaper ? wallpaperText(autoInk) : undefined">
     <!-- ~ 动态宇宙背景 -->
     <!-- * 说明：铺满整窗的简洁深空场景：双层柔光星云、三层视差星点与偶发流星，配色与首页戴森球场景同源 -->
     <!-- * 交互：纯装饰层；快捷栏、侧边栏、标题栏以半透明底色叠在其上 -->
@@ -977,6 +984,21 @@ function runTitleCommand(type: TitleCommand, event: MouseEvent) {
 </template>
 
 <style scoped lang="scss">
+.app-opening {
+  --wails-draggable: drag;
+  display: grid;
+  place-items: center;
+  height: 100vh;
+  background: var(--ds-bg-shell);
+  color: var(--ds-text-secondary);
+
+  > * { animation: opening-appear .15s .25s backwards; }
+}
+
+@keyframes opening-appear {
+  from { opacity: 0; }
+}
+
 .app-shell {
   --app-rail-width: 88px;
   --app-sidebar-width: 232px;
@@ -997,6 +1019,8 @@ function runTitleCommand(type: TitleCommand, event: MouseEvent) {
 .app-shell.has-custom-layout .app-workspace { left: 0; }
 .app-shell.has-custom-layout { --app-sidebar-width: 0px; }
 .app-shell.has-custom-layout, .app-shell.has-custom-wallpaper { isolation: isolate; background: var(--ds-bg-app); }
+// 壁纸明暗与界面模式相反时，避免当前导航项和球体一起融入壁纸。
+.app-shell.opposite-wallpaper :is(.app-quick-rail, .app-sidebar) { --ds-brand: var(--wallpaper-ink); }
 .app-shell.has-custom-wallpaper .app-quick-rail, .app-shell.has-custom-wallpaper .app-sidebar {
   --ds-nav-text: var(--wallpaper-ink, var(--ds-text-primary));
   --ds-text-muted: color-mix(in srgb, var(--wallpaper-ink, var(--ds-text-primary)) 82%, transparent);
