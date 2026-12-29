@@ -101,6 +101,8 @@ const (
 const (
 	// EventSessionUpdated 职责：会话状态或消息变化事件；使用：前端收到后按会话 ID 拉取快照；边界：载荷只含 sessionId。
 	EventSessionUpdated = "agent:sessionUpdated"
+	// EventGameAssistantUpdated 职责：游戏助手规划状态更新；使用：独立页面回读快照；边界：不携带聊天内容。
+	EventGameAssistantUpdated = "agent:gameAssistantUpdated"
 	// EventTaskUpdated 职责：异步蓝图任务变化事件；使用：聊天页刷新任务卡片；边界：载荷只含 taskId。
 	EventTaskUpdated = "agent:taskUpdated"
 )
