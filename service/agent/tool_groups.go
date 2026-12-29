@@ -22,6 +22,7 @@ type toolGroupInfo struct {
 // toolGroupOrder 职责：固定工具组输出顺序；使用：提示词与前端列表稳定排序；边界：新增分组时同步维护。
 var toolGroupOrder = []string{
 	"encyclopedia",
+	"game",
 	"system",
 	"mod",
 	"blueprint",
@@ -32,6 +33,13 @@ var toolGroupOrder = []string{
 
 // toolGroupRegistry 职责：保存内置业务组元数据；使用：按 group 查询显示名和公共提示词；边界：未知分组不在此表，默认按不可执行处理。
 var toolGroupRegistry = map[string]toolGroupInfo{
+	"game": {
+		ID:          "game",
+		DisplayName: "游戏操作",
+		Description: "发现游戏插件能力、查询实时游戏状态、预览与执行动作。",
+		Prompt:      "先搜索能力并查看参数结构，执行前确认游戏会话和目标，按真实回执说明结果。",
+	},
+
 	"encyclopedia": {
 		ID:          "encyclopedia",
 		DisplayName: "游戏百科",
@@ -113,6 +121,8 @@ func (s *AgentService) groupPermissionEnabled(group string) bool {
 	}
 	key := ""
 	switch group {
+	case "game":
+		key = agentConstant.ConfigKeyAllowGroupGame
 	case "mod":
 		key = agentConstant.ConfigKeyAllowGroupMod
 	case "blueprint":

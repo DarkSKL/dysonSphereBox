@@ -89,7 +89,7 @@ func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, k
 			next.Model = next.Models[0].ID
 		}
 		if active {
-			return s.saveSettings(SaveSettingsRequest{Provider: id, BaseURL: url, APIKey: next.APIKey, Model: next.Model, AllowCommunity: current.AllowCommunity, AllowBlueprintWrite: current.AllowBlueprintWrite, AllowModWrite: current.AllowModWrite, AllowMultiplayerWrite: current.AllowMultiplayerWrite}, "", &next)
+			return s.saveSettings(SaveSettingsRequest{Provider: id, BaseURL: url, APIKey: next.APIKey, Model: next.Model, AllowCommunity: current.AllowCommunity, AllowBlueprintWrite: current.AllowBlueprintWrite, AllowModWrite: current.AllowModWrite, AllowGameWrite: current.AllowGameWrite, AllowMultiplayerWrite: current.AllowMultiplayerWrite}, "", &next)
 		}
 		profiles[id] = next
 	default:

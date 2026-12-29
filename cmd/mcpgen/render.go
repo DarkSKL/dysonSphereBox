@@ -232,6 +232,8 @@ func dependencyUnavailableMessage(field string) string {
 // 使用：renderSource 写工具分支；边界：仅接受已校验的域值，未知值回退 DomainRead。
 func domainConstant(domain string) string {
 	switch domain {
+	case "game":
+		return "agentConstant.DomainGame"
 	case "mod":
 		return "agentConstant.DomainMod"
 	case "blueprint":

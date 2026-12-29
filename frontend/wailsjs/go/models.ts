@@ -236,6 +236,7 @@ export namespace agent {
 	    model: string;
 	    apiKey: string;
 	    allowModWrite: boolean;
+	    allowGameWrite: boolean;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
 	    allowCommunity: boolean;
@@ -251,6 +252,7 @@ export namespace agent {
 	        this.model = source["model"];
 	        this.apiKey = source["apiKey"];
 	        this.allowModWrite = source["allowModWrite"];
+	        this.allowGameWrite = source["allowGameWrite"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
 	        this.allowCommunity = source["allowCommunity"];
@@ -404,6 +406,7 @@ export namespace agent {
 	    hasApiKey: boolean;
 	    profiles: ProviderProfileDTO[];
 	    allowModWrite: boolean;
+	    allowGameWrite: boolean;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
 	    allowCommunity: boolean;
@@ -420,6 +423,7 @@ export namespace agent {
 	        this.hasApiKey = source["hasApiKey"];
 	        this.profiles = this.convertValues(source["profiles"], ProviderProfileDTO);
 	        this.allowModWrite = source["allowModWrite"];
+	        this.allowGameWrite = source["allowGameWrite"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
 	        this.allowCommunity = source["allowCommunity"];
@@ -450,6 +454,7 @@ export namespace agent {
 	    provider: string;
 	    baseUrl: string;
 	    allowModWrite: boolean;
+	    allowGameWrite: boolean;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
 	    allowCommunity: boolean;
@@ -470,6 +475,7 @@ export namespace agent {
 	        this.provider = source["provider"];
 	        this.baseUrl = source["baseUrl"];
 	        this.allowModWrite = source["allowModWrite"];
+	        this.allowGameWrite = source["allowGameWrite"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
 	        this.allowCommunity = source["allowCommunity"];
@@ -10371,6 +10377,25 @@ export namespace forward {
 	        this.port = source["port"];
 	        this.address = source["address"];
 	        this.status = source["status"];
+	    }
+	}
+
+}
+
+export namespace gamebridge {
+	
+	export class Catalog {
+	    revision: number;
+	    services: any[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Catalog(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.revision = source["revision"];
+	        this.services = source["services"];
 	    }
 	}
 

@@ -41,6 +41,10 @@ const (
 	ConfigKeyAllowCommunity = "AllowCommunity"
 	// ConfigKeyAllowGroupMod 职责：Mod 业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护，不提供前端界面；关闭时组内全部工具不可执行。
 	ConfigKeyAllowGroupMod = "AllowGroupMod"
+	// ConfigKeyAllowGroupGame 控制游戏操作分组执行权限。
+	ConfigKeyAllowGroupGame = "AllowGroupGame"
+	// ConfigKeyAllowGameWrite 控制游戏动作写入权限，默认关闭。
+	ConfigKeyAllowGameWrite = "AllowGameWrite"
 	// ConfigKeyAllowGroupBlueprint 职责：蓝图业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护；关闭时组内全部工具不可执行。
 	ConfigKeyAllowGroupBlueprint = "AllowGroupBlueprint"
 	// ConfigKeyAllowGroupMultiplayer 职责：联机业务组执行权限覆盖项；使用：分组权限继承判断；边界：未配置默认开启，仅由开发人员或服务端配置维护；关闭时组内全部工具不可执行。
@@ -121,6 +125,8 @@ const (
 	DomainRead = "read"
 	// DomainMod 职责：Mod 写入工具域；使用：AllowModWrite 控制；边界：不包含蓝图或联机操作。
 	DomainMod = "mod"
+	// DomainGame 控制游戏插件动作提交权限。
+	DomainGame = "game"
 	// DomainBlueprint 职责：蓝图写入工具域；使用：AllowBlueprintWrite 控制；边界：不包含 Mod 或联机操作。
 	DomainBlueprint = "blueprint"
 	// DomainMultiplayer 职责：联机写入工具域；使用：AllowMultiplayerWrite 控制；边界：不包含账号登录或服务器地址修改。

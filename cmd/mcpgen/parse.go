@@ -816,18 +816,18 @@ func buildRecord(fn *ast.FuncDecl, rawTags []mcpTag, location token.Position) (t
 	}
 	group := strings.TrimSpace(single["group"])
 	switch group {
-	case "mod", "blueprint", "multiplayer", "community", "seed", "encyclopedia", "system":
+	case "mod", "blueprint", "multiplayer", "community", "seed", "encyclopedia", "system", "game":
 	default:
-		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:group 必须为 mod/blueprint/multiplayer/community/seed/encyclopedia/system，当前为 %q", group)})
+		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:group 必须为 mod/blueprint/multiplayer/community/seed/encyclopedia/system/game，当前为 %q", group)})
 	}
 	if name == "load_tools" {
 		diags = append(diags, diagnostic{pos: location, msg: "load_tools 是会话保留工具名"})
 	}
 	domain := strings.TrimSpace(single["domain"])
 	switch domain {
-	case "read", "community", "mod", "blueprint", "multiplayer":
+	case "read", "community", "mod", "blueprint", "multiplayer", "game":
 	default:
-		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:domain 必须为 read/community/mod/blueprint/multiplayer，当前为 %q", domain)})
+		diags = append(diags, diagnostic{pos: location, msg: fmt.Sprintf("@MCP:domain 必须为 read/community/mod/blueprint/multiplayer/game，当前为 %q", domain)})
 	}
 	access := strings.TrimSpace(single["access"])
 	readOnly := false
