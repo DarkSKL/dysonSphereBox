@@ -29,7 +29,8 @@ const scene = computed(() => homeScene(props.node, props.base))
   <!-- ~ 拆出的部件在原位置留空，独立放置时仍使用同样的文字和建造周期 -->
   <div class="sample-home" :class="{home: whole, 'home-fragment': !whole, 'over-wallpaper':scene.overWallpaper}" :style="{'--home-scene-opacity':scene.opacity}">
     <template v-if="here('scene') && scene.opacity > 0">
-      <SphereSample class="home-scene" :centered="!whole" :progress="progress" :config="config" :over-wallpaper="scene.overWallpaper" />
+      <SphereSample class="home-scene" :centered="!whole" :progress="progress" :config="config"
+        :over-wallpaper="scene.overWallpaper" :sky-opacity="scene.skyOpacity" />
       <div v-if="whole && !scene.overWallpaper" class="home-scrim" aria-hidden="true" />
     </template>
     <div v-if="whole || !['scene','edit','settings'].includes(key)" :class="{'home-copy': whole}" :data-position="node.props?.textPosition">

@@ -20,6 +20,8 @@ interface SphereSceneProps {
   readonly appearance: BlueprintAppearance
   /** 由主题提供壁纸时只绘制前景球体，取消壁纸可原地恢复星空。 */
   readonly overWallpaper?: boolean
+  /** 单独放置时，原生星云和远景星点可以与球体分别调整。 */
+  readonly skyOpacity?: number
   /** 独立放置的戴森球不需要为首页文字预留横幅空间。 */
   readonly centered?: boolean
 }
@@ -54,7 +56,7 @@ onMounted(async () => {
     params: props.params,
     interaction: props.interaction,
   })
-  controller.setBackgroundVisible(!props.overWallpaper)
+  controller.setBackgroundVisible(!props.overWallpaper, props.skyOpacity)
   controller.setBlueprintAppearance(props.appearance)
   emit('ready', controller.supported)
 })
@@ -68,7 +70,9 @@ onBeforeUnmount(() => {
 
 // =============== 外部状态同步 ===============
 // 说明：只读应用主题与外部参数驱动场景；主题切换立即生效避免与圆形揭示动画冲突。
-watch(() => props.overWallpaper, value => controller?.setBackgroundVisible(!value))
+watch([() => props.overWallpaper, () => props.skyOpacity], ([wallpaper, opacity]) => {
+  controller?.setBackgroundVisible(!wallpaper, opacity)
+})
 watch(() => props.appearance, value => controller?.setBlueprintAppearance(value))
 
 watch(sceneTheme, (mode) => {

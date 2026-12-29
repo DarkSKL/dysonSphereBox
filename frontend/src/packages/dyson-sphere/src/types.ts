@@ -141,7 +141,7 @@ export interface DysonSphereController {
   /** 切换主题；默认约 400ms 平滑过渡，immediate 为 true 时立即切换 */
   setTheme(theme: DysonTheme, immediate?: boolean): void;
   /** 透明画布可随时切换内置星空，不重新创建球壳和控制器。 */
-  setBackgroundVisible(visible: boolean): void;
+  setBackgroundVisible(visible: boolean, opacity?: number): void;
   getTheme(): DysonTheme;
 
   /** 局部更新交互开关 */

@@ -204,6 +204,11 @@ try {
   assert.ok(!quick.links[0].item.hidden)
   const home = quick.home
   assert.deepEqual(homeScene(home),{opacity:1,overWallpaper:false})
+  for (const skyOpacity of [0, .35, 1]) {
+    const scene = {type:'game.home.scene',style:{backgroundOpacity:skyOpacity}}
+    assert.deepEqual(homeScene(scene),{opacity:1,overWallpaper:false,skyOpacity})
+    assert.equal(homeScene({...scene,props:{sceneOpacity:.7}}).opacity,.7)
+  }
   // 只换壁纸不删除原版球体。正式首页、设计器和导入预览使用同一份计算结果。
   for (const source of ['assets/photo.png','assets/sky.jpg','assets/stars.mp4']) {
     const wallpaper = innerLevel({background:{source}})

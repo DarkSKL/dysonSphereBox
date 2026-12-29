@@ -14,6 +14,7 @@ import ColorField from './ColorField.vue'
 const props = defineProps<{surface?: Surface; title: string; inherited?: Surface; home?: Layer; scene?: boolean; nav?: boolean; readable?: boolean}>()
 const {model, session} = useStudio()
 const spec = computed(() => props.surface?.background)
+const standalone = computed(() => props.surface && 'type' in props.surface && props.surface.type === 'game.home.scene')
 const inherited = computed(() => !hasPaint(props.surface) && hasPaint(props.inherited))
 const display = computed(() => inherited.value ? props.inherited : props.surface)
 const src = computed(() => mediaUrl({session: session.session}, display.value?.background?.source))
@@ -37,6 +38,7 @@ const label = computed(() => {
   if (spec.value) return video.value ? '视频背景' : src.value.endsWith('.gif') ? '动图背景' : '图片背景'
   if (props.surface?.style?.gradientTo) return '渐变背景'
   if (props.surface?.style?.backgroundColor) return '纯色背景'
+  if (standalone.value) return '内置星空'
   if (props.scene) return '戴森球场景'
   return props.nav ? '默认导航底色' : '跟随盒子外观'
 })
@@ -94,7 +96,7 @@ function reset() {
         <span class="chip" :style="thumb">
           <video v-if="src && video" :key="src" :src="src" :poster="poster || undefined" muted playsinline preload="metadata" />
           <img v-else-if="src" :src="src" alt="" draggable="false" />
-          <Orbit v-else-if="scene && !hasPaint(display)" :size="29" :stroke-width="1.3" />
+          <Orbit v-else-if="(scene || standalone) && !hasPaint(display)" :size="29" :stroke-width="1.3" />
           <ImagePlus v-else-if="!hasPaint(display)" :size="21" :stroke-width="1.4" />
           <Film v-if="video" class="film" :size="15" />
         </span>
@@ -113,18 +115,21 @@ function reset() {
     </div>
     <div class="studio-fields">
       <ColorField :label="spec ? '图片下的底色' : '背景颜色'" :value="surface?.style?.backgroundColor" @change="setColor" />
-      <button class="studio-btn line clear" :class="{active: !canShade && transparency === 100}" :aria-pressed="canShade ? undefined : transparency === 100"
+      <span v-if="standalone && inherited" class="studio-muted">已透出壁纸</span>
+      <button v-else class="studio-btn line clear" :class="{active: !canShade && transparency === 100}" :aria-pressed="canShade ? undefined : transparency === 100"
         @click="model.transaction(() => setTransparency(transparency === 100 ? (canShade ? 22 : 0) : 100))">
         <template v-if="canShade && transparency === 100">加底色</template>
         <template v-else><Check v-if="transparency === 100" :size="14" /><i v-else class="chess" />透明</template>
       </button>
     </div>
-    <RangeField :label="canShade ? '底色透明度' : '背景透明度'" :value="transparency" @change="setTransparency" />
+    <RangeField v-if="!standalone || !inherited" :label="canShade ? '底色透明度' : standalone && !hasPaint(display) ? '星空透明度' : '背景透明度'"
+      :value="transparency" @change="setTransparency" />
     <template v-if="spec">
       <RangeField label="背景亮度" :min="10" :max="180" :value="Math.round((spec.brightness ?? 1)*100)" @change="spec.brightness = $event/100" />
       <RangeField label="背景模糊" :max="80" unit="px" :value="Math.round(spec.blur || 0)" @change="spec.blur = $event" />
     </template>
-    <p v-if="canShade" class="studio-muted">{{ transparency === 100 ? '文字看不清？加一层底色，保留下面的壁纸。' : '底色随日夜模式变化，调高透明度能看到更多壁纸。' }}</p>
+    <p v-if="standalone" class="studio-muted">{{ inherited ? '球体直接显示在壁纸上。可单独为它选择图片或底色。' : '只调整球体背后的背景，球体本身始终可见。' }}</p>
+    <p v-else-if="canShade" class="studio-muted">{{ transparency === 100 ? '文字看不清？加一层底色，保留下面的壁纸。' : '底色随日夜模式变化，调高透明度能看到更多壁纸。' }}</p>
     <p v-else-if="transparency === 100 && !nav && props.inherited && !hasPaint(props.inherited)" class="studio-muted">
       文字和按钮仍然可见。<button class="wallpaper-link" @click="model.editArea('page'); model.inspector='theme'">设置全局壁纸</button>
     </p>

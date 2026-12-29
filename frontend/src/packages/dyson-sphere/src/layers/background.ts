@@ -35,6 +35,7 @@ void main() {
 `;
 
 const NEBULA_FRAG = /* glsl */ `
+uniform float uOpacity;
 varying vec3 vColor;
 ${HASH}
 void main() {
@@ -42,6 +43,7 @@ void main() {
   vec3 col = vColor + (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
+  gl_FragColor *= uOpacity;
 }
 `;
 
@@ -62,13 +64,14 @@ void main() {
 const STAR_FRAG = /* glsl */ `
 uniform vec3 uColor;
 uniform float uAlpha;
+uniform float uOpacity;
 uniform float uOver;
 varying float vTwinkle;
 void main() {
   float r = length(gl_PointCoord - 0.5);
   float a = smoothstep(0.5, 0.0, r);
   vec3 col = uColor;
-  float alpha = a * a * vTwinkle * uAlpha;
+  float alpha = a * a * vTwinkle * uAlpha * uOpacity;
   ${PREMULT_OUTPUT}
 }
 `;
@@ -79,7 +82,10 @@ void main() {
 export class BackgroundLayer {
   readonly group = new THREE.Group();
 
+  // 透明画布使用预乘颜色。远景星点与星云共用透明度，不改变前景发光与球壳。
+  private readonly opacity = { value: 1 };
   private readonly nebulaUniforms = {
+    uOpacity: this.opacity,
     uBg: { value: new THREE.Color() },
     uNebA: { value: new THREE.Color() },
     uNebB: { value: new THREE.Color() },
@@ -91,6 +97,7 @@ export class BackgroundLayer {
     uFocus: { value: new THREE.Vector2(0.64, 0.5) },
   };
   private readonly starUniforms = {
+    uOpacity: this.opacity,
     uColor: { value: new THREE.Color() },
     uAlpha: { value: 1 },
     uOver: { value: 0 },
@@ -158,6 +165,11 @@ export class BackgroundLayer {
     this.stars.frustumCulled = false;
     this.stars.renderOrder = -90;
     this.group.add(this.stars);
+  }
+
+  setOpacity(value: number): void {
+    this.opacity.value = value;
+    this.group.visible = value > 0;
   }
 
   setNebulaIntensity(v: number): void {

@@ -167,6 +167,7 @@ onBeforeUnmount(() => {
     <SphereScene
       v-if="homeScene?.opacity"
       :over-wallpaper="homeScene.overWallpaper"
+      :sky-opacity="homeScene.skyOpacity"
       :centered="themeParts().has('game.home.scene')"
       ref="scene"
       class="home-scene"

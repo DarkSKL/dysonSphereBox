@@ -27,14 +27,19 @@ export function innerLevel(surface?: Surface, inherited?: BackgroundLevel): Back
 export interface HomeScene {
   opacity: number
   overWallpaper: boolean
+  /** 独立球体未铺自定义壁纸时，背景透明度只影响内置星空。 */
+  skyOpacity?: number
 }
 export function homeScene(node?: Layer, inherited?: BackgroundLevel): HomeScene {
   const level = innerLevel(node, inherited)
   const strength = node?.props?.sceneOpacity ?? 1
-  return {
-    opacity: level.custom || node?.type === 'game.home.scene' ? strength : strength * level.opacity,
+  const standalone = node?.type === 'game.home.scene'
+  const scene: HomeScene = {
+    opacity: level.custom || standalone ? strength : strength * level.opacity,
     overWallpaper: level.custom,
   }
+  if (standalone && !level.custom) scene.skyOpacity = level.opacity
+  return scene
 }
 export function tint(color: string, opacity = 1): string {
   return opacity === 1 ? color : `color-mix(in srgb, ${color} ${opacity * 100}%, transparent)`

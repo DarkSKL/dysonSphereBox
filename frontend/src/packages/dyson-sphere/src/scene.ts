@@ -282,12 +282,13 @@ export class DysonSphereScene implements DysonSphereController {
   }
 
   // 只切换星云和远景星点。透明清屏保留恒星、球壳、太阳帆和蓝图的原有交互。
-  setBackgroundVisible(visible: boolean): void {
+  setBackgroundVisible(visible: boolean, opacity = 1): void {
     if (this.disposed || !this.options.transparent) return;
-    this.container.classList.toggle('dyson-transparent', !visible);
+    const alpha = visible ? Math.min(1, Math.max(0, opacity)) : 0;
+    this.container.classList.toggle('dyson-transparent', alpha < 1 || !!this.options.centered);
     if (!this.supported) return;
-    this.background.group.visible = visible;
-    this.renderer.setClearAlpha(visible ? 1 : 0);
+    this.background.setOpacity(alpha);
+    this.renderer.setClearAlpha(alpha);
   }
 
   getTheme(): DysonTheme {
