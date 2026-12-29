@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +107,105 @@ func TestCancel(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+// TestDiscoverCleansStaleEndpoint 验证无人监听的残留端点会被清理并重新发布。
+func TestDiscoverCleansStaleEndpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "endpoint.json")
+	dead, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := dead.Addr().(*net.TCPAddr).Port
+	dead.Close()
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"port":%d}`, deadPort)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := listen(ctx, path)
+		done <- err
+	}()
+	var endpoint struct{ Port int }
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, readErr := os.ReadFile(path)
+		if readErr == nil && json.Unmarshal(raw, &endpoint) == nil && endpoint.Port > 0 && endpoint.Port != deadPort {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatal(err)
+		default:
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if endpoint.Port == 0 || endpoint.Port == deadPort {
+		t.Fatal("残留端点未被替换", endpoint)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("端点未清理", err)
+	}
+}
+
+// TestDiscoverRejectsLiveEndpoint 验证活动守护进程占用端点时返回明确提示且不删除文件。
+func TestDiscoverRejectsLiveEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "endpoint.json")
+	live, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	port := live.Addr().(*net.TCPAddr).Port
+	content := []byte(fmt.Sprintf(`{"port":%d}`, port))
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctrl, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Close()
+	ctrlPort := ctrl.Addr().(*net.TCPAddr).Port
+	meta := []byte(fmt.Sprintf(`{"pid":4242,"ctrlPort":%d,"bridgePort":%d}`, ctrlPort, port))
+	if err := os.WriteFile(filepath.Join(dir, "cli_daemon.json"), meta, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, err = listen(ctx, path)
+	if err == nil || !strings.Contains(err.Error(), "bridge_cli") || !strings.Contains(err.Error(), "4242") {
+		t.Fatal("未提示活动守护进程", err)
+	}
+	raw, readErr := os.ReadFile(path)
+	if readErr != nil || string(raw) != string(content) {
+		t.Fatal("活动端点被改写", string(raw), readErr)
+	}
+}
+
+// TestDiscoverRejectsInvalidEndpoint 验证无法识别的端点内容不会被自动删除。
+func TestDiscoverRejectsInvalidEndpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "endpoint.json")
+	content := []byte("not-json")
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, err := listen(ctx, path)
+	if err == nil || !strings.Contains(err.Error(), "无法识别") {
+		t.Fatal(err)
+	}
+	raw, readErr := os.ReadFile(path)
+	if readErr != nil || string(raw) != string(content) {
+		t.Fatal("无效端点被改写", string(raw), readErr)
 	}
 }
