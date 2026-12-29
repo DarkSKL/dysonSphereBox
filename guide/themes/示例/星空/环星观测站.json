@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "name": "环星观测站",
+  "home": "station",
+  "instances": {
+    "left": "encyclopedia",
+    "right": "encyclopedia",
+    "atlas": "encyclopedia",
+    "market": "game.mods"
+  },
+  "navigation": {
+    "dock": "bottom", "height": 64,
+    "style": { "backgroundColor": "#0b1929", "color": "#d7e7fc", "accent": "#83ddff", "padding": 5 },
+    "items": [
+      { "id": "nav-station", "page": "station", "title": "观测站", "icon": "orbit" },
+      { "id": "nav-compare", "page": "compare", "title": "双图鉴", "icon": "book" },
+      { "id": "nav-work", "page": "work", "title": "组合工作台", "icon": "dashboard" },
+      { "id": "nav-game", "title": "游戏工具", "icon": "boxes", "children": [
+        { "id": "tool-quant", "route": "game.blueprint", "title": "量化与蓝图", "icon": "cpu" },
+        { "id": "tool-lib", "route": "game.resources", "title": "资源管理", "icon": "folder" },
+        { "id": "tool-head", "route": "game.headless", "title": "开服", "icon": "server" },
+        { "id": "tool-config", "route": "game.settings", "title": "游戏设置", "icon": "settings" }
+      ]},
+      { "id": "nav-community", "title": "社区", "icon": "users", "children": [
+        { "id": "community-start", "route": "community.home", "title": "社区首页" },
+        { "id": "community-discussion", "route": "community.forum", "title": "论坛" },
+        { "id": "community-market", "route": "community.market", "title": "资源市场" }
+      ]}
+    ],
+    "children": [
+      { "id": "change", "type": "button", "action": "themes",
+        "frame": { "anchorX": "end", "anchorY": "center", "x": -24, "width": 120, "height": 36 },
+        "style": { "color": "#b8e4fa", "backgroundColor": "#162f45", "radius": 4 },
+        "props": { "icon": "palette", "text": "我的主题" } }
+    ]
+  },
+  "pages": [
+    {
+      "id": "station", "title": "环星观测站", "adapt": "scale", "width": 1440, "height": 810,
+      "layout": { "type": "free" },
+      "style": { "color": "#f4f9ff", "backgroundColor": "#081427" },
+      "background": { "source": "assets/星空.mp4", "poster": "assets/封面.jpg", "fit": "cover" },
+      "children": [
+        { "id": "accent-line", "type": "line", "passThrough": true,
+          "frame": { "x": 106, "y": 227, "width": 50, "height": 2 },
+          "style": { "backgroundColor": "#81e3ff" } },
+        { "id": "station-label", "type": "text", "props": { "text": "DSBOX    /    STATION  01" },
+          "frame": { "x": 174, "y": 208, "width": 320, "height": 40 },
+          "style": { "color": "#92dcff", "fontFamily": "mono", "fontSize": 16 } },
+        { "id": "station-title", "type": "text", "props": { "text": "环星观测站" },
+          "frame": { "x": 100, "y": 260, "width": 540, "height": 98 },
+          "style": { "fontSize": 72, "fontWeight": "bold" } },
+        { "id": "station-desc", "type": "text", "props": { "text": "查阅配方、对照设备，规划下一条产线。" },
+          "frame": { "x": 106, "y": 371, "width": 520, "height": 46 },
+          "style": { "color": "#b3c8da", "fontSize": 22 } },
+        { "id": "start-buttons", "type": "row", "frame": { "x": 106, "y": 474, "width": 475, "height": 58 },
+          "layout": { "type": "row", "gap": 16 },
+          "children": [
+            { "id": "compare-button", "type": "button", "page": "compare",
+              "props": { "text": "打开双图鉴", "icon": "book" },
+              "frame": { "width": 180, "height": 58 },
+              "style": { "color": "#062642", "backgroundColor": "#96e2ff", "fontSize": 19, "fontWeight": "bold", "radius": 5 } },
+            { "id": "quant-button", "type": "button", "route": "game.blueprint",
+              "props": { "text": "量化与蓝图", "icon": "cpu" },
+              "frame": { "width": 180, "height": 58 },
+              "style": { "color": "#f1fbff", "backgroundColor": "#132337bc", "fontSize": 19, "radius": 5, "borderColor": "#7195b199" } }
+          ] },
+        { "id": "mode", "type": "text", "action": "toggleMode",
+          "props": { "text": "切换日夜模式", "icon": "sun" },
+          "frame": { "x": 106, "anchorY": "end", "y": -58, "width": 200, "height": 34 },
+          "style": { "fontSize": 16, "color": "#c4d6e9" } }
+      ]
+    },
+    {
+      "id": "compare", "title": "双图鉴", "adapt": "reflow",
+      "layout": { "type": "grid", "columns": 2, "minColumnWidth": 480, "gap": 18 },
+      "style": { "padding": 16 },
+      "children": [
+        { "id": "first", "type": "column", "layout": { "type": "column", "gap": 10 },
+          "children": [
+            { "id": "left-query", "type": "encyclopedia.search", "instance": "left", "props": { "placeholder": "左侧图鉴，例如铁矿" } },
+            { "id": "left-list", "type": "encyclopedia.results", "instance": "left" }
+          ] },
+        { "id": "second", "type": "column", "layout": { "type": "column", "gap": 10 },
+          "children": [
+            { "id": "right-query", "type": "encyclopedia.search", "instance": "right", "props": { "placeholder": "右侧图鉴，例如铜矿" } },
+            { "id": "right-list", "type": "encyclopedia.results", "instance": "right" }
+          ] }
+      ]
+    },
+    {
+      "id": "work", "title": "组合工作台", "adapt": "reflow",
+      "layout": { "type": "grid", "columns": 2, "minColumnWidth": 500, "gap": 20 },
+      "style": { "padding": 20 },
+      "children": [
+        { "id": "mods", "type": "column", "layout": { "type": "column", "gap": 10 },
+          "children": [
+            { "id": "mods-query", "type": "game.mods.search", "instance": "market", "props": { "placeholder": "在模组市场搜索" } },
+            { "id": "mods-list", "type": "game.mods.results", "instance": "market",
+              "items": { "minWidth": 196, "gap": 12, "parts": { "title": { "style": { "fontSize": 16 } }, "card": { "style": { "radius": 6 } } } } }
+          ] },
+        { "id": "book", "type": "column", "layout": { "type": "column", "gap": 10 },
+          "children": [
+            { "id": "book-query", "type": "encyclopedia.search", "instance": "atlas", "props": { "placeholder": "在图鉴搜索物品或配方" } },
+            { "id": "book-list", "type": "encyclopedia.results", "instance": "atlas" }
+          ] }
+      ]
+    }
+  ]
+}

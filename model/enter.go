@@ -9,6 +9,7 @@ import (
 	"DysonSphereBox/model/forum"
 	"DysonSphereBox/model/modDependence"
 	"DysonSphereBox/model/system"
+	"DysonSphereBox/model/theme"
 )
 
 // ModelGroupApp 是模型注册聚合入口的全局实例。
@@ -30,6 +31,8 @@ type ModelGroup struct {
 	EnvironmentModelGroup environment.ModelGroup
 	// ForumModelGroup 职责：聚合社区论坛本地草稿等持久化模型注册器；使用：RegisterModels 收集论坛本地模型；边界：不保存远端论坛帖子。
 	ForumModelGroup forum.ModelGroup
+	// ThemeModelGroup 职责：登记本地主题表；使用：主程序迁移；边界：不创建用户作品。
+	ThemeModelGroup theme.ModelGroup
 }
 
 // RegisterModels 返回当前应用需要 AutoMigrate 的全部模型。
@@ -42,6 +45,7 @@ func RegisterModels() []interface{} {
 	models = append(models, ModelGroupApp.ModDependenceModelGroup.RegisterModels()...)
 	models = append(models, ModelGroupApp.EnvironmentModelGroup.RegisterModels()...)
 	models = append(models, ModelGroupApp.ForumModelGroup.RegisterModels()...)
+	models = append(models, ModelGroupApp.ThemeModelGroup.RegisterModels()...)
 
 	return models
 }

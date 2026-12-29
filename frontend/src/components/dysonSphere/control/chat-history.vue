@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import {computed, h, ref} from 'vue'
 import {Blocks, MessageSquare, PanelLeftClose, Pin, Search, Settings, SquarePen} from '@lucide/vue'
-import {current, sessions, storageFailed} from '../../../composables/useControlChat'
+import {useChatView, storageFailed} from '../../../composables/useControlChat'
 import ChatActions from './chat-actions.vue'
 import {examples, type ExampleKey} from './examples'
 
 // =============== 历史记录筛选 ===============
 // 说明：置顶组和最近组沿用打开顺序，同时匹配标题、用户提问与回答。
 defineProps<{busy: boolean}>()
+const {current, sessions} = useChatView()
 const emit = defineEmits<{select: [id: string]; close: []; create: []; settings: []; tool: [key: ExampleKey]}>()
 const query = ref('')
 const groups = computed(() => {

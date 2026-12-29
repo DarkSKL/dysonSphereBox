@@ -8,6 +8,7 @@ import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWork
 import {BUS_TABLE_COLUMNS, DEFAULT_BUS_COLUMNS, DEFAULT_BUS_COLUMN_ORDER, normalizeBusColumnOrder, type BusColumnKey, type BusColumnVisibility, type BusTableColumnKey} from '../../../utils/dysonSphere/factory-bus-layout'
 import {buildFlowGraph, relatedFlowElements, type FlowLayoutNode} from '../../../utils/dysonSphere/factory-graph'
 import {ensureFactoryIcons} from '../../../services/dysonSphere/factory-icons'
+import {useInTheme, useOwnsThemeKeys} from '../../../services/theme/port'
 import BusTable from './bus-table.vue'
 import CascadeDock from './cascade-dock.vue'
 import FactoryNode, {type FactoryNodeContext} from './factory-node.vue'
@@ -19,7 +20,10 @@ import NodeContextMenu from './node-context-menu.vue'
 const props = defineProps<{w: QuantWorkspace}>()
 const selectedNode = defineModel<string | null>('selected', {default: null})
 const cascadeOpen = defineModel<boolean>('cascadeOpen', {default: false})
-const flowId = 'quant-flow'
+// Vue Flow 的注册表按 id 复用画布，个人主题里的每份画布必须独立。
+const themed = useInTheme()
+const ownsKeys = useOwnsThemeKeys()
+const flowId = themed ? 'quant-flow-' + crypto.randomUUID() : 'quant-flow'
 const stageEl = ref<HTMLElement | null>(null)
 const stageSize = ref({width: 0, height: 0})
 const overlayTopEl = ref<HTMLElement | null>(null)
@@ -42,7 +46,7 @@ const readCanvasView = (): CanvasViewMode => {
 const canvasView = ref<CanvasViewMode>(readCanvasView())
 watch(canvasView, value => {
   closeContextMenu()
-  try { localStorage.setItem(canvasViewKey, value) } catch { /* 存储不可用时仅保留本次会话 */ }
+  try { if (!themed) localStorage.setItem(canvasViewKey, value) } catch { /* 存储不可用时仅保留本次会话 */ }
   if (value === 'flow') fitPending = true
 })
 
@@ -66,7 +70,7 @@ const readBusColumns = (): BusColumnVisibility => {
 const busColumns = reactive<BusColumnVisibility>(readBusColumns())
 watch(
   () => ({...busColumns}),
-  value => { try { localStorage.setItem(busColumnsKey, JSON.stringify(value)) } catch { /* 存储不可用时仅保留本次会话 */ } },
+  value => { try { if (!themed) localStorage.setItem(busColumnsKey, JSON.stringify(value)) } catch { /* 存储不可用时仅保留本次会话 */ } },
 )
 const busColumnOrderKey = 'dsbox.quant.busTableColumnOrder'
 const readBusColumnOrder = (): BusTableColumnKey[] => {
@@ -78,7 +82,7 @@ const readBusColumnOrder = (): BusTableColumnKey[] => {
 }
 const busColumnOrder = ref(readBusColumnOrder())
 watch(busColumnOrder, value => {
-  try { localStorage.setItem(busColumnOrderKey, JSON.stringify(value)) } catch { /* 存储不可用时仅保留本次会话 */ }
+  try { if (!themed) localStorage.setItem(busColumnOrderKey, JSON.stringify(value)) } catch { /* 存储不可用时仅保留本次会话 */ }
 })
 const optionalBusColumns = computed(() => busColumnOrder.value.filter((key): key is BusColumnKey => key !== 'item'))
 const hiddenBusColumnCount = computed(() => optionalBusColumns.value.filter(key => !busColumns[key]).length)
@@ -103,7 +107,7 @@ const readBusZoom = (): number => {
 }
 const busZoom = ref<number>(readBusZoom())
 watch(busZoom, value => {
-  try { localStorage.setItem(busZoomKey, String(clampBusZoom(value))) } catch { /* 存储不可用时仅保留本次会话 */ }
+  try { if (!themed) localStorage.setItem(busZoomKey, String(clampBusZoom(value))) } catch { /* 存储不可用时仅保留本次会话 */ }
 })
 const busZoomPercent = computed(() => Math.round(busZoom.value * 100))
 const zoomBusBy = (delta: number): void => { busZoom.value = clampBusZoom(busZoom.value + delta) }
@@ -397,7 +401,7 @@ const onNodeContextMenu = ({event, node}: NodeMouseEvent): void => {
 
 // 全局撤销 / 重做与总线表缩放快捷键（仅本页面激活且焦点不在输入控件内时响应）。
 const onCanvasKeyDown = (event: KeyboardEvent): void => {
-  if (!props.w.active || props.w.replay) return
+  if (!props.w.active || props.w.replay || !ownsKeys()) return
   const activeEl = document.activeElement as HTMLElement | null
   if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) return
   const key = event.key.toLowerCase()
@@ -583,7 +587,7 @@ const paletteMode = ref<'target' | 'input'>('target')
 const paletteViewKey = 'dsbox.quant.paletteView'
 const readPaletteView = (): 'list' | 'grid' => { try { return localStorage.getItem(paletteViewKey) === 'grid' ? 'grid' : 'list' } catch { return 'list' } }
 const paletteView = ref<'list' | 'grid'>(readPaletteView())
-watch(paletteView, value => { try { localStorage.setItem(paletteViewKey, value) } catch { /* 存储不可用时只保留本次会话 */ } })
+watch(paletteView, value => { try { if (!themed) localStorage.setItem(paletteViewKey, value) } catch { /* 存储不可用时只保留本次会话 */ } })
 
 // =============== 顶部参数栏 ===============
 // 说明：最常改的数据集、生成模式放在画布顶部，其余参数留在格式面板。

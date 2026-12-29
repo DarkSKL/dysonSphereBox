@@ -9,6 +9,8 @@
     "build": "node tools/build-runner.mjs",
     "build:pet": "node tools/build-pet.mjs",
     "typecheck": "vue-tsc --noEmit --incremental --tsBuildInfoFile .cache/vue-tsc.tsbuildinfo",
+    "test:themes": "node tools/test-themes.mjs",
+    "guide:themes": "node tools/build-theme-guide.mjs",
     "models:prepare": "node tools/model-compression/prepare.mjs",
     "models:compare": "node tools/model-compression/prepare.mjs --compare",
     "sync:chronicle": "node tools/sync-chronicle.mjs --force",

@@ -8,6 +8,7 @@ import Components from 'unplugin-vue-components/vite'
 import {NaiveUiResolver} from 'unplugin-vue-components/resolvers'
 import {modelCompressionPlugin} from './tools/model-compression/vite-plugin.mjs'
 import {barrelImportOptimizerPlugin} from './tools/vite-barrel-optimizer/plugin.mjs'
+import {themePartsPlugin} from './tools/theme-parts.mjs'
 
 // 默认头像位于 frontend 外的 client/resources，开发服务器只额外允许读取该目录；
 // 显式设置 allow 会覆盖默认值，因此同时保留 frontend 根目录。
@@ -25,6 +26,7 @@ function vuePlugins(command: 'build' | 'serve') {
       routesFolder: resolve(frontendDir, 'src/pages'),
       dts: resolve(declarations, 'typed-router.d.ts'),
     }),
+    themePartsPlugin(frontendDir),
     vue(),
     Components({
       dts: resolve(declarations, 'components.d.ts'),
@@ -99,7 +101,7 @@ export default defineConfig(({command}) => ({
   },
   server: {
     fs: {
-      allow: [frontendDir, resourcesDir],
+      allow: [frontendDir, resourcesDir, resolve(frontendDir, '../helper/theme/spec'), resolve(frontendDir, '../guide/themes')],
     },
   },
   plugins: [

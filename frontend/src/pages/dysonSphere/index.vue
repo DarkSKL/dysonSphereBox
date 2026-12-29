@@ -12,10 +12,15 @@ import {
   useHomeSphereConfig,
 } from '../../composables/dysonSphere/useHomeSphereConfig'
 import {useSponsorAccess} from '../../composables/system/useSponsorAccess'
+import {usePersonalWallpaper, useThemeParts} from '../../services/theme/port'
 
 definePage({ meta: { layout: 'main', title: '首页', fullBleed: true } })
 
 const message = useMessage()
+const hideScene = usePersonalWallpaper()
+const themeParts = useThemeParts()
+const home = computed(() => themeParts().get('game.home.results')?.props)
+const greeting = computed(() => themeParts().get('game.home.title')?.props?.text ?? home.value?.text ?? '欢迎回来，工程师')
 const {sessionKey, isLoggedIn, isActiveSponsor, sponsorVerification, accessExpiresAt, hasFreshAccess, checkSponsorAccess} = useSponsorAccess()
 const openingEditor = ref(false)
 let editorSession = ''
@@ -159,6 +164,7 @@ onBeforeUnmount(() => {
   <!-- * 边界：页面使用 overflow: clip 锁定为内容区大小，防止聚焦或动画触发滚动位移，不与场景滚轮缩放冲突 -->
   <section class="home" aria-label="戴森球主页">
     <SphereScene
+      v-if="!hideScene()"
       ref="scene"
       class="home-scene"
       :params="resolvedParams"
@@ -167,16 +173,16 @@ onBeforeUnmount(() => {
       @ready="restore"
       @available="setAvailable"
     />
-    <div class="home-scrim" aria-hidden="true" />
+    <div v-if="!hideScene()" class="home-scrim" aria-hidden="true" />
 
-    <div class="home-copy">
-      <p class="home-eyebrow">DYSON SPHERE BOX</p>
-      <h1 id="home-title" class="home-title">欢迎回来，工程师</h1>
-      <p v-if="applied || (hasSaved && !supported)" class="home-progress">
+    <div class="home-copy" :data-position="home?.textPosition">
+      <p v-show="!home?.hideBrand" class="home-eyebrow">DYSON SPHERE BOX</p>
+      <h1 id="home-title" class="home-title" :style="home?.titleSize ? {fontSize: home.titleSize + 'px'} : undefined">{{ greeting }}</h1>
+      <p v-if="applied || (hasSaved && !supported)" v-show="!home?.hideProgress" class="home-progress">
         {{ applied ? '球壳蓝图 · 设计完成态' : '已保存球壳蓝图' }}
         <strong v-if="applied" class="home-progress-value">{{ applied.layers.length }} 层</strong>
       </p>
-      <p v-else class="home-progress">
+      <p v-else v-show="!home?.hideProgress" class="home-progress">
         戴森壳建造进度 <strong class="home-progress-value">{{ effectiveProgressText }}</strong>
       </p>
       <p v-if="error && hasSaved" class="home-error" role="alert">{{ error }}</p>
@@ -240,121 +246,4 @@ onBeforeUnmount(() => {
   </section>
 </template>
 
-<style scoped lang="scss">
-.home {
-  position: absolute;
-  inset: 0;
-  overflow: clip;
-  container-type: size;
-}
-
-.home-scene {
-  position: absolute;
-  inset: 0;
-}
-
-// 左侧遮罩：淡化文字背后的星云与粒子，日夜主题分别使用各自底色。
-.home-scrim {
-  position: absolute;
-  inset: 0;
-  background: var(--ds-scene-scrim);
-  pointer-events: none;
-}
-
-// 文字层：恒星位于画面约 64% 处，左侧留出标题区域。
-.home-copy {
-  position: absolute;
-  top: 50%;
-  left: clamp(24px, 5cqw, 72px);
-  max-width: min(38cqw, 420px);
-  pointer-events: none;
-  transform: translateY(-50%);
-}
-
-.home-eyebrow {
-  margin: 0 0 12px;
-  color: var(--ds-text-muted);
-  font-size: 11px;
-  font-family: var(--ds-font-display);
-  font-weight: 600;
-  letter-spacing: 0.24em;
-}
-
-.home-title {
-  margin: 0;
-  color: var(--ds-text-primary);
-  font-size: clamp(22px, 3.2cqw, 34px);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  line-height: 1.25;
-}
-
-.home-progress {
-  margin: 12px 0 0;
-  color: var(--ds-text-secondary);
-  font-size: 13px;
-}
-
-.home-progress-value {
-  color: var(--ds-text-primary);
-  font-family: var(--ds-font-display);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.home-editor-corner {
-  position: absolute;
-  top: 0;
-  right: 0;
-  padding: 12px;
-
-  .home-editor-button {
-    opacity: 0;
-  }
-
-  &:hover .home-editor-button,
-  .home-editor-button:focus-visible,
-  .home-editor-button.is-checking {
-    opacity: 1;
-  }
-}
-
-.home-error {
-  margin: 8px 0 0;
-  color: var(--ds-error);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-// 窄内容区：戴森球占据更多横向空间，文字移到左上角并缩小，避免压住壳体。
-@container (max-width: 720px) {
-  .home-copy {
-    top: 28px;
-    max-width: 46cqw;
-    transform: none;
-  }
-
-  .home-eyebrow {
-    margin-bottom: 8px;
-    font-size: 10px;
-    letter-spacing: 0.18em;
-  }
-
-  .home-title {
-    font-size: 20px;
-  }
-
-  .home-progress {
-    margin-top: 8px;
-    font-size: 12px;
-  }
-}
-
-// 矮内容区：垂直居中会贴近上下边缘，改为靠上排布。
-@container (max-height: 420px) {
-  .home-copy {
-    top: 20px;
-    transform: none;
-  }
-}
-</style>
+<style scoped lang="scss" src="../../components/dysonSphere/home/home-visual.scss"></style>

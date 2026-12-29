@@ -14,6 +14,7 @@ import {kindLabel, formatHistoryTime as formatTime} from './announcement-display
 const props = defineProps<{
   readonly disabled: boolean
   readonly mountTarget: HTMLElement | null
+  readonly triggerLabelVisible?: boolean
 }>()
 type NotificationTab = 'inbox' | 'announcement'
 type ConfirmDialogState =
@@ -239,6 +240,8 @@ const togglePanel = (): void => {
   if (show.value) closePanel()
   else if (!props.disabled) show.value = true
 }
+// 主题快捷按钮沿用原有禁用条件和单一通知面板。
+defineExpose({togglePanel})
 const selectTab = (value: NotificationTab): void => {
   if (tab.value === value) return
   if (value === 'announcement') resetInboxInteractions()
@@ -393,6 +396,7 @@ onBeforeUnmount(() => {
     @click="togglePanel"
   >
     <Bell :size="16" :stroke-width="1.9" aria-hidden="true" />
+    <span v-if="triggerLabelVisible" class="notification-trigger-label">消息</span>
     <span
       v-if="notifications.unreadCount.value > 0"
       class="notification-trigger-badge"

@@ -1,0 +1,802 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "戴森球盒子个人主题 v1",
+  "description": "仅配置界面。控件、页面目标和动作由盒子的内置目录校验。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "主题格式版本"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 60
+    },
+    "style": {
+      "$ref": "#/$defs/style"
+    },
+    "background": {
+      "$ref": "#/$defs/background"
+    },
+    "home": {
+      "$ref": "#/$defs/id"
+    },
+    "instances": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "maxProperties": 180,
+      "additionalProperties": {
+        "$ref": "#/$defs/route"
+      }
+    },
+    "titleBar": {
+      "$ref": "#/$defs/titleBar"
+    },
+    "navigation": {
+      "$ref": "#/$defs/navigation"
+    },
+    "pages": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/page"
+      }
+    }
+  },
+  "$defs": {
+    "solidColor": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+      "description": "顶部栏使用不透明的文字和图标颜色，底色透明度单独调节。"
+    },
+    "titleBar": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "省略 titleBar 时沿用盒子顶部栏。自定义时必须有且仅有一个可见的 themes 按钮，各类型不能重复。",
+      "required": ["items"],
+      "properties": {
+        "height": {"type": "integer", "minimum": 40, "maximum": 88},
+        "gap": {"type": "integer", "minimum": 0, "maximum": 20},
+        "radius": {"type": "integer", "minimum": 0, "maximum": 24},
+        "windowSide": {"enum": ["left", "right"]},
+        "divider": {"type": "boolean"},
+        "color": {"$ref": "#/$defs/solidColor"},
+        "backgroundColor": {"$ref": "#/$defs/solidColor"},
+        "backgroundOpacity": {"type": "number", "minimum": 0, "maximum": 1},
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 9,
+          "contains": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {"type": {"const": "themes"}, "hidden": {"const": false}}
+          },
+          "minContains": 1,
+          "maxContains": 1,
+          "items": {"$ref": "#/$defs/titleBarItem"}
+        }
+      }
+    },
+    "titleBarItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"enum": ["brand", "pageTitle", "version", "notifications", "themes", "toggleMode", "account", "settings", "sponsor"]},
+        "align": {"enum": ["left", "center", "right"]},
+        "hidden": {"type": "boolean"},
+        "text": {"type": "string", "maxLength": 48},
+        "display": {"enum": ["icon", "text", "both"]},
+        "size": {"type": "integer", "minimum": 10, "maximum": 26},
+        "color": {"$ref": "#/$defs/solidColor"}
+      },
+      "allOf": [
+        {"if": {"required": ["text"]}, "then": {"properties": {"type": {"enum": ["brand", "pageTitle"]}}}},
+        {"if": {"required": ["display"]}, "then": {"properties": {"type": {"not": {"enum": ["brand", "pageTitle", "version"]}}}}}
+      ]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_一-鿿-]{1,64}$"
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^assets/[^:\\\\?#\\x00-\\x1f]+$",
+      "maxLength": 224,
+      "description": "以 assets/ 开头的主题目录相对路径"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$"
+    },
+    "route": {
+      "type": "string",
+      "pattern": "^[a-z][A-Za-z0-9_.-]{0,95}$"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "themes",
+        "account",
+        "sponsor",
+        "toggleMode",
+        "blueprints",
+        "mods",
+        "settings",
+        "encyclopedia",
+        "notifications",
+        "logs",
+        "community",
+        "headless",
+        "tools",
+        "resources",
+        "home"
+      ]
+    },
+    "style": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "backgroundColor": {
+          "$ref": "#/$defs/color"
+        },
+        "backgroundOpacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "只改变背景。0 完全透明，1 不透明，文字与按钮仍清晰可用。"
+        },
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "fontFamily": {
+          "type": "string",
+          "enum": [
+            "ui",
+            "display",
+            "mono"
+          ]
+        },
+        "fontSize": {
+          "type": "number",
+          "minimum": 8,
+          "maximum": 256
+        },
+        "fontWeight": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "bold"
+          ]
+        },
+        "textAlign": {
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ]
+        },
+        "lineHeight": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "borderColor": {
+          "$ref": "#/$defs/color"
+        },
+        "borderWidth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "borderStyle": {
+          "type": "string",
+          "enum": [
+            "solid",
+            "dashed",
+            "dotted"
+          ]
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "padding": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1024
+        },
+        "shadow": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "gradientTo": {
+          "$ref": "#/$defs/color"
+        },
+        "angle": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        }
+      }
+    },
+    "background": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "poster": {
+          "$ref": "#/$defs/source"
+        },
+        "fit": {
+          "type": "string",
+          "enum": [
+            "cover",
+            "contain",
+            "stretch",
+            "tile",
+            "free"
+          ]
+        },
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "zoom": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "brightness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "blur": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 80
+        },
+        "overlay": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": -16384,
+          "maximum": 16384
+        },
+        "y": {
+          "type": "number",
+          "minimum": -16384,
+          "maximum": 16384
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "anchorX": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end"
+          ]
+        },
+        "anchorY": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end"
+          ]
+        },
+        "grow": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "position": {
+          "type": "string",
+          "enum": [
+            "flow",
+            "absolute"
+          ]
+        }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "free",
+            "row",
+            "column",
+            "grid"
+          ]
+        },
+        "gap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1024
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24
+        },
+        "minColumnWidth": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "wrap": {
+          "type": "boolean"
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "stretch",
+            "space-between"
+          ]
+        },
+        "justify": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "stretch",
+            "space-between"
+          ]
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "icon": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "adapt": {
+          "type": "string",
+          "enum": [
+            "reflow",
+            "scale"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 240,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "number",
+          "minimum": 160,
+          "maximum": 8192
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "background": {
+          "$ref": "#/$defs/background"
+        },
+        "layout": {
+          "$ref": "#/$defs/layout"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 300,
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        }
+      }
+    },
+    "navigation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dock": {
+          "type": "string",
+          "enum": [
+            "top",
+            "bottom",
+            "left",
+            "right",
+            "free",
+            "hidden"
+          ]
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "horizontal",
+            "vertical"
+          ]
+        },
+        "frame": {
+          "$ref": "#/$defs/frame"
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "background": {
+          "$ref": "#/$defs/background"
+        },
+        "layout": {
+          "$ref": "#/$defs/layout"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 300,
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "icon": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "page": {
+          "$ref": "#/$defs/id"
+        },
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "slug": {
+          "$ref": "#/$defs/slug"
+        },
+        "action": {
+          "$ref": "#/$defs/action"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 80,
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "$ref": "#/$defs/route"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "hideBrand": {
+              "type": "boolean",
+              "description": "游戏首页隐藏英文标识"
+            },
+            "hideProgress": {
+              "type": "boolean",
+              "description": "游戏首页隐藏建造进度"
+            },
+            "sceneOpacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "游戏首页的戴森球场景强度。0 关闭场景，1 完整显示，可叠在自己的背景上。"
+            },
+            "textPosition": {
+              "type": "string",
+              "enum": ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"],
+              "description": "游戏首页文字的位置。省略时保持盒子原版的自适应排版。"
+            },
+            "titleSize": {
+              "type": "integer",
+              "minimum": 14,
+              "maximum": 72,
+              "description": "游戏首页欢迎语字号，单位为像素。省略时随窗口变化。"
+            },
+            "icon": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "source": {
+              "$ref": "#/$defs/source"
+            },
+            "fit": {
+              "type": "string",
+              "enum": [
+                "cover",
+                "contain",
+                "stretch"
+              ]
+            },
+            "placeholder": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "slug": {
+              "$ref": "#/$defs/slug"
+            },
+            "tooltip": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        },
+        "page": {
+          "$ref": "#/$defs/id"
+        },
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "slug": {
+          "$ref": "#/$defs/slug"
+        },
+        "action": {
+          "$ref": "#/$defs/action"
+        },
+        "frame": {
+          "$ref": "#/$defs/frame"
+        },
+        "z": {
+          "type": "integer",
+          "minimum": -9999,
+          "maximum": 9999
+        },
+        "rotation": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "passThrough": {
+          "type": "boolean"
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "background": {
+          "$ref": "#/$defs/background"
+        },
+        "layout": {
+          "$ref": "#/$defs/layout"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 300,
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/list"
+        }
+      }
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "minWidth": {
+          "type": "number",
+          "minimum": 20,
+          "maximum": 4096
+        },
+        "gap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "parts": {
+          "type": "object",
+          "maxProperties": 24,
+          "propertyNames": {
+            "type": "string",
+            "enum": [
+              "card",
+              "title",
+              "cover",
+              "description",
+              "action",
+              "author",
+              "meta",
+              "stats",
+              "status",
+              "badge",
+              "like"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/itemPart"
+          }
+        }
+      }
+    },
+    "itemPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": -16384,
+          "maximum": 16384
+        },
+        "y": {
+          "type": "number",
+          "minimum": -16384,
+          "maximum": 16384
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "z": {
+          "type": "integer",
+          "minimum": -9999,
+          "maximum": 9999
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "rotation": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "passThrough": {
+          "type": "boolean"
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
+      }
+    }
+  }
+}

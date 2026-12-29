@@ -29,3 +29,6 @@ func devWebviewUserDataPath() string {
 func devSingleInstanceSuffix() string {
 	return ""
 }
+
+// prepareDesignerHost 职责：生产版直接使用嵌入资源；使用：独立设计器启动前；边界：不启动本地开发服务。
+func prepareDesignerHost() error { return nil }

@@ -108,7 +108,7 @@ go test ./...
 go vet ./...
 ```
 
-[前端构建](../frontend/tools/build-runner.mjs) 依次同步星纪快照、构建主窗、写入独立悬浮页，再用本轮生成的声明执行类型检查。远端和本地 Git 引用都不可用时，可沿用已有星纪快照。没有可用快照时需先解决同步失败。
+[前端构建](../frontend/tools/build-runner.mjs) 会为 Windows 的 amd64、arm64 准备主题设计器的轻量入口，随后同步星纪快照、构建主窗和设计器、写入独立悬浮页，再用本轮生成的声明执行类型检查。远端和本地 Git 引用都不可用时，可沿用已有星纪快照。没有可用快照时需先解决同步失败。
 
 [常规 Go 构建](../assets_embed.go) 会嵌入 `frontend/dist`。如遇 `pattern all:frontend/dist: no matching files found`，先完成前端构建。[开发和绑定构建](../assets_dev.go) 使用轻量占位资源。
 
@@ -116,9 +116,18 @@ go vet ./...
 | --- | --- |
 | 快速检查 Vue 与 TypeScript | `npm --prefix .\frontend run typecheck` 使用开发态声明。发布构建使用 [tsconfig.build.json](../frontend/tsconfig.build.json) 和 `.cache/build/` 下的新声明 |
 | 只跑显示缩放测试 | `go test ./helper/system/display` |
+| 校验主题配置与设计器 | `npm --prefix .\frontend run test:themes` 编译内置控件模板，执行编辑命令，再用 Go 逐份核对生成的配置和手册样例 |
+| 生成开放手册 | `npm --prefix .\frontend run guide:themes` 在控制台给出独立的输出目录，包含离线网页、控件目录、带中文补全的规范、官方模板和示例素材 |
 | 浏览已构建的前端 | `npm --prefix .\frontend run preview`，桌面交互仍需在实际宿主验证 |
 | 变更窗口或页面 | 验证日夜主题、高 DPI、页面切换和重新进入。悬浮窗还要验证最小化、恢复、临时隐藏与鼠标穿透的退出方式 |
 | 变更文件操作 | 使用隔离样例覆盖同名冲突、中断恢复和回滚。根目录是推测值或仍需确认时，不得据此覆盖用户文件 |
+
+### 修改个人主题
+
+1. 文件导入与设计器共用 [格式定义](../helper/theme/spec/theme.schema.json)、[控件目录](../helper/theme/spec/catalog.json) 和 [列表部位](../helper/theme/spec/lists.json)。新增字段时同步更新 TypeScript 类型、属性编辑、示例和 [编写手册](themes/主题编写手册.md)。不要在配置中接收组件路径、CSS 选择器或可执行脚本。
+2. [模板编译插件](../frontend/tools/theme-parts.mjs) 只拆分官方组件的副本。调整业务组件的条件分支、插槽、标签顺序和类名时，检查同模块的控件定位，并在应用后的真实页面上核对点击对象和原确认流程。预览与设计只用示例数据。
+3. 正常发布仍然只分发主程序。第二档起登录后，盒子将匹配架构的启动器写入同一解压目录。独立进程只注册主题服务，启动和正式保存时向当前服务器复核身份。打包检查需覆盖入口生成、直接双击、普通关主窗、降档、退出、保留副本拒绝访问和离线切换。
+4. 请用独立目录的测试库验证导入、换号与草稿恢复。发布手册只打包 `guide:themes` 本次输出的内容，切勿包含用户的 `appData`、数据库或日志。
 
 ## Windows 上排查 WebView2 启动失败
 

@@ -30,6 +30,7 @@ async function runNodeScript(scriptPath, args = []) {
 
 // 打包前先刷新星纪内嵌快照，各渠道均不可用时沿用已有快照。
 await runNodeScript(SYNC_CHRONICLE_SCRIPT);
+await runNodeScript(resolve(FRONTEND_DIR, 'tools/build-theme-entry.mjs'));
 await runNodeScript(VITE_BIN, ['build']);
 
 // 主包先清空 dist 并生成本轮声明，再以独立进程写入悬浮页，避免污染主包插件和环境。

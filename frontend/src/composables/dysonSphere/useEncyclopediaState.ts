@@ -1,6 +1,7 @@
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {useRoute, useRouter} from 'vue-router'
+import {useThemePort} from '../../services/theme/port'
 import {cachedCatalog, encyclopediaGuides, loadAllCatalog, loadCatalogShard, loadLocalIconPack, resolveCatalogEntry} from '../../services/encyclopedia/catalog'
 import {encyclopediaAchievementGroups, encyclopediaAchievements} from '../../data/encyclopedia/achievements'
 import {defaultEncyclopediaCategory, encyclopediaCategories} from '../../services/encyclopedia/categories'
@@ -11,12 +12,7 @@ import type {EncyclopediaCategory, EncyclopediaEntry, EncyclopediaKey, Encyclope
 // =============== 页面会话状态 ===============
 // 说明：图鉴按页面路径缓存，详情和筛选快照通过 URL 同步到同一个视图实例。
 const encyclopediaPath = '/dysonSphere/encyclopedia'
-const view = reactive({search: '', achievementSearch: '', category: defaultEncyclopediaCategory, tag: '', page: 1, showNames: false})
-const detailTrail = ref<{key: EncyclopediaKey; level?: number}[]>([])
-const warnedQueries = new Set<string>()
 let visited = false
-let detailOrigin: {type: 'entry' | 'guide'; id: string} | undefined
-let focusOriginAfterClose = false
 const categoryKinds: Record<EncyclopediaCategory, readonly EncyclopediaKind[]> = {
   building: ['building'], item: ['item'], technology: ['technology'],
   combat: ['building', 'item', 'technology', 'resource'], achievement: [],
@@ -24,6 +20,13 @@ const categoryKinds: Record<EncyclopediaCategory, readonly EncyclopediaKind[]> =
 const categories: readonly string[] = encyclopediaCategories.map(category => category.key)
 
 export function useEncyclopediaState() {
+  // 同屏对照只共享只读数据。每份图鉴保有独立的查询、详情历史与焦点目标。
+  const view = reactive({search: '', achievementSearch: '', category: defaultEncyclopediaCategory, tag: '', page: 1, showNames: false})
+  const detailTrail = ref<{key: EncyclopediaKey; level?: number}[]>([])
+  const warnedQueries = new Set<string>()
+  let detailOrigin: {type: 'entry' | 'guide'; id: string} | undefined
+  let focusOriginAfterClose = false
+  const port = useThemePort()
   const route = useRoute()
   const router = useRouter()
   const message = useMessage()
@@ -192,7 +195,8 @@ export function useEncyclopediaState() {
       const selector = `[data-${detailOrigin.type}="${CSS.escape(detailOrigin.id)}"]`
       await nextTick()
       if (active && route.path === encyclopediaPath) {
-        document.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true})
+        const root = port('encyclopedia.results') ?? document
+        root.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true})
       }
     }
   }

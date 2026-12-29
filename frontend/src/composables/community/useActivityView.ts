@@ -14,6 +14,7 @@ import {useForegroundRefresh} from './useForegroundRefresh'
 
 export interface ViewProps {
   page: ActivityPageDTO | null
+  leader?: boolean
   loading: boolean
   fetching: boolean
   reason: string
@@ -192,8 +193,8 @@ export function useActivityView(props: ViewProps, canvas: Readonly<Ref<HTMLEleme
       if (source) img.setAttribute('src',source)
     })
   }
-  watch(accountModalClosed, () => void refresh())
-  useForegroundRefresh(() => current() && !!view.value && !locked.value && !props.fetching && !retry.value, () => void refresh())
+  watch(accountModalClosed, () => { if (props.leader !== false) void refresh() })
+  useForegroundRefresh(() => props.leader !== false && current() && !!view.value && !locked.value && !props.fetching && !retry.value, () => void refresh())
 
   function edit(field: string, value: FieldValue): void {
     if (!current() || locked.value || !view.value?.fields.has(field)) return

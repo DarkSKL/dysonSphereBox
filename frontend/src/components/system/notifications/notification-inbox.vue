@@ -42,6 +42,7 @@ import {accountSessionKey, defaultAvatarUrl, requestOpenAccountModal, resolveAva
 import {loadServerAddress, serverAddressReady, serverEffectiveAddress} from '../../../services/system/server'
 import {reopenFeedbackDeepLink} from '../../../services/community/feedback'
 import {fetchForumPublicationReview, forumReviewTarget, forumSelfStudioTarget} from '../../../services/forum/forum'
+import {usePostTarget} from '../../../services/theme/forum-target'
 import {marketRepository} from '../../../services/community/market'
 import type {InboxEntry} from '../../../services/system/notifications'
 import {formatDate, formatErrorMessage} from '../../../utils/format'
@@ -87,6 +88,7 @@ const emit = defineEmits<{
   (event: 'request-clear-read'): void
 }>()
 const router = useRouter()
+const targetForum = usePostTarget()
 const message = useMessage()
 const {pageAnimationsEnabled} = usePageAnimations()
 const {syncForumTitleStylesheet} = useForumTitleStylesheet()
@@ -701,6 +703,7 @@ async function openApprovedForumTarget(entry: InboxEntry): Promise<void> {
   const key = accountSessionKey.value
   if (!review || !key || !hasValidApprovedTarget(review)) return
   const replyId = review.targetType === 'reply' ? review.targetId : 0
+  if (targetForum(key, review.postId, replyId)) { emit('navigate'); return }
   try {
     const failure = await router.push({name: '/community/forum'})
     if (accountSessionKey.value !== key) return
@@ -717,6 +720,7 @@ async function openForumDirectTarget(entry: InboxEntry): Promise<void> {
   const target = parseForumDirectTarget(entry)
   const key = accountSessionKey.value
   if (!target || !key) return
+  if (targetForum(key, target.postId, target.replyId)) { emit('navigate'); return }
   try {
     const failure = await router.push({name: '/community/forum'})
     if (accountSessionKey.value !== key) return

@@ -13,9 +13,11 @@ import (
 	"DysonSphereBox/core/diagnostics"
 	forumHelper "DysonSphereBox/helper/forum"
 	"DysonSphereBox/helper/system/deeplink"
+	"DysonSphereBox/helper/theme/entry"
 	"DysonSphereBox/service"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 
 	"github.com/wailsapp/wails/v2"
@@ -29,6 +31,10 @@ import (
 // 使用：由 Go 程序入口自动调用。
 // 边界：不执行业务初始化；数据库和恢复任务由 App.startup 生命周期处理。
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == entry.Flag {
+		runDesigner()
+		return
+	}
 	singleInstanceID := systemConstant.SingleInstanceID + devSingleInstanceSuffix()
 	// 若主实例已在运行，优先移交前台激活权限并转发 dsbox:// 等启动参数后退出；
 	// 避免开发态（dev 构建标签）在进入 SingleInstanceLock 前因缺少 devserver 环境变量提前失败，
@@ -44,6 +50,8 @@ func main() {
 	diagnostics.Default.BeginSession()
 	log.SetOutput(diagnostics.StandardWriter{})
 	app := NewApp()
+	themes := &service.ServiceGroupApp.ThemeServiceGroup
+	themes.Configure(app.databaseReady, false, "")
 	service.ServiceGroupApp.SystemServiceGroup.ConfigurationService.DatabaseReady = app.databaseReady
 	service.ServiceGroupApp.SystemServiceGroup.DisplayService.DatabaseReady = app.databaseReady
 	service.ServiceGroupApp.SystemServiceGroup.AccountService.DatabaseReady = app.databaseReady
@@ -59,7 +67,7 @@ func main() {
 		Frameless: true,
 		AssetServer: &assetserver.Options{
 			Assets:     assets,
-			Middleware: forumHelper.MediaProxyMiddleware,
+			Middleware: func(next http.Handler) http.Handler { return themes.Middleware(forumHelper.MediaProxyMiddleware(next)) },
 		},
 		Windows: &windows.Options{
 			WebviewUserDataPath:  devWebviewUserDataPath(),

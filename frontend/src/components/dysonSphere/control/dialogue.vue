@@ -7,12 +7,13 @@ import {accountIsAuthenticated, accountUser, resolveAvatarUrl} from '../../../se
 import {serverAddressReady, serverEffectiveAddress} from '../../../services/system/server'
 import {createRenderer} from '../../../pet/renderer/renderer'
 import {Timeline} from '../../../pet/renderer/timeline'
-import {preferences, turns} from '../../../composables/useControlChat'
+import {useChatView} from '../../../composables/useControlChat'
 import {examples} from './examples'
 
 // =============== 演示消息 ===============
 // 说明：仅最后一轮显示等待状态，滚动位置由外层会话页管理。
 defineProps<{waiting: boolean; partial: string | null}>()
+const {preferences, turns} = useChatView()
 
 // =============== 会话头像 ===============
 // 说明：用户头像沿用侧栏的预加载及默认图。历史回复共享一张当前主题下的小球静帧。

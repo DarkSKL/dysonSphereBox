@@ -9861,6 +9861,115 @@ export namespace forward {
 
 }
 
+export namespace library {
+	
+	export class File {
+	    id: string;
+	    revision: number;
+	    content: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new File(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.revision = source["revision"];
+	        this.content = source["content"];
+	    }
+	}
+	export class Review {
+	    ticket: string;
+	    content: string;
+	    missing: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Review(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ticket = source["ticket"];
+	        this.content = source["content"];
+	        this.missing = source["missing"];
+	    }
+	}
+	export class Summary {
+	    id: string;
+	    name: string;
+	    revision: number;
+	    imported: boolean;
+	    updated: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Summary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.revision = source["revision"];
+	        this.imported = source["imported"];
+	        this.updated = source["updated"];
+	    }
+	}
+	export class State {
+	    session: string;
+	    level: number;
+	    online: boolean;
+	    designer: boolean;
+	    appVersion: string;
+	    appTheme: string;
+	    sphereParams: string;
+	    requested: string;
+	    notice: string;
+	    works: Summary[];
+	    drafts: Summary[];
+	    applied?: File;
+	
+	    static createFrom(source: any = {}) {
+	        return new State(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.session = source["session"];
+	        this.level = source["level"];
+	        this.online = source["online"];
+	        this.designer = source["designer"];
+	        this.appVersion = source["appVersion"];
+	        this.appTheme = source["appTheme"];
+	        this.sphereParams = source["sphereParams"];
+	        this.requested = source["requested"];
+	        this.notice = source["notice"];
+	        this.works = this.convertValues(source["works"], Summary);
+	        this.drafts = this.convertValues(source["drafts"], Summary);
+	        this.applied = this.convertValues(source["applied"], File);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace logging {
 	
 	export class Entry {

@@ -38,6 +38,8 @@ interface OrbitalTimelineProps {
   readonly hoveredDevId: string | null
   readonly isDark: boolean
   readonly animationsEnabled: boolean
+  /** 设计器仅排版本地历史，用 SVG 轨道代替 WebGL 并保留画布的键盘控制权。 */
+  readonly staticPreview?: boolean
 }
 
 const props = defineProps<OrbitalTimelineProps>()
@@ -257,7 +259,7 @@ const panX = ref(LEFT_GUTTER)
 const isDragging = ref(false)
 const isScrubbing = ref(false)
 const isCameraAnimating = ref(false)
-const webglSupported = ref(true)
+const webglSupported = ref(!props.staticPreview)
 
 const hoveredNodeId = ref<string | null>(null)
 const pinnedNodeId = ref<string | null>(null)
@@ -1400,7 +1402,7 @@ const handleDocumentVisibilityChange = (): void => {
 }
 
 onMounted(() => {
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  if (!props.staticPreview && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
     prefersReducedMotion.value = reducedMotionQuery.matches
     reducedMotionQuery.addEventListener('change', handleReducedMotionChange)
@@ -1418,8 +1420,10 @@ onMounted(() => {
     resizeObserver = new ResizeObserver(() => syncStageSize(false))
     resizeObserver.observe(stageRef.value)
   }
-  window.addEventListener('keydown', handleWindowKeyDown)
-  document.addEventListener('visibilitychange', handleDocumentVisibilityChange)
+  if (!props.staticPreview) {
+    window.addEventListener('keydown', handleWindowKeyDown)
+    document.addEventListener('visibilitychange', handleDocumentVisibilityChange)
+  }
 })
 
 onActivated(() => {
@@ -1467,7 +1471,7 @@ onBeforeUnmount(() => {
     @click="handleStageClick"
   >
     <!-- Three.js 透明前景 WebGL 画布（复用主壳全局 CosmicBackdrop 背景，专注绘制 3D 主干螺旋、微星尘与分支曲线） -->
-    <canvas ref="canvasRef" class="galaxy-canvas" aria-hidden="true" />
+    <canvas v-if="!staticPreview" ref="canvasRef" class="galaxy-canvas" aria-hidden="true" />
 
     <svg
       class="stage-svg"

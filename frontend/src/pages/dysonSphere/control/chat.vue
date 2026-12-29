@@ -4,7 +4,8 @@ import ChatToolbar from '../../../components/dysonSphere/control/chat-toolbar.vu
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
-import {turns, current, preferences, saveChats, openChat, createBlank, appendTurn, takeOpening} from '../../../composables/useControlChat'
+import {provideIndependentChat, useChatView} from '../../../composables/useControlChat'
+import {useInTheme, useThemeParts, useThemePort} from '../../../services/theme/port'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {useControlPet} from '../../../composables/useControlPet'
 import {dispatchPetCommand, petState} from '../../../services/box-pet'
@@ -17,6 +18,11 @@ definePage({meta: {layout: 'main', title: '主控对话', fullBleed: true, pageT
 // =============== 单栏会话 ===============
 // 说明：缓存页仅维护输入和动效，离开后直接结束模拟等待。
 const router = useRouter()
+const themed = useInTheme()
+const parts = useThemeParts()
+const port = useThemePort()
+const {turns, current, preferences, saveChats, openChat, createBlank, appendTurn, takeOpening} =
+  themed ? provideIndependentChat() : useChatView()
 const {petDock} = usePagePetDock()
 const footer = ref<HTMLElement>()
 const shell = ref<HTMLElement>()
@@ -50,12 +56,16 @@ function finish(): void {
 
 // =============== 历史会话与响应式布局 ===============
 // 说明：以实际工作区宽度决定固定栏或抽屉，避免受到外壳导航栏宽度变化的影响。
-const narrow = ref(false)
+const compact = ref(false)
+// 单独放置会话栏时按用户指定的尺寸展开。未放置结果区时，隐藏的宿主宽度不能决定抽屉位置。
+const narrow = computed(() => themed
+  ? !parts().has('game.chat.history') && (!parts().has('game.chat.results') || compact.value)
+  : compact.value)
 const drawer = ref(false)
 const expanded = computed(() => !narrow.value && preferences.value.expanded)
 const observer = new ResizeObserver(([entry]) => {
   if (!entry.contentRect.width) return
-  narrow.value = entry.contentRect.width < 880
+  compact.value = entry.contentRect.width < 880
   if (!narrow.value) drawer.value = false
 })
 
@@ -83,7 +93,8 @@ async function newChat(): Promise<void> {
     createBlank()
   }
   await nextTick()
-  footer.value?.querySelector('textarea')?.focus({preventScroll: true})
+  const inputArea = port('game.chat.question') ?? port('game.chat.composer') ?? footer.value
+  inputArea?.querySelector('textarea')?.focus({preventScroll: true})
 }
 
 // 只有明确点击主控才返回入口。
@@ -187,7 +198,7 @@ onBeforeUnmount(stopPreview)
 // 说明：缓存恢复时只消费一次入口坐标，没有记录时直接显示空白会话。
 onActivated(async () => {
   if (shell.value) {
-    narrow.value = shell.value.clientWidth < 880
+    compact.value = shell.value.clientWidth < 880
     observer.observe(shell.value)
   }
   if (!current.value) createBlank()
@@ -219,7 +230,7 @@ onActivated(async () => {
   <section ref="shell" class="chat" aria-label="主控对话">
     <ChatHistory :busy="busy" v-if="expanded" class="fixed-history" @select="select" @close="toggleHistory"
       @create="newChat" @settings="settings" @tool="chooseTool" />
-    <n-drawer v-if="narrow && shell" v-model:show="drawer" :to="shell" placement="left" :width="246"
+    <n-drawer v-if="narrow && shell" v-model:show="drawer" :to="themed ? 'body' : shell" placement="left" :width="246"
       :auto-focus="false" :block-scroll="false">
       <ChatHistory :busy="busy" @select="select" @close="toggleHistory" @create="newChat" @settings="settings" @tool="chooseTool" />
     </n-drawer>

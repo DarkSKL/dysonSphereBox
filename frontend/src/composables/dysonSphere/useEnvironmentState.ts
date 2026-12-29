@@ -70,10 +70,10 @@ export type EnvironmentTabId = 'mods' | 'blueprints' | 'saves' | 'mechas' | 'she
 // =============== 环境页状态 ===============
 // 说明：集中维护环境页三标签、搜索词、目录导航、加载态和 Wails 查询结果。
 // 边界：写入操作只在后端真实成功后刷新状态；失败会保留当前列表并向调用弹窗抛出错误。
-export function useEnvironmentState() {
+export function useEnvironmentState(initialTab: EnvironmentTabId = 'mods') {
   const message = useMessage()
   const dialog = useDialog()
-  const activeTab = ref<EnvironmentTabId>('mods')
+  const activeTab = ref<EnvironmentTabId>(initialTab)
   const overview = ref<environment.EnvironmentOverview | null>(null)
   const mods = ref<environment.EnvironmentModItem[]>([])
   const selectedModDetail = ref<environment.EnvironmentModDetail | null>(null)

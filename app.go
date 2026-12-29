@@ -120,6 +120,7 @@ func (a *App) startup(ctx context.Context) {
 	if err == nil {
 		service.ServiceGroupApp.SystemServiceGroup.ApplyStartupDisplayScale(ctx)
 		a.pet.Start(ctx, assets)
+		service.ServiceGroupApp.ThemeServiceGroup.Start(ctx)
 	}
 	close(a.databaseReady)
 	if err == nil {
@@ -275,6 +276,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 // 边界：多人联机断开限时等待避免阻塞退出；关闭失败只记录诊断日志，避免退出流程二次 panic。
 func (a *App) shutdown(ctx context.Context) {
 	a.pet.Stop()
+	service.ServiceGroupApp.ThemeServiceGroup.Shutdown()
 	accountHelper.ConfigureCacheUpdates(nil)
 	service.ServiceGroupApp.SystemServiceGroup.StopNotifications()
 	disconnectDone := make(chan struct{})

@@ -1,19 +1,59 @@
 // =============== 联机页面状态 ===============
 // 说明：共享 Go 投影，编排页面激活、连接恢复与大厅请求；不在前端重建房间或持有账号 token。
 // 逻辑流：恢复投影 => 仅离线时自动连接 => 在线后同步大厅 => 停用时取消订阅，保留房间连接。
-import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch} from 'vue'
+import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch} from 'vue'
 import {accountIsAuthenticated} from '../../services/system/account'
 import * as api from '../../services/community/multiplayer'
 import {parseModerationFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
-import {codeText, type GamePortPreset, type LobbyQuery, type MultiplayerActionResult, type MultiplayerState, type RoomCreateForm, type RoomResolveResult} from '../../types/multiplayer'
+import {codeText, type GamePortPreset, type LobbyQuery, type MultiplayerActionResult, type MultiplayerState, type RoomCreateForm, type RoomResolveResult, type RoomSummary} from '../../types/multiplayer'
 
 const state = ref<MultiplayerState | null>(null)
-const lastAction = ref<{ok: boolean; text: string; moderation?: ModerationFeedback} | null>(null)
+// 改变真实房间的操作跨副本互斥，反馈只交给发起操作的那一份面板。
+const writing = ref(new Set<string>())
 let listenerCount = 0
 let disposeListener: (() => void) | null = null
 
+// =============== 一个真实连接，多份独立大厅 ===============
+// 只有默认排序的第一页接收实时推送。每个可见的默认列表持有一份订阅意向，最后一份离开后才退订。
+const viewers = new Map<symbol, number>()
+let watchQueue = Promise.resolve()
+let connecting: Promise<void> | undefined
+let frontPage: {size: number; promise: Promise<MultiplayerActionResult>} | undefined
+function syncSubscription(force = false) {
+  const request = watchQueue.then(async () => {
+    const wanted = viewers.size > 0
+    if (!wanted || force) frontPage = undefined
+    if (state.value?.connection.state !== 'online') return
+    if (force || wanted !== Boolean(state.value.lobby?.watching)) {
+      const result = await api.watchLobby(wanted)
+      if (result.code === 0) await restore()
+      return result
+    }
+  })
+  watchQueue = request.then(() => undefined, () => undefined)
+  return request
+}
+
+// 共享第一页按当前最大页长读取一次。各控件保留自己的页长，筛选和后续页另取独立回复。
+async function loadFrontPage(): Promise<MultiplayerActionResult> {
+  const size = Math.max(...viewers.values(), 1)
+  while (frontPage) {
+    if (frontPage.size >= size) return frontPage.promise
+    const previous = frontPage
+    await previous.promise
+    if (frontPage === previous) frontPage = undefined
+  }
+  const promise = api.refreshLobby({page: 1, pageSize: size, keyword: '', sort: 'createdAt'})
+  frontPage = {size, promise}
+  const result = await promise
+  // 实时推送持续更新 Go 投影。后挂载的另一个控件无需重复请求同一份第一页。
+  if (frontPage?.promise === promise && (result.code !== 0 || !state.value?.lobby.watching)) frontPage = undefined
+  return result
+}
+
 function applyState(next: MultiplayerState | null): void {
   if (!next || (state.value && next.stateRevision <= state.value.stateRevision)) return
+  if (!next.lobby?.watching || next.connection.state !== 'online' || next.room) frontPage = undefined
   state.value = next
 }
 
@@ -21,18 +61,19 @@ async function restore(): Promise<void> {
   applyState(await api.getMultiplayerState())
 }
 
-// 说明：用户操作反馈使用统一码表，自动恢复不重复弹出错误。
-function report(result: MultiplayerActionResult, successText = ''): boolean {
-  const ok = result.code === 0
-  if (!ok) {
-    const moderation = result.code === 20212 ? parseModerationFeedback(result.data, 'MODERATION_KEYWORD_BLOCKED') : null
-    lastAction.value = {ok, text: moderation?.reason || codeText(result.code, result.msg), moderation: moderation ?? undefined}
-  }
-  else if (successText) lastAction.value = {ok, text: successText}
-  return ok
-}
-
 export function useMultiplayerState() {
+  const lastAction = ref<{ok: boolean; text: string; moderation?: ModerationFeedback} | null>(null)
+  // 说明：用户操作反馈使用统一码表，自动恢复不重复弹出错误。
+  function report(result: MultiplayerActionResult, successText = ''): boolean {
+    const ok = result.code === 0
+    if (!ok) {
+      const moderation = result.code === 20212 ? parseModerationFeedback(result.data, 'MODERATION_KEYWORD_BLOCKED') : null
+      lastAction.value = {ok, text: moderation?.reason || codeText(result.code, result.msg), moderation: moderation ?? undefined}
+    }
+    else if (successText) lastAction.value = {ok, text: successText}
+    return ok
+  }
+
   const resolved = ref<RoomResolveResult | null>(null)
   const active = ref(false)
   const localPending = ref(new Set<string>())
@@ -40,6 +81,8 @@ export function useMultiplayerState() {
   const lobbyReady = ref(false)
   const lobbyError = ref('')
   const lobbyLoading = ref(false)
+  const viewer = Symbol('lobby')
+  const lobbyPage = shallowRef<{list: RoomSummary[]; total: number}>()
   let resolveRevision = 0
   let resolveInFlight = false
   const queuedResolve = ref<{target: string; revision: number} | null>(null)
@@ -54,7 +97,7 @@ export function useMultiplayerState() {
   const room = computed(() => state.value?.room ?? null)
   const isHost = computed(() => room.value?.role === 'host')
   const pending = computed(() => {
-    const next = new Set([...state.value?.pending ?? [], ...localPending.value])
+    const next = new Set([...state.value?.pending ?? [], ...writing.value, ...localPending.value])
     if (queuedResolve.value) next.add('resolveRoom')
     return next
   })
@@ -86,15 +129,13 @@ export function useMultiplayerState() {
   async function run(name: string, action: () => Promise<MultiplayerActionResult>, successText = '', silent = false): Promise<MultiplayerActionResult | null> {
     if (!online.value && name !== 'connect') return null
     if (pending.value.has(name)) return null
-    localPending.value = new Set(localPending.value).add(name)
+    writing.value = new Set(writing.value).add(name)
     try {
       const result = await action()
       if (!silent) report(result, successText)
       return result
     } finally {
-      const next = new Set(localPending.value)
-      next.delete(name)
-      localPending.value = next
+      writing.value.delete(name)
     }
   }
 
@@ -105,9 +146,10 @@ export function useMultiplayerState() {
   }
 
   async function connect(silent = false): Promise<void> {
+    if (connecting) return connecting
     if (state.value?.connection.state !== 'offline' && state.value) return
-    await run('connect', api.connectMultiplayer, '', silent)
-    await restore()
+    connecting = run('connect', api.connectMultiplayer, '', silent).then(restore)
+    try { await connecting } finally { connecting = undefined }
   }
 
   async function create(form: RoomCreateForm): Promise<boolean> {
@@ -196,30 +238,30 @@ export function useMultiplayerState() {
   function refreshLobby(force = false): Promise<void> {
     const revision = ++syncRevision
     lobbyReady.value = false
+    lobbyPage.value = undefined
+    if (online.value && active.value && !room.value && liveLobby.value) viewers.set(viewer, query.pageSize)
+    else viewers.delete(viewer)
     lobbyLoading.value = online.value && active.value && !room.value
     lobbyError.value = ''
     lobbyQueue = lobbyQueue.then(async () => {
       if (revision !== syncRevision || !online.value) return
       const browsing = active.value && !room.value
-      const watchOn = browsing && liveLobby.value
-      // 说明：state.lobby.watching 是后端最近一次成功回复的记忆，不是服务端权威态；
-      // 只在“订阅意图”与“已确认态”不一致时发送，房间内或页面停用时不声明、不重复退订。
-      const confirmed = state.value?.lobby?.watching ?? false
-      const needWatch = watchOn !== confirmed || (force && browsing)
-      if (needWatch) {
-        const watchResult = await api.watchLobby(watchOn)
-        if (revision !== syncRevision || !online.value) return
-        // 20009 等失败不更新确认态，等下一次意图变化或人工刷新再对齐，避免毫秒级紧循环重试。
-        if (watchResult.code !== 0) {
-          lobbyError.value = codeText(watchResult.code, watchResult.msg)
-          return
-        }
+      const watchResult = await syncSubscription(force && browsing)
+      if (revision !== syncRevision || !online.value) return
+      if (watchResult && watchResult.code !== 0) {
+        lobbyError.value = codeText(watchResult.code, watchResult.msg)
+        return
       }
       if (!browsing) return
-      const result = await run('lobbyList', () => api.refreshLobby({...query}), '', true)
+      const live = liveLobby.value
+      const result = live ? await loadFrontPage() : await api.readLobbyPage({...query})
       if (revision !== syncRevision) return
-      if (result && result.code !== 0) lobbyError.value = codeText(result.code, result.msg)
-      lobbyReady.value = !!result && result.code === 0
+      if (result.code !== 0) lobbyError.value = codeText(result.code, result.msg)
+      else if (!live) {
+        const data = result.data as {list?: RoomSummary[]; total?: number} | null
+        lobbyPage.value = {list: data?.list ?? [], total: data?.total ?? 0}
+      }
+      lobbyReady.value = result.code === 0
     }).finally(() => {
       if (revision === syncRevision) lobbyLoading.value = false
     })
@@ -270,6 +312,8 @@ export function useMultiplayerState() {
   onDeactivated(() => { active.value = false })
   onBeforeUnmount(() => {
     active.value = false
+    syncRevision++
+    if (viewers.delete(viewer) && viewers.size === 0) void syncSubscription()
     clearResolved()
     if (--listenerCount === 0 && disposeListener) {
       disposeListener()
@@ -279,7 +323,7 @@ export function useMultiplayerState() {
 
   return {
     state, lastAction, resolved, online, admissionEnabled, room, isHost, pending, roomBusy,
-    query, liveLobby, lobbyReady, lobbyLoading, lobbyError, gamePortPresets, gamePortPresetsLoading,
+    query, liveLobby, lobbyReady, lobbyPage, lobbyLoading, lobbyError, gamePortPresets, gamePortPresetsLoading,
     connect, refreshLobby, clearResolved, create, resolve, join, invite, leave, close, kick, retry, refreshGamePortPresets,
   }
 }

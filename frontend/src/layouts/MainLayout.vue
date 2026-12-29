@@ -4,6 +4,7 @@ import {
   List,
   Minus,
   Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Square,
@@ -11,7 +12,7 @@ import {
   X,
 } from '@lucide/vue'
 import {type MessageReactive, useMessage} from 'naive-ui'
-import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch} from 'vue'
 import {useRoute} from 'vue-router'
 import {Quit, WindowMinimise, WindowToggleMaximise} from '../../wailsjs/runtime/runtime'
 import AppUpdateDialog from '../components/system/app-update-dialog.vue'
@@ -31,6 +32,17 @@ import {
 import {setTutorialOverlayBlocked, usePageTutorial} from '../composables/usePageTutorial'
 import {usePreloadedAvatar} from '../composables/usePreloadedAvatar'
 import {useThemeMode} from '../composables/useThemeMode'
+import {usePersonalThemes} from '../composables/theme/usePersonalThemes'
+import {providePostTargets} from '../services/theme/forum-target'
+import ThemeWallpaper from '../components/theme/ThemeWallpaper.vue'
+import ThemeTitleBar from '../components/theme/ThemeTitleBar.vue'
+import {titleHeight} from '../services/theme/title-bar'
+import type {TitleCommand} from '../services/theme/types'
+import {contentPaint} from '../services/theme/layout'
+import {hasPaint, windowPainted} from '../services/theme/background'
+import {wallpaperText} from '../services/theme/wallpaper-color'
+import {hasWallpaperKey} from '../services/theme/port'
+import {modOperations} from '../services/dysonSphere/mod/installed-mod-repository'
 import {formatErrorMessage} from '../utils/format'
 import RailPet from '../components/layout/rail-pet.vue'
 import AccountModal from '../components/system/account/account-modal.vue'
@@ -205,6 +217,34 @@ const {
   consumeAppUpdateAutoPrompt,
 } = useAppUpdateState()
 const {isDarkMode, isSavingThemeMode, loadThemeMode, toggleThemeMode} = useThemeMode()
+// 个人主题的视口在工作区内，窗口控制、我的主题和账号门禁始终属于主程序。
+const ThemeLibrary = defineAsyncComponent(() => import('../components/theme/ThemeLibrary.vue'))
+const ThemeStage = defineAsyncComponent(() => import('../components/theme/ThemeStage.vue'))
+const notificationCenter = ref<InstanceType<typeof NotificationCenter>>()
+providePostTargets()
+const personal = usePersonalThemes({
+  sponsor: handleSponsorEntry,
+  notifications: () => notificationCenter.value?.togglePanel(),
+  toggleMode: () => { void toggleThemeMode().catch(e => message.error(formatErrorMessage(e))) },
+})
+const {open: themesOpen, theme: personalTheme, session: themeSession, custom: customLayout, activePage} = personal
+const wallpaper = computed(() => windowPainted(personalTheme.value ?? undefined, activePage.value))
+const autoInk = ref<string>()
+provide(hasWallpaperKey, () => wallpaper.value || hasPaint(personalTheme.value ?? undefined) || personalTheme.value?.style?.backgroundOpacity === 0)
+// 壁纸独立铺在整窗底层，原生页面和自定义页面都只设置内容外观。
+const nativePageStyle = computed(() => {
+  const theme = personalTheme.value
+  if (customLayout.value || !theme) return
+  return {...contentPaint(theme.style), '--home-scene-opacity': theme.style?.backgroundOpacity}
+})
+// 安装任务属于设备。即使新主题没有模组列表，也能从固定标题栏回到原有冲突处理流程。
+const installerHint = computed(() => {
+  const tasks = modOperations.operations.value
+  const conflicts = tasks.filter(task => task.progress.state === 'conflict').length
+  if (conflicts) return conflicts + ' 项模组冲突'
+  const running = tasks.find(task => task.requesting || task.progress.state === 'running')
+  return running ? '模组处理中 ' + Math.round(running.progress.percent || 0) + '%' : ''
+})
 const {syncAutoDisplayScale} = useDisplayScale()
 let disposeDisplayScaleShortcuts: (() => void) | null = null
 let activeScaleToast: MessageReactive | null = null
@@ -264,7 +304,7 @@ const handleRetryAccountBootstrap = async (): Promise<void> => {
   }
 }
 const scheduleAutoGlobalTutorial = (): void => {
-  if (isAccountModalOpen.value || isUpdateDialogOpen.value || sponsorModalOpen.value) {
+  if (isAccountModalOpen.value || isUpdateDialogOpen.value || sponsorModalOpen.value || themesOpen.value || customLayout.value) {
     pendingAutoGlobalTutorial = true
     return
   }
@@ -283,17 +323,19 @@ watch(
     announcements.pending,
     announcements.directDetailOpen,
     announcements.historyDetailOpen,
+    themesOpen,
+    customLayout,
   ],
-  ([accountOpen, updateOpen, sponsorOpen, annOpen, annPending, annDirect, annHistory]) => {
+  ([accountOpen, updateOpen, sponsorOpen, annOpen, annPending, annDirect, annHistory, libraryOpen, layoutChanged]) => {
     setTutorialOverlayBlocked(Boolean(
-      accountOpen || updateOpen || sponsorOpen || annOpen || annPending || annDirect || annHistory,
+      accountOpen || updateOpen || sponsorOpen || annOpen || annPending || annDirect || annHistory || libraryOpen || layoutChanged,
     ))
   },
   {immediate: true},
 )
 
-watch([isAccountModalOpen, isUpdateDialogOpen, sponsorModalOpen], ([accountOpen, updateOpen, sponsorOpen]) => {
-  if (accountOpen || updateOpen || sponsorOpen) {
+watch([isAccountModalOpen, isUpdateDialogOpen, sponsorModalOpen, themesOpen, customLayout], ([accountOpen, updateOpen, sponsorOpen, libraryOpen, layoutChanged]) => {
+  if (accountOpen || updateOpen || sponsorOpen || libraryOpen || layoutChanged) {
     if (autoGlobalTutorialInFlight.value) {
       pendingAutoGlobalTutorial = true
     }
@@ -310,6 +352,7 @@ watch([isAccountModalOpen, isUpdateDialogOpen, sponsorModalOpen], ([accountOpen,
 const isOnGlobalSettingsPage = computed(() => route.path === '/system/settings')
 const isUpdateAutoPromptBlocked = computed(() => (
   isAccountModalOpen.value
+  || themesOpen.value
   || sponsorModalOpen.value
   || isTutorialRunning.value
   || autoGlobalTutorialInFlight.value
@@ -459,7 +502,7 @@ const guardLockedEntry = (event: MouseEvent, entry: {readonly requiresAuth?: boo
   isAccountModalOpen.value = true
 }
 
-const title = computed(() => route.meta.title || '戴森球盒子')
+const title = computed(() => activePage.value?.title || route.meta.title || '戴森球盒子')
 const themeToggleTitle = computed(() => (isDarkMode.value ? '切换到日间模式' : '切换到夜间模式'))
 
 // 说明：启动超时、网络短暂不可达或离线待验证时，窗口聚焦或网络恢复触发账号自愈，并按退避策略补检此前失败的应用更新检查；
@@ -547,23 +590,40 @@ const closeWindow = (): void => {
   }
   Quit()
 }
+
+// 顶部栏只提供已注册的操作，沿用原生入口的过渡动画、任务提示及退出确认。
+function runTitleCommand(type: TitleCommand, event: MouseEvent) {
+  switch (type) {
+    case 'themes': return personal.openLibrary()
+    case 'toggleMode': return handleThemeToggle(event)
+    case 'version': return openUpdateDialog()
+    case 'minimize': return minimizeWindow()
+    case 'maximize': return toggleMaximizeWindow()
+    case 'close': return closeWindow()
+    case 'task': return personal.navigate({route:'game.mods'})
+    case 'settings': case 'account': case 'sponsor': case 'notifications': return personal.navigate({action:type})
+  }
+}
 </script>
 
 <template>
-  <div class="app-shell" :class="{'is-global-context': !currentWorkspace, 'is-sidebar-collapsed': isSidebarCollapsed}">
+  <div class="app-shell" :class="{'is-global-context': !currentWorkspace, 'is-sidebar-collapsed': isSidebarCollapsed,
+    'has-custom-layout': customLayout, 'has-custom-wallpaper': wallpaper}" :style="wallpaper ? wallpaperText(autoInk) : undefined">
     <!-- ~ 动态宇宙背景 -->
     <!-- * 说明：铺满整窗的简洁深空场景：双层柔光星云、三层视差星点与偶发流星，配色与首页戴森球场景同源 -->
     <!-- * 交互：纯装饰层；快捷栏、侧边栏、标题栏以半透明底色叠在其上 -->
     <!-- * 依赖：CosmicBackdrop 组件与 useCosmicBackdrop 渲染循环 -->
     <!-- * 边界：首页场景为不透明画布，会覆盖内容区内的这一层；窗口隐藏时暂停绘制 -->
-    <CosmicBackdrop />
+    <CosmicBackdrop v-if="!wallpaper && !customLayout" />
+    <ThemeWallpaper v-else-if="personalTheme" :theme="personalTheme" :page="activePage" @ink="autoInk = $event"
+      :media="{session: themeSession, work: personal.state.value?.applied?.id}" @error="message.warning($event)" />
 
     <!-- ~ 快捷入口栏 -->
     <!-- * 说明：快捷栏承载用户、游戏切换、全局页面和全局设置入口 -->
     <!-- * 交互：点击游戏标签切换到对应首页；全局页面不占用游戏第二层菜单 -->
     <!-- * 依赖：依赖游戏注册表、全局导航入口、Vue Router 与本地图标组件 -->
     <!-- * 边界：会话信息不可用时头像仍可打开登录弹窗；当前仅支持戴森球计划 -->
-    <aside class="app-quick-rail" aria-label="快捷入口">
+    <aside v-show="!customLayout" class="app-quick-rail" aria-label="快捷入口">
       <!-- ~ 账号头像入口与自动登录星环 -->
       <!-- * 说明：圆形头像承载账号入口，外圈星环与角标直观呈现自动登录验证、离线重连、核验锁定与异常提醒 -->
       <!-- * 交互：点击打开账号弹窗；悬停提示随真实会话阶段变化；自动登录完成后播放一次性星环锁定确认 -->
@@ -722,11 +782,15 @@ const closeWindow = (): void => {
 
     <AccountModal :open="isAccountModalOpen" @close="isAccountModalOpen = false; notifyAccountModalClosed()" />
     <SponsorModal />
+    <ThemeLibrary v-if="themesOpen" :key="themeSession" :state="personal.state.value" :loading="personal.busy.value" :current-page="activePage?.id"
+      :error="personal.error.value" :authenticated="isAccountAuthenticated" @close="themesOpen = false"
+      @refresh="personal.reload" @login="themesOpen = false; handleUserEntry()"
+      @sponsor="themesOpen = false; handleSponsorEntry()" @navigate="personal.navigate" />
     <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !sponsorModalOpen" @close="announcements.close" />
     <AnnouncementDetailModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !sponsorModalOpen && !announcements.open.value" />
     <AppUpdateDialog v-model:show="isUpdateDialogOpen" />
 
-    <section class="app-workspace">
+    <section class="app-workspace" :style="personalTheme ? {'--app-header-height': titleHeight(personalTheme.titleBar) + 'px'} : undefined">
       <!-- ~ 消息中心挂载层 -->
       <!-- * 说明：右侧面板与页面内容叠放，顶部对齐标题栏下沿 -->
       <!-- * 交互：面板范围外的页面仍接收鼠标操作 -->
@@ -739,13 +803,23 @@ const closeWindow = (): void => {
       <!-- * 交互：标题空白区可拖动窗口；右侧按钮调用主题与 Wails 窗口 API -->
       <!-- * 依赖：依赖 route.meta.title、useThemeMode 与 runtime 控制方法 -->
       <!-- * 边界：所有可点击控件均禁止窗口拖动，保留既有教程选择器 -->
-      <header class="app-header">
+      <ThemeTitleBar v-if="personalTheme" mode="live" :bar="personalTheme.titleBar" :wallpaper="wallpaper" :ink="wallpaper ? autoInk : undefined"
+        :title="title" :version="appVersion" :task="installerHint" :update="hasAvailableAppUpdate"
+        :expanded="themesOpen" :dark="isDarkMode" :busy="isSavingThemeMode" @run="runTitleCommand">
+        <template #notifications="{label}">
+          <NotificationCenter ref="notificationCenter" :mount-target="notificationLayer" :trigger-label-visible="label"
+            :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || isUpdateDialogOpen || sponsorModalOpen || announcements.open.value || announcements.pending.value || announcements.directDetailOpen.value" />
+        </template>
+      </ThemeTitleBar>
+      <header v-else class="app-header">
         <div class="app-drag-region">
           <span class="app-header-root">DSBOX</span>
           <span class="app-header-divider" aria-hidden="true">/</span>
           <span class="app-header-title" data-tour="main-header-title">{{ title }}</span>
         </div>
         <div class="app-window-controls">
+          <button v-if="installerHint" type="button" class="theme-task-button" title="前往模组页查看任务和待处理冲突"
+            @click="personal.navigate({route: 'game.mods'})">{{ installerHint }}</button>
           <button
             type="button"
             v-if="hasAvailableAppUpdate"
@@ -760,9 +834,15 @@ const closeWindow = (): void => {
           </button>
           <span v-else class="app-version-pill">{{ appVersion }}</span>
           <NotificationCenter
+            ref="notificationCenter"
             :mount-target="notificationLayer"
             :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || isUpdateDialogOpen || sponsorModalOpen || announcements.open.value || announcements.pending.value || announcements.directDetailOpen.value"
           />
+          <!-- ~ 独立于用户画布的恢复入口，不注册快捷键 -->
+          <button class="theme-toggle-button personal-theme-button" type="button" title="我的主题" aria-label="我的主题"
+            aria-haspopup="dialog" :aria-expanded="themesOpen" @click="personal.openLibrary">
+            <Palette :size="17" :stroke-width="1.85" />
+          </button>
           <!-- ~ 日夜模式切换 -->
           <!-- * 说明：在窗口工具栏中提供主题切换入口 -->
           <!-- * 交互：点击后从按钮中心揭示新主题，并将选择保存到系统配置 -->
@@ -800,7 +880,7 @@ const closeWindow = (): void => {
       </header>
 
       <div class="app-workspace-body">
-        <aside v-if="currentWorkspace" class="app-sidebar">
+        <aside v-if="currentWorkspace && !customLayout" class="app-sidebar">
           <!-- ~ 工作区选项 -->
           <!-- * 说明：只渲染当前工作区注册的数据，将游戏与社区的路由选项分开维护 -->
           <!-- * 交互：选择工作区选项后跳转页面，高亮容器移动至当前路由入口 -->
@@ -858,13 +938,16 @@ const closeWindow = (): void => {
         </aside>
 
         <section class="app-main-column">
-          <main class="app-page-host">
+          <main class="app-page-host" :style="nativePageStyle">
             <!-- ~ 工作区登录门禁 -->
             <!-- * 说明：账号验证通过后才挂载社区内容。 -->
             <!-- * 交互：直接访问或失去会话时使用统一账号窗口。 -->
             <!-- * 依赖：导航注册表和已验证的会话键。 -->
             <!-- * 边界：门禁关闭时不会保留受限内容。 -->
-            <slot v-if="workspaceAllowed" />
+            <ThemeStage v-if="workspaceAllowed && customLayout && personalTheme" :key="personal.revision.value"
+              :theme="personalTheme" mode="live" :page-id="activePage?.id" :media="{session: themeSession, work: personal.state.value?.applied?.id}"
+              @target="personal.navigate" @notice="message.warning($event)" @failed="personal.restore"><slot /></ThemeStage>
+            <slot v-else-if="workspaceAllowed" />
             <section v-else class="workspace-auth-gate" aria-labelledby="workspace-auth-title">
               <h1 id="workspace-auth-title">{{ currentWorkspace?.label || '社区' }}</h1>
               <p v-if="isRetryingAccountBootstrap || (!accountSessionReady && !isWorkspaceGateError)">
@@ -909,6 +992,22 @@ const closeWindow = (): void => {
 
 .app-shell.is-global-context {
   --app-sidebar-width: 0px;
+}
+
+.app-shell.has-custom-layout .app-workspace { left: 0; }
+.app-shell.has-custom-layout { --app-sidebar-width: 0px; }
+.app-shell.has-custom-layout, .app-shell.has-custom-wallpaper { isolation: isolate; background: var(--ds-bg-app); }
+.app-shell.has-custom-wallpaper .app-quick-rail, .app-shell.has-custom-wallpaper .app-sidebar {
+  --ds-nav-text: var(--wallpaper-ink, var(--ds-text-primary));
+  --ds-text-muted: color-mix(in srgb, var(--wallpaper-ink, var(--ds-text-primary)) 82%, transparent);
+  background: color-mix(in srgb, var(--wallpaper-edge, var(--ds-bg-app)) 24%, transparent);
+  backdrop-filter: none;
+}
+.theme-task-button {
+  --wails-draggable: no-drag;
+  color: var(--ds-brand); font-size: 12px; border-radius: 3px; padding: 5px 9px; white-space: nowrap; cursor: pointer;
+  background: color-mix(in srgb,var(--ds-brand) 9%,transparent);
+  &:hover { background: var(--ds-hover-bg); }
 }
 
 .app-workspace {

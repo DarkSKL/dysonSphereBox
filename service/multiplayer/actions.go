@@ -92,6 +92,12 @@ func (c *controller) lobbyList(req mpAPI.LobbyListRequest) ActionResult {
 	return result
 }
 
+// lobbyPage 职责：读取独立列表；使用：单个控件有自己的查询条件时；边界：同一连接、同一协议和准入检查，不写入 c.lobby。
+func (c *controller) lobbyPage(req mpAPI.LobbyListRequest) ActionResult {
+	var reply mpAPI.LobbyListReply
+	return c.request("lobbyPage", mpConstant.OpLobbyList, req, &reply)
+}
+
 // 职责：切换大厅订阅；使用：页面激活和停用；边界：仅订阅状态变化时补发投影。
 func (c *controller) lobbyWatch(on bool) ActionResult {
 	result := c.request("lobbyWatch", mpConstant.OpLobbyWatch, mpAPI.LobbyWatchRequest{On: on}, nil)

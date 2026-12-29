@@ -16,6 +16,7 @@ import (
 	"DysonSphereBox/service/multiplayer"
 	"DysonSphereBox/service/sponsor"
 	"DysonSphereBox/service/system"
+	"DysonSphereBox/service/theme"
 )
 
 // ServiceGroupApp 是 Wails 绑定服务的全局聚合实例。
@@ -51,6 +52,8 @@ type ServiceGroup struct {
 	CommunityServiceGroup community.ServiceGroup
 	// SponsorServiceGroup 职责：聚合赞助核验、建链与订单认领桥接服务；使用：根注册器；边界：注册时不访问服务器。
 	SponsorServiceGroup sponsor.ServiceGroup
+	// ThemeServiceGroup 职责：聚合个人主题能力；使用：主窗口和设计器；边界：注册时不接触任何作品。
+	ThemeServiceGroup theme.ServiceGroup
 }
 
 // RegisterServices 返回需要绑定到 Wails 的全部服务实例。
@@ -72,5 +75,6 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.CoCreatorServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.CommunityServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.SponsorServiceGroup.RegisterServices()...)
+	services = append(services, ServiceGroupApp.ThemeServiceGroup.RegisterServices()...)
 	return services
 }

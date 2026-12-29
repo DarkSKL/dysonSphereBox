@@ -29,6 +29,7 @@ const {
   roomBusy,
   query,
   lobbyReady,
+  lobbyPage,
   lobbyLoading,
   lobbyError,
   gamePortPresets,
@@ -261,6 +262,7 @@ function closeRoom(): void {
         <div v-else key="lobby" class="mp-stage-frame">
           <div class="mp-stage-view">
             <LobbyBrowser
+              :page-data="lobbyPage"
               :admission-enabled="admissionEnabled"
               :state="state"
               :query="query"

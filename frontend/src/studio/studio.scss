@@ -1,0 +1,77 @@
+// 设计器工作台沿用主窗口色板。通用规则只作用于工作台自身，不影响用户图层。
+.studio-window, .studio-dialog {
+  --studio-guide: var(--ds-brand);
+  --studio-rule: var(--ds-border-default);
+  --studio-faint: var(--ds-border-subtle);
+  --studio-side: var(--ds-bg-panel-elevated);
+  --studio-base: var(--ds-bg-panel);
+  --studio-active: color-mix(in srgb, var(--ds-brand) 10%, transparent);
+  color: var(--ds-text-primary); font: 13px/1.5 var(--ds-font-ui);
+  box-sizing: border-box; background: var(--studio-base); user-select: none;
+  .studio-btn, .studio-ico {
+    display: inline-flex; flex: none; align-items: center; justify-content: center; box-sizing: border-box;
+    min-height: 28px; border-radius: 4px; font-size: 13px; cursor: pointer; gap: 6px;
+    padding: 4px 9px; white-space: nowrap; color: var(--ds-text-secondary);
+    border: 1px solid transparent; background: none; transition: background-color .12s, color .12s;
+    &:not(:disabled):hover { background: var(--ds-hover-bg); color: var(--ds-brand); }
+    &:not(:disabled).active { background: var(--studio-active); color: var(--ds-brand); }
+    &.line { border-color: var(--studio-rule); }
+    &:focus-visible { outline: 1px solid var(--ds-brand); }
+    &:disabled { color: var(--ds-text-disabled); cursor: default; }
+    &:not(:disabled).primary { background: var(--ds-brand); color: var(--ds-brand-contrast-text); &:hover { background: var(--ds-brand-hover); } }
+    &:not(:disabled).danger:hover { color: var(--ds-error); }
+    svg { flex: none; stroke-width: 1.7; }
+  }
+  .studio-ico { padding: 0; width: 28px; height: 28px; }
+  .studio-sep { height: 16px; width: 1px; background: var(--studio-rule); flex: none; margin: 0 5px; }
+  .studio-grow { flex: 1; }
+  .studio-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .studio-stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .studio-muted { font-size: 12px; color: var(--ds-text-secondary); font-weight: 400; }
+  .studio-num { font: 12px var(--ds-font-display); font-variant-numeric: tabular-nums; }
+  .studio-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .studio-tabs {
+    display: flex; gap: 2px; align-items: stretch; flex: none; height: 45px; padding: 0 10px;
+    border-bottom: 1px solid var(--studio-rule); background: var(--studio-side);
+    button {
+      flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; padding: 0 3px; cursor: pointer;
+      color: var(--ds-text-secondary); font-size: 13px; white-space: nowrap; border-block: 2px solid transparent;
+      &:hover { color: var(--ds-text-primary); }
+      &.active { color: var(--ds-brand); border-bottom-color: var(--ds-brand); font-weight: 600; }
+    }
+  }
+  .studio-scroll { overflow: auto; min-height: 0; flex: 1; overscroll-behavior: contain; scrollbar-width: thin; }
+  .studio-empty { padding: 32px 17px; color: var(--ds-text-muted); font-size: 12px; text-align: center; line-height: 1.8; }
+  .studio-group {
+    padding: 13px 14px 15px; border-bottom: 1px solid var(--studio-faint); min-width: 0;
+    > summary { display: flex; align-items: center; justify-content: space-between; list-style: none; cursor: pointer; font-weight: 600; }
+    > summary::after { content: ''; width: 6px; height: 6px; border: solid var(--ds-text-muted); border-width: 0 1px 1px 0; transform: rotate(-45deg); margin-right: 5px; }
+    &[open] > summary { margin-bottom: 13px; &::after { transform: rotate(45deg); } }
+    > h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+  }
+  .studio-fields {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px;
+    .wide { grid-column: 1 / -1; }
+  }
+  .studio-field {
+    display: flex; flex-direction: column; align-items: stretch; gap: 5px; font-size: 12px;
+    color: var(--ds-text-secondary); min-width: 0;
+    > span:first-child { display: flex; align-items: center; gap: 5px; min-height: 17px; }
+  }
+  .studio-input {
+    min-width: 0; width: 100%; box-sizing: border-box; font: 12px/1.5 var(--ds-font-ui); background: var(--studio-base);
+    color: var(--ds-text-primary); padding: 5px 8px; border-radius: 3px; border: 1px solid var(--studio-rule); outline: none;
+    height: 30px; user-select: text;
+    &:focus { border-color: var(--ds-brand); }
+    &[type="number"] { font-family: var(--ds-font-display); font-variant-numeric: tabular-nums; }
+    &:disabled { color: var(--ds-text-disabled); }
+  }
+  select.studio-input { padding-left: 5px; cursor: pointer; }
+  textarea.studio-input { min-height: 58px; height: auto; resize: vertical; }
+  .studio-check { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; input { accent-color: var(--ds-brand); } }
+}
+.studio-dialog {
+  width: min(660px, 88vw); border: 1px solid var(--studio-rule); border-radius: 6px; box-shadow: 0 12px 48px #0004;
+  padding: 20px 24px; background: var(--studio-side);
+  h3 { font-weight: 600; margin: 0; font-size: 16px; }
+}

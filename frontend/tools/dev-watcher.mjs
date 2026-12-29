@@ -4,6 +4,7 @@ import {createServer} from 'node:net';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {cleanupViteLockForPid, pruneStaleViteDevLocks} from './vite-lock.mjs';
+import './build-theme-entry.mjs';
 
 // 文件职责：预备悬浮页并桥接原生 wails dev 与 Vite 开发服务器。
 // 使用：配置于 wails.json 的 frontend:dev:watcher，在直接运行 wails dev 时自动生效。

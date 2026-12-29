@@ -1,4 +1,4 @@
-import {computed, ref, watch} from 'vue'
+import {computed, inject, provide, ref, watch, type InjectionKey, type Ref} from 'vue'
 import {examples, type ExampleKey} from '../components/dysonSphere/control/examples'
 import {verifiedAccountSession} from '../services/system/account'
 import {dispatchPetCommand} from '../services/box-pet'
@@ -78,7 +78,11 @@ export function removeChat(id: string): void {
 
 // 空会话直接在会话页编辑。首条提问生成默认标题，保留用户提前设置的名称。
 export function createBlank(): void {
-  sessions.value.unshift({id: crypto.randomUUID(), title: '新对话', pinned: false, turns: []})
+  sessions.value.unshift(blankSession())
+}
+
+function blankSession(): Session {
+  return {id: crypto.randomUUID(), title: '新对话', pinned: false, turns: []}
 }
 
 // 首条消息和输入框起点通过内存交接，不放入路由地址。
@@ -97,13 +101,91 @@ export function takeOpening() {
 // 手动输入示例问题也能命中相同的本地演示。
 export function appendTurn(question: string, tool?: ExampleKey): void {
   if (!current.value) return
-  if (!turns.value.length && current.value.title === '新对话') {
-    current.value.title = Array.from(question.replace(/\s+/g, ' ')).slice(0, 60).join('')
+  writeTurn(current.value, question, tool)
+  saveChats()
+  dispatchPetCommand({type: 'wake'})
+}
+
+function writeTurn(item: Session, question: string, tool?: ExampleKey): void {
+  if (!item.turns.length && item.title === '新对话') {
+    item.title = Array.from(question.replace(/\s+/g, ' ')).slice(0, 60).join('')
   }
   tool ??= (Object.keys(examples) as ExampleKey[]).find(key => examples[key].question === question)
   const example = tool && examples[tool]
   const reply = example?.reply ?? '收到，工程师。当前是演示模式，可以从「工具」里选一个示例，看看调用过程。'
-  turns.value.push({question, tool, reply})
-  saveChats()
-  dispatchPetCommand({type: 'wake'})
+  item.turns.push({question, tool, reply})
+}
+
+// =============== 主题内的独立会话视图 ===============
+// 说明：每份对话控件单独选择历史、保存未发送的输入、调整面板状态。确认发送后才进入账号历史。
+// 边界：只有官方会话页消费主控入口的首轮消息，不能让任意一个嵌入的控件抢走它。
+interface ChatView {
+  sessions: Readonly<Ref<Session[]>>
+  current: Readonly<Ref<Session | undefined>>
+  turns: typeof turns
+  preferences: typeof preferences
+  saveChats: typeof saveChats
+  openChat: typeof openChat
+  createBlank: typeof createBlank
+  removeChat: typeof removeChat
+  appendTurn: typeof appendTurn
+  takeOpening: typeof takeOpening
+}
+const defaultChat: ChatView = {
+  sessions, current, turns, preferences, saveChats, openChat, createBlank, removeChat, appendTurn, takeOpening,
+}
+const chatKey: InjectionKey<ChatView> = Symbol('chat-view')
+
+export function useChatView(): ChatView {
+  return inject(chatKey, defaultChat)
+}
+
+export function provideIndependentChat(): ChatView {
+  const local = ref<Session[]>([])
+  const selected = ref('')
+  const settings = ref({...preferences.value})
+  const changed = (item: Session) => Boolean(item.turns.length || item.pinned || item.title !== '新对话')
+  const history = computed(() => [...local.value, ...sessions.value.filter(changed)])
+  const active = computed(() => history.value.find(item => item.id === selected.value))
+
+  function create() {
+    const item = blankSession()
+    local.value.unshift(item)
+    selected.value = item.id
+  }
+  watch(chatScope, () => {
+    local.value = []
+    settings.value = {...preferences.value}
+    create()
+  }, {immediate: true, flush: 'sync'})
+
+  // 说明：沿用官方记录的对象身份，避免已选中的输入缓冲失效。新记录追加在当前官方会话之后。
+  function persist() {
+    const logged = local.value.filter(changed)
+    if (logged.length) {
+      sessions.value.splice(Math.min(1, sessions.value.length), 0, ...logged)
+      local.value = local.value.filter(item => !logged.includes(item))
+    }
+    saveChats()
+  }
+
+  const view: ChatView = {
+    sessions: history, current: active, turns: computed(() => active.value?.turns ?? []),
+    preferences: settings, saveChats: persist, createBlank: create, takeOpening: () => undefined,
+    openChat(id) {
+      if (history.value.some(item => item.id === id)) selected.value = id
+    },
+    removeChat(id) {
+      if (local.value.some(item => item.id === id)) local.value = local.value.filter(item => item.id !== id)
+      else removeChat(id)
+    },
+    appendTurn(question, tool) {
+      if (!active.value) return
+      writeTurn(active.value, question, tool)
+      persist()
+      dispatchPetCommand({type: 'wake'})
+    },
+  }
+  provide(chatKey, view)
+  return view
 }

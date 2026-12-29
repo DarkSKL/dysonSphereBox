@@ -22,6 +22,8 @@ import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {consumeLibraryRequest} from '../../services/dysonSphere/blueprint-navigation'
+import {useInTheme, useOwnsThemeKeys, useThemeParts} from '../../services/theme/port'
+import {byType} from '../../services/theme/catalog'
 import type {environment, r2modman} from '../../../wailsjs/go/models'
 import SpherePreviewPanel from '../../components/dysonSphere/blueprint/sphere-preview-panel.vue'
 import CommunityEmojiText from '../../components/common/community-emoji-text.vue'
@@ -60,7 +62,11 @@ const BlueprintReportModal = defineResilientAsyncComponent(() => import('../../c
 
 const router = useRouter()
 const message = useMessage()
-const env = useEnvironmentState()
+// 单独摆放蓝图、存档、机甲或球壳控件时，从对应标签页进入，切换只影响当前实例。
+const embedded = useInTheme()
+const ownsKeys = useOwnsThemeKeys()
+const initialPanel = Array.from(useThemeParts()().keys()).map(type => byType.get(type)?.part.panel).find(Boolean)
+const env = useEnvironmentState(initialPanel as EnvironmentTabId | undefined)
 const installed = useInstalledModState(async () => {
   eventBus.emit('mod:resources:after', 'installer')
   await env.loadOverview()
@@ -365,7 +371,7 @@ watch(saveSearch, () => activeTab.value === 'saves' && scheduleSearch(env.loadSa
 // =============== 页面级快捷键 ===============
 // 资源详情和输入弹窗优先使用按键。缓存页保留监听，失活时不响应选择和删除。
 const handleSelectionKeydown = (event: KeyboardEvent): void => {
-  if (!isPageActive.value || !isSelectionMode.value) {
+  if (!isPageActive.value || !isSelectionMode.value || !ownsKeys()) {
     return
   }
   if (
@@ -410,7 +416,7 @@ const refreshCurrentView = async (initial: boolean): Promise<void> => {
   }
   if (!isCurrent()) return
   await refreshBepInExReady(isCurrent)
-  if (initial && isCurrent() && activeTab.value === 'blueprints') await env.loadBlueprints()
+  if (initial && isCurrent() && activeTab.value !== 'mods') await env.refreshActiveTab()
 }
 
 const searchDependencyInModPage = (query: string): void => {
@@ -428,6 +434,7 @@ const openBlueprintInGenerator = (): void => {
 }
 
 const acceptLibraryNavigation = (): void => {
+  if (embedded) return
   const tab = consumeLibraryRequest()
   if (!tab) return
   activeTab.value = tab

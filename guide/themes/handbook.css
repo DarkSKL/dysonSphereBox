@@ -1,0 +1,89 @@
+/* 个人主题开放手册，离线网页与打印共用，不加载在线字体或脚本。 */
+:root {
+  color-scheme: light dark;
+  --paper: #fff;
+  --side: #f4f6f8;
+  --raised: #ebf0f4;
+  --rule: #d9e0e5;
+  --ink: #17232e;
+  --faint: #536578;
+  --accent: #056695;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0d1219;
+    --side: #101923;
+    --raised: #17232e;
+    --rule: #293948;
+    --ink: #e1ebf6;
+    --faint: #a8bacc;
+    --accent: #72d2f7;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.85 "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+}
+nav {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  padding: 36px 18px;
+  overflow: auto;
+  background: var(--side);
+  border-right: 1px solid var(--rule);
+}
+.brand { margin: 0 13px 34px; font-size: 13px; color: var(--faint); }
+.brand b { font: 800 21px/1.2 Consolas, monospace; letter-spacing: .08em; color: var(--accent); }
+nav a {
+  display: block;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--faint);
+  text-decoration: none;
+  border-left: 2px solid transparent;
+}
+nav .level-1 { font-weight: 700; font-size: 15px; color: var(--ink); margin-top: 24px; }
+nav a:hover, nav a:focus-visible { color: var(--accent); background: var(--raised); border-color: currentColor; }
+main { width: min(100%, 1080px); margin: 0 auto; padding: 46px clamp(24px, 5vw, 88px) 100px; }
+header { color: var(--faint); font-size: 13px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid var(--rule); padding-bottom: 15px; }
+header strong { color: var(--accent); font-weight: 500; }
+h1, h2, h3 { line-height: 1.5; scroll-margin: 32px; }
+h1 { font-size: clamp(28px, 3vw, 38px); margin: 36px 0 16px; }
+h2 { margin: 52px 0 18px; font-size: 24px; padding-top: 25px; border-top: 1px solid var(--rule); }
+h3 { margin: 36px 0 8px; font-size: 19px; }
+li { margin: 8px 0; }
+a { color: var(--accent); text-underline-offset: .25em; }
+pre, code { font: 14px/1.65 Consolas, "Microsoft YaHei", monospace; }
+code { color: var(--accent); background: var(--raised); padding: 2px 5px; border-radius: 3px; overflow-wrap: anywhere; }
+pre { overflow: auto; color: #d6e7f3; padding: 20px 24px; background: #101c28; border-radius: 5px; }
+pre code { background: none; color: inherit; padding: 0; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0 30px; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 10px; border-bottom: 1px solid var(--rule); }
+th { background: var(--side); white-space: nowrap; }
+td:first-child { min-width: 8em; }
+td:nth-child(2) { min-width: 14em; }
+td code { font-size: 13px; }
+@media (max-width: 900px) {
+  body { display: block; }
+  nav { position: static; height: auto; padding: 18px; }
+  .brand { margin: 0 0 12px; }
+  nav a { display: inline-block; }
+  nav .level-1 { display: block; margin-top: 8px; }
+  main { padding: 24px; }
+  table { display: block; overflow-x: auto; }
+}
+@media print {
+  body { display: block; font-size: 10pt; color: #000; background: white; }
+  nav, header { display: none; }
+  main { padding: 0; width: 100%; }
+  tr, li { break-inside: avoid; }
+  h1, h2, h3 { break-after: avoid; }
+  pre { white-space: pre-wrap; }
+  pre, code, a, th { color: #111; background: none; }
+}

@@ -2,11 +2,12 @@
 import {computed, h, onDeactivated, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {Copy, Ellipsis, Pencil, Pin, PinOff, Trash2} from '@lucide/vue'
-import {removeChat, saveChats, type Session} from '../../../composables/useControlChat'
+import {useChatView, type Session} from '../../../composables/useControlChat'
 
 // =============== 单条会话操作 ===============
 // 说明：顶部和历史行共用明确的操作对象；管理其他会话不切换当前消息或草稿。
 const props = defineProps<{item: Session; busy: boolean; row?: boolean}>()
+const {removeChat, saveChats} = useChatView()
 const message = useMessage()
 const panel = ref<'rename' | 'delete'>()
 const menu = ref(false)

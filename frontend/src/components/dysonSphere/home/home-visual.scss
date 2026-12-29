@@ -1,0 +1,145 @@
+// 正式首页和只读预览共用同一个版式，包括窄窗口下的标题位置。
+.home {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  container-type: size;
+}
+
+.home-scene, .home-scrim {
+  opacity: var(--home-scene-opacity, 1);
+}
+
+.home-scene {
+  position: absolute;
+  inset: 0;
+}
+
+// 左侧遮罩：淡化文字背后的星云与粒子，日夜主题分别使用各自底色。
+.home-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--ds-scene-scrim);
+  pointer-events: none;
+}
+
+// 文字层：恒星位于画面约 64% 处，左侧留出标题区域。
+.home-copy {
+  position: absolute;
+  top: 50%;
+  left: clamp(24px, 5cqw, 72px);
+  max-width: min(38cqw, 420px);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+// 首页直接透出整窗壁纸时使用自动配色。各级手动文字色优先，不影响自带球体场景。
+.home:not(:has(.home-scene)) .home-copy {
+  .home-title, .home-progress-value { color:var(--theme-chosen-color,var(--wallpaper-ink,var(--ds-text-primary))); }
+  .home-eyebrow, .home-progress { color:var(--theme-chosen-color,var(--wallpaper-ink,var(--ds-text-secondary))); }
+}
+
+.home-eyebrow {
+  margin: 0 0 12px;
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  font-family: var(--ds-font-display);
+  font-weight: 600;
+  letter-spacing: 0.24em;
+}
+
+.home-title {
+  margin: 0;
+  color: var(--ds-text-primary);
+  font-size: clamp(22px, 3.2cqw, 34px);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.home-progress {
+  margin: 12px 0 0;
+  color: var(--ds-text-secondary);
+  font-size: 13px;
+}
+
+.home-progress-value {
+  color: var(--ds-text-primary);
+  font-family: var(--ds-font-display);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-editor-corner {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 12px;
+
+  .home-editor-button {
+    opacity: 0;
+  }
+
+  &:hover .home-editor-button,
+  .home-editor-button:focus-visible,
+  .home-editor-button.is-checking {
+    opacity: 1;
+  }
+}
+
+.home-error {
+  margin: 8px 0 0;
+  color: var(--ds-error);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+// 窄内容区：戴森球占据更多横向空间，文字移到左上角并缩小，避免压住壳体。
+@container (max-width: 720px) {
+  .home-copy {
+    top: 28px;
+    max-width: 46cqw;
+    transform: none;
+  }
+
+  .home-eyebrow {
+    margin-bottom: 8px;
+    font-size: 10px;
+    letter-spacing: 0.18em;
+  }
+
+  .home-title {
+    font-size: 20px;
+  }
+
+  .home-progress {
+    margin-top: 8px;
+    font-size: 12px;
+  }
+}
+
+// 矮内容区：垂直居中会贴近上下边缘，改为靠上排布。
+@container (max-height: 420px) {
+  .home-copy {
+    top: 20px;
+    transform: none;
+  }
+}
+
+// 九宫格以模块实际尺寸定位，三行内容一同移动。未选位置的首页沿用原版断点。
+.home-copy[data-position] {
+  inset: clamp(14px, 6cqh, 60px) clamp(14px, 5cqw, 72px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: none;
+  text-align: center;
+  transform: none;
+  &[data-position^="top"] { justify-content: flex-start; }
+  &[data-position^="bottom"] { justify-content: flex-end; }
+  &[data-position$="left"] { align-items: flex-start; text-align: left; }
+  &[data-position$="right"] { align-items: flex-end; text-align: right; }
+  > * { max-width: 100%; }
+}

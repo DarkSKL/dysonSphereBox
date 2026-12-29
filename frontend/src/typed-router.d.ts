@@ -184,6 +184,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/theme/[id]': RouteRecordInfo<
+      '/theme/[id]',
+      '/theme/:id',
+      { id: ParamValue<true> },
+      { id: ParamValue<false> },
+      | never
+    >,
   }
 
   /**
@@ -332,6 +339,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/system/settings.vue': {
       routes:
         | '/system/settings'
+      views:
+        | never
+    }
+    'src/pages/theme/[id].vue': {
+      routes:
+        | '/theme/[id]'
       views:
         | never
     }

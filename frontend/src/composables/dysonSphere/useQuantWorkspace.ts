@@ -3,6 +3,7 @@ import {useDialog, useMessage} from 'naive-ui'
 import {useRoute, useRouter} from 'vue-router'
 import {build, factorycontract, quant} from '../../../wailsjs/go/models'
 import {ClipboardSetText} from '../../../wailsjs/runtime/runtime'
+import {useInTheme} from '../../services/theme/port'
 import {FactoryError, decodeFactoryWorkspaceCode, describeFactoryDataset, encodeFactoryWorkspaceCode, exportFactoryBlueprint, generateFactory, inspectFactoryBlueprint, isWorkspacePlanCode, listFactoryDatasets, renameFactoryBlueprint, solveFactory, type FactoryFailure} from '../../services/dysonSphere/factory'
 import GenerationError from '../../components/dysonSphere/factory/generation-error.vue'
 import {enableGeneratedEnvironmentBlueprint, getEnvironmentBlueprintDetail, saveGeneratedEnvironmentBlueprint} from '../../services/dysonSphere/environment'
@@ -49,6 +50,7 @@ type ExportSnapshot = {code: string; name: string; revision: number; generated: 
 // 职责：工作区输入、异步快照与只读回放；使用：生成器页面；边界：所有配方/蓝图计算只走本机 Go，前端仅组装请求和展示。
 // 实时链路：参数变化 => 防抖自动量化 => 防抖提交新生成；后端取消旧任务并串行接替，旧响应不更新当前预览。
 export const useQuantWorkspace = () => {
+  const themed = useInTheme()
   const message = useMessage()
   const dialog = useDialog()
   const route = useRoute()
@@ -1960,7 +1962,7 @@ export const useQuantWorkspace = () => {
   watch(() => [plan.value?.planId, generationSignature.value], () => scheduleGenerate())
   watch(autoRun, value => { if (value) { scheduleSolve(); scheduleGenerate(0) } else { window.clearTimeout(solveTimer); window.clearTimeout(generateTimer) } })
   watch(blueprintEnabled, value => {
-    try { localStorage.setItem(blueprintEnabledKey, value ? '1' : '0') } catch { /* 存储不可用时仅保留本次会话 */ }
+    try { if (!themed) localStorage.setItem(blueprintEnabledKey, value ? '1' : '0') } catch { /* 存储不可用时仅保留本次会话 */ }
     if (!value) {
       window.clearTimeout(generateTimer)
       stopGenerationObservations()

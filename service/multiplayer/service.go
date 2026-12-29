@@ -31,6 +31,12 @@ func (service *MultiplayerService) LobbyList(request mpAPI.LobbyListRequest) Act
 	return defaultController().lobbyList(request)
 }
 
+// LobbyPage 读取单个大厅控件的查询结果。
+// 职责：复用大厅分页协议；使用：筛选、排序或翻页；边界：只向发起者返回结果，不替换实时订阅的公共大厅列表。
+func (service *MultiplayerService) LobbyPage(request mpAPI.LobbyListRequest) ActionResult {
+	return defaultController().lobbyPage(request)
+}
+
 // LobbyWatch 订阅或取消订阅大厅变化。
 // 职责：lobby.watch；使用：大厅区块激活/停用；边界：断线后由前端在重连成功时重新对齐订阅。
 func (service *MultiplayerService) LobbyWatch(on bool) ActionResult {

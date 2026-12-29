@@ -1,0 +1,252 @@
+[
+  {
+    "types": ["game.mods.results"],
+    "grid": ".mod-grid, .market-grid",
+    "parts": {
+      "card": {"name":"每个模组","selector":".mod-pack-card, .market-gallery-card"},
+      "title": {"name":"名称","selector":".mod-pack-card__title, .market-gallery-card__title"},
+      "cover": {"name":"封面","selector":".mod-pack-card__media, .market-gallery-card__frame"},
+      "description": {"name":"简介","selector":".mod-pack-card__description"},
+      "action": {"name":"操作按钮","selector":".mod-pack-card__icon-action"},
+      "like": {"name":"点赞","selector":".mod-pack-card__like-btn, .market-gallery-card__like"},
+      "author": {"name":"作者","selector":".mod-pack-card__author, .market-gallery-card__author"},
+      "meta": {"name":"分类","selector":".mod-pack-card__cat-text"},
+      "stats": {"name":"统计栏","selector":".mod-pack-card__bottom-bar, .market-gallery-card__metrics"},
+      "status": {"name":"状态","selector":".mod-pack-card__status-badge"}
+    }
+  },
+  {
+    "types": ["encyclopedia.results"],
+    "grid": ".entry-grid",
+    "parts": {
+      "card": {"name":"每个条目","selector":".entry-button, .achievement-row"},
+      "cover": {"name":"图标","selector":".entry-button .entry-sprite, .entry-button .entry-fallback"},
+      "title": {"name":"名称","selector":".entry-name, .achievement-title"},
+      "meta": {"name":"分类","selector":".entry-kind, .achievement-flag"},
+      "description": {"name":"成就条件","selector":".achievement-condition"},
+      "action": {"name":"关联条目","selector":".related-button"}
+    }
+  },
+  {
+    "types": ["encyclopedia.categories"],
+    "grid": ".category-grid",
+    "parts": {
+      "card": {"name":"每个分类","selector":".category-tile"},
+      "cover": {"name":"图标","selector":".category-icon"},
+      "title": {"name":"名称","selector":".category-name"},
+      "meta": {"name":"序号","selector":".category-index"}
+    }
+  },
+  {
+    "types": ["game.resources.results"],
+    "grid": ".environment-grid",
+    "parts": {
+      "card": {"name":"每份资源","selector":".resource-card"},
+      "cover": {"name":"图标","selector":".resource-card-icon"},
+      "title": {"name":"名称","selector":".resource-card-name"},
+      "meta": {"name":"详情","selector":".resource-card-meta"},
+      "action": {"name":"勾选","selector":".resource-card-check"},
+      "status": {"name":"状态","selector":".resource-card-status"},
+      "badge": {"name":"标记","selector":".resource-card-badges"}
+    }
+  },
+  {
+    "types": ["community.market.results"],
+    "grid": ".market-grid",
+    "parts": {
+      "card": {"name":"每份资源","selector":".market-gallery-card"},
+      "cover": {"name":"封面","selector":".market-gallery-card__frame"},
+      "title": {"name":"名称","selector":".market-gallery-card__title"},
+      "author": {"name":"作者","selector":".market-gallery-card__author"},
+      "meta": {"name":"版本","selector":".market-gallery-card .cover-version"},
+      "description": {"name":"简介","selector":".market-gallery-card .cover-summary-text"},
+      "stats": {"name":"下载与收藏","selector":".market-gallery-card__metrics"},
+      "action": {"name":"喜欢","selector":".market-gallery-card__like"}
+    }
+  },
+  {
+    "types": ["community.home.discussions","community.home.results"],
+    "grid": ".dual-row-grid",
+    "parts": {
+      "card": {"name":"每篇帖子","selector":".post-card"},
+      "cover": {"name":"封面","selector":".post-card .post-cover"},
+      "title": {"name":"标题","selector":".post-card .post-title"},
+      "author": {"name":"作者","selector":".post-card .post-author"},
+      "meta": {"name":"时间","selector":".post-card .post-time"},
+      "badge": {"name":"分类","selector":".post-card .cat-badge"},
+      "stats": {"name":"评论","selector":".post-card .reply-pill"},
+      "action": {"name":"悬浮操作","selector":".post-card .hover-fab"}
+    }
+  },
+  {
+    "types": ["community.forum.results"],
+    "parts": {
+      "card": {"name":"每篇帖子","selector":".chronicle-row, .forum-gallery-card"},
+      "title": {"name":"标题","selector":".chronicle-row .row-title, .forum-gallery-card .card-title"},
+      "cover": {"name":"封面","selector":".chronicle-row .row-cover, .forum-gallery-card .card-cover"},
+      "description": {"name":"摘要","selector":".chronicle-row .row-excerpt"},
+      "meta": {"name":"时间","selector":".chronicle-row .row-time, .forum-gallery-card .card-time"},
+      "author": {"name":"作者","selector":".forum-gallery-card .card-author"},
+      "stats": {"name":"统计","selector":".chronicle-row .row-metrics, .forum-gallery-card .card-metrics"}
+    }
+  },
+  {
+    "types": ["community.multiplayer.results"],
+    "grid": ".room-grid",
+    "parts": {
+      "card": {"name":"每个房间","selector":".room-tile"},
+      "title": {"name":"房间名","selector":".room-tile .tile-title"},
+      "author": {"name":"房主","selector":".room-tile .host-name"},
+      "meta": {"name":"说明","selector":".room-tile .tile-meta"},
+      "stats": {"name":"人数","selector":".room-tile .tile-occupancy"},
+      "status": {"name":"房间锁","selector":".room-tile .tile-lock"}
+    }
+  },
+  {
+    "types": ["community.multiplayer.seats"],
+    "grid": ".seats",
+    "parts": {
+      "card": {"name":"每个席位","selector":".seats .seat"},
+      "title": {"name":"玩家","selector":".seat-info"},
+      "cover": {"name":"头像","selector":".seat-avatar"},
+      "meta": {"name":"延迟","selector":".seat-ping"},
+      "action": {"name":"移出","selector":".seat-kick"},
+      "status": {"name":"状态","selector":".seat-state"}
+    }
+  },
+  {
+    "types": ["community.feedback.mine","community.feedback.results"],
+    "parts": {
+      "card": {"name":"每条反馈","selector":".personal-list button.personal-row"},
+      "title": {"name":"标题","selector":".personal-row strong"},
+      "description": {"name":"审核说明","selector":".personal-row .personal-error"},
+      "meta": {"name":"时间与状态","selector":".personal-meta"},
+      "badge": {"name":"新回复","selector":".personal-new"}
+    }
+  },
+  {
+    "types": ["community.studio.results"],
+    "parts": {
+      "card": {"name":"每篇作品","selector":".ledger-row"},
+      "cover": {"name":"图标","selector":".ledger-icon"},
+      "title": {"name":"标题","selector":".ledger-title"},
+      "meta": {"name":"作品信息","selector":".ledger-meta"},
+      "stats": {"name":"数据","selector":".ledger-stat"},
+      "action": {"name":"管理操作","selector":".ledger-action-btn"},
+      "badge": {"name":"序号","selector":".ledger-index"}
+    }
+  },
+  {
+    "types": ["game.chat.results","game.chat.messages"],
+    "parts": {
+      "card": {"name":"每轮消息","selector":".user-row, .assistant-row"},
+      "title": {"name":"提问","selector":".user-row .question"},
+      "cover": {"name":"头像","selector":".user-row .user-avatar"},
+      "description": {"name":"回答","selector":".assistant-row .answer"},
+      "meta": {"name":"工具记录","selector":".tool-log"}
+    }
+  },
+  {
+    "types": ["game.chat.history"],
+    "parts": {
+      "card": {"name":"每次会话","selector":".history .row"},
+      "title": {"name":"名称","selector":".history .row .item"},
+      "action": {"name":"展开操作","selector":".history .row .shrink-0"}
+    }
+  },
+  {
+    "types": ["game.headless.dependency"],
+    "parts": {
+      "card": {"name":"每个依赖","selector":".dependency-row"},
+      "title": {"name":"名称","selector":".dependency-copy strong"},
+      "description": {"name":"版本","selector":".dependency-copy small"},
+      "cover": {"name":"指示灯","selector":".dependency-indicator"},
+      "status": {"name":"安装情况","selector":".dependency-result"}
+    }
+  },
+  {
+    "types": ["game.headless.logs","game.headless.results"],
+    "parts": {
+      "card": {"name":"每行日志","selector":".terminal .log-line"},
+      "title": {"name":"内容","selector":".terminal .log-content"},
+      "badge": {"name":"级别","selector":".terminal .log-level"}
+    }
+  },
+  {
+    "types": ["system.credits.results","system.credits.wall"],
+    "parts": {
+      "card": {"name":"每位赞助者","selector":".wall-tile"},
+      "cover": {"name":"头像","selector":".wall-tile .sponsor-avatar"},
+      "title": {"name":"昵称","selector":".wall-tile .tile-name"},
+      "meta": {"name":"资料","selector":".wall-tile .tile-meta"},
+      "description": {"name":"留言","selector":".wall-tile .tile-quote"}
+    }
+  },
+  {
+    "types": ["system.log.results"],
+    "parts": {
+      "card": {"name":"每条日志","selector":".logs-list .log-entry"},
+      "title": {"name":"动作","selector":".log-card .log-action"},
+      "badge": {"name":"级别","selector":".log-card .log-level"},
+      "description": {"name":"说明","selector":".log-card .log-reason"},
+      "meta": {"name":"模块","selector":".log-card .log-namespace"},
+      "action": {"name":"查看详情","selector":".log-card .log-card-action"}
+    }
+  },
+  {
+    "types": ["game.blueprint.paletteItems","game.blueprint.palette","game.blueprint.flow"],
+    "parts": {
+      "card": {"name":"物品按钮","selector":".palette-item"},
+      "title": {"name":"物品名称","selector":".palette-label"},
+      "cover": {"name":"物品图标","selector":".palette-item .factory-item-icon"},
+      "action": {"name":"添加标记","selector":".palette-item svg"}
+    }
+  },
+  {
+    "types": ["community.profile.results","community.profile.myFeed","community.profile.myPosts","community.profile.myFavorites","community.profile.myResources","community.profile.resourceEntries"],
+    "parts": {
+      "card": {"name":"管理条目","selector":".manage-list .manage-row"},
+      "cover": {"name":"缩略图","selector":".manage-row .row-thumb"},
+      "title": {"name":"标题","selector":".manage-row .row-title-btn, .manage-row .row-unavailable-title"},
+      "meta": {"name":"作品信息","selector":".manage-row .row-meta"},
+      "badge": {"name":"状态","selector":".manage-row .row-status-tag"},
+      "stats": {"name":"统计","selector":".manage-row .row-metric"},
+      "action": {"name":"操作区","selector":".manage-row .row-actions"},
+      "author": {"name":"作者","selector":".manage-row .meta-author-link"}
+    }
+  },
+  {
+    "types": ["community.profile.pinned"],
+    "parts": {
+      "card": {"name":"置顶帖子","selector":".pinned-post-card"},
+      "title": {"name":"帖子标题","selector":".pinned-post-title"},
+      "meta": {"name":"发表时间","selector":".pinned-post-meta"},
+      "description": {"name":"摘要","selector":".pinned-post-excerpt"},
+      "stats": {"name":"统计","selector":".pinned-post-meta .meta-metrics-group"}
+    }
+  },
+  {
+    "types": ["community.profile.guestFeed"],
+    "parts": {
+      "card": {"name":"作者帖子","selector":".feed-list .feed-item"},
+      "cover": {"name":"帖子封面","selector":".feed-item .item-cover"},
+      "title": {"name":"帖子标题","selector":".feed-item .item-title"},
+      "meta": {"name":"发布时间","selector":".feed-item .item-meta"},
+      "description": {"name":"摘要","selector":".feed-item .item-excerpt"},
+      "stats": {"name":"统计","selector":".feed-item .meta-metrics-group"}
+    }
+  },
+  {
+    "types": ["community.forum.replyList","community.forum.discussion"],
+    "parts": {
+      "card": {"name":"每条回复","selector":".reply-stream .reply-entry"},
+      "cover": {"name":"头像","selector":".reply-entry .reply-avatar-btn"},
+      "title": {"name":"作者","selector":".reply-entry .reply-author-name"},
+      "badge": {"name":"楼主标识","selector":".reply-entry .reply-op-badge"},
+      "description": {"name":"回复内容","selector":".reply-entry .reply-body"},
+      "meta": {"name":"回复时间","selector":".reply-entry .reply-time"},
+      "like": {"name":"点赞","selector":".reply-entry .reply-like-btn"},
+      "action": {"name":"回复","selector":".reply-entry .reply-action-btn"}
+    }
+  }
+]

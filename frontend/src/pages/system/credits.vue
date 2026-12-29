@@ -12,6 +12,7 @@ import {useCreditsPage} from '../../composables/system/useCreditsPage'
 import {useSponsorModal} from '../../composables/system/useSponsorModal'
 import {usePageAnimations} from '../../composables/usePageAnimations'
 import {useThemeMode} from '../../composables/useThemeMode'
+import {useOwnsThemeKeys} from '../../services/theme/port'
 import {ABOUT_DISCLAIMER} from '../../data/about-dossier'
 import {loadServerAddress} from '../../services/system/server'
 import type {SponsorAcknowledgmentVisibility} from '../../types/sponsor'
@@ -117,7 +118,9 @@ const handleDocumentPointerDown = (event: PointerEvent): void => {
   activeOverlay.value = 'none'
 }
 
+const ownsKeys = useOwnsThemeKeys()
 const handleWindowKeyDown = (event: KeyboardEvent): void => {
+  if (!ownsKeys()) return
   if (event.key !== 'Escape' || activeOverlay.value === 'none') return
   if (document.body.classList.contains('account-modal-open')) return
   activeOverlay.value = 'none'

@@ -187,12 +187,32 @@ func tokenLocked() (string, bool) {
 	return sessionMutationState.cachedToken, true
 }
 
+// tokenRenewed 职责：维护依赖本次登录的离线资格；使用：启动时登记，持锁续期事务内执行；边界：回调不得重新获取会话或自行开启事务。
+var tokenRenewed func(*gorm.DB, string, string) error
+
+// OnTokenRenewed 职责：注册令牌续期时的本地关联记录更新；使用：启动阶段；边界：不参与新登录或注销。
+func OnTokenRenewed(fn func(*gorm.DB, string, string) error) {
+	sessionMutationState.Lock()
+	tokenRenewed = fn
+	sessionMutationState.Unlock()
+}
+
 // saveTokenValue 职责：写入 token 配置；使用：持有会话锁的替换或续期流程；边界：不变更会话代次。
 func saveTokenValue(token string) error {
 	if sessionMutationState.stopping || !sessionReady() {
 		return errors.New("configure account token is not initialized")
 	}
-	if err := core.GLOBAL.Configure.AccountToken.Set(token); err != nil {
+	prev := sessionMutationState.cachedToken
+	if tokenRenewed != nil && token != "" && prev != "" && token != prev {
+		if err := core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
+			if err := core.GLOBAL.Configure.AccountToken.SetWithDB(tx, token); err != nil {
+				return err
+			}
+			return tokenRenewed(tx, prev, token)
+		}); err != nil {
+			return err
+		}
+	} else if err := core.GLOBAL.Configure.AccountToken.Set(token); err != nil {
 		return err
 	}
 	sessionMutationState.tokenOwner = core.GLOBAL.Configure

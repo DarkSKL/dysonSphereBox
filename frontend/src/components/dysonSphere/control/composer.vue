@@ -72,7 +72,8 @@ onDeactivated(() => { open.value = false })
       </n-dropdown>
       <span class="demo">演示模式</span>
       <span class="key-hint">Shift + Enter 换行</span>
-      <button type="submit" class="send" :disabled="!draft.trim() || busy" aria-label="发送" title="发送（Enter）">
+      <!-- * 发送按钮可能被放在独立图层，通过当前组件提交，和回车共用同一校验。 -->
+      <button type="button" class="send" :disabled="!draft.trim() || busy" aria-label="发送" title="发送（Enter）" @click="submit">
         <LoaderCircle v-if="busy" :size="17" />
         <ArrowUp v-else :size="21" :stroke-width="2.3" />
       </button>

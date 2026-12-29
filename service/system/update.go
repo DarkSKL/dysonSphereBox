@@ -5,6 +5,7 @@ package system
 // 边界：准备期间不替换程序；实际安装、旧文件清理和重启由独立助手执行。
 
 import (
+	"DysonSphereBox/helper/theme/entry"
 	"context"
 	"errors"
 	"fmt"
@@ -101,6 +102,7 @@ func (service *UpdateService) PrepareAppExitUpdate() error {
 		systemHelper.RecordUpdateSelfFailure(core.Version, err)
 		return err
 	}
+	entry.NotifyUpdate()
 	service.handedOff = true
 	systemHelper.RecordUpdateExit(core.Version, service.result)
 	return nil

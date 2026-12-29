@@ -24,6 +24,8 @@ export function LeaveRoom():Promise<multiplayer.ActionResult>;
 
 export function LobbyList(arg1:multiplayer.LobbyListRequest):Promise<multiplayer.ActionResult>;
 
+export function LobbyPage(arg1:multiplayer.LobbyListRequest):Promise<multiplayer.ActionResult>;
+
 export function LobbyWatch(arg1:boolean):Promise<multiplayer.ActionResult>;
 
 export function ResolveRoom(arg1:multiplayer.RoomResolveRequest):Promise<multiplayer.ActionResult>;

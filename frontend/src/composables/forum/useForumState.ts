@@ -51,6 +51,8 @@ import {formatErrorMessage} from '../../utils/format'
 import {extractForumShareCode} from '../../utils/forum/forum-share'
 import {countForumStyles} from '../../utils/forum/forum-source-style'
 import {pendingShareCode, requestForumShare} from './useForumDeepLink'
+import {useContextView, useInTheme, useThemeParts} from '../../services/theme/port'
+import {registerPostTarget} from '../../services/theme/forum-target'
 import {resolveForumPostShare} from '../../services/forum/forum'
 import {resetForumPostCover, useForumPostCover} from './useForumPostCover'
 import {buildPostRichAttachments, restorePostRichBindings} from './useForumRichBindings'
@@ -145,6 +147,8 @@ const busyResourceAction = computed({
 })
 
 export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = () => 0) {
+  // 副本只接收主窗口明确分配的帖子，不参与原路由全局跳转请求的争用。
+  const embedded = useInTheme()
   const router = useRouter()
   const message = useMessage()
   const {
@@ -161,6 +165,10 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   const navStack = ref<NavHistoryEntry[]>([])
   const isAuthenticated = computed(() => Boolean(verifiedAccountSession.value && accountSessionKey.value))
   const currentUserId = computed(() => accountUser.value?.ID ?? 0)
+  if (embedded && entry === 'forum') {
+    registerPostTarget(key => active.value && isAuthenticated.value && key === accountSessionKey.value &&
+      viewMode.value === 'list', openPostDetail)
+  }
 
   // 查询结果由两个工作区共同读取，视图实例保留当前筛选、分页和导航状态。
   const selectedCategoryId = ref(0)
@@ -329,6 +337,20 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   })
 
   const currentAuthorId = ref(0)
+  // 仅摆放「我的帖子」等部件时也要能继续看帖、看作者或写帖。编辑中的返回只走原有草稿确认流程。
+  const contextView = useContextView()
+  if (embedded && contextView) {
+    const parts = useThemeParts()
+    const back = () => { void goBack(false) }
+    watch([viewMode, currentAuthorId, currentUserId], ([mode, author, self]) => {
+      if (mode === 'compose') contextView({title: '编辑帖子'})
+      else if (mode === 'detail' && !parts().has('community.forum.postBody')) contextView({title: '帖子详情', back})
+      else if (mode === 'author' && author && (entry !== 'profile' || author !== self) &&
+        !parts().has('community.profile.guestFeed')) contextView({title: '作者主页', back})
+      else contextView()
+    })
+    onBeforeUnmount(() => contextView())
+  }
   const {profile: authorProfile, loading: standaloneAuthorLoading, error: profileError} =
     useForumAuthor(() => currentAuthorId.value, () => currentAuthorId.value !== currentUserId.value)
   const selfSelection = shallowRef<MyPostsKey>()
@@ -2881,6 +2903,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   // 分享短码在当前页面和会话就绪后反查，新意图或切号使旧响应失效。
   let resolvingShare: {code: string; key: string} | undefined
   function consumeShareTarget(): boolean {
+    if (embedded) return false
     const code = pendingShareCode.value
     const key = accountSessionKey.value
     if (entry !== 'forum' || !active.value || !isAuthenticated.value || !serverAddressReady.value || !code) return false
@@ -2917,6 +2940,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   function consumeReviewTarget(): boolean {
+    if (embedded) return false
     if (entry !== 'forum') return false
     const target = forumReviewTarget.value
     if (!active.value || !target) return false
@@ -2929,6 +2953,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   function consumeAuthorTarget(): boolean {
+    if (embedded) return false
     if (entry !== 'forum') return false
     const target = forumAuthorTarget.value
     if (!active.value || !target) return false
@@ -2941,6 +2966,7 @@ export function useForumState(entry: ForumEntryMode = 'forum', listScrollTop = (
   }
 
   function consumeSelfStudioTarget(): boolean {
+    if (embedded) return false
     if (entry !== 'profile') return false
     const target = forumSelfStudioTarget.value
     if (!active.value || !target) return false

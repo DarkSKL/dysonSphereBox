@@ -410,6 +410,12 @@ async function generateBindingsOnce(reason) {
 /** 编译开发版桌面端二进制到临时目标文件，成功后再原子替换运行中的 exe。 */
 async function buildDevBinary(outputPath, cliOpts) {
   mkdirSync(dirname(outputPath), {recursive: true});
+  // 开发版与发布版都把同架构启动入口嵌入主程序，不能依赖另一个工作树的构建产物。
+  const launcher = await runCommandCaptured(process.execPath, [join(FRONTEND_DIR, 'tools', 'build-theme-entry.mjs')], {cwd: FRONTEND_DIR});
+  if (launcher.code !== 0) {
+    if (launcher.stderr) process.stderr.write(launcher.stderr);
+    return {code: launcher.code, elapsed: 0};
+  }
   const tags = Array.from(new Set(['dev', 'devtools', ...cliOpts.extraTags]));
   const args = ['build', '-buildvcs=false'];
   if (cliOpts.debugSymbols) args.push('-gcflags', 'all=-N -l');

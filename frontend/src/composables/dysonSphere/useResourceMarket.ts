@@ -4,6 +4,7 @@ import {useRouter} from 'vue-router'
 import {EventsOn} from '../../../wailsjs/runtime/runtime'
 import {candidateDefaultTitle} from '../../components/dysonSphere/market/market-helpers'
 import {accountSessionKey} from '../../services/system/account'
+import {useInTheme} from '../../services/theme/port'
 import {serverEffectiveAddress} from '../../services/system/server'
 import {
   buildMarketMediaUrl, copyMarketShare, createMarketDraft, existingMarketImage, isBlueprintPack,
@@ -90,6 +91,7 @@ export function useResourceMarket(options: {
   const message = useMessage()
   const router = useRouter()
   const mode: ResourceMarketMode = options.mode ?? 'resource'
+  const embedded = useInTheme()
   const allMode = mode === 'all'
   const community = mode === 'community'
   const creator = mode === 'creator'
@@ -274,7 +276,7 @@ export function useResourceMarket(options: {
 
   function consumePendingMarketTarget(): void {
     const target = pendingMarketTarget.value
-    if (creator || !target || !active.value) return
+    if (embedded || creator || !target || !active.value) return
     if (!allMode && (target.resourceType === 'mod') !== community) return
     pendingMarketTarget.value = undefined
     mineVisible.value = false

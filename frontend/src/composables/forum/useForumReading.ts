@@ -1,4 +1,5 @@
 import {ref, watch, watchPostEffect, type Ref} from 'vue'
+import {useOwnsThemeKeys} from '../../services/theme/port'
 import {buildOutlineTree, type DocOutlineHeading} from '../../utils/forum/forum-outline'
 import type {DetailSectionAnchor} from '../../components/forum/detail/forum-detail-toc.vue'
 import type {useForumState} from './useForumState'
@@ -26,6 +27,7 @@ const DETAIL_COMPACT_BREAKPOINT = 900
 const RESOURCE_SELECTOR = '.forum-game-card, .forum-media-block, .forum-legacy-attachments'
 
 export function useForumReading(forum: ReadingState, elements: ReadingElements, hasResources: () => boolean) {
+  const ownsKeys = useOwnsThemeKeys()
   const {viewMode, currentPostId, postDetail, detailPrivateMeta, replies, focusedReplyId, childThreadsRevision} = forum
   const {
     detailScrollRef, editorialStageRef, detailMainContentRef,
@@ -69,7 +71,7 @@ export function useForumReading(forum: ReadingState, elements: ReadingElements, 
   watch(tocDrawerOpen, (open, _, onCleanup) => {
     if (!open) return
     const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && ownsKeys()) {
         tocDrawerOpen.value = false
       }
     }

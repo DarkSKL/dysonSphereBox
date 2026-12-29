@@ -15,7 +15,7 @@ const route = useRoute('/community/activity/[slug]')
 const raw = route.params.slug
 const slug = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? ''
 const detail = useActivityDetail(slug)
-const {activity, active, fetching, loading, reason} = detail
+const {activity, active, fetching, loading, reason, leader} = detail
 </script>
 
 <template>
@@ -25,6 +25,7 @@ const {activity, active, fetching, loading, reason} = detail
   <ActivityView
     v-if="active"
     :key="accountSessionKey"
+    :leader="leader"
     :page="activity" :fetching="fetching" :loading="loading" :reason="reason" :reload="detail.reload"
   />
 </template>

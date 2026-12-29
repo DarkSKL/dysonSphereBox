@@ -1,0 +1,49 @@
+// =============== 星纪页局部双主题语义变量（与首页戴森球动画及全局 style.scss 同源） ===============
+// 说明：日间延续 #ebebeb 白灰黑无彩色基调（不使用蓝色），配合石墨黑 / 松绿 / 古铜金；
+//       夜间延续 #03060d 星云深空黑 + 戴森炫蓝 #5aaefc / 能量青 #42d8c8 / 里程碑金 #ffc93a；
+//       严格通过本页根元素 .is-dark 类切换，不依赖 :global() 选择器。
+.about-page {
+  --about-shell: var(--ds-bg-shell);
+  --about-panel: var(--ds-bg-panel);
+  --about-panel-elevated: #f8f8f8;
+  --about-recess: #e2e2e4;
+  --about-brand: var(--ds-brand);
+  --about-star-cyan: #3a3a3e;
+  --about-gold: #a88418;
+  --about-teal: #0e8f7e;
+  --about-purple: #5c5c62;
+  --about-current-accent: #94682a;
+  --about-grid: rgb(24 24 26 / 0.036);
+  --about-grid-major: rgb(24 24 26 / 0.072);
+  --about-axis: rgb(24 24 26 / 0.34);
+  --about-rail-faint: rgb(24 24 26 / 0.11);
+  --about-shadow: 0 12px 28px rgb(24 24 26 / 0.12);
+  --about-ease: cubic-bezier(0.23, 1, 0.32, 1);
+
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  // 背景保持完全透明，直接复用主壳层的全局 CosmicBackdrop 宇宙背景，与其它系统页面完全统一
+  background: transparent;
+  color: var(--ds-text-primary);
+}
+
+.about-page.is-dark {
+  --about-panel-elevated: #0f1624;
+  --about-recess: #080d17;
+  --about-star-cyan: #5aaefc;
+  --about-gold: #ffc93a;
+  --about-teal: #42d8c8;
+  --about-purple: #7a8cff;
+  --about-current-accent: #5fe0ff;
+  --about-grid: rgb(214 230 255 / 0.028);
+  --about-grid-major: rgb(214 230 255 / 0.058);
+  --about-axis: rgb(140 186 248 / 0.32);
+  --about-rail-faint: rgb(110 156 226 / 0.12);
+  --about-shadow: 0 14px 36px rgb(0 0 0 / 0.64);
+
+  background: transparent;
+}

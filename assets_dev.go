@@ -8,6 +8,7 @@ package main
 
 import (
 	"embed"
+	"net"
 	"os"
 	"strings"
 )
@@ -30,4 +31,20 @@ func devWebviewUserDataPath() string {
 // 使用：桌面启动与深链注册流程共用；边界：未由脚本设置时沿用常规桌面实例标识。
 func devSingleInstanceSuffix() string {
 	return strings.TrimSpace(os.Getenv("DSBOX_DEV_INSTANCE_SUFFIX"))
+}
+
+// prepareDesignerHost 职责：为独立开发窗口分配自己的 Wails 端口；使用：设计器子进程启动前；边界：复用原 Vite 服务，不修改主进程环境。
+func prepareDesignerHost() error {
+	if os.Getenv("devserver") == "" {
+		return nil
+	}
+	socket, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	address := socket.Addr().String()
+	if err = socket.Close(); err != nil {
+		return err
+	}
+	return os.Setenv("devserver", address)
 }

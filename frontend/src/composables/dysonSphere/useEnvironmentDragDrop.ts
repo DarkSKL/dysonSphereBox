@@ -1,7 +1,8 @@
 import {useMessage} from 'naive-ui'
 import {computed, ref, type Ref} from 'vue'
 import type {environment} from '../../../wailsjs/go/models'
-import {hasDraggedFiles, subscribeWailsFileDrop} from '../../services/wails-file-drop'
+import {claimDomFileDrop, hasDraggedFiles, retainWailsFileDrop, subscribeWailsFileDrop} from '../../services/wails-file-drop'
+import {useInTheme} from '../../services/theme/port'
 import type {useEnvironmentState} from './useEnvironmentState'
 
 type DragState = Pick<ReturnType<typeof useEnvironmentState>, 'activeTab' | 'currentBlueprintParentId' | 'importMod' | 'moveBlueprint'>
@@ -11,6 +12,8 @@ type DragState = Pick<ReturnType<typeof useEnvironmentState>, 'activeTab' | 'cur
 // 边界：注册和释放时点由缓存页面统一控制，拖放本身不发起目录扫描或改写权限策略。
 export function useEnvironmentDragDrop(env: DragState, isPageActive: Readonly<Ref<boolean>>) {
   const message = useMessage()
+  const embedded = useInTheme()
+  let releaseClaim: (() => void) | undefined
   const {activeTab, currentBlueprintParentId} = env
 
   // =============== 模组文件拖入 ===============
@@ -68,17 +71,24 @@ export function useEnvironmentDragDrop(env: DragState, isPageActive: Readonly<Re
   const handleModDrop = (event: DragEvent): void => {
     event.preventDefault()
     resetModDrag()
+    if (embedded && hasDraggedFiles(event)) {
+      // 两个资源库同屏时只允许实际接收拖放的那一份处理文件。
+      releaseClaim?.()
+      releaseClaim = claimDomFileDrop(event, ({paths}) => { if (paths.length) void importDroppedModPaths(paths) })
+    }
   }
 
   // KeepAlive 首次挂载也会激活，只保留一份全局订阅。
   let disposeFileDrop: (() => void) | null = null
   const registerFileDrop = (): void => {
     if (disposeFileDrop) return
-    disposeFileDrop = subscribeWailsFileDrop((_x, _y, paths) => {
+    disposeFileDrop = embedded ? retainWailsFileDrop() : subscribeWailsFileDrop((_x, _y, paths) => {
       void importDroppedModPaths(paths)
     })
   }
   const unregisterFileDrop = (): void => {
+    releaseClaim?.()
+    releaseClaim = undefined
     disposeFileDrop?.()
     disposeFileDrop = null
   }

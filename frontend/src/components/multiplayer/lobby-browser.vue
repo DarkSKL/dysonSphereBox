@@ -23,6 +23,7 @@ export interface LobbyNotice {
 
 const props = defineProps<{
   state: MultiplayerState | null
+  pageData?: {list: RoomSummary[]; total: number}
   query: LobbyQuery
   online: boolean
   admissionEnabled: boolean
@@ -67,14 +68,14 @@ const skeletonTiles = [
 
 const list = computed<RoomSummary[]>(() => {
   if (!props.online || !props.ready) return []
-  return [...props.state?.lobby.list ?? []]
+  return [...(props.pageData?.list ?? props.state?.lobby.list ?? [])]
     .sort((a, b) => props.query.sort === 'createdAt'
       ? b.createdAtMs - a.createdAtMs
       : b.memberCount - a.memberCount || b.createdAtMs - a.createdAtMs)
     .slice(0, props.query.pageSize)
 })
 
-const total = computed(() => props.state?.lobby.total ?? 0)
+const total = computed(() => props.pageData?.total ?? props.state?.lobby.total ?? 0)
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / props.query.pageSize)))
 
 const emptyKind = computed<'offline' | 'error' | 'search' | 'empty'>(() => {

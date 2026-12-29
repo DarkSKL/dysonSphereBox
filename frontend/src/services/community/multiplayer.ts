@@ -14,6 +14,7 @@ import {
   KickMember,
   LeaveRoom,
   LobbyList,
+  LobbyPage,
   LobbyWatch,
   ResolveRoom,
   RetryLink,
@@ -46,6 +47,9 @@ async function call(action: () => Promise<MultiplayerActionResult>): Promise<Mul
 export const connectMultiplayer = () => call(Connect)
 export const refreshLobby = (query: LobbyQuery) =>
   call(() => LobbyList(multiplayer.LobbyListRequest.createFrom({...query, order: 'desc'})))
+// 只返回当前副本请求的结果，其他副本仍能接收实时大厅增量。
+export const readLobbyPage = (query: LobbyQuery) =>
+  call(() => LobbyPage(multiplayer.LobbyListRequest.createFrom({...query, order: 'desc'})))
 export const watchLobby = (on: boolean) => call(() => LobbyWatch(on))
 export const createRoom = (request: RoomCreateForm) =>
   call(() => CreateRoom(multiplayer.RoomCreateRequest.createFrom(request)))

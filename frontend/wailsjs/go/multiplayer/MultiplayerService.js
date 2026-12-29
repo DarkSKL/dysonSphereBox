@@ -46,6 +46,10 @@ export function LobbyList(arg1) {
   return window['go']['multiplayer']['MultiplayerService']['LobbyList'](arg1);
 }
 
+export function LobbyPage(arg1) {
+  return window['go']['multiplayer']['MultiplayerService']['LobbyPage'](arg1);
+}
+
 export function LobbyWatch(arg1) {
   return window['go']['multiplayer']['MultiplayerService']['LobbyWatch'](arg1);
 }

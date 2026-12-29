@@ -19,6 +19,7 @@ import {
 } from '../../composables/community/useCreatorStudio'
 import type {EnvironmentTabId} from '../../composables/dysonSphere/useEnvironmentState'
 import {destroyTutorialByKeys, usePageTutorial} from '../../composables/usePageTutorial'
+import {useInTheme} from '../../services/theme/port'
 import type {ResourceType} from '../../types/market'
 import {accountIsAuthenticated, requestOpenAccountModal} from '../../services/system/account'
 
@@ -43,6 +44,7 @@ const pageActive = ref(true)
 const keepAliveEpoch = ref(0)
 const headerActionsEl = ref<HTMLElement | null>(null)
 const {tryAutoStartTutorial: tryAutoStartStudioTutorial} = usePageTutorial('community-studio')
+const embedded = useInTheme()
 
 const STUDIO_TUTORIAL_KEYS = [
   'community-studio',
@@ -54,7 +56,7 @@ const STUDIO_TUTORIAL_KEYS = [
 // 说明：仅在页面激活、已登录且位于「创作台」总览页时尝试首次自动引导；若用户从论坛/市场直达编辑标签，
 //       不打断当前写作，待切回创作台总览页时再按进度自动展示一次。
 function scheduleStudioAutoTutorial(): void {
-  if (!pageActive.value || !accountIsAuthenticated.value || activeTabId.value !== 'home') {
+  if (embedded || !pageActive.value || !accountIsAuthenticated.value || activeTabId.value !== 'home') {
     return
   }
   void tryAutoStartStudioTutorial()
@@ -71,12 +73,12 @@ onActivated(() => {
 
 onDeactivated(() => {
   pageActive.value = false
-  destroyTutorialByKeys(STUDIO_TUTORIAL_KEYS)
+  if (!embedded) destroyTutorialByKeys(STUDIO_TUTORIAL_KEYS)
 })
 
 onBeforeUnmount(() => {
   pageActive.value = false
-  destroyTutorialByKeys(STUDIO_TUTORIAL_KEYS)
+  if (!embedded) destroyTutorialByKeys(STUDIO_TUTORIAL_KEYS)
 })
 
 watch([accountIsAuthenticated, activeTabId], ([authed, tabId]) => {

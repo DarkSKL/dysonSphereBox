@@ -2,6 +2,7 @@ import {isCancelledError, useQueries} from '@tanstack/vue-query'
 import {useMessage} from 'naive-ui'
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, onScopeDispose, ref, shallowRef, watch} from 'vue'
 import {useRouter} from 'vue-router'
+import {usePostTarget} from '../../services/theme/forum-target'
 import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
 import {accountSessionKey, verifiedAccountSession} from '../../services/system/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../services/system/server'
@@ -34,6 +35,7 @@ const discussionMaxPages = 5
 
 export function useCommunityHome() {
   const router = useRouter()
+  const targetForum = usePostTarget()
   const message = useMessage()
   const announcements = useAnnouncements()
   useForumTitleStylesheet()
@@ -250,6 +252,7 @@ export function useCommunityHome() {
 
   async function openPost(postId: number): Promise<void> {
     if (!postId || !isAuthenticated.value) return
+    if (targetForum(accountSessionKey.value, postId)) return
     forumReviewTarget.value = {
       sessionKey: accountSessionKey.value,
       postId,
@@ -281,6 +284,7 @@ export function useCommunityHome() {
       const postId = action.postId ?? 0
       if (!postId) return
       const sessionKey = accountSessionKey.value
+      if (targetForum(sessionKey, postId)) return
       busyBannerId.value = banner.id
       try {
         forumReviewTarget.value = {

@@ -84,7 +84,7 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
               <n-input v-model:value="query.source" placeholder="来源，如 backend.http" clearable aria-label="记录来源" />
               <n-input v-model:value="query.operationId" placeholder="操作关联号" clearable aria-label="操作关联号" />
               <n-input v-model:value="query.sessionId" placeholder="运行会话号" clearable aria-label="运行会话号" />
-              <div class="filter-actions"><n-button attr-type="submit" size="small">应用筛选</n-button><n-tooltip><template #trigger><n-button quaternary circle aria-label="重置筛选" @click="resetFilters"><template #icon><RotateCcw :size="16" /></template></n-button></template>重置筛选</n-tooltip></div>
+              <div class="filter-actions"><n-button attr-type="submit" size="small" @click.prevent="logs.load(true); advanced = false">应用筛选</n-button><n-tooltip><template #trigger><n-button quaternary circle aria-label="重置筛选" @click="resetFilters"><template #icon><RotateCcw :size="16" /></template></n-button></template>重置筛选</n-tooltip></div>
             </form>
           </n-popover>
           <div class="logs-actions" role="group" aria-label="日志操作">
