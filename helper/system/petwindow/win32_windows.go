@@ -127,6 +127,11 @@ func petWindowProc(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
 		switch message {
 		case wmMouseActivate, wmPointerActivate:
 			return 3 // MA_NOACTIVATE / PA_NOACTIVATE
+		case 0x0113: // WM_TIMER
+			if hwnd == host.hwnd && wparam == menuFocusTimer {
+				host.checkMenuForeground()
+				return 0
+			}
 		case wmClose:
 			host.manualHide()
 			return 0

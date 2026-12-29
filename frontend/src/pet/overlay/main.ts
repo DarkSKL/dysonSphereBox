@@ -2,14 +2,14 @@ import { AGENT_FEEDBACK_STATES, isPetState, type PetState } from '../renderer/ca
 import { createPet } from '../renderer'
 import { petSizes } from '../size'
 import { captureOrb } from './capture'
-import { connect, sendAction, type HostState, type Point, type WorkArea } from './host'
+import { connect, send, sendAction, type HostState, type Point, type WorkArea } from './host'
 import { createManagement } from './management'
 import { bindOrbPointer } from './orb-pointer'
 import { circleFor, createRegionReporter, menuOutline } from './regions'
 import { createRing } from './ring'
 import { defaultPosition, readSnapshot, writeSnapshot, type Snapshot } from './snapshot'
 import { createToolShell } from './tool-shell'
-import { clamp, nearestArea, normalizedAreas, placePet } from './work-areas'
+import { clamp, connectedArea, nearestArea, normalizedAreas, placePet } from './work-areas'
 import './overlay.css'
 
 // =============== 悬浮视图状态 ===============
@@ -117,8 +117,9 @@ function renderLayout(preview: Point | undefined = pointer.preview): Point | und
   const height = field.clientHeight
   // 拖动预览和已确认位置分开，延迟保存、Esc 与焦点丢失都不写入半途位置。
   const target = preview ?? { x: layout.position.x * width, y: layout.position.y * height }
-  const area = areaAt(target)
-  const placement = placePet(target, area, dimensions, open || (state.interactive && layout.tool !== null), resizingCenter)
+  const expanded = open || (state.interactive && layout.tool !== null)
+  const area = expanded ? areaAt(target) : connectedArea(target, workAreas, width, height, dimensions.ball / 2 + 14)
+  const placement = placePet(target, area, dimensions, expanded, resizingCenter)
   if (!placement) return
   const { center, floating, space } = placement
 
@@ -174,6 +175,7 @@ function showRing(next: boolean, keyboard = false): void {
   petButton.setAttribute('aria-label', open ? '收起环形菜单' : '展开环形菜单')
   renderLayout()
   ring.setOpen(open, layout.tool)
+  syncMenuFocus()
   if (open && keyboard) ring.focus()
 }
 
@@ -211,7 +213,7 @@ function closeTool(): void {
 // 球和已打开的卡片共用菜单，切换预设时立即保存该工具的宽高。
 const menu = createManagement(management, {
   focusPet,
-  onLayout: regions.queue,
+  onLayout() { regions.queue(); syncMenuFocus() },
   applyPreset(preset) {
     shell.applyPreset(preset)
     saveSnapshot()
@@ -224,6 +226,20 @@ function showManagement(point?: Point): void {
   const orb = circleFor(petButton)
   menu.show(point ?? { x: orb.x + orb.r, y: orb.y }, areaAt(orb), layout.tool !== null, shell.preset)
 }
+
+// =============== 菜单外部焦点 ===============
+// 原生窗口不主动激活，桌面点击由宿主通知；工具卡片保持独立。
+function syncMenuFocus(): void {
+  send({ type: 'menu-focus', value: String(open || !management.hidden) })
+}
+
+function dismissMenus(): void {
+  menu.close()
+  showRing(false)
+  pet.clearGaze()
+}
+
+window.addEventListener('dsbox-pet-outside', dismissMenus)
 
 // =============== 球体手势与菜单 ===============
 // 说明：只有松手确认后才持久化位置；拖动预览、焦点丢失和触摸长按由手势模块区分。
@@ -238,6 +254,30 @@ const pointer = bindOrbPointer(petButton, anchor, {
     menu.close()
     showRing(false)
     pet.clearGaze()
+  },
+  animated: () => !!state?.animated,
+  shake() {
+    pet.trigger('spin')
+  },
+  pose(velocity, pressure, impact) {
+    const motion = state?.animated && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    const x = motion ? clamp(velocity.x * 16, -22, 22) : 0
+    const y = motion ? clamp(velocity.y * 12, -14, 14) : 0
+    const squashX = motion ? clamp(Math.abs(pressure.x) / 80, 0, .12) : 0
+    const squashY = motion ? clamp(Math.abs(pressure.y) / 80, 0, .12) : 0
+    canvas.style.setProperty('--drag-roll', x + 'deg')
+    canvas.style.setProperty('--drag-pitch', y + 'deg')
+    canvas.style.setProperty('--drag-scale-x', String(1 - squashX + squashY * .45))
+    canvas.style.setProperty('--drag-scale-y', String(1 - squashY + squashX * .45))
+    if (motion && (x || y)) pet.setGaze(clamp(velocity.x, -1, 1), clamp(velocity.y, -1, 1))
+    else pet.clearGaze()
+    if (motion && impact) {
+      pet.trigger('blink')
+      canvas.animate([
+        { filter: 'brightness(1.32) drop-shadow(0 0 6px #8aeaff)' },
+        { filter: 'brightness(1) drop-shadow(0 3px 5px #02070ba8)' },
+      ], { duration: 260, easing: 'ease-out' })
+    }
   },
   place: renderLayout,
   commit(point) {
@@ -310,14 +350,14 @@ document.addEventListener('click', event => {
   if (!anchor.contains(event.target) || shellRoot.contains(event.target)) showRing(false)
 }, { capture: true })
 document.addEventListener('focusin', event => {
-  if (event.target instanceof Node && !management.contains(event.target)) menu.close()
+  if (!(event.target instanceof Node)) return
+  if (!management.contains(event.target)) menu.close()
+  if (!anchor.contains(event.target)) showRing(false)
 })
 
 window.addEventListener('blur', () => {
   pointer.cancel()
-  menu.close()
-  showRing(false)
-  pet.clearGaze()
+  dismissMenus()
 })
 
 // =============== 接收宿主状态 ===============
@@ -364,6 +404,7 @@ function receive(next: HostState): void {
   pet.setMotionEnabled(animated)
   pet.setPaused(!canInteract)
   menu.sync({ ...next, size: size.value }, size.scale)
+  if (!animated && previous?.animated) pointer.cancel()
   if (!canInteract || sizeChanged || topologyChanged) {
     pointer.cancel()
     shell.cancelResize()

@@ -21,6 +21,12 @@ import (
 // 职责：保存一轮宿主运行的状态；使用：STA 消息循环和该线程的 Win32、COM 回调；
 // 边界：跨线程更新走独立邮箱，避免共享 HWND 或 COM 可变状态。
 type windowHost struct {
+	// 菜单展开期间才监听外部鼠标和前台窗口，所有句柄由 STA 线程持有。
+	menuFocus       bool
+	outsideMenu     bool
+	menuMouseHook   uintptr
+	menuForeground  uintptr
+	menuFocusActive bool
 	// threadID 在启动后保持不变，只允许跨线程用于投递唤醒消息。
 	threadID   uint32
 	threadName string
@@ -268,7 +274,11 @@ func (host *windowHost) advance(load func() (string, error)) error {
 	if host.browser == nil || host.browser.view == nil {
 		return nil
 	}
-	return host.syncPage(wanted)
+	if err := host.syncPage(wanted); err != nil {
+		return err
+	}
+	host.syncMenuFocus()
+	return nil
 }
 
 // 职责：处理已验证来源的页面消息；使用：WebView2 字符串桥接；
@@ -292,6 +302,8 @@ func (host *windowHost) receive(raw string) {
 			host.pageReady = true
 			host.expectFrame(0)
 		}
+	case "menu-focus":
+		host.menuFocus = message.Value == "true" && host.pageReady && host.pageVisible && !host.passthrough
 	case "regions":
 		if host.pageReady && host.pageVisible && !host.passthrough && message.regionLayout.valid() {
 			host.pendingLayout = &message.regionLayout
@@ -475,6 +487,7 @@ func (host *windowHost) drainStartup() {
 // 职责：收起宿主并释放资源；使用：退出 STA 消息循环时；
 // 边界：只清理本次运行创建的资料目录、快捷键、控制器和窗口。
 func (host *windowHost) close() {
+	host.stopMenuFocus()
 	if host.timeout != nil {
 		host.timeout.Stop()
 	}

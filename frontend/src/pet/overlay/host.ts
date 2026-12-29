@@ -31,7 +31,7 @@ type RegionMessage = {
   circles: Circle[]
   polygons: Point[][]
 }
-type HostMessage = { type: 'ready' } | RegionMessage | { type: 'action'; action: PetAction; value: string }
+type HostMessage = { type: 'ready' } | { type: 'menu-focus'; value: string } | RegionMessage | { type: 'action'; action: PetAction; value: string }
 type PetWindow = Window & {
   chrome?: { webview?: { postMessage(message: string): void } }
   __dsboxPetReceive?: (state: HostState) => void

@@ -54,6 +54,9 @@ button { font: inherit; }
 
 .pet-canvas {
   z-index: 2;
+  transform: translate(-50%, -50%) rotate(var(--drag-roll, 0deg)) rotateX(var(--drag-pitch, 0deg))
+    scale(var(--drag-scale-x, 1), var(--drag-scale-y, 1));
+  transition: transform 180ms ease-out;
   width: var(--canvas-size);
   height: var(--canvas-size);
   pointer-events: none;
@@ -61,6 +64,7 @@ button { font: inherit; }
 }
 
 .pet-anchor[data-state="open"] .pet-canvas { filter: none; }
+.pet-anchor[data-pressed] .pet-canvas { scale: .96; }
 
 .pet-button {
   z-index: 3;

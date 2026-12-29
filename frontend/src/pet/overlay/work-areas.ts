@@ -75,3 +75,50 @@ export function placePet(
     space: { left: area.left, top: area.top, width, height, edge, orbit: ring / 2, ball, scale: dimensions.scale },
   }
 }
+
+// 自由球可跨越边缘完全对齐的相邻工作区；展开菜单仍使用单屏工作区。
+export function connectedArea(point: Point, areas: WorkArea[], width: number, height: number, clearance: number): WorkArea {
+  const result = nearestArea(point, areas, width, height)
+  const pixels = areas.map(area => ({
+    left: area.left * width, right: area.right * width,
+    top: area.top * height, bottom: area.bottom * height,
+  }))
+  const merged = new Set<WorkArea>()
+  const equal = (a: number, b: number) => Math.abs(a - b) < .5
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const area of pixels) {
+      if (merged.has(area)) continue
+      const horizontal = equal(area.top, result.top) && equal(area.bottom, result.bottom)
+        && (equal(area.left, result.right) || equal(area.right, result.left))
+      const vertical = equal(area.left, result.left) && equal(area.right, result.right)
+        && (equal(area.top, result.bottom) || equal(area.bottom, result.top))
+      if (!horizontal && !vertical) continue
+      result.left = Math.min(result.left, area.left)
+      result.right = Math.max(result.right, area.right)
+      result.top = Math.min(result.top, area.top)
+      result.bottom = Math.max(result.bottom, area.bottom)
+      merged.add(area)
+      changed = true
+    }
+  }
+  // 高低错位的相邻屏幕只在球体完整通过的重叠走廊内开放边界。
+  for (const area of pixels) {
+    const top = Math.max(result.top, area.top)
+    const bottom = Math.min(result.bottom, area.bottom)
+    const left = Math.max(result.left, area.left)
+    const right = Math.min(result.right, area.right)
+    const seamX = equal(area.left, result.right) ? area.left : equal(area.right, result.left) ? area.right : undefined
+    const seamY = equal(area.top, result.bottom) ? area.top : equal(area.bottom, result.top) ? area.bottom : undefined
+    if (seamX !== undefined && Math.abs(point.x - seamX) <= clearance
+      && point.y >= top + clearance && point.y <= bottom - clearance) {
+      return { left: Math.min(result.left, area.left), right: Math.max(result.right, area.right), top, bottom }
+    }
+    if (seamY !== undefined && Math.abs(point.y - seamY) <= clearance
+      && point.x >= left + clearance && point.x <= right - clearance) {
+      return { left, right, top: Math.min(result.top, area.top), bottom: Math.max(result.bottom, area.bottom) }
+    }
+  }
+  return result
+}
