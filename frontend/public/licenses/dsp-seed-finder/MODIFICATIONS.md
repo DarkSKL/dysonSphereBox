@@ -1,16 +1,9 @@
-# 修改与集成记录
+# 原生移植与修改说明
 
-本文件记录 DysonSphereBox 对 DSP-Seed-Finder 预构建产物的集成方式与边界。
+地图种子算法源于 DoubleUTH 的 [DSP-Seed-Finder](https://github.com/DoubleUTH/DSP-Seed-Finder/tree/c050ff02ac59923ae318e04c613c98ecf92ee9f8)，采用 Apache License 2.0。许可全文见同目录 LICENSE.txt。
 
-- 构建方式：在固定上游提交上应用 `frontend/tools/seed/upstream-c050ff0.patch`，生成 WASM、JS 绑定及类型声明。补丁恢复行星的公转和自转初始相位字段，并添加返回恒星索引的扫描回调；沿用上游的地图生成与规则判断。
-- 运行环境：仅在浏览器/WebView2 专用模块 Worker 中加载本地 WASM 与 JS 绑定；资源地址由 Vite `?url` 解析，不访问外部网络服务。
-- 封装层：
-  - `src/engine.ts` 负责本地字节读取、WASM 魔数与长度校验、原始结果结构校验及向有界页面视图的投影。
-  - `src/worldgen.worker.ts` 安装 `worldgen.found` 回调，为单查与分批搜索提供异步桥接、严格消息解析和异常终止。
-  - `src/scheduler.ts` 负责单 Worker 生命周期、单查串行、最新优先、批次提交、暂停/继续、取消、超时与结果保留上限。
-  - `src/rules.ts` 负责输入范围、规则白名单编译、原油阈值乘 25000 的单次换算与矿量汇总。
-  - `src/protocol.ts` 负责主线程与 Worker 双向消息及投影结果的运行时校验。
-- 矿量口径：搜索条件可选择估算或模拟；星系查看及资源汇总沿用估算口径。模拟矿量是第三方模拟结果，仍可能偏离游戏实测。
-- 新增文档与校验：`manifest.json`、`README.md`、`frontend/public/licenses/dsp-seed-finder/`、`frontend/tools/seed/`。
+项目用纯 Go 重写了随机数、星系生成、行星地形和资源模拟、规则编译与搜索。桌面服务直接使用原生多核扫描并保存 SQLite 档案。前端只接收结果与进度，不再随包分发 Rust WebAssembly、JavaScript 加载器或浏览器计算线程。
 
-以上封装属于本应用原创代码，不改变第三方上游项目的原始许可证归属。
+原生版本保留公转和自转相位，使用 64 位整数累计资源，增加有效矿群、节点、奇观与按需适建区域，并对出生资源的安全上界进行修正。上游原生黄金数据和历史 WebAssembly 差分结果详见源码 helper/seed/engine/VERIFICATION.md。
+
+部分浮点运算参考 FreeBSD msun，声明见同目录 LICENSE-msun.txt。

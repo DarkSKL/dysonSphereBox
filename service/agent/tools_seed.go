@@ -1,8 +1,8 @@
 package agent
 
 // 文件职责：实现地图种子 MCP 工具 Handler：启动异步搜索/星系查询任务、查询任务、取消任务与前端任务列表接口。
-// 使用：search_seed 相关工具通过本文件校验收参、创建 seedTask，并调用 system.SeedService 桥接前端 WASM Worker。
-// 边界：不直接加载 WASM、不访问文件/数据库；任务仅保存在内存；所有最终结果按筛选条件和 limits 裁剪并保留条件截断标记。
+// 使用：search_seed 相关工具通过本文件校验收参、创建 seedTask，并调用 seed.Service.ExecuteMCP 在后端计算。
+// 边界：不访问文件或数据库；任务仅保存在内存；所有最终结果按筛选条件和 limits 裁剪并保留条件截断标记。
 
 import (
 	"bytes"
@@ -23,29 +23,27 @@ const (
 	defaultSeedMaxHits = 32
 	maxSeedMaxHits     = 1024
 	// defaultSeedStopAfterHits 是 MCP 区间搜索默认停搜阈值，省略参数时使用。
-	defaultSeedStopAfterHits  = 32
-	maxSeedStarsPerSeed       = 5
-	maxSeedRangeLength        = 100_000_000
-	maxSeedRuleBytes          = 16 * 1024
-	maxSeedStarNumbers        = 8
-	maxSeedPlanetNumbers      = 8
-	maxSeedThemeIDs           = 10
-	defaultSeedMaxStars       = 2
-	maxSeedMaxStars           = 5
-	defaultSeedMaxPlanets     = 2
-	maxSeedMaxPlanets         = 5
-	defaultSeedMaxVeins       = 4
-	maxSeedMaxVeins           = 6
-	defaultSeedMaxResources   = 6
-	maxSeedMaxResources       = 8
-	seedBridgeOperationSearch = "seedSearch"
-	seedBridgeOperationQuery  = "seedQuery"
-	defaultSeedSearchStart    = "0"
-	defaultSeedSearchEnd      = "99999999"
-	defaultSeedSearchMode     = "star"
-	defaultSeedQuerySeed      = "00000001"
-	defaultSeedConcurrency    = 16
-	maxSeedConcurrency        = 32
+	defaultSeedStopAfterHits = 32
+	maxSeedStarsPerSeed      = 5
+	maxSeedRangeLength       = 100_000_000
+	maxSeedRuleBytes         = 16 * 1024
+	maxSeedStarNumbers       = 8
+	maxSeedPlanetNumbers     = 8
+	maxSeedThemeIDs          = 10
+	defaultSeedMaxStars      = 2
+	maxSeedMaxStars          = 5
+	defaultSeedMaxPlanets    = 2
+	maxSeedMaxPlanets        = 5
+	defaultSeedMaxVeins      = 4
+	maxSeedMaxVeins          = 6
+	defaultSeedMaxResources  = 6
+	maxSeedMaxResources      = 8
+	defaultSeedSearchStart   = "0"
+	defaultSeedSearchEnd     = "99999999"
+	defaultSeedSearchMode    = "star"
+	defaultSeedQuerySeed     = "00000001"
+	defaultSeedConcurrency   = 16
+	maxSeedConcurrency       = 32
 )
 
 type seedParamsArg struct {
@@ -118,7 +116,7 @@ type seedSearchTaskPayload struct {
 	Params    seedParamsPayload `json:"params"`
 	Rule      json.RawMessage   `json:"rule"`
 	MaxHits   int               `json:"maxHits"`
-	// StopAfterHits 向前端传递已校验的停搜阈值，与返回条数独立。
+	// StopAfterHits 向原生扫描器传递已校验的停搜阈值，与返回条数独立。
 	StopAfterHits       int  `json:"stopAfterHits"`
 	MaxStarsPerSeed     int  `json:"maxStarsPerSeed"`
 	IncludeMatchedStars bool `json:"includeMatchedStars"`
@@ -399,7 +397,7 @@ func (s *AgentService) runSeedTask(ctx context.Context, cancel context.CancelFun
 	progressCallback := func(raw json.RawMessage) {
 		s.applySeedTaskProgress(taskID, raw)
 	}
-	result, err := s.Deps.Seed.Execute(ctx, kind, payload, progressCallback)
+	result, err := s.Deps.Seed.ExecuteMCP(ctx, kind, payload, progressCallback)
 	if err != nil {
 		if s.seedTasks.fail(taskID, err.Error(), false) {
 			s.emitSeedTaskUpdated(taskID)
@@ -487,7 +485,7 @@ func (s *AgentService) toolGetSeedTask(ctx context.Context, args json.RawMessage
 	return task.taskView(), nil
 }
 
-// toolCancelSeedTask 取消异步种子任务并通知前端终止当前 Worker。
+// toolCancelSeedTask 取消异步种子任务并通知原生扫描器停止。
 // 使用：cancel_seed_task；边界：区间搜索等待部分结果回传，不自动重启。
 func (s *AgentService) toolCancelSeedTask(ctx context.Context, args json.RawMessage) (any, error) {
 	var input taskIDArgs

@@ -282,7 +282,6 @@ func (a *App) shutdown(ctx context.Context) {
 		defer diagnostics.CapturePanic("backend.shutdown.agent")
 		service.ServiceGroupApp.AgentServiceGroup.AgentService.Shutdown()
 	}()
-	service.ServiceGroupApp.SystemServiceGroup.SeedService.Shutdown()
 	disconnectDone := make(chan struct{})
 	go func() {
 		defer close(disconnectDone)
@@ -305,6 +304,9 @@ func (a *App) shutdown(ctx context.Context) {
 		}
 	}
 	cleanupContext, cancelCleanup := context.WithTimeout(context.Background(), 3*time.Second)
+	if err := service.ServiceGroupApp.SeedServiceGroup.ReleaseResources(cleanupContext); err != nil {
+		systemHelper.RecordFailure("seed", "search", "shutdown", "等待地图种子扫描退出失败", err, nil)
+	}
 	if err := service.ServiceGroupApp.FactoryServiceGroup.ReleaseResources(cleanupContext); err != nil {
 		diagnostics.Default.Record(logging.Entry{Action: "等待工厂生成退出超时", Level: logging.Error, Source: "backend.shutdown", Reason: "候选计算未在关闭期限内退出", Namespace: "factory.generation.shutdown", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})
 	}

@@ -9,6 +9,7 @@ import (
 	"DysonSphereBox/model/environment"
 	"DysonSphereBox/model/forum"
 	"DysonSphereBox/model/modDependence"
+	"DysonSphereBox/model/seed"
 	"DysonSphereBox/model/system"
 )
 
@@ -23,6 +24,8 @@ var ModelGroupApp = new(ModelGroup)
 // 使用：RegisterModels 遍历各领域模型组时读取。
 // 边界：这里只组合领域模型组，不直接声明数据库字段或执行迁移逻辑。
 type ModelGroup struct {
+	// SeedModelGroup 职责：注册地图种子模型。使用：启动迁移。边界：不读写档案。
+	SeedModelGroup seed.ModelGroup
 	// SystemModelGroup 职责：聚合系统领域配置与日志模型注册器；使用：RegisterModels 收集系统模型时读取；边界：不执行系统配置读写。
 	SystemModelGroup system.ModelGroup
 	// ModDependenceModelGroup 职责：聚合 Mod 依赖领域模型注册器；使用：RegisterModels 收集安装、依赖和文件记录模型时读取；边界：不执行安装状态迁移逻辑。
@@ -47,5 +50,6 @@ func RegisterModels() []interface{} {
 	models = append(models, ModelGroupApp.ForumModelGroup.RegisterModels()...)
 	models = append(models, ModelGroupApp.AgentModelGroup.RegisterModels()...)
 
+	models = append(models, ModelGroupApp.SeedModelGroup.RegisterModels()...)
 	return models
 }

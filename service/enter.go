@@ -15,6 +15,7 @@ import (
 	"DysonSphereBox/service/market"
 	"DysonSphereBox/service/modDependence"
 	"DysonSphereBox/service/multiplayer"
+	"DysonSphereBox/service/seed"
 	"DysonSphereBox/service/sponsor"
 	"DysonSphereBox/service/system"
 )
@@ -30,6 +31,8 @@ var ServiceGroupApp = new(ServiceGroup)
 // 使用：RegisterServices 按声明的注册顺序收集各组返回的绑定对象。
 // 边界：这里只组合服务组，不放业务流程或 helper 函数。
 type ServiceGroup struct {
+	// SeedServiceGroup 职责：注册原生种子服务。使用：页面与 Agent 共用。边界：注册时不启动任务。
+	SeedServiceGroup seed.ServiceGroup
 	// MarketServiceGroup 职责：聚合资源市场；使用：注册桌面绑定；边界：启动时不联网。
 	MarketServiceGroup market.ServiceGroup
 	// FactoryServiceGroup 职责：聚合本地量化与蓝图服务；使用：根注册器；边界：不在启动时执行计算或读写。
@@ -68,6 +71,7 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.EnvironmentServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.MultiplayerServiceGroup.RegisterServices()...)
 
+	services = append(services, ServiceGroupApp.SeedServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.FactoryServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.FeedbackServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.ForumServiceGroup.RegisterServices()...)
@@ -88,7 +92,7 @@ func RegisterServices() []interface{} {
 		SystemEnvironment: &ServiceGroupApp.SystemServiceGroup.EnvironmentService,
 		Forum:             &ServiceGroupApp.ForumServiceGroup.ForumService,
 		Market:            &ServiceGroupApp.MarketServiceGroup.MarketService,
-		Seed:              &ServiceGroupApp.SystemServiceGroup.SeedService,
+		Seed:              &ServiceGroupApp.SeedServiceGroup.SeedService,
 	}
 	services = append(services, ServiceGroupApp.AgentServiceGroup.RegisterServices()...)
 	return services

@@ -13,11 +13,13 @@ import {
   type SpectrType,
   type StarType,
   type VeinType,
-} from '../../../packages/DSP-Seed-Finder/index'
+} from '../../../types/seed'
 import {
   createDefaultLeaf,
+  describeLeafCost,
   gasCountModeOptions,
   gasTypeOptions,
+  groupedRuleKindOptions,
   isConditionLeaf,
   isOilVeinLeaf,
   oceanTypeOptions,
@@ -27,6 +29,8 @@ import {
   themeOptions,
   veinOptions,
 } from '../../../services/dysonSphere/seed-presentation'
+import {computed} from 'vue'
+import type {SelectGroupOption} from 'naive-ui'
 import ConditionInput from './condition-input.vue'
 
 // =============== 单条条件编辑器 ===============
@@ -36,7 +40,16 @@ const props = defineProps<{
   leaf: RuleDraftLeaf
   order: number
   disabled: boolean
+  compact?: boolean
 }>()
+
+const costInfo = computed(() => describeLeafCost(props.leaf))
+const kindSelectOptions: SelectGroupOption[] = groupedRuleKindOptions.map((group) => ({
+  type: 'group',
+  label: group.label,
+  key: group.key,
+  children: group.children.map((item) => ({label: item.label, value: item.value})),
+}))
 
 const emit = defineEmits<{
   (event: 'update:leaf', leaf: RuleDraftLeaf): void
@@ -136,18 +149,38 @@ function setCondition(condition: ConditionDraft): void {
 </script>
 
 <template>
-  <div class="condition-block">
+  <div class="condition-block" :class="{'is-compact': props.compact}">
+    <div class="condition-head-row">
       <n-select
         size="small"
         class="kind-select"
+        filterable
         :value="props.leaf.kind === 'Unselected' ? null : props.leaf.kind"
         placeholder="选择条件类型…"
         :status="props.leaf.kind === 'Unselected' ? 'error' : undefined"
-        :options="ruleKindOptions"
+        :options="kindSelectOptions"
         :disabled="props.disabled"
         :aria-label="`第 ${props.order} 条条件类型`"
         @update:value="changeKind"
       />
+      <span
+        v-if="props.leaf.kind !== 'Unselected'"
+        class="cost-dot"
+        :class="`is-${costInfo.tier}`"
+        :title="`剪枝速度：${costInfo.label}（引擎优先级 P${costInfo.score}，数值越小越先剪枝）`"
+        :aria-label="`剪枝速度：${costInfo.label}`"
+      />
+      <button
+        type="button"
+        class="remove-button"
+        :disabled="props.disabled"
+        :aria-label="`删除本块第 ${props.order} 条条件`"
+        title="删除条件"
+        @click="emit('remove')"
+      >
+        <Trash2 :size="12" />
+      </button>
+    </div>
     <div v-if="props.leaf.kind !== 'Unselected'" class="condition-fields">
       <template v-if="props.leaf.kind === 'StarType'">
         <n-select
@@ -271,25 +304,69 @@ function setCondition(condition: ConditionDraft): void {
         <span v-if="isOilVeinLeaf(props.leaf)" class="unit-hint">/s</span>
       </ConditionInput>
     </div>
-    <n-button size="tiny" quaternary class="remove-button" :disabled="props.disabled" :aria-label="`删除本块第 ${props.order} 条条件`" @click="emit('remove')">
-      <template #icon><Trash2 :size="14" /></template>
-    </n-button>
   </div>
 </template>
 
 <style scoped lang="scss">
-.condition-block { display: grid; grid-template-columns: minmax(125px, 220px) minmax(0, 1fr) auto; align-items: start; gap: 6px; }
-.kind-select { grid-column: 1; min-width: 0; }
-.condition-fields { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.condition-fields > :deep(.n-select) { width: min(100%, 220px); }
-.remove-button { grid-column: 3; flex: 0 0 auto; }
-@media (max-width: 620px) {
-  .condition-block { grid-template-columns: minmax(0, 1fr) auto; }
-  .condition-fields { grid-column: 1 / -1; grid-row: 2; }
-  .remove-button { grid-column: 2; grid-row: 1; }
+.condition-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.condition-head-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.kind-select { flex: 1; min-width: 0; }
+.cost-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+
+  &.is-fast { background: var(--ds-success); }
+  &.is-medium { background: var(--ds-warning); }
+  &.is-slow { background: var(--ds-error); }
+}
+.condition-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.condition-fields > :deep(.n-select) { width: 100%; max-width: 240px; }
+.is-compact .condition-fields > :deep(.n-select) { max-width: 100%; }
+.remove-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  opacity: 0.58;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+
+  .condition-block:hover &,
+  &:focus-visible {
+    opacity: 1;
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--ds-hover-bg);
+    color: var(--ds-error);
+  }
+
+  &:disabled {
+    opacity: 0.28;
+    cursor: not-allowed;
+  }
 }
 .unit-hint { color: var(--ds-text-muted); font-size: 11px; }
-.switch-field { display: inline-flex; align-items: center; gap: 6px; color: var(--ds-text-secondary); font-size: 12px; }
+.switch-field { display: inline-flex; align-items: center; gap: 6px; color: var(--ds-text-secondary); font-size: 11.5px; }
 .birth-hint { color: var(--ds-text-muted); font-size: 11px; line-height: 1.5; }
 .type-mono { font-family: var(--ds-font-mono); }
 </style>

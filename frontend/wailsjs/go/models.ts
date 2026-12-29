@@ -4409,6 +4409,313 @@ export namespace display {
 
 }
 
+export namespace engine {
+	
+	export class ActualVeinView {
+	    veinType: number;
+	    amount: number;
+	    groupCount: number;
+	    patchCount: number;
+	    oilRate?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ActualVeinView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.veinType = source["veinType"];
+	        this.amount = source["amount"];
+	        this.groupCount = source["groupCount"];
+	        this.patchCount = source["patchCount"];
+	        this.oilRate = source["oilRate"];
+	    }
+	}
+	export class VeinSummary {
+	    veinType: number;
+	    min: number;
+	    avg: number;
+	    max: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new VeinSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.veinType = source["veinType"];
+	        this.min = source["min"];
+	        this.avg = source["avg"];
+	        this.max = source["max"];
+	    }
+	}
+	export class GasView {
+	    gasType: number;
+	    rate: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GasView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.gasType = source["gasType"];
+	        this.rate = source["rate"];
+	    }
+	}
+	export class VeinView {
+	    veinType: number;
+	    minGroup: number;
+	    maxGroup: number;
+	    minPatch: number;
+	    maxPatch: number;
+	    minAmount: number;
+	    maxAmount: number;
+	    minTotal: number;
+	    maxTotal: number;
+	    avgTotal: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new VeinView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.veinType = source["veinType"];
+	        this.minGroup = source["minGroup"];
+	        this.maxGroup = source["maxGroup"];
+	        this.minPatch = source["minPatch"];
+	        this.maxPatch = source["maxPatch"];
+	        this.minAmount = source["minAmount"];
+	        this.maxAmount = source["maxAmount"];
+	        this.minTotal = source["minTotal"];
+	        this.maxTotal = source["maxTotal"];
+	        this.avgTotal = source["avgTotal"];
+	    }
+	}
+	export class ThemeView {
+	    id: number;
+	    name: string;
+	    wind: number;
+	    waterItemId: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ThemeView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.wind = source["wind"];
+	        this.waterItemId = source["waterItemId"];
+	    }
+	}
+	export class PlanetView {
+	    index: number;
+	    orbitAround?: number;
+	    orbitIndex: number;
+	    orbitRadius: number;
+	    orbitInclination: number;
+	    orbitLongitude: number;
+	    orbitalPeriod: number;
+	    orbitPhase: number;
+	    obliquity: number;
+	    rotationPeriod: number;
+	    rotationPhase: number;
+	    type: number;
+	    luminosity: number;
+	    theme: ThemeView;
+	    singularity: number;
+	    singularities: string[];
+	    landPercent?: number;
+	    veins: VeinView[];
+	    actualVeins?: ActualVeinView[];
+	    gases: GasView[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PlanetView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.index = source["index"];
+	        this.orbitAround = source["orbitAround"];
+	        this.orbitIndex = source["orbitIndex"];
+	        this.orbitRadius = source["orbitRadius"];
+	        this.orbitInclination = source["orbitInclination"];
+	        this.orbitLongitude = source["orbitLongitude"];
+	        this.orbitalPeriod = source["orbitalPeriod"];
+	        this.orbitPhase = source["orbitPhase"];
+	        this.obliquity = source["obliquity"];
+	        this.rotationPeriod = source["rotationPeriod"];
+	        this.rotationPhase = source["rotationPhase"];
+	        this.type = source["type"];
+	        this.luminosity = source["luminosity"];
+	        this.theme = this.convertValues(source["theme"], ThemeView);
+	        this.singularity = source["singularity"];
+	        this.singularities = source["singularities"];
+	        this.landPercent = source["landPercent"];
+	        this.veins = this.convertValues(source["veins"], VeinView);
+	        this.actualVeins = this.convertValues(source["actualVeins"], ActualVeinView);
+	        this.gases = this.convertValues(source["gases"], GasView);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class StarView {
+	    index: number;
+	    position: number[];
+	    name: string;
+	    mass: number;
+	    lifetime: number;
+	    age: number;
+	    temperature: number;
+	    type: number;
+	    spectr: number;
+	    luminosity: number;
+	    radius: number;
+	    dysonRadius: number;
+	    color: number;
+	    initialHiveCount: number;
+	    maxHiveCount: number;
+	    planets: PlanetView[];
+	    resources: VeinSummary[];
+	    actualResources?: ActualVeinView[];
+	
+	    static createFrom(source: any = {}) {
+	        return new StarView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.index = source["index"];
+	        this.position = source["position"];
+	        this.name = source["name"];
+	        this.mass = source["mass"];
+	        this.lifetime = source["lifetime"];
+	        this.age = source["age"];
+	        this.temperature = source["temperature"];
+	        this.type = source["type"];
+	        this.spectr = source["spectr"];
+	        this.luminosity = source["luminosity"];
+	        this.radius = source["radius"];
+	        this.dysonRadius = source["dysonRadius"];
+	        this.color = source["color"];
+	        this.initialHiveCount = source["initialHiveCount"];
+	        this.maxHiveCount = source["maxHiveCount"];
+	        this.planets = this.convertValues(source["planets"], PlanetView);
+	        this.resources = this.convertValues(source["resources"], VeinSummary);
+	        this.actualResources = this.convertValues(source["actualResources"], ActualVeinView);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class GameDesc {
+	    starCount: number;
+	    resourceMultiplier: number;
+	    hiveInitialColonize: number;
+	    hiveMaxDensity: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GameDesc(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.starCount = source["starCount"];
+	        this.resourceMultiplier = source["resourceMultiplier"];
+	        this.hiveInitialColonize = source["hiveInitialColonize"];
+	        this.hiveMaxDensity = source["hiveMaxDensity"];
+	    }
+	}
+	export class GalaxyView {
+	    wasmCompatible: boolean;
+	    seed: number;
+	    params: GameDesc;
+	    engineVersion: string;
+	    ruleVersion: number;
+	    resourceMode: string;
+	    stars: StarView[];
+	    totals: VeinSummary[];
+	    actualTotals?: ActualVeinView[];
+	
+	    static createFrom(source: any = {}) {
+	        return new GalaxyView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.wasmCompatible = source["wasmCompatible"];
+	        this.seed = source["seed"];
+	        this.params = this.convertValues(source["params"], GameDesc);
+	        this.engineVersion = source["engineVersion"];
+	        this.ruleVersion = source["ruleVersion"];
+	        this.resourceMode = source["resourceMode"];
+	        this.stars = this.convertValues(source["stars"], StarView);
+	        this.totals = this.convertValues(source["totals"], VeinSummary);
+	        this.actualTotals = this.convertValues(source["actualTotals"], ActualVeinView);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	
+	
+	
+	
+
+}
+
 export namespace environment {
 	
 	export class BlueprintArea {
@@ -14145,6 +14452,1159 @@ export namespace r2modman {
 		    }
 		    return a;
 		}
+	}
+
+}
+
+export namespace seedcontract {
+	
+	export class ExportFile {
+	    path: string;
+	    count: number;
+	    canceled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExportFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.count = source["count"];
+	        this.canceled = source["canceled"];
+	    }
+	}
+	export class ExportFileResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: ExportFile;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExportFileResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], ExportFile);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class FilterGalaxy {
+	    seed: number;
+	    params: engine.GameDesc;
+	    indexes: number[];
+	    engineVersion: string;
+	    ruleVersion: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FilterGalaxy(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.seed = source["seed"];
+	        this.params = this.convertValues(source["params"], engine.GameDesc);
+	        this.indexes = source["indexes"];
+	        this.engineVersion = source["engineVersion"];
+	        this.ruleVersion = source["ruleVersion"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SearchGroupDTO {
+	    draft: Record<string, any>;
+	    compare: string;
+	    count: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchGroupDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.draft = source["draft"];
+	        this.compare = source["compare"];
+	        this.count = source["count"];
+	    }
+	}
+	export class FilterGalaxyRequest {
+	    seed: number;
+	    params: engine.GameDesc;
+	    ruleDraft?: Record<string, any>;
+	    conditionGroups?: SearchGroupDTO[][];
+	
+	    static createFrom(source: any = {}) {
+	        return new FilterGalaxyRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.seed = source["seed"];
+	        this.params = this.convertValues(source["params"], engine.GameDesc);
+	        this.ruleDraft = source["ruleDraft"];
+	        this.conditionGroups = this.convertValues(source["conditionGroups"], SearchGroupDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class FilterGalaxyResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: FilterGalaxy;
+	
+	    static createFrom(source: any = {}) {
+	        return new FilterGalaxyResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], FilterGalaxy);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class GalaxyRequest {
+	    seed: number;
+	    params: engine.GameDesc;
+	    resourceMode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GalaxyRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.seed = source["seed"];
+	        this.params = this.convertValues(source["params"], engine.GameDesc);
+	        this.resourceMode = source["resourceMode"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class GalaxyResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data?: engine.GalaxyView;
+	
+	    static createFrom(source: any = {}) {
+	        return new GalaxyResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], engine.GalaxyView);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class HitDTO {
+	    position: number;
+	    seed: number;
+	    indexes: number[];
+	
+	    static createFrom(source: any = {}) {
+	        return new HitDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.position = source["position"];
+	        this.seed = source["seed"];
+	        this.indexes = source["indexes"];
+	    }
+	}
+	export class HitPage {
+	    profileId: string;
+	    page: number;
+	    pageSize: number;
+	    totalHits: number;
+	    items: HitDTO[];
+	
+	    static createFrom(source: any = {}) {
+	        return new HitPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileId = source["profileId"];
+	        this.page = source["page"];
+	        this.pageSize = source["pageSize"];
+	        this.totalHits = source["totalHits"];
+	        this.items = this.convertValues(source["items"], HitDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class HitPageResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: HitPage;
+	
+	    static createFrom(source: any = {}) {
+	        return new HitPageResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], HitPage);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LegacyProfileImport {
+	    imported: number;
+	    skipped: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyProfileImport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.imported = source["imported"];
+	        this.skipped = source["skipped"];
+	    }
+	}
+	export class LegacyProfileImportRequest {
+	    profile: Record<string, any>;
+	    seeds?: number[];
+	    seedOffset: number;
+	    seedCount: number;
+	    hits: HitDTO[];
+	    offset: number;
+	    final: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyProfileImportRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profile = source["profile"];
+	        this.seeds = source["seeds"];
+	        this.seedOffset = source["seedOffset"];
+	        this.seedCount = source["seedCount"];
+	        this.hits = this.convertValues(source["hits"], HitDTO);
+	        this.offset = source["offset"];
+	        this.final = source["final"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LegacyProfileImportResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: LegacyProfileImport;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyProfileImportResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], LegacyProfileImport);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Meta {
+	    engineVersion: string;
+	    ruleVersion: number;
+	    protocolVersion: number;
+	    maxConcurrency: number;
+	    defaultConcurrency: number;
+	    starCounts: number[];
+	    resourceMultipliers: number[];
+	    hiveInitialColonies: number[];
+	    hiveMaxDensities: number[];
+	    defaultParams: engine.GameDesc;
+	    pageSize: number;
+	    maxSeed: number;
+	    maxSeedListLength: number;
+	    maxRuleDepth: number;
+	    maxRuleLeaves: number;
+	    maxRuleNodes: number;
+	    maxSearchGroups: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Meta(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.engineVersion = source["engineVersion"];
+	        this.ruleVersion = source["ruleVersion"];
+	        this.protocolVersion = source["protocolVersion"];
+	        this.maxConcurrency = source["maxConcurrency"];
+	        this.defaultConcurrency = source["defaultConcurrency"];
+	        this.starCounts = source["starCounts"];
+	        this.resourceMultipliers = source["resourceMultipliers"];
+	        this.hiveInitialColonies = source["hiveInitialColonies"];
+	        this.hiveMaxDensities = source["hiveMaxDensities"];
+	        this.defaultParams = this.convertValues(source["defaultParams"], engine.GameDesc);
+	        this.pageSize = source["pageSize"];
+	        this.maxSeed = source["maxSeed"];
+	        this.maxSeedListLength = source["maxSeedListLength"];
+	        this.maxRuleDepth = source["maxRuleDepth"];
+	        this.maxRuleLeaves = source["maxRuleLeaves"];
+	        this.maxRuleNodes = source["maxRuleNodes"];
+	        this.maxSearchGroups = source["maxSearchGroups"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class MetaResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: Meta;
+	
+	    static createFrom(source: any = {}) {
+	        return new MetaResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], Meta);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SearchPlanDTO {
+	    mode: string;
+	    start: number;
+	    end: number;
+	    hasSeedList: boolean;
+	    seedCount: number;
+	    conditionGroups: SearchGroupDTO[][];
+	    params: engine.GameDesc;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchPlanDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.start = source["start"];
+	        this.end = source["end"];
+	        this.hasSeedList = source["hasSeedList"];
+	        this.seedCount = source["seedCount"];
+	        this.conditionGroups = this.convertValues(source["conditionGroups"], SearchGroupDTO);
+	        this.params = this.convertValues(source["params"], engine.GameDesc);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ProfileDTO {
+	    id: string;
+	    name: string;
+	    mode: string;
+	    plan: SearchPlanDTO;
+	    engineVersion: string;
+	    ruleVersion: number;
+	    concurrency: number;
+	    nextPosition: number;
+	    totalCount: number;
+	    totalHits: number;
+	    status: string;
+	    cancelled: boolean;
+	    lastError: string;
+	    updatedAtMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProfileDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.mode = source["mode"];
+	        this.plan = this.convertValues(source["plan"], SearchPlanDTO);
+	        this.engineVersion = source["engineVersion"];
+	        this.ruleVersion = source["ruleVersion"];
+	        this.concurrency = source["concurrency"];
+	        this.nextPosition = source["nextPosition"];
+	        this.totalCount = source["totalCount"];
+	        this.totalHits = source["totalHits"];
+	        this.status = source["status"];
+	        this.cancelled = source["cancelled"];
+	        this.lastError = source["lastError"];
+	        this.updatedAtMs = source["updatedAtMs"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ProfileListResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: ProfileDTO[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ProfileListResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], ProfileDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ProfileResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: ProfileDTO;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProfileResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], ProfileDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RuleExportRequest {
+	    mode: string;
+	    conditionGroups: SearchGroupDTO[][];
+	
+	    static createFrom(source: any = {}) {
+	        return new RuleExportRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.conditionGroups = this.convertValues(source["conditionGroups"], SearchGroupDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RuleImport {
+	    mode: string;
+	    conditionGroups: SearchGroupDTO[][];
+	    canceled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RuleImport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.conditionGroups = this.convertValues(source["conditionGroups"], SearchGroupDTO);
+	        this.canceled = source["canceled"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RuleImportResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: RuleImport;
+	
+	    static createFrom(source: any = {}) {
+	        return new RuleImportResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], RuleImport);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SaveProfileRequest {
+	    profileId?: string;
+	    name: string;
+	    concurrency: number;
+	    seedListToken?: string;
+	    sourceProfileId?: string;
+	    plan: SearchPlanDTO;
+	
+	    static createFrom(source: any = {}) {
+	        return new SaveProfileRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileId = source["profileId"];
+	        this.name = source["name"];
+	        this.concurrency = source["concurrency"];
+	        this.seedListToken = source["seedListToken"];
+	        this.sourceProfileId = source["sourceProfileId"];
+	        this.plan = this.convertValues(source["plan"], SearchPlanDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	export class SearchProgressEvent {
+	    profileId: string;
+	    mode: string;
+	    status: string;
+	    nextPosition: number;
+	    total: number;
+	    totalHits: number;
+	    scanRate: number;
+	    rateHistory: number[];
+	    etaSeconds?: number;
+	    error: string;
+	    done: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchProgressEvent(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileId = source["profileId"];
+	        this.mode = source["mode"];
+	        this.status = source["status"];
+	        this.nextPosition = source["nextPosition"];
+	        this.total = source["total"];
+	        this.totalHits = source["totalHits"];
+	        this.scanRate = source["scanRate"];
+	        this.rateHistory = source["rateHistory"];
+	        this.etaSeconds = source["etaSeconds"];
+	        this.error = source["error"];
+	        this.done = source["done"];
+	    }
+	}
+	export class SearchStateResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: SearchProgressEvent;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchStateResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], SearchProgressEvent);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SeedListExportRequest {
+	    profileId?: string;
+	    seedListToken?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SeedListExportRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileId = source["profileId"];
+	        this.seedListToken = source["seedListToken"];
+	    }
+	}
+	export class SeedListImport {
+	    token: string;
+	    count: number;
+	    start: number;
+	    end: number;
+	    canceled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SeedListImport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.token = source["token"];
+	        this.count = source["count"];
+	        this.start = source["start"];
+	        this.end = source["end"];
+	        this.canceled = source["canceled"];
+	    }
+	}
+	export class SeedListImportResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: SeedListImport;
+	
+	    static createFrom(source: any = {}) {
+	        return new SeedListImportResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], SeedListImport);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class StarLand {
+	    starIndex: number;
+	    landPercents: number[];
+	
+	    static createFrom(source: any = {}) {
+	        return new StarLand(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.starIndex = source["starIndex"];
+	        this.landPercents = source["landPercents"];
+	    }
+	}
+	export class StarLandRequest {
+	    seed: number;
+	    params: engine.GameDesc;
+	    starIndex: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new StarLandRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.seed = source["seed"];
+	        this.params = this.convertValues(source["params"], engine.GameDesc);
+	        this.starIndex = source["starIndex"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class StarLandResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	    data: StarLand;
+	
+	    static createFrom(source: any = {}) {
+	        return new StarLandResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	        this.data = this.convertValues(source["data"], StarLand);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class StartSearchRequest {
+	    profileId?: string;
+	    name: string;
+	    concurrency: number;
+	    seedListToken?: string;
+	    sourceProfileId?: string;
+	    resume: boolean;
+	    plan?: SearchPlanDTO;
+	
+	    static createFrom(source: any = {}) {
+	        return new StartSearchRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileId = source["profileId"];
+	        this.name = source["name"];
+	        this.concurrency = source["concurrency"];
+	        this.seedListToken = source["seedListToken"];
+	        this.sourceProfileId = source["sourceProfileId"];
+	        this.resume = source["resume"];
+	        this.plan = this.convertValues(source["plan"], SearchPlanDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class StatusResponse {
+	    code: string;
+	    message: string;
+	    suggestion?: string;
+	    detail?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new StatusResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.suggestion = source["suggestion"];
+	        this.detail = source["detail"];
+	    }
 	}
 
 }

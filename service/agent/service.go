@@ -31,6 +31,7 @@ import (
 	"DysonSphereBox/service/market"
 	"DysonSphereBox/service/modDependence"
 	"DysonSphereBox/service/multiplayer"
+	"DysonSphereBox/service/seed"
 	"DysonSphereBox/service/system"
 )
 
@@ -59,8 +60,8 @@ type Dependencies struct {
 	Forum *forum.ForumService
 	// Market 职责：社区资源市场业务服务；使用：资源市场筛选查询只读工具；边界：仅调用登录态查询方法，不执行发布、下载或治理操作。
 	Market *market.MarketService
-	// Seed 职责：地图种子任务到前端 WASM Worker 的桥接服务；使用：种子搜索/查询 MCP 工具；边界：不读取文件或数据库。
-	Seed *system.SeedService
+	// Seed 职责：地图种子原生计算服务；使用：种子搜索/查询 MCP 工具；边界：不读取文件或数据库。
+	Seed *seed.Service
 }
 
 // AgentService 是暴露给 Wails 的 AI 助手服务。

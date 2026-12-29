@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type {ConditionComparison, ConditionDraft} from '../../../packages/DSP-Seed-Finder/index'
+import type {ConditionComparison, ConditionDraft} from '../../../types/seed'
 import {conditionTypeOptions, isRangeCondition} from '../../../services/dysonSphere/seed-presentation'
 
 // 数值规则、周围恒星计数和距离共用比较控件；最终范围由规则编译层校验。
@@ -29,26 +29,78 @@ function changeNumber(field: 'min' | 'max' | 'value', value: number | null): voi
 <template>
   <div class="condition-row">
     <span v-if="props.label" class="hint">{{ props.label }}</span>
-    <n-select size="small" class="condition-type" :value="props.condition.type" :options="conditionTypeOptions"
-      :disabled="props.disabled" :aria-label="`${props.label ?? '条件'}比较方式`" @update:value="changeType" />
+    <n-select
+      size="small"
+      class="condition-type"
+      :value="props.condition.type"
+      :options="conditionTypeOptions"
+      :disabled="props.disabled"
+      :aria-label="`${props.label ?? '条件'}比较方式`"
+      @update:value="changeType"
+    />
     <template v-if="isRangeCondition(props.condition)">
-      <span class="hint">从</span>
-      <n-input-number size="small" class="condition-number" :show-button="false" :value="props.condition.min"
-        :disabled="props.disabled" :aria-label="`${props.label ?? '条件'}最小值`" @update:value="changeNumber('min', $event)" />
-      <span class="hint">到</span>
-      <n-input-number size="small" class="condition-number" :show-button="false" :value="props.condition.max"
-        :disabled="props.disabled" :aria-label="`${props.label ?? '条件'}最大值`" @update:value="changeNumber('max', $event)" />
+      <n-input-number
+        size="small"
+        class="condition-number is-range"
+        :show-button="false"
+        :value="props.condition.min"
+        :disabled="props.disabled"
+        :aria-label="`${props.label ?? '条件'}最小值`"
+        @update:value="changeNumber('min', $event)"
+      />
+      <span class="hint">–</span>
+      <n-input-number
+        size="small"
+        class="condition-number is-range"
+        :show-button="false"
+        :value="props.condition.max"
+        :disabled="props.disabled"
+        :aria-label="`${props.label ?? '条件'}最大值`"
+        @update:value="changeNumber('max', $event)"
+      />
     </template>
-    <n-input-number v-else size="small" class="condition-number" :show-button="false"
-      :value="'value' in props.condition ? props.condition.value : 0" :disabled="props.disabled"
-      :aria-label="`${props.label ?? '条件'}阈值`" @update:value="changeNumber('value', $event)" />
+    <n-input-number
+      v-else
+      size="small"
+      class="condition-number"
+      :show-button="false"
+      :value="'value' in props.condition ? props.condition.value : 0"
+      :disabled="props.disabled"
+      :aria-label="`${props.label ?? '条件'}阈值`"
+      @update:value="changeNumber('value', $event)"
+    />
     <slot />
   </div>
 </template>
 
 <style scoped lang="scss">
-.condition-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.condition-type { width: 104px; }
-.condition-number { width: 100px; }
-.hint { color: var(--ds-text-muted); font-size: 11px; }
+.condition-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.condition-type {
+  width: 108px;
+  flex: 0 0 auto;
+}
+
+.condition-number {
+  flex: 1 1 76px;
+  min-width: 68px;
+
+  &.is-range {
+    flex: 1 1 56px;
+    min-width: 52px;
+  }
+}
+
+.hint {
+  color: var(--ds-text-muted);
+  font-size: 10.5px;
+  flex: 0 0 auto;
+}
 </style>
