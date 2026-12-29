@@ -24,7 +24,7 @@ func (b *builder) raiseStationProductionEntries(ctx context.Context) error {
 		return err
 	}
 	low, high := bounds(b.all)
-	env := &transportEnvironment{densePorts: idx, blocked: map[vector]bool{}, reserved: map[vector]map[*placed]bool{}, minimum: vector{math.Max(-8, math.Floor(low.x)-8), math.Max(0, math.Floor(low.y)-8), 0}, maximum: vector{math.Min(math.Ceil(high.x)+8, b.polarFrame.longitudeLimit()+8), float64(b.polarFrame.height - 1), transportMaxHeight}, beltCorridors: map[[2]int]bool{}}
+	env := &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: idx, blocked: map[vector]bool{}, reserved: map[vector]map[*placed]bool{}, minimum: vector{math.Max(-8, math.Floor(low.x)-8), math.Max(0, math.Floor(low.y)-8), 0}, maximum: vector{math.Min(math.Ceil(high.x)+8, b.polarFrame.longitudeLimit()+8), float64(b.polarFrame.height - 1), transportMaxHeight}, beltCorridors: map[[2]int]bool{}}
 	for _, p := range b.all {
 		if surfaceIsBelt(p.record.ItemID) {
 			idx.blockNode(env.blocked, p.a)

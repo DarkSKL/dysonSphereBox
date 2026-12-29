@@ -11,23 +11,25 @@ import (
 	"DysonSphereBox/helper/blueprint/build/placement"
 )
 
-// newLocalTransportEnvironment 建立一次性副产物或自产剂接线环境。塔外部交付口可以扩大边界，各调用方再登记自己的尾链或未来端口。
-func newLocalTransportEnvironment(ctx context.Context, existing []*placed, end *vector) (*transportEnvironment, error) {
+// newLocalTransportEnvironment 职责：建立副产物或自产剂的局部接线环境。
+// 使用：预登记建筑及运输占位并按可选交付口扩大边界。边界：调用方另行登记尾链或未来接头。
+func (b *builder) newLocalTransportEnvironment(ctx context.Context, existing []*placed, end *vector) (*transportEnvironment, error) {
 	blocked, err := stationBuildingObstacles(ctx, existing, true)
 	if err != nil {
 		return nil, err
 	}
-	return localTransportEnvironment(existing, end, blocked), nil
+	return b.localTransportEnvironment(existing, end, blocked), nil
 }
 
-// localTransportEnvironment 按本组实体和可选交付口设置局部搜索边界，占位由相应布局规则提供。
-func localTransportEnvironment(existing []*placed, end *vector, blocked map[vector]bool) *transportEnvironment {
+// localTransportEnvironment 职责：按本组实体与可选交付口设置局部搜索边界。
+// 使用：从已有障碍格建立路由环境并继承坡度限制。边界：占位由相应布局规则提供。
+func (b *builder) localTransportEnvironment(existing []*placed, end *vector, blocked map[vector]bool) *transportEnvironment {
 	low, high := bounds(existing)
 	if end != nil {
 		low.x, low.y = math.Min(low.x, end.x), math.Min(low.y, end.y)
 		high.x, high.y = math.Max(high.x, end.x), math.Max(high.y, end.y)
 	}
-	return &transportEnvironment{blocked: blocked,
+	return &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, blocked: blocked,
 		minimum: vector{math.Floor(low.x) - 8, math.Floor(low.y) - 8, 0},
 		maximum: vector{math.Ceil(high.x) + 8, math.Ceil(high.y) + 8, transportMaxHeight}}
 }

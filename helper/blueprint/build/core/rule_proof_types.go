@@ -447,5 +447,6 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 	if err := ctx.Err(); err != nil {
 		return RuleProof{}, err
 	}
+	env.temporary.release()
 	return RuleProof{data: data}, nil
 }

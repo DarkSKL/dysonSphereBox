@@ -212,7 +212,7 @@ func (b *builder) validateCoproductOverflow(indices map[*placed]int) error {
 			return err
 		}
 		for _, p := range r.path {
-			if int(p.record.ItemID) != 2000+b.setting.BeltLv {
+			if !p.matchesTransport(2000 + b.setting.BeltLv) {
 				return fail("余料带改变了物料带等级")
 			}
 		}

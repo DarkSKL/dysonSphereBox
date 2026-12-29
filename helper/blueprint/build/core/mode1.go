@@ -18,14 +18,6 @@ import (
 // betterTransportCandidate 职责：把直连及局部排布比较交给共同形状规则；使用：两侧设施数无差异时；边界：不修改实体或物料。
 func betterTransportCandidate(a, b LayoutMetrics) bool { return BetterLayoutCandidate(a, 0, b, 0) }
 
-// assembleConnectedVariant 职责：在不改变机器、端口和规范 lane 的前提下装配一种空间候选；使用：基线与轮廓靠拢对比；边界：所有候选仍须完成寻路和 finish 的严格规则检查。
-func (b *builder) assembleConnectedVariant(ctx context.Context, req Request, dataset *quant.Dataset, heightLimit float64, compact bool) error {
-	if err := b.prepareConnectedRows(ctx, req, dataset, heightLimit, compact); err != nil {
-		return err
-	}
-	return b.completePreparedConnected(ctx, req)
-}
-
 // completePreparedConnected 职责：在已完成排布的真实端口图上接线并补齐附件；使用：直连及复用该装配能力的模式。
 // 边界：不重新装箱；集中或就近入口的差异只在这一阶段生效，之后仍须完整几何与物理规则。
 func (b *builder) completePreparedConnected(ctx context.Context, req Request) error {
@@ -503,7 +495,7 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 				return err
 			}
 			var alignedPairs bool
-			alignedPairs, err = b.placeStandardCompactPairColumn(ctx, denseUnits)
+			alignedPairs, err = b.placeStandardCompactPairColumn(ctx, denseUnits, heightLimit, req.SurfaceLayout)
 			if err != nil {
 				return err
 			}
@@ -583,8 +575,17 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 		}
 	}
 	// 全场落位与原生坐标变换已经完成；在开始耗时布线前发布完整排布，避免画面一直停留在逐行装配阶段。
-	if b.policy.sharedSupply && req.Mode == 1 && b.directBoundaryUnits == nil && b.polarFrame == nil && len(rows) > 1 && !math.IsInf(heightLimit, 1) {
+	if req.Mode == 1 && b.directBoundaryUnits == nil && b.polarFrame == nil &&
+		(conveyorPlanning(ctx) || b.policy.sharedSupply && len(rows) > 1 && !math.IsInf(heightLimit, 1)) {
 		b.orientProductionInlets(ctx, rows, heightLimit)
+	} else if b.directBoundaryUnits != nil && b.polarFrame == nil {
+		// 箱塔的固定接口先按原策略择端。受限坡道还要在布线前核定独占生产轨的真实取放区间。
+		if conveyorPlanning(ctx) {
+			b.chooseFacilityConnections()
+		}
+		if b.setting.DisableVerticalBelts {
+			b.selectConveyorDocks(ctx)
+		}
 	}
 	b.previewCheckpoint("layout")
 	return nil
@@ -764,7 +765,7 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 			shared = append(shared, main)
 		}
 		for index, route := range group.routes {
-			if index > 0 && index == len(group.routes)-1 && b.canContinueOutputTrunk(row, route.edge.ItemID) {
+			if index > 0 && index == len(group.routes)-1 && b.canContinueOutputTrunk(row, route.edge.ItemID) && !b.separateOutputShares(row, group.routes) {
 				// 最后一个去向得到前面侧取后余下的同种物料，直接使用已在侧取臂外留出的主带末端。
 				route.trunkContinuation = true
 				route.start, route.path = trunk, []*placed{trunk}
@@ -831,7 +832,12 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 
 // connectedBlockShape 职责：从当前机器行生成可平移的规则轮廓；使用：局部装配完成、全局接线之前；边界：未知碰撞目录或非法分拣器端点必须失败，不通过粗矩形缩小几何。
 func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, block []*placed) (packingContour, error) {
-	out := packingContour{shapes: []packingShape{}}
+	return b.connectedBlockWithCapacity(ctx, row, block, 0)
+}
+
+// connectedBlockWithCapacity 职责：构造真实实体的轮廓并为紧随其后的轮廓预留空间；使用：普通和密铺共用建造盒、分拣器、门和带校验；边界：估计长度只影响切片容量，不能截断任何模型或端口。
+func (b *builder) connectedBlockWithCapacity(ctx context.Context, row *transportRow, block []*placed, extension int) (packingContour, error) {
+	out := packingContour{shapes: make([]packingShape, 0, len(block)+len(block)/16+extension)}
 	catalog, err := placement.LoadCatalog()
 	if err != nil {
 		return out, err
@@ -846,7 +852,8 @@ func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, bl
 		bulkMargin = max(bulkMargin, .20)
 	}
 	form, compact := compactStationProcessShapeFrom(ctx)
-	singleProcessTower := compact && form.cells == 1
+	independentTower, _ := ctx.Value(independentStationPlacementKey{}).(bool)
+	reserveTower := compact && form.cells == 1 || b.setting.DisableVerticalBelts && b.alignedCoProductRows && independentTower
 	for _, p := range block {
 		if ctx.Err() != nil {
 			return out, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "机器行轮廓登记已取消或超时"}
@@ -873,8 +880,8 @@ func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, bl
 				shape.Extents[0] += bulkMargin
 				shape.Extents[2] += bulkMargin
 			}
-			if singleProcessTower && surfaceIsStation(p.record.ItemID) {
-				// 单塔周边有多个低位实物轨时，给不可移动的供需塔留出球面投影余量。
+			if reserveTower && surfaceIsStation(p.record.ItemID) {
+				// 低位实物轨紧邻的单塔或限坡联产重排后的独立塔，都要在装箱时保留球面投影余量。
 				shape.Extents[0] += .25
 				shape.Extents[2] += .25
 			}
@@ -900,17 +907,8 @@ func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, bl
 			out.shapes = append(out.shapes, packingShape{kind: "power", item: p.record.ItemID, span: surfaceBeltSpan{ends: [2]placement.Vector{point, point}}, low: point.Sub(placement.Vector{12, 12, 12}), high: point.Add(placement.Vector{12, 12, 12})})
 		}
 	}
-	local := &builder{all: block}
-	records, _, _, err := local.records()
-	if err != nil {
+	if err := out.addContourInserters(ctx, encoding, block); err != nil {
 		return out, err
-	}
-	boxes, err := encoding.surfaceInserterBoxes(ctx, records)
-	if err != nil {
-		return out, err
-	}
-	for _, box := range boxes {
-		out.shapes = append(out.shapes, boxPackingShape("inserter", box.Geometry))
 	}
 	ports := row.allInputEndpoints()
 	for _, route := range row.outputs {

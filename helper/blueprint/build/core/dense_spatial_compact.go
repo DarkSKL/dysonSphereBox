@@ -37,11 +37,23 @@ func denseCompactBetter(candidate, current denseCompactPosition) bool {
 		(candidate.shape < current.shape-epsilon || candidate.area < current.area-epsilon || candidate.wire < current.wire-epsilon)
 }
 
-// denseCompactEdges 职责：提取真实轮廓的有限有序平面边缘；使用：凹槽和相邻实体对齐；边界：均匀保留内外边缘，不把单元外包矩形作为排他区。
-func denseCompactEdges(contours []packingContour, axis, limit int) []float64 {
-	values := []float64{}
+// compactEdgeScratch 职责：复用同一次压缩内的边缘坐标序列。使用：排序去重后另存抽样结果。边界：不复用跨姿态的数值或共享几何结论。
+type compactEdgeScratch []float64
+
+// edges 职责：提取并等序抽样一个轴上的轮廓边界。使用：压缩对齐候选。边界：相邻边按原精度去重，抽样结果和下一次提取隔离。
+func (buf *compactEdgeScratch) edges(contours []packingContour, axis, limit int) []float64 {
+	count := 0
+	for _, c := range contours {
+		count += 2 * len(c.shapes)
+	}
+	values := (*buf)[:0]
+	if cap(values) < count {
+		values = make([]float64, 0, count)
+		*buf = values
+	}
 	for _, contour := range contours {
-		for _, shape := range contour.shapes {
+		for i := range contour.shapes {
+			shape := &contour.shapes[i]
 			values = append(values, shape.low[axis]/planarGridLength, shape.high[axis]/planarGridLength)
 		}
 	}
@@ -53,7 +65,7 @@ func denseCompactEdges(contours []packingContour, axis, limit int) []float64 {
 		}
 	}
 	if len(unique) <= limit {
-		return unique
+		return append([]float64(nil), unique...)
 	}
 	selected := make([]float64, limit)
 	for i := range selected {
@@ -63,7 +75,7 @@ func denseCompactEdges(contours []packingContour, axis, limit int) []float64 {
 }
 
 // denseCompactCandidates 职责：生成边缘对齐、端点对齐和小步的有限平移；使用：每个单元的坐标下降；边界：位移量化为四分之一格，最终必须逐项通过真实轮廓。
-func denseCompactCandidates(contour packingContour, others []packingContour, low, high, fixedLow, fixedHigh vector, wires []denseSpatialWire) []vector {
+func (edges *compactEdgeScratch) denseCompactCandidates(contour packingContour, others []packingContour, low, high, fixedLow, fixedHigh vector, wires []denseSpatialWire) []vector {
 	axes := [2][]float64{}
 	for axis, worldAxis := range []int{0, 2} {
 		seen := map[float64]bool{}
@@ -91,7 +103,7 @@ func denseCompactCandidates(contour packingContour, others []packingContour, low
 			}
 			add(value)
 		}
-		movingEdges, fixedEdges := denseCompactEdges([]packingContour{contour}, worldAxis, 8), denseCompactEdges(others, worldAxis, 32)
+		movingEdges, fixedEdges := edges.edges([]packingContour{contour}, worldAxis, 8), edges.edges(others, worldAxis, 32)
 		for _, moving := range movingEdges {
 			for _, fixed := range fixedEdges {
 				// 同时保留两侧四分之一格，避免取整把相切候选推进真实盒。
@@ -101,7 +113,7 @@ func denseCompactCandidates(contour packingContour, others []packingContour, low
 			}
 		}
 	}
-	positions := []vector{}
+	positions := make([]vector, 0, len(axes[0])+len(axes[1])+64)
 	for _, x := range axes[0] {
 		if x != 0 {
 			positions = append(positions, vector{x: x})
@@ -143,7 +155,21 @@ func (b *builder) denseCompactStationClear(unit denseSpatialUnit, members map[*p
 }
 
 // compactDenseSpatialUnits 职责：在全部其它实体占位下执行有限单元平移下降；使用：私有全场压缩候选；边界：最多三轮和4096次真实位置检查，已跨单元连接的集合固定，取消或错误恢复全部坐标。
-func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpatialUnit, heightLimit float64) (err error) {
+func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpatialUnit, heightLimit float64) error {
+	if productionPackingOptions(ctx).ConveyorPlan < conveyorByLink || len(units) < 2 {
+		return b.compactProductionUnits(ctx, units, heightLimit, nil)
+	}
+	// 初排可能来自专门的车间组织。重新按实物流建立端点与所属单元的同序索引。
+	ordered := append([]denseSpatialUnit(nil), units...)
+	production, err := b.prepareProductionPlacement(ctx, ordered)
+	if err != nil {
+		return err
+	}
+	return b.compactProductionUnits(ctx, ordered, heightLimit, production)
+}
+
+// compactProductionUnits 职责：保持初排的方向成本并独立检验所有平移候选；使用：全局装箱结束后传入同序拓扑；边界：没有方向图的布局仍按原始实流边距离压缩。
+func (b *builder) compactProductionUnits(ctx context.Context, units []denseSpatialUnit, heightLimit float64, production *productionPlacement) (err error) {
 	if len(units) < 2 || len(b.all) == 0 {
 		return nil
 	}
@@ -255,6 +281,7 @@ func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpa
 	}
 	checks, moves := 0, 0
 	var compactIndex *denseCompactIndex
+	var edges compactEdgeScratch
 	for pass := 0; pass < 3 && checks < 4096; pass++ {
 		// 每轮只统计已检查单元，提前收敛或预算耗尽时不补齐未执行项。
 		message := fmt.Sprintf("正在检查生产单元平移压缩（第%d轮）", pass+1)
@@ -271,11 +298,13 @@ func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpa
 				reportProgress(ctx, "dense-compact", message, i+1, len(units))
 				continue
 			}
-			members := map[*placed]bool{}
+			members := make(map[*placed]bool, len(unit.entities))
 			for _, entity := range unit.entities {
 				members[entity] = true
 			}
-			others, entities := []packingContour{fixedContour}, []*placed{}
+			others := make([]packingContour, 1, len(units)+1)
+			others[0] = fixedContour
+			entities := make([]*placed, 0, len(b.all))
 			for j := range units {
 				if j != i && !frozen[j] {
 					others = append(others, contours[j])
@@ -292,7 +321,7 @@ func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpa
 			}
 			fixedLow, fixedHigh := bounds(entities)
 			low, high := bounds(unit.entities)
-			placed := map[*placed]bool{}
+			placed := make(map[*placed]bool, len(entities))
 			for _, entity := range entities {
 				placed[entity] = true
 			}
@@ -315,19 +344,22 @@ func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpa
 			}
 			globalLow, globalHigh := bounds(b.all)
 			shape, area := b.denseCompactObjective(globalLow, globalHigh)
-			current := denseCompactPosition{shape: shape, area: area, wire: denseSpatialWireCost(wires, 0, 0)}
+			if production != nil && production.network != nil {
+				production.prepareTranslation(i, globalLow.x, owners, wires)
+			}
+			current := denseCompactPosition{shape: shape, area: area, wire: production.wiringCost(wires, 0, 0, globalLow.x)}
 			hole := denseEquipmentHole{}
 			if fillHoles {
 				hole = holeField.hole(nil, vector{})
 				current.hole = hole.area
 			}
 			candidates := []denseCompactPosition{}
-			deltas := denseCompactCandidates(contours[i], others, low, high, fixedLow, fixedHigh, wires)
+			deltas := edges.denseCompactCandidates(contours[i], others, low, high, fixedLow, fixedHigh, wires)
 			if fillHoles {
 				// 最大空洞九点与真实边缘的少量双轴组合优先，仍共用原96次/单元和4096次总几何预算。
 				aligned := denseHoleAlignments(hole, low, high)
-				xEdges := denseCompactEdges(others, 0, 4)
-				yEdges := denseCompactEdges(others, 2, 4)
+				xEdges := edges.edges(others, 0, 4)
+				yEdges := edges.edges(others, 2, 4)
 				for _, x := range xEdges {
 					for _, y := range yEdges {
 						aligned = append(aligned, vector{x: math.Round((x-low.x)*4) / 4, y: math.Round((y-low.y)*4) / 4})
@@ -349,7 +381,7 @@ func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpa
 				lo := vector{x: math.Min(fixedLow.x, low.x+delta.x), y: math.Min(fixedLow.y, low.y+delta.y)}
 				hi := vector{x: math.Max(fixedHigh.x, high.x+delta.x), y: math.Max(fixedHigh.y, high.y+delta.y)}
 				shape, area := b.denseCompactObjective(lo, hi)
-				candidate := denseCompactPosition{delta: delta, shape: shape, area: area, wire: denseSpatialWireCost(wires, delta.x, delta.y)}
+				candidate := denseCompactPosition{delta: delta, shape: shape, area: area, wire: production.wiringCost(wires, delta.x, delta.y, lo.x)}
 				if fillHoles {
 					if candidate.area <= current.area+1e-7 && candidate.shape <= current.shape+1e-7 && candidate.wire <= current.wire+math.Max(4, current.wire*.03) {
 						candidates = append(candidates, candidate)
@@ -439,7 +471,7 @@ func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpa
 		return previewContextError(ctx.Err())
 	}
 	if b.logistics != nil {
-		message := fmt.Sprintf("装箱后按全部真实轮廓纯平移压缩：%d次有效移动、%d次位置检查；保留单元连接和朝向，包络形状、面积与真实流边距离均不增加", moves, checks)
+		message := fmt.Sprintf("装箱后按全部真实轮廓纯平移压缩：%d次有效移动、%d次位置检查；保留单元连接和朝向，包络形状、面积与受影响线路的估算代价均不增加", moves, checks)
 		if fillHoles {
 			message = fmt.Sprintf("设备空洞引导的纯平移：%d次有效移动、%d次真实位置检查；包络与最大设备空矩形不增加，每步受影响流边只允许至多3%%或4格的有限增长；不按新增带/臂奖励填充，完整结果仍比较实际带长", moves, checks)
 		}

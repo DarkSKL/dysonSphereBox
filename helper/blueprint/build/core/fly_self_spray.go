@@ -196,7 +196,7 @@ func (b *builder) flySelfSprayPath(start vector, target *placed, begin int) ([]v
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	env, err := newLocalTransportEnvironment(ctx, b.all[begin:], nil)
+	env, err := b.newLocalTransportEnvironment(ctx, b.all[begin:], nil)
 	if err != nil {
 		return nil, err
 	}

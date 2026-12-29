@@ -1,10 +1,8 @@
 package workflowjournal
 
-// 文件职责：提供一致快照及游标分页；使用：Wails 只读服务；边界：锁内反序列化生成独立输出，不返回内部引用，不推进任务。
+// 文件职责：提供一致快照及游标分页；使用：Wails 只读服务；边界：图快照锁外反序列化生成独立输出，不返回内部引用，不推进任务。
 
 import (
-	"encoding/json"
-
 	"DysonSphereBox/helper/blueprint/build/workflow"
 )
 
@@ -13,8 +11,8 @@ func Describe(graph workflow.PlanDescription, err error) Description {
 	if err != nil {
 		return Description{Code: "configuration_error", Message: bounded(err.Error(), 2048)}
 	}
-	raw, marshalErr := json.Marshal(graph)
-	if marshalErr != nil || len(raw) > 4<<20 {
+	raw, marshalErr := marshalGraph(graph)
+	if marshalErr != nil || len(raw) > directGraphLimit {
 		return Description{Code: "capacity", Message: "当前冻结图超过公开查询容量"}
 	}
 	var copy PlanDescription
@@ -51,6 +49,23 @@ func (entry *record) first() uint64 {
 
 // Snapshot 职责：读取任务实际绑定的图与最终状态；使用：任务恢复；边界：过期或未知返回显式 Code，不查询当前配置。
 func (s *Store) Snapshot(taskID string) Snapshot {
+	result, raw := s.snapshotState(taskID)
+	if len(raw) > 0 {
+		var graph PlanDescription
+		if err := decodeWireJSON(raw, &graph); err != nil {
+			result.TrackingAvailable = false
+			result.TrackingErrorCode = "invalid_graph"
+			result.TrackingErrorMessage = "冻结图无法还原"
+			return result
+		}
+		result.Graph = &graph
+	}
+	return result
+}
+
+// snapshotState 职责：在同一时刻抓取元数据和只读图引用。使用：释放锁后再解码，避免阻塞其它任务写事件。
+// 边界：过期和关闭只解除字节引用，不清除已有读者持有的内容，不向服务暴露内部切片。
+func (s *Store) snapshotState(taskID string) (Snapshot, []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initialize()
@@ -58,12 +73,7 @@ func (s *Store) Snapshot(taskID string) Snapshot {
 	entry, code, message := s.lookup(taskID)
 	result := Snapshot{Code: code, Message: message, TaskID: bounded(taskID, 128)}
 	if entry == nil {
-		return result
-	}
-	var graph PlanDescription
-	if len(entry.graph) > 0 {
-		_ = decodeWireJSON(entry.graph, &graph)
-		result.Graph = &graph
+		return result, nil
 	}
 	result.State = entry.state
 	result.Fingerprint = entry.fingerprint
@@ -81,7 +91,7 @@ func (s *Store) Snapshot(taskID string) Snapshot {
 	result.RetainedBytes = entry.bytes
 	result.ErrorCode = entry.code
 	result.ErrorMessage = entry.message
-	return result
+	return result, entry.graph
 }
 
 // Read 职责：返回独立的有界增量事件页；使用：执行中或完成后轮询；边界：limit 必须为一至上限，超前游标拒绝，缺失前缀用 cursor_gap 返回。

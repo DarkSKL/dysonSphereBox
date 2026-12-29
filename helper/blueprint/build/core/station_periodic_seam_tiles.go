@@ -80,13 +80,13 @@ func (b *builder) connectPeriodicLocalTileNets(ctx context.Context, nets []*peri
 		return err
 	}
 	lo, hi := bounds(b.all)
-	env := &transportEnvironment{blocked: blocked, densePorts: index, compactSteps: periodicBeltSteps(),
+	env := &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, blocked: blocked, densePorts: index, compactSteps: periodicBeltSteps(),
 		minimum: vector{math.Floor(lo.x) - 1, math.Floor(lo.y) - 1, 0},
 		maximum: vector{math.Ceil(hi.x) + 1, math.Ceil(hi.y) + 1, 2},
 	}
 	for _, p := range b.all {
 		if surfaceIsBelt(p.record.ItemID) {
-			blockDenseBeltNode(env.blocked, p.a)
+			env.blockDenseBeltNode(p.a)
 		}
 	}
 	for _, net := range nets {

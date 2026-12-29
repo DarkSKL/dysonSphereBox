@@ -136,7 +136,7 @@ func (b *builder) traceFoundrySharedTap(main, overflow *transportRoute, indices 
 		if i+1 < len(path) {
 			next = path[i+1]
 		}
-		if _, ok := indices[node]; !ok || node.record.ItemID != int16(2000+b.setting.BeltLv) || node.a.z != 0 ||
+		if _, ok := indices[node]; !ok || !node.matchesTransport(2000+b.setting.BeltLv) || node.a.z != 0 ||
 			node.input != nil || node.output != next {
 			return fail("实物带链断开、被反向、被升高或有多余入口")
 		}
@@ -149,7 +149,7 @@ func (b *builder) traceFoundrySharedTap(main, overflow *transportRoute, indices 
 			if i > 0 && ref == path[i-1] {
 				continue
 			}
-			if ref.record.ItemID != int16(2010+b.setting.InserterLv) || ref.record.FilterID != 0 && int(ref.record.FilterID) != main.edge.ItemID {
+			if !ref.matchesTransport(2010+b.setting.InserterLv) || ref.record.FilterID != 0 && int(ref.record.FilterID) != main.edge.ItemID {
 				return fail("存在未声明入口、出口或错误物品分拣臂")
 			}
 			switch {

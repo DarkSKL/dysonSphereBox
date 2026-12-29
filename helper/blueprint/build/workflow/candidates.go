@@ -91,31 +91,6 @@ func better(a, b []float64) bool {
 // recoverable 职责：识别调用器确认的无解；使用：候选回退；边界：取消、panic、预算和未知错误不能推进。
 func recoverable(err error) bool { var x *ExecutionError; return errors.As(err, &x) && x.Recoverable }
 
-// matchesFailure 职责：遍历完整原始包装及聚合错误树；使用：诊断与回归；边界：不代替调度器对已声明类别的权限过滤。
-func matchesFailure(err error, codes []string) bool {
-	if err == nil {
-		return false
-	}
-	if failure, ok := err.(*Failure); ok {
-		for _, code := range codes {
-			if failure.Code == code {
-				return true
-			}
-		}
-	}
-	switch x := err.(type) {
-	case interface{ Unwrap() []error }:
-		for _, child := range x.Unwrap() {
-			if matchesFailure(child, codes) {
-				return true
-			}
-		}
-	case interface{ Unwrap() error }:
-		return matchesFailure(x.Unwrap(), codes)
-	}
-	return false
-}
-
 // observe 职责：发送调度生命周期；使用：外部预览适配；边界：回调不能获得主实例或调度设施。
 func (e *executor) observe(event CandidateEvent) (err error) {
 	defer func() {
@@ -199,7 +174,7 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 			searchCtx = context.WithValue(ctx, enclosingSearchCutoff{}, deadline)
 		}
 	}
-	groupCtx, cancel := context.WithCancelCause(searchCtx)
+	groupCtx, cancel := context.WithCancelCause(withComparisonScope(searchCtx, spec.Comparator, first))
 	scheduled := 0
 	satisfied := false
 	defer func() {

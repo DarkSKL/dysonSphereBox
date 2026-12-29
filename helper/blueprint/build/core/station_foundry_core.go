@@ -184,7 +184,7 @@ func (b *builder) joinFoundryCore(ctx context.Context, plan *quadrantPlan, rows 
 	if err != nil {
 		return err
 	}
-	env := transportEnvironment{densePorts: index}
+	env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 	var done [quadrantCount]bool
 	for _, r := range b.transportRoutes {
 		if r.from == nil || r.to == nil || r.from.owner != plan.order[0] || r.to.owner != plan.order[1] {

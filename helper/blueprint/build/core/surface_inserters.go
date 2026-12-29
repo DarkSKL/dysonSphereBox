@@ -129,6 +129,7 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 
 // measureSurfaceInserterBoxesAtWorld 职责：执行已映射端点的槽位修正、跨度和运动盒计算；使用：只读坐标阶段；边界：跨度写入与直递参数硬检查分别由调用方指定。
 func (encoding *surfaceEncoding) measureSurfaceInserterBoxesAtWorld(ctx context.Context, records []blueprint.Building, first, second []vector, spans map[int32]int32, requireExactMachineDirect bool) ([]placement.OwnedBox, error) {
+	done := ctx.Done()
 	if len(first) != len(records) || len(second) != len(records) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "分拣器世界端点与建筑记录数量不一致"}
 	}
@@ -136,17 +137,23 @@ func (encoding *surfaceEncoding) measureSurfaceInserterBoxesAtWorld(ctx context.
 	if err != nil {
 		return nil, err
 	}
-	var byIndex map[int32]int
+	var links *surfaceRecordLinks
 	if len(records) > 3 {
-		byIndex = make(map[int32]int, len(records))
-		for i, record := range records {
-			byIndex[record.Index] = i
-		}
+		links = encoding.recordLinks(records)
 	}
 	cache := nativeInserterCacheFromContext(ctx, encoding)
+	templates := encoding.templatesFor(records)
+	if cache != nil {
+		templates = &cache.shapes
+	}
 	boxes := []placement.OwnedBox{}
-	for i, record := range records {
-		if ctx.Err() != nil {
+	buffers := encoding.rangeBuffers(records)
+	if buffers != nil {
+		boxes = buffers.boxes[:0]
+	}
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return nil, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "分拣器动态检查已取消或超时"}
 		}
 		if record.ItemID < 2011 || record.ItemID > 2014 {
@@ -169,7 +176,7 @@ func (encoding *surfaceEncoding) measureSurfaceInserterBoxesAtWorld(ctx context.
 			if index < 0 {
 				return nil, &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: fmt.Sprintf("分拣器 %d 缺少已知连接端点", record.Index)}
 			}
-			j := inserterHostIndex(records, byIndex, index)
+			j := inserterHostIndex(records, links, index)
 			if j < 0 {
 				return nil, &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: "分拣器连接指向蓝图外部"}
 			}
@@ -190,15 +197,15 @@ func (encoding *surfaceEncoding) measureSurfaceInserterBoxesAtWorld(ctx context.
 			if cached != nil {
 				base, port = cached.base, cached.port
 			} else {
-				geometry, err := catalog.Geometry(records[j].ItemID, records[j].ModelIndex)
-				if err != nil || int(slots[end]) < 0 || int(slots[end]) >= len(geometry.SlotPoses) {
+				slotPose, valid, err := catalog.InserterSlot(records[j].ItemID, records[j].ModelIndex, int(slots[end]))
+				if err != nil || !valid {
 					return nil, &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: fmt.Sprintf("分拣器 %d 连接建筑 %d 的端口 %d 无已核对几何", record.Index, index, slots[end])}
 				}
 				base, err = cache.pose(encoding, first[j], records[j].Yaw, 0, 0)
 				if err != nil {
 					return nil, err
 				}
-				port = surfaceSlotPose(base, geometry.SlotPoses[slots[end]], end == 1)
+				port = surfaceSlotPose(base, slotPose, end == 1)
 				if cache != nil {
 					if len(cache.ports) >= 8192 {
 						clear(cache.ports)
@@ -314,7 +321,7 @@ func (encoding *surfaceEncoding) measureSurfaceInserterBoxesAtWorld(ctx context.
 		}
 		right := surfaceUnit(poses[0].axes[1].Add(poses[1].axes[1]).Cross(forward))
 		frame := surfacePose{position: poses[0].position.Add(poses[1].position).Scale(.5), axes: [3]placement.Vector{right, forward.Cross(right), forward}}
-		shapes, err := cache.colliderShapes(catalog, record.ItemID, record.ModelIndex)
+		shapes, err := templates.get(catalog, record.ItemID, record.ModelIndex)
 		if err != nil {
 			return nil, err
 		}
@@ -334,13 +341,16 @@ func (encoding *surfaceEncoding) measureSurfaceInserterBoxesAtWorld(ctx context.
 			boxes = append(boxes, placement.OwnedBox{Owner: int(record.Index), Geometry: box})
 		}
 	}
+	if buffers != nil {
+		buffers.boxes = boxes
+	}
 	return boxes, nil
 }
 
 // inserterHostIndex 职责：定位指定记录号的连接宿主；使用：单臂枚举直接查三条记录，完整终检使用映射；边界：重复记录号与原映射一致，均取最后一条。
-func inserterHostIndex(records []blueprint.Building, byIndex map[int32]int, index int32) int {
-	if byIndex != nil {
-		if position, exists := byIndex[index]; exists {
+func inserterHostIndex(records []blueprint.Building, links *surfaceRecordLinks, index int32) int {
+	if links != nil {
+		if position, exists := links.Lookup(index); exists {
 			return position
 		}
 		return -1

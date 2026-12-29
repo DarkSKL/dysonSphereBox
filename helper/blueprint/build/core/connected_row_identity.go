@@ -19,6 +19,10 @@ type connectedRowPlanIdentity struct {
 	street map[int]string
 	// multipleRows 职责：标记是否存在至少两行的同一生产者；使用：折行必要条件；边界：true仍须完整几何求解。
 	multipleRows bool
+	// singleOutlet 职责：标记每排仅有一个直接外运目标；使用：判断生产出货树是否可能出现；边界：仅在已确认只含独立外供及单目标边的请求中取用。
+	singleOutlet bool
+	// splitInputs 职责：记录真实原料切片树的存在性；使用：只向可共享原料的方案增补串供；边界：不改变已有分流数和规范份额。
+	splitInputs bool
 	// rowCount 职责：记录真实拆行工作量；使用：大厂先尝试较少拆行的完整候选；边界：只影响尝试顺序，不删除任何不同策略。
 	rowCount int
 }
@@ -34,11 +38,20 @@ func connectedExecutionRows(ctx context.Context, input *PreparedInput, span floa
 	if err != nil {
 		return connectedRowPlanIdentity{}, err
 	}
-	result := connectedRowPlanIdentity{street: denseConnectedStreetPlanKeys(rows, probe.setting), rowCount: len(rows)}
+	result := connectedRowPlanIdentity{street: denseConnectedStreetPlanKeys(rows, probe.setting), rowCount: len(rows), singleOutlet: true}
+	if probe.denseMaterialNetworks != nil {
+		for _, group := range probe.denseMaterialNetworks.groups {
+			if group.splitInput != nil {
+				result.splitInputs = true
+				break
+			}
+		}
+	}
 	counts := map[int]int{}
 	encoded := make([]byte, 0, len(rows)*20)
 	for _, row := range rows {
 		counts[row.owner]++
+		result.singleOutlet = result.singleOutlet && len(row.outputs) == 1 && row.outputs[0].edge.FlowKind == "target-output"
 		result.multipleRows = result.multipleRows || counts[row.owner] >= 2
 		for _, value := range []int{row.owner, row.recipe.ID, row.info.MachineID, row.count} {
 			encoded = strconv.AppendInt(encoded, int64(value), 10)
@@ -65,6 +78,10 @@ func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs [
 	identities := make(map[ConnectedCandidateSpec]candidateKey, len(specs))
 	eligible := make([]ConnectedCandidateSpec, 0, len(specs))
 	oneRow := false
+	serial := input.geometry.Strategy != "native-window" && connectedSerialInputsEligible(input)
+	single := serial && len(input.request.productions) == 1
+	gateModels := map[int16]bool{}
+	var splitFallback *ConnectedCandidateSpec
 	r := input.request
 	if r.Density == densityStandard && !r.Setting.EnableIntermediateBuffer && len(r.productions) == 1 && input.geometry.Strategy != "native-window" {
 		p := r.productions[0]
@@ -120,6 +137,32 @@ func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs [
 		// 全场装箱最终按同一真实纬向范围截断高度；超过该范围的软高度不形成新的可执行布局。
 		identity.spec.Limit = denseLatitudeHeightLimit(ctx, spec.Limit)
 		identity.rows = plan.rows
+		// 为原料切片保留独立的基本行阵。当用户关闭出货分流模型时，整排布线失败仍有退路。
+		if serial && plan.splitInputs && splitFallback == nil && !spec.ProducerSplits && !spec.Street && !spec.BentRows && spec.SplitterModel == 0 {
+			original := spec
+			splitFallback = &original
+			fallbackKey := identity
+			fallbackKey.spec.CapacityFill = false
+			identities[original] = fallbackKey
+		}
+		if single && plan.singleOutlet {
+			if plan.rowCount == 1 && !spec.Street && !spec.BentRows {
+				// 一排没有行间连线，装箱前也没有已放置的刚体。排序、二次微调及多单元平移均不执行。
+				// 高度、极区、朝向和真实分行仍参与身份，原始规格保留供求解和诊断使用。
+				identity.spec.DenseOrder, identity.spec.Refine, identity.spec.TranslateCompact = 0, false, false
+				identity.spec.ProducerSplits, identity.spec.SplitterModel = false, 0
+			} else if plan.multipleRows {
+				// 单工序没有中间品出货树。外供切片保留每个显式门型的首个布局，其余排布按整排串供比较。
+				// 串供不创建分流器，门型与出货树开关不再产生新的执行分支。
+				if plan.splitInputs && spec.SplitterModel != 0 && !gateModels[spec.SplitterModel] {
+					gateModels[spec.SplitterModel] = true
+				} else {
+					spec.SerialInputs, identity.spec.SerialInputs = plan.splitInputs, plan.splitInputs
+					spec.ProducerSplits, spec.SplitterModel = false, 0
+					identity.spec.ProducerSplits, identity.spec.SplitterModel = false, 0
+				}
+			}
+		}
 		if !spec.Street {
 			// 容量开关的几何作用已由实际分行完整表达；诊断和装配仍消费首个原规格。
 			identity.spec.CapacityFill = false
@@ -128,8 +171,17 @@ func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs [
 			identity.spec.CapacityFill, identity.spec.StreetGroupLimit = false, 0
 			identity.street = street
 		}
+		// 只替换真实存在的外供切片。内部生产者的分流模型、联产优先级和交付边保持独立。
+		if serial && !single && plan.splitInputs {
+			spec.SerialInputs, identity.spec.SerialInputs = true, true
+		}
 		identities[spec] = identity
 		eligible = append(eligible, spec)
+	}
+	proposed := len(specs)
+	if splitFallback != nil && (!single || len(gateModels) == 0) {
+		eligible = append(eligible, *splitFallback)
+		proposed++
 	}
 	unique := candidates.StableUnique(eligible, func(spec ConnectedCandidateSpec) candidateKey { return identities[spec] })
 	if input.request.Plan.MachineCount >= input.request.search.LargeLayoutThreshold && (input.request.Density == densityDense || input.geometry.Strategy == "native-window") {
@@ -172,6 +224,6 @@ func deduplicateConnectedRows(ctx context.Context, input *PreparedInput, specs [
 			return false
 		})
 	}
-	recordCandidatePlans(ctx, "connected-machine-rows", len(specs), len(unique), 0)
+	recordCandidatePlans(ctx, "connected-machine-rows", proposed, len(unique), 0)
 	return unique, nil
 }

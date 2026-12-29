@@ -63,6 +63,15 @@ func (b *builder) addStationLeftover(ctx context.Context, use stationLeftoverUse
 	}
 	points, err := b.stationLeftoverPath(ctx, outer, targets, existing, future, b.stationLeftoverApproach(slot))
 	if err != nil {
+		// 仅当前布局的外部通路失败可由下一候选重试。取消必须透传，真实槽位与绑定错误仍终止。
+		if failure, ok := err.(*blueprint.Error); ok {
+			switch failure.Code {
+			case "GEN_E_TIMEOUT":
+				return err
+			case "GEN_E_LAYOUT":
+				return &blueprint.Error{Code: failure.Code, Message: fmt.Sprintf("物品 %d、边 %s、副产物真实塔出带 %.6f/min、塔口 %d 外部接驳：%s", route.edge.ItemID, route.edge.ID, exact.Float64(route.rate), slot, failure.Message)}
+			}
+		}
 		return stationLeftoverFailure(route, fmt.Sprintf("塔口 %d 外部接驳：%v", slot, err))
 	}
 	points = append(prefix, points[1:]...)
@@ -139,22 +148,23 @@ func (b *builder) stationLeftoverPath(ctx context.Context, start vector, targets
 // stationLeftoverEnvironment 按塔组实际排布建立回收带的占位索引。密铺短塔口按米制建造盒和已接通的带段检查每一步。
 func (b *builder) stationLeftoverEnvironment(ctx context.Context, existing []*placed, end vector) (*transportEnvironment, error) {
 	if !b.denseSpatial {
-		return newLocalTransportEnvironment(ctx, existing, &end)
+		return b.newLocalTransportEnvironment(ctx, existing, &end)
 	}
-	local := builder{all: existing, policy: b.policy, polarFrame: b.polarFrame}
+	local := builder{setting: b.setting, all: existing, policy: b.policy, polarFrame: b.polarFrame}
 	index, err := local.newDenseRoutePortIndex(ctx)
 	if err != nil {
 		return nil, err
 	}
 	index.strictBelts = true
-	env := localTransportEnvironment(existing, &end, map[vector]bool{})
+	env := b.localTransportEnvironment(existing, &end, map[vector]bool{})
 	env.densePorts = index
 	for _, p := range existing {
 		if surfaceIsBelt(p.record.ItemID) {
 			index.blockNode(env.blocked, p.a)
 			index.addBeltSpan(p)
-			// 接驳预提交也会检查没有带类输出的开放末端和断点，寻路必须避开同一真实净距。
-			if (b.policy == nil || b.policy.density == densityStandard) && (p.output == nil || !surfaceIsBelt(p.output.record.ItemID)) {
+			// 回收口不复用其它带节点。整数格索引不会登记半层点，且带段共端点允许复用，
+			// 启用坡道时把每个实有节点按预提交的净距登记，覆盖开放端和带内半层端点。
+			if b.setting.DisableVerticalBelts || (b.policy == nil || b.policy.density == densityStandard) && (p.output == nil || !surfaceIsBelt(p.output.record.ItemID)) {
 				env.reserveTransportSpan(p.a, p.a, p)
 			}
 		}

@@ -11,6 +11,8 @@ import (
 
 // placementFrontier 职责：维护尚待放置的单元；使用：每落一个单元更新相邻端点；边界：堆下标仅用于本轮排序。
 type placementFrontier struct {
+	// priority 按需先放外接物料或成品带头，其后继续优先闭合真实连接。
+	priority                   []int
 	units, positions, contacts []int
 	neighbors                  [][]int
 }
@@ -22,6 +24,9 @@ func (f placementFrontier) Less(a, b int) bool {
 	i, j := f.units[a], f.units[b]
 	if f.contacts[i] != f.contacts[j] {
 		return f.contacts[i] > f.contacts[j]
+	}
+	if len(f.priority) != 0 && f.priority[i] != f.priority[j] {
+		return f.priority[i] > f.priority[j]
 	}
 	if len(f.neighbors[i]) != len(f.neighbors[j]) {
 		if f.contacts[i] > 0 {
@@ -51,10 +56,10 @@ func (f *placementFrontier) Pop() any {
 	return i
 }
 
-// connectedPlacementOrder 职责：按网表生成可重复的装箱顺序；使用：端点归属确定之后；边界：无连接的单元也恰好输出一次，取消不交付部分排序。
-func connectedPlacementOrder(ctx context.Context, neighbors [][]int) ([]int, error) {
+// rankedPlacementOrder 职责：从指定的外界锚点展开可重复的网表顺序；使用：接线优先级在外接工序装箱之前冻结；边界：每个独立分量仍完整访问。
+func rankedPlacementOrder(ctx context.Context, neighbors [][]int, priority []int) ([]int, error) {
 	n := len(neighbors)
-	f := placementFrontier{units: make([]int, n), positions: make([]int, n), contacts: make([]int, n), neighbors: neighbors}
+	f := placementFrontier{priority: priority, units: make([]int, n), positions: make([]int, n), contacts: make([]int, n), neighbors: neighbors}
 	for i := range neighbors {
 		f.units[i], f.positions[i] = i, i
 	}

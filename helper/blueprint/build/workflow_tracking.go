@@ -19,6 +19,11 @@ func WithWorkflowStart(ctx context.Context, start func(workflow.PlanDescription)
 	return generator.WithWorkflowStart(ctx, start)
 }
 
+// WithWorkflowSource 职责：登记实际编译实例的只读来源。使用：生成服务同步绑定日志。边界：与完整图回调互斥，未命中时仍须按实际计划展开。
+func WithWorkflowSource(ctx context.Context, start func(workflow.DescriptionSource) error) context.Context {
+	return generator.WithWorkflowSource(ctx, start)
+}
+
 // WithWorkflowFinish 职责：登记真实收尾和引擎丢失计数回调；使用：生成服务；边界：早期失败的 trace 可为空，不包含领域实体。
 func WithWorkflowFinish(ctx context.Context, finish func(*workflow.RunResult, error)) context.Context {
 	return generator.WithWorkflowFinish(ctx, finish)

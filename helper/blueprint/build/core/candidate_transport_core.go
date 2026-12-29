@@ -35,6 +35,9 @@ func EnumerateTransportCandidates(ctx context.Context, input *PreparedInput, opt
 		return nil, fmt.Errorf("invalid transport workload ordering options")
 	}
 	base := input.request.Setting
+	if base.LockTransportLevels {
+		return []TransportCandidateSpec{{BeltLevel: base.BeltLv, InserterLevel: base.InserterLv}}, nil
+	}
 	result := []TransportCandidateSpec{}
 	for belt := base.BeltLv; belt <= 3; belt++ {
 		for inserter := base.InserterLv; inserter <= 4; inserter++ {
@@ -96,6 +99,9 @@ func ApplyTransportCandidate(ctx context.Context, input *PreparedInput, spec Tra
 		return nil, inputStageError("运输档位应用缺少完整原输入")
 	}
 	setting := input.request.Setting
+	if setting.LockTransportLevels && (spec.BeltLevel != setting.BeltLv || spec.InserterLevel != setting.InserterLv) {
+		return nil, fmt.Errorf("已锁定传送带与分拣器档位")
+	}
 	if spec.BeltLevel < setting.BeltLv || spec.BeltLevel > 3 || spec.InserterLevel < setting.InserterLv || spec.InserterLevel > 4 {
 		return nil, fmt.Errorf("运输规格超出已验证档位范围")
 	}

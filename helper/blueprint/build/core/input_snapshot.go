@@ -145,7 +145,7 @@ func (input *PreparedInput) RequiresNativeSurface() bool {
 	return ok && (selection.tier >= 4 || input.nativeWorkload >= input.request.search.LargeLayoutThreshold)
 }
 
-// PreferAdjacentWindow 职责：识别需要先试装原锚点邻带窗口的工厂。使用：塔厂和大型配送厂比较单带形状预算，直连使用极区边缘条件。边界：仅影响获准邻带的搜索顺序。
+// PreferAdjacentWindow 职责：识别需要先试装原锚点邻带窗口的工厂。使用：塔厂和大型配送厂比较单带形状预算，直连识别整排工厂与极区边缘条件。边界：仅影响获准邻带的搜索顺序。
 func (input *PreparedInput) PreferAdjacentWindow() bool {
 	req := input.request
 	if req.Density != densityDense || req.SurfaceLayout == nil || !req.SurfaceLayout.ExpandAdjacent {
@@ -153,8 +153,11 @@ func (input *PreparedInput) PreferAdjacentWindow() bool {
 	}
 	switch req.Mode {
 	case 1:
-		return input.PreferAdjacentConnectedPolarWindow()
+		return input.preferDirectCapacityGrid() || input.PreferAdjacentConnectedPolarWindow()
 	case 2:
+		if input.preferDistributorSupplyCells() {
+			return true
+		}
 		selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
 		// 多工序配送的平面试算会把多带原料逐份接好后再投影。选区中心已经许可原生窗口且厂宽估计达到首个配置窗口时，先在实际经纬格上接一次。
 		if ok && selection.tier == 1 && selection.position == "center" && len(req.productions) > 1 &&

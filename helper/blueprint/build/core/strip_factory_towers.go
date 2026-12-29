@@ -122,11 +122,7 @@ func (b *builder) attachStripTowerPorts(ports []stripPort, towers []stripTower) 
 
 func stripPortExit(p stripPort) vector {
 	dx, dy := p.tip.a.x-p.inner.a.x, p.tip.a.y-p.inner.a.y
-	n := math.Hypot(dx, dy)
-	if n < 1e-8 {
-		return vector{}
-	}
-	return vector{dx / n, dy / n, 0}
+	return conveyorTangent(dx, dy)
 }
 
 // stripPortAssignment 对多塔端口作最小总代价匹配，多余列自然保留为空口。

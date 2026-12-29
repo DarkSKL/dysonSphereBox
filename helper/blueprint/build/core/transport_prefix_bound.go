@@ -12,7 +12,7 @@ func (env *transportEnvironment) densePrefixCanBeat(prefix []vector, prefixCost,
 		return true
 	}
 	start := prefix[len(prefix)-1]
-	if !transportGoalExactGrid(start) {
+	if !env.routeGridPoint(start) {
 		return true
 	}
 	field := env.corridorPotential
@@ -28,10 +28,13 @@ func (env *transportEnvironment) densePrefixCanBeat(prefix []vector, prefixCost,
 			return true
 		}
 		goal := portal.points[len(portal.points)-1]
-		if !transportGoalExactGrid(goal) {
+		if !env.routeGridPoint(goal) {
 			return true
 		}
 		horizontal := math.Abs(start.x-goal.x) + math.Abs(start.y-goal.y)
+		if env.disableVerticalBelts {
+			horizontal = max(horizontal, 2*math.Abs(start.z-goal.z))
+		}
 		if hasPotential {
 			if goalPotential, ok := field.distanceAt(goal); ok {
 				horizontal = max(horizontal, math.Abs(startPotential-goalPotential))

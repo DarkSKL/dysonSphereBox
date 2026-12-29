@@ -78,6 +78,11 @@ func PreferShortBelts(candidate, incumbent VerifiedSnapshot) (bool, error) {
 		return edge < 0, nil
 	}
 	// 同一基线下，面积比与带长比的乘积和绝对乘积排序相同，两个指标都可影响择优。
+	if a.conveyorEffort > 0 && b.conveyorEffort > 0 {
+		if ac, bc := candidateEnvelopeCost(a), candidateEnvelopeCost(b); ac != bc {
+			return ac < bc, nil
+		}
+	}
 	if ac, bc := a.EnvelopeArea*a.TotalBeltLengthMeters, b.EnvelopeArea*b.TotalBeltLengthMeters; ac != bc {
 		return ac < bc, nil
 	}

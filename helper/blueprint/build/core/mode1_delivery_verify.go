@@ -175,7 +175,7 @@ func (b *builder) validateMode1Deliveries() error {
 			full = exact.Add(full, v)
 		}
 		capacity, e := transport.BeltCapacityRat(int(node.record.ItemID) - 2000)
-		if e != nil || int(node.record.ItemID) != 2000+b.setting.BeltLv || node.record.ModelIndex != node.record.ItemID-1966 {
+		if e != nil || !node.matchesTransport(2000+b.setting.BeltLv) || node.record.ModelIndex != node.record.ItemID-1966 {
 			return fail("真实交付带等级或模型与请求不一致")
 		}
 		if exact.Cmp(full, capacity) > 0 {

@@ -54,6 +54,13 @@ func (r *runtime) layoutComparison(a, b *workflow.FrozenSnapshot) (int, error) {
 			return 0, e
 		}
 		better, err = core.BetterConnectedCandidate(input, first.Validation(), second.Validation())
+		if err == nil && !better && left.OriginalPosition > 0 && left.OriginalPosition < right.OriginalPosition {
+			reverse, evalErr := core.BetterConnectedCandidate(input, second.Validation(), first.Validation())
+			if evalErr != nil {
+				return 0, evalErr
+			}
+			better = !reverse
+		}
 	case "station":
 		n, e := core.StationCandidateTowerCount(first.Geometry())
 		if e != nil {
@@ -137,10 +144,8 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 	if err != nil {
 		return result, nil, &blueprint.Error{Code: "GEN_E_WORKFLOW_CONFIG", Message: err.Error()}
 	}
-	if HasWorkflowStart(parent) {
-		if err = StartWorkflowTracking(parent, r.plan.Describe()); err != nil {
-			return result, nil, err
-		}
+	if err = startLoadedWorkflow(parent, r.plan); err != nil {
+		return result, nil, err
 	}
 	workBudget := r.execution.workBudget(req.Plan.MachineCount)
 	ctx, cancel := context.WithTimeout(parent, workBudget)
@@ -155,6 +160,8 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 		ctx = core.WithProductionGapObjective(ctx)
 	}
 	ctx = core.WithSmallConnectedObjectives(ctx, req)
+	ceilings := &layoutCeilings{groups: make(map[*workflow.ComparisonScope]core.LayoutCeiling)}
+	ctx = context.WithValue(ctx, layoutCeilingKey{}, ceilings)
 	defer func() { observer.Finish(ctx, &result, err) }()
 	instance, err := workflow.NewInstance(r.keys.all)
 	if err != nil {
@@ -173,8 +180,8 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 		ObserveExecution: WorkflowExecutionObserver(ctx),
 		Parallel:         observer.CandidateSlots(parallel),
 		Score:            func(*workflow.FrozenSnapshot) ([]float64, error) { return []float64{0}, nil },
-		Comparators:      map[string]workflow.Comparator{"layout": r.layoutComparison, "short-belts": r.shortBeltComparison, "station-refinement": r.refinementComparison},
-		StopConditions:   map[string]func(*workflow.FrozenSnapshot, *workflow.FrozenSnapshot) (bool, error){"packing-targets": r.packingTargetsReached},
+		Comparators:      map[string]workflow.Comparator{"layout": r.layoutComparison, "transport-reserve": r.reserveComparison, "short-belts": r.shortBeltComparison, "station-refinement": r.refinementComparison},
+		StopConditions:   map[string]func(*workflow.FrozenSnapshot, *workflow.FrozenSnapshot) (bool, error){"packing-targets": r.packingTargetsReached, "reserve-achieved": r.reserveAchieved},
 		Observe: func(event workflow.CandidateEvent) error {
 			if surfaceAttempts != nil {
 				surfaceAttempts.observe(event)
@@ -193,6 +200,7 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 			}
 			if event.Kind == "succeeded" && verified != nil {
 				verified.RememberSmallConnectedObjective(ctx, connectedPhysicalComparisonGroup(event.Path))
+				ceilings.remember(event, r, *verified)
 			}
 			return nil
 		},
@@ -240,11 +248,21 @@ func projectError(err error) error {
 	if group, ok := err.(interface{ Unwrap() []error }); ok {
 		causes := group.Unwrap()
 		out := make([]error, 0, len(causes))
+		var lastTimeout string
 		for index := len(causes) - 1; index >= 0; index-- {
 			projected := projectError(causes[index])
 			var domain *blueprint.Error
 			if errors.As(projected, &domain) && strings.HasPrefix(domain.Code, "GEN_I_") {
 				continue
+			}
+			// 未配置领域超时码时，同一截止会同时携带上下文和候选标记；只合并相邻的相同叶子。
+			if timeout, ok := projected.(*blueprint.Error); ok && timeout.Code == "GEN_E_TIMEOUT" {
+				if lastTimeout != "" && timeout.Message == lastTimeout {
+					continue
+				}
+				lastTimeout = timeout.Message
+			} else {
+				lastTimeout = ""
 			}
 			out = append(out, projected)
 		}
@@ -270,6 +288,10 @@ func projectError(err error) error {
 		if cause := wrapped.Unwrap(); cause != nil {
 			return projectError(cause)
 		}
+	}
+	// 在分组和领域错误逐层投影之后识别截止叶子。不能只看 errors.Is(组, deadline)，否则会吞掉同组真实的端口、布局或数据错误。
+	if errors.Is(err, context.DeadlineExceeded) || workflow.IsCandidateDeadline(err) {
+		return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "候选布局计算超过时间预算，尚未完成完整蓝图"}
 	}
 	return &blueprint.Error{Code: "GEN_E_WORKFLOW", Message: err.Error()}
 }

@@ -90,6 +90,12 @@ const (
 
 // connectedRowsCapabilities 职责：声明通用机器行装配需要的模式特有行为；使用：直连带和共享总线装配；边界：不包含几何计算和路线搜索策略。
 type connectedRowsCapabilities struct {
+	// serialInputs 职责：同一单工序不同排共享连续原料带；使用：密铺直连的独立候选；边界：只串联配置毛流之和不超单带的完整机器行。
+	serialInputs bool
+	// capacityGrid 职责：标记大型整排候选。使用：限定本次装配的容量、朝向和地面接驳。边界：回退不继承。
+	capacityGrid bool
+	// preferGroundSlots 职责：允许独立产线先按一格间隔安排地面接口；使用：地面短带候选；边界：监测器与输出邻格仍按原规则预留。
+	preferGroundSlots         bool
 	reservePerRouteInputStubs bool
 	preferFreshRecycleInput   bool
 	prepareConnectedSelfSpray bool

@@ -343,6 +343,13 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 	selectionBelts := []surfaceBeltSpan{}
 	selectionBeltIndex := &polarSpatialIndex{}
 	reportProgress(ctx, "surface-pack", "正在校验并装箱球面生产单元", 0, len(parts))
+	var guides []vector
+	if flexibleLatitude && !fixedPositions && network == nil && b.polarFrame.position == "center" && b.distributorGridEligible(ctx) {
+		guides = b.distributorGridOrigins(parts)
+	} else if flexibleLatitude && !fixedPositions && network == nil && b.polarFrame.position == "center" && b.directCapacityGrid() {
+		guides = b.directCapacityOrigins(parts)
+	}
+
 	for partNumber, seed := range parts {
 		found := false
 		northAnchor := northEdgeSeed && partNumber == 0
@@ -384,9 +391,19 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 			}
 
 		}
-		for latitude := 0; latitude < latitudeCount && !found; latitude++ {
+		// 负一只增加一次整列落点尝试。先前的平面种子和各纬行扫描沿用原编号与预算。
+		firstLatitude := 0
+		if partNumber < len(guides) {
+			firstLatitude = -1
+		}
+		for latitude := firstLatitude; latitude < latitudeCount && !found; latitude++ {
 			part := seed
 			seedAttempt := tryPlanarSeed && latitude == 0 && !fixedPositions
+			preferred := seedOrigin
+			if latitude < 0 {
+				preferred = guides[partNumber]
+				seedAttempt = true
+			}
 			if flexibleLatitude && !fixedPositions {
 				low, high := bounds(seed.unit.entities)
 				scanLatitude := latitude
@@ -400,7 +417,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					target = float64(b.polarFrame.height-1-latitude) - (high.y - low.y)
 				}
 				if seedAttempt {
-					target = seedOrigin.y
+					target = preferred.y
 				}
 				dy := target - low.y
 				if low.y+dy < 0 || high.y+dy > float64(b.polarFrame.height-1) {
@@ -464,7 +481,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					dx = -dx
 				}
 				if seedAttempt {
-					dx += seedOrigin.x
+					dx += preferred.x
 				} else if flexibleLatitude && !fixedPositions {
 					dx = float64(attempt) / 4
 					if part.high.x+dx >= longitudeLimit || part.high.x+dx >= bestRight {

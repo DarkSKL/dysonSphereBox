@@ -45,12 +45,14 @@ func surfacePowerDistanceSquared(a, b vector) float32 {
 
 // surfacePowerNodeConflict 职责：以三维空间哈希返回首对低于游戏阈值的节点；使用：球面世界坐标校验；边界：严格小于对应阈值，恰好等于阈值不构成冲突。
 func surfacePowerNodeConflict(ctx context.Context, records []blueprint.Building, positions []vector) (int, int, error) {
+	done := ctx.Done()
 	if len(records) != len(positions) {
 		return -1, -1, fmt.Errorf("电力节点坐标数量不一致")
 	}
 	occupied := worldSpatialIndex{}
-	for i, left := range records {
-		if ctx.Err() != nil {
+	for i := range records {
+		left := &records[i]
+		if generationCancelled(done) {
 			return -1, -1, ctx.Err()
 		}
 		if !surfaceIsPowerNode(left.ItemID) {

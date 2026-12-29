@@ -74,7 +74,7 @@ func (b *builder) validateJoinedPeriodicStations(ctx context.Context, req Reques
 			return err
 		}
 		for _, p := range append(slices.Clone(link.path), link.head) {
-			if p.record.ItemID != int16(2000+b.setting.BeltLv) {
+			if !p.matchesTransport(2000 + b.setting.BeltLv) {
 				return periodicUnsupported("接合路由的真实带级与容量不符")
 			}
 		}
@@ -130,7 +130,7 @@ func (b *builder) validateJoinedPeriodicStations(ctx context.Context, req Reques
 				return periodicUnsupported("普通塔口没有匹配方向的配方物料带")
 			}
 			for _, belt := range rack[port] {
-				if belt.record.ItemID != int16(2000+b.setting.BeltLv) {
+				if !belt.matchesTransport(2000 + b.setting.BeltLv) {
 					return periodicUnsupported("普通产线存在低于声明带级的实体")
 				}
 			}

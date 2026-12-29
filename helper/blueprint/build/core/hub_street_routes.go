@@ -1,21 +1,23 @@
 package build
 
-// 文件职责：尝试连接生产街道的真实物料端口。
-// 使用：常规寻路前试排独占轨；边界：所有试排仍使用真实带长、端口与占位约束。
+// 文件职责：真实端口间的正交通道规划。先求平面的主轴和转点，再给同一条中心线分配地面、坡道或跨越。
+// 使用：直连、配送、塔的内部接线及厂界。边界：只提交完整通过带距、静态实体、预留和已有路线复核的路径。
 
 import "math"
 
-// tryHubStreetRail 职责：沿实物带口切向尝试独占轨和低架跨越。
-// 使用：街道的早期直连试排；边界：超密度塔的跨排轨使用横纵腿，近端短接允许斜向，试排失败交回常规寻路。
-func (env *transportEnvironment) tryHubStreetRail(route *transportRoute, orthogonal bool) []vector {
+// tryConveyorAisle 职责：从已有带伸出的真实方向构造直行、单折和共线通道。使用：平面转角保留实体，坡度只改变高度。
+// 边界：不分配新建筑或修改占位。长距离及被挡的连接仍由有界网格求解器处理。
+func (env *transportEnvironment) tryConveyorAisle(route *transportRoute) []vector {
 	source, target := route.transportSource(), route.end
-	if env.densePorts == nil || source == nil || target == nil || source.output != nil ||
-		source.a.z != 0 || target.a.z != 0 {
+	if env.densePorts == nil || source == nil || target == nil || source.output != nil || source.a.z != 0 || target.a.z != 0 {
 		return nil
 	}
-	start, end := source.a, target.a
-	reach := math.Hypot(end.x-start.x, end.y-start.y)
-	if reach > 42 {
+	if env.directConveyorPort(route) {
+		return []vector{target.a}
+	}
+	a, c := source.a, target.a
+	reach := math.Abs(a.x-c.x) + math.Abs(a.y-c.y)
+	if reach > 60 || reach < conveyorMotionEpsilon {
 		return nil
 	}
 	preferred := denseExternalStep(route)
@@ -23,84 +25,164 @@ func (env *transportEnvironment) tryHubStreetRail(route *transportRoute, orthogo
 		preferred = denseRotateVector(vector{x: -1}, route.from.quarterTurns)
 	}
 	from := env.densePorts.outward(source, preferred, true)
-	targetTurns := 0
+	next := 0
 	if route.to != nil {
-		targetTurns = route.to.quarterTurns
+		next = route.to.quarterTurns
 	}
-	into := env.densePorts.outward(target, denseRotateVector(vector{x: -1}, targetTurns), false)
-	// The endpoint must remain on the side of its attached track. The normal
-	// route planner owns uncommon directions and topology.
-	faces := func(direction, delta vector) bool { return direction.x*delta.x+direction.y*delta.y > .01 }
+	into := env.densePorts.outward(target, denseRotateVector(vector{x: -1}, next), false)
+	intent := env.conveyorEndpoints(source, target, nil)
+	free := route.from != nil && route.to != nil && intent.occupancy != nil
+	allowStart, allowEnd := free && env.freeConveyorEnd(source), free && env.freeConveyorEnd(target)
+	boundary := route.to == nil && route.edge.FlowKind == "leftover" && route.boundary == target
 	var best []vector
-	bestLength := math.Inf(1)
-	for _, stem := range []float64{1, 1.5, 2.5, 4} {
-		a := vector{x: start.x + from.x*stem, y: start.y + from.y*stem}
-		c := vector{x: end.x + into.x*stem, y: end.y + into.y*stem}
-		dx, dy := c.x-a.x, c.y-a.y
-		var ways [][]vector
-		if orthogonal && reach > 3 {
-			ways = env.hubOrthogonalWays(a, c)
+	bestCost := math.Inf(1)
+	var store [66]vector
+	trial := store[:0]
+	// 只向空旷的方向试伸。外口的固定引线仍遵守原有的方向约束。
+	attempt := func(p, q vector) {
+		var breaks [4]vector
+		breaks[0] = a
+		n := 1
+		distance := 0.
+		for _, v := range [...]vector{p, q, c} {
+			u := breaks[n-1]
+			if u == v {
+				continue
+			}
+			if v.x < env.minimum.x || v.x > env.maximum.x || v.y < env.minimum.y || v.y > env.maximum.y || v.x != u.x && v.y != u.y {
+				return
+			}
+			if n > 1 && !transportShortcutForward(breaks[n-2], u, v) {
+				return
+			}
+			distance += math.Abs(v.x-u.x) + math.Abs(v.y-u.y)
+			breaks[n] = v
+			n++
 		}
-		for _, height := range []float64{0, 1, 2, 3} {
-			var middle [][]vector
-			switch {
-			case len(ways) > 0:
-				for _, way := range ways {
-					if shape := hubOrthogonalElevation(way, height); len(shape) > 0 {
-						middle = append(middle, shape)
-					}
-				}
-			case height > 0:
-				length := math.Hypot(dx, dy)
-				if length < 2.5*height {
+		if n < 2 || distance > bestCost {
+			return
+		}
+		first, last := breaks[1], breaks[n-2]
+		dotStart := (first.x-a.x)*from.x + (first.y-a.y)*from.y
+		dotEnd := (last.x-c.x)*into.x + (last.y-c.y)*into.y
+		if !allowStart && dotStart < -conveyorMotionEpsilon || !allowEnd && dotEnd < -conveyorMotionEpsilon || boundary && dotEnd < 1-conveyorMotionEpsilon {
+			return
+		}
+		for _, height := range [...]float64{0, .5, 1, 2, 3, 4} {
+			if height > env.maximum.z || distance+3*height > bestCost {
+				break
+			}
+			if height > 0 && height > distance*.75 && height > 1 {
+				break
+			}
+			if height > 0 && height < env.minimum.z {
+				continue
+			}
+			trial = trial[:0]
+			trial = append(trial, a)
+			// 接头到第一或末一折不足以完成升降时，利用其余同一通道在转角前后分担坡长。
+			if env.disableVerticalBelts && height > 0 && n > 2 &&
+				(conveyorGradeRun(env.densePorts.polarFrame, a, first) < 1.5*height ||
+					conveyorGradeRun(env.densePorts.polarFrame, last, c) < 1.5*height) {
+				var storage [6]vector
+				way := conveyorGradeCrest(storage[:0], breaks[:n], height, env.densePorts.polarFrame)
+				if len(way) < 2 {
 					continue
 				}
-				fraction := 1.15 * height / length
-				near, far := vector{a.x + dx*fraction, a.y + dy*fraction, height}, vector{c.x - dx*fraction, c.y - dy*fraction, height}
-				middle = [][]vector{{near, far}}
-			default:
-				middle = [][]vector{{a, c}, {a, {a.x, c.y, 0}, c}, {a, {c.x, a.y, 0}, c}}
-			}
-			for _, way := range middle {
-				points := []vector{start}
-				length := 0.
-				valid := true
-				joints := append([]vector{start, a}, way...)
-				joints = append(joints, c, end)
-				for i := 1; i < len(joints); i++ {
-					u := points[len(points)-1]
-					v := joints[i]
-					if u == v {
-						continue
-					}
-					if v.x < env.minimum.x || v.x > env.maximum.x || v.y < env.minimum.y ||
-						v.y > env.maximum.y || v.z > env.maximum.z {
-						valid = false
-						break
-					}
-					distance := transportShortcutLength(transportShortcutCenter(env.densePorts, u), transportShortcutCenter(env.densePorts, v))
-					count := max(1, int(math.Ceil(distance/(denseRouteMaximumSpan-.045))))
-					length += distance
-					for j := 1; j <= count; j++ {
-						f := float64(j) / float64(count)
-						points = append(points, vector{u.x + f*(v.x-u.x), u.y + f*(v.y-u.y), u.z + f*(v.z-u.z)})
-					}
-					points[len(points)-1] = v
+				for _, v := range way[1:] {
+					trial = env.appendRailSegment(trial, v)
 				}
-				if !valid || len(points) < 2 || len(best) > 0 && (len(points)-1 > len(best) ||
-					len(points)-1 == len(best) && length >= bestLength) ||
-					!faces(from, vector{x: points[1].x - start.x, y: points[1].y - start.y}) ||
-					!faces(into, vector{x: points[len(points)-2].x - end.x, y: points[len(points)-2].y - end.y}) ||
-					!hubStreetRailTurns(points) || !env.denseLongBeltCandidateClear(points, source, target) {
-					continue
+			} else {
+				for s := 1; s < n; s++ {
+					v := breaks[s]
+					if s < n-1 {
+						v.z = height
+					}
+					extra := s == n-1 && n == 2 && height > 0
+					if extra {
+						m := vector{(a.x + c.x) / 2, (a.y + c.y) / 2, height}
+						trial = env.appendRailSegment(trial, m)
+					}
+					trial = env.appendRailSegment(trial, v)
 				}
-				best, bestLength = points[1:], length
 			}
+			length := env.transportPathCost(trial)
+			if length > bestCost {
+				continue
+			}
+			length += intent.complete(trial, -1)
+			if length > bestCost || length == bestCost && len(trial)-1 >= len(best) || !env.denseLongBeltCandidateClear(trial, source, target) {
+				continue
+			}
+			best, bestCost = append(best[:0], trial[1:]...), length
+		}
+	}
+	dx, dy := c.x-a.x, c.y-a.y
+	if dx == 0 || dy == 0 {
+		attempt(a, c)
+	} else {
+		attempt(vector{x: c.x, y: a.y}, c)
+		attempt(vector{x: a.x, y: c.y}, c)
+	}
+	if bestCost <= reach+conveyorMotionEpsilon {
+		return best
+	}
+	// 两侧轨道共用一个横向或纵向通道。相邻排过窄时，只从排外侧选取另一条直通道。
+	for _, axis := range []bool{true, false} {
+		s, t := a.x, c.x
+		if !axis {
+			s, t = a.y, c.y
+		}
+		if axis && dy == 0 || !axis && dx == 0 {
+			continue
+		}
+		low, high := min(s, t), max(s, t)
+		var tried [16]float64
+		used := 0
+		for _, pivot := range [...]float64{(s + t) / 2, low + 1, high - 1, low + 2, high - 2, low - .5, high + .5, low - 1, high + 1, low - 2, high + 2} {
+			if pivot == s || pivot == t {
+				continue
+			}
+			seen := false
+			for _, x := range tried[:used] {
+				if x == pivot {
+					seen = true
+					break
+				}
+			}
+			if seen {
+				continue
+			}
+			tried[used] = pivot
+			used++
+			if axis {
+				attempt(vector{x: pivot, y: a.y}, vector{x: pivot, y: c.y})
+			} else {
+				attempt(vector{x: a.x, y: pivot}, vector{x: c.x, y: pivot})
+			}
+		}
+	}
+	if env.densePorts.boundary != nil && env.densePorts.boundary.rampCrossing && !env.disableVerticalBelts {
+		if path := env.aisleRampAlternative(source, target, best, trial[:0], intent, bestCost); len(path) > 0 {
+			return path
 		}
 	}
 	return best
 }
 
+// appendRailSegment 职责：按物理跨度等距铺设一个轴段；使用：每个转点恰好一次；边界：精确保留端点与平面的固定轴。
+func (env *transportEnvironment) appendRailSegment(points []vector, v vector) []vector {
+	u := points[len(points)-1]
+	d := transportShortcutLength(transportShortcutCenter(env.densePorts, u), transportShortcutCenter(env.densePorts, v))
+	count := max(1, int(math.Ceil(d/(denseRouteMaximumSpan-.045))))
+	for i := 1; i < count; i++ {
+		f := float64(i) / float64(count)
+		points = append(points, vector{u.x + (v.x-u.x)*f, u.y + (v.y-u.y)*f, u.z + (v.z-u.z)*f})
+	}
+	return append(points, v)
+}
+
+// hubStreetRailTurns 职责：检查试排链内部各转角的行进方向。使用：计算完整路线。边界：不替代碰撞判断。
 func hubStreetRailTurns(path []vector) bool {
 	for i := 1; i < len(path)-1; i++ {
 		if !transportShortcutForward(path[i-1], path[i], path[i+1]) {

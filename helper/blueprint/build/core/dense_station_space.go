@@ -78,6 +78,7 @@ func (b *builder) placeDenseStationField(ctx context.Context, rows []*denseStati
 			}
 		}
 	}
+	packingDone := ctx.Done()
 	latitudeHeight := denseLatitudeHeightLimit(ctx, math.Inf(1))
 	rowPitch := pitch
 	if strategy.Staggered {
@@ -194,7 +195,7 @@ func (b *builder) placeDenseStationField(ctx context.Context, rows []*denseStati
 			for y := 0; y <= yLimit && attempts < b.policy.search.StationPackingAttempts; y++ {
 				for x := 0; x <= xLimit && attempts < b.policy.search.StationPackingAttempts; x++ {
 					attempts++
-					if ctx.Err() != nil {
+					if generationCancelled(packingDone) {
 						rotatePlacedQuarter(unit.entities, 4-turns)
 						return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "密铺塔全场位置搜索已取消"}
 					}
@@ -212,7 +213,7 @@ func (b *builder) placeDenseStationField(ctx context.Context, rows []*denseStati
 						wire += math.Abs(neighbor[0].a.x+dx-neighbor[1].a.x) + math.Abs(neighbor[0].a.y+dy-neighbor[1].a.y)
 					}
 					score := b.policy.shape.packingCost(area, aspect, wire)
-					if score > bestScore || score == bestScore && area >= bestArea || !packing.fits(ctx, contour, dx, dy) {
+					if score > bestScore || score == bestScore && area >= bestArea || !packing.fitsUntilDone(packingDone, contour, dx, dy) {
 						continue
 					}
 					bestScore, bestArea, bestTurns, dxBest, dyBest, chosen, chosenHigh = score, area, turns, dx, dy, contour, vector{mx, my, 0}

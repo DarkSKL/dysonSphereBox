@@ -8,44 +8,54 @@ import (
 	"fmt"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/internal/recordindex"
 )
 
 // assignBeltInputSlots 职责：为同一带的各个上游分配独立的1..3输入槽；使用：最终records完成编号之后；边界：设施进带占用slot1，超过三路拒绝，分拣器的动态-1槽保持不变。
 func assignBeltInputSlots(records []blueprint.Building) error {
-	byIndex := make(map[int32]int, len(records))
-	for index, record := range records {
-		byIndex[record.Index] = index
+	var byIndex recordindex.Index
+	for i := range records {
+		byIndex.Add(records[i].Index)
 	}
-	used := make(map[int32]uint8)
-	for _, record := range records {
-		if source, exists := byIndex[record.InputObjIdx]; surfaceIsBelt(record.ItemID) && exists && !surfaceIsBelt(records[source].ItemID) {
-			if record.InputToSlot != 1 {
-				return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("传送带%d设施输入必须使用主输入槽1", record.Index)}
+	// 以真实下标存占槽位图。所有冲突检查成功后才批量写入，失败时不留下半次分配。
+	used := make([]uint8, len(records))
+	for i := range records {
+		record := &records[i]
+		if surfaceIsBelt(record.ItemID) {
+			if source, exists := byIndex.Lookup(record.InputObjIdx); exists && !surfaceIsBelt(records[source].ItemID) {
+				if record.InputToSlot != 1 {
+					return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("传送带%d设施输入必须使用主输入槽1", record.Index)}
+				}
+				target, _ := byIndex.Lookup(record.Index)
+				used[target] |= 1
 			}
-			used[record.Index] |= 1
-		}
-		if target, exists := byIndex[record.OutputObjIdx]; !surfaceIsBelt(record.ItemID) && exists && surfaceIsBelt(records[target].ItemID) && record.OutputToSlot >= 1 && record.OutputToSlot <= 3 {
-			used[record.OutputObjIdx] |= 1 << (record.OutputToSlot - 1)
+		} else if record.OutputToSlot >= 1 && record.OutputToSlot <= 3 {
+			if target, exists := byIndex.Lookup(record.OutputObjIdx); exists && surfaceIsBelt(records[target].ItemID) {
+				used[target] |= 1 << (record.OutputToSlot - 1)
+			}
 		}
 	}
-	assignments := make(map[int]int8)
-	for index, record := range records {
-		target, exists := byIndex[record.OutputObjIdx]
+	assignments := make([]int8, len(records))
+	for i := range records {
+		record := &records[i]
+		target, exists := byIndex.Lookup(record.OutputObjIdx)
 		if !surfaceIsBelt(record.ItemID) || !exists || !surfaceIsBelt(records[target].ItemID) {
 			continue
 		}
 		slot := int8(1)
-		for slot <= 3 && used[record.OutputObjIdx]&(1<<(slot-1)) != 0 {
+		for slot <= 3 && used[target]&(1<<(slot-1)) != 0 {
 			slot++
 		}
 		if slot > 3 {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("传送带%d的实体汇入超过三个独立输入槽，不能覆盖已有支线", record.OutputObjIdx)}
 		}
-		used[record.OutputObjIdx] |= 1 << (slot - 1)
-		assignments[index] = slot
+		used[target] |= 1 << (slot - 1)
+		assignments[i] = slot
 	}
-	for index, slot := range assignments {
-		records[index].OutputToSlot = slot
+	for i, slot := range assignments {
+		if slot != 0 {
+			records[i].OutputToSlot = slot
+		}
 	}
 	return nil
 }

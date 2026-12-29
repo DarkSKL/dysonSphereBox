@@ -9,6 +9,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/internal/recordindex"
 	"DysonSphereBox/helper/transport"
 )
 
@@ -25,12 +26,14 @@ func surfaceIsStation(item int16) bool { return item == 2103 || item == 2104 }
 
 // surfaceStationConflict 职责：用空间索引检查所有塔对的最小间距；使用：平面/球面最终位置；边界：单精度计算，阈值相等允许，取消立即返回。
 func surfaceStationConflict(ctx context.Context, records []blueprint.Building, positions []vector) (int, int, error) {
+	done := ctx.Done()
 	if len(records) != len(positions) {
 		return -1, -1, fmt.Errorf("物流塔坐标数量不一致")
 	}
 	occupied := worldSpatialIndex{}
-	for i, record := range records {
-		if ctx.Err() != nil {
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return -1, -1, ctx.Err()
 		}
 		if !surfaceIsStation(record.ItemID) {
@@ -71,9 +74,11 @@ func (encoding *surfaceEncoding) validateSurfaceStationSpacing(ctx context.Conte
 
 // validateStationPorts 职责：复核连接到塔的真实带端口、方向及筛选槽；使用：最终编号后；边界：未用端口不冒充供货，网络运输仍需外界机队与电力。
 func validateStationPorts(ctx context.Context, records []blueprint.Building, warperStock int) error {
-	byIndex := make(map[int32]int, len(records))
-	for i, record := range records {
-		byIndex[record.Index] = i
+	done := ctx.Done()
+	var byIndex recordindex.Index
+	for i := range records {
+		record := &records[i]
+		byIndex.Add(record.Index)
 		if !surfaceIsStation(record.ItemID) {
 			continue
 		}
@@ -102,21 +107,22 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 			seen[item] = true
 		}
 		if warperStock > 0 && record.ItemID == 2104 {
-			if err := validateStationWarperSlot(record, kinds, warperStock); err != nil {
+			if err := validateStationWarperSlot(*record, kinds, warperStock); err != nil {
 				return err
 			}
 		}
 	}
 	used := map[[2]int32]bool{}
-	for _, record := range records {
-		if ctx.Err() != nil {
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "物流塔端口检查已取消或超时"}
 		}
 		if !surfaceIsBelt(record.ItemID) {
 			continue
 		}
 		for end, connection := range []int32{record.InputObjIdx, record.OutputObjIdx} {
-			j, exists := byIndex[connection]
+			j, exists := byIndex.Lookup(connection)
 			if !exists || !surfaceIsStation(records[j].ItemID) {
 				continue
 			}

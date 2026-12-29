@@ -607,6 +607,10 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			result = append(result, StationCandidateSpec{Kind: "field", FieldPacking: StationFieldPacking{NarrowColumns: true}, MaxSpan: 32, Compact: true})
 		}
 	}
+	if options.Family != "blackbox" && config.EnableLeftovers && productionRecoveryEligible(input) {
+		// 在跨厂分流求路之前先尝试局部闭合的供需组，原有选择仍作后备。
+		result = append([]StationCandidateSpec{{Kind: recoveryStationsKind}}, result...)
+	}
 	for i := range result {
 		result[i].InputFingerprint, result[i].Density, result[i].StationID = input.fingerprint, req.Density, config.StationID
 		if req.Setting.RequestStationWarpers {
@@ -616,6 +620,7 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 			}
 		}
 	}
+	result = planStationConveyors(input, result)
 	result = cascadeCandidates(input.graph, result, func(spec *StationCandidateSpec) *int16 {
 		if spec.Kind != "blackbox" {
 			return nil
@@ -687,7 +692,7 @@ func (spec StationCandidateSpec) ProductionTrialClass() string {
 			return "mall-alternate"
 		}
 		return "general"
-	case stationBanksKind, stationBanksStackInputsKind, stationProductionChainKind, stationCloseChainKind:
+	case recoveryStationsKind, stationBanksKind, stationBanksStackInputsKind, stationProductionChainKind, stationCloseChainKind:
 		return "fixed"
 	case stationPeriodicKind, stationPeriodicJoinedKind, stationPeriodicSeamKind:
 		return "periodic"
@@ -757,7 +762,7 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.MallCells != (MallCellSpec{}) {
 		return nil, mallUnsupported("该塔布局没有使用局部制造分组")
 	}
-	fixedTopology := spec.Kind == stripBoardWeaveKind || spec.Kind == stripBoardFactoryKind || spec.Kind == stripFactoryKind || spec.Kind == directFoundryKind || spec.Kind == lowerColliderKind || spec.Kind == transferColliderKind || spec.Kind == sharedColliderKind || spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind || spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind || spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind || spec.Kind == stationPeriodicKind || spec.Kind == stationPeriodicJoinedKind || spec.Kind == stationPeriodicSeamKind
+	fixedTopology := spec.Kind == recoveryStationsKind || spec.Kind == stripBoardWeaveKind || spec.Kind == stripBoardFactoryKind || spec.Kind == stripFactoryKind || spec.Kind == directFoundryKind || spec.Kind == lowerColliderKind || spec.Kind == transferColliderKind || spec.Kind == sharedColliderKind || spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind || spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind || spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind || spec.Kind == stationPeriodicKind || spec.Kind == stationPeriodicJoinedKind || spec.Kind == stationPeriodicSeamKind
 	if spec.Kind != "blackbox" && spec.Kind != "field" && !fixedTopology && spec.Kind != colliderCorridorKind && spec.Kind != colliderBanksKind && spec.Kind != productionStationsKind && spec.Kind != productionStackFieldsKind && spec.Kind != refineryFactoryKind && spec.Kind != priorityFactoryKind && spec.Kind != refineryCellsKind {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知物流塔实体拓扑"}
 	}
@@ -1123,6 +1128,14 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		ctx = context.WithValue(ctx, denseGroundTracksKey{}, true)
 		ctx = context.WithValue(ctx, colliderBanksRouteKey{}, spec.Order)
 		b.generationCtx = ctx
+		return b, b.assembleProductionStations(ctx, input, config, spec)
+	}
+	if spec.Kind == recoveryStationsKind {
+		if !config.EnableLeftovers || !productionRecoveryEligible(input) {
+			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "当前工厂不适用分区回收塔"}
+		}
+		// 沿用工序塔最大单元跨度，不额外切断原本可以在塔内闭合的整排。
+		spec.MaxSpan = 128
 		return b, b.assembleProductionStations(ctx, input, config, spec)
 	}
 	if spec.Kind == productionStationsKind || spec.Kind == productionStackFieldsKind {

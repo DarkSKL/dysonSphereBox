@@ -25,9 +25,11 @@ type candidateRegistry struct {
 	// streetSamples 职责：复用街道折排的平面基础曲线；使用：候选相位试探；边界：活跃带图和分拣绑定各自核验。
 	streetSamples density.CargoPlanarSamples
 	// stationStreets 职责：复用请求内已核验的塔街道子装配；使用：尚未进行厂区落位的街道；边界：候选连接图均从独占副本起步。
-	stationStreets *candidates.Memo[*denseStreet]
+	stationStreets *candidates.Memo[denseStreetTrial]
+	// distributorStreets 职责：请求内复用配送器的独立街道装配；使用：物理输入相同的行阵；边界：不缓存物流箱、落位或跨区连线。
+	distributorStreets *candidates.Memo[denseStreetTrial]
 	// connectedStreets 职责：保存直连候选前缀的已核验街道核心；使用：同请求实际折排输入相同的候选；边界：只读保存，外围实体不进入缓存。
-	connectedStreets *candidates.Memo[*denseStreet]
+	connectedStreets *candidates.Memo[denseStreetTrial]
 	// stationLayoutHeights 保存同源普通塔黑盒等价试装的不可变列高表。
 	stationLayoutHeights *candidates.Memo[[]float64]
 }
@@ -36,8 +38,8 @@ type candidateRegistry struct {
 func newCandidateRegistry() *candidateRegistry {
 	return &candidateRegistry{stages: map[string]candidates.Stage{}, rules: candidates.NewMemo[finalRuleProof](128),
 		rowAllocations: candidates.NewMemo[[]transportRowAllocation](16),
-		stationStreets: candidates.NewMemo[*denseStreet](24), stationLayoutHeights: candidates.NewMemo[[]float64](16),
-		connectedStreets: candidates.NewMemo[*denseStreet](24)}
+		stationStreets: candidates.NewMemo[denseStreetTrial](24), stationLayoutHeights: candidates.NewMemo[[]float64](16),
+		distributorStreets: candidates.NewMemo[denseStreetTrial](24), connectedStreets: candidates.NewMemo[denseStreetTrial](24)}
 }
 
 // recordCandidatePlans 职责：统一登记规范化效果；使用：所有模式候选列表生成后；边界：独立测试未提供注册表时不改变行为。
@@ -62,32 +64,22 @@ func (r *candidateRegistry) snapshot() candidates.Report {
 	out := candidates.Report{Stages: []candidates.Stage{}, FinalRules: r.rules.Counts()}
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	if work := r.rowAllocations.Counts(); work.Executed+work.Reused > 0 {
-		stage := candidates.Stage{Scope: "transport-row-allocation", Proposed: work.Executed + work.Reused, Unique: work.Executed, Skipped: work.Reused}
-		out.Stages = append(out.Stages, stage)
-		out.Proposed, out.Unique, out.Skipped = stage.Proposed, stage.Unique, stage.Skipped
-	}
-	if work := r.stationStreets.Counts(); work.Executed+work.Reused > 0 {
-		stage := candidates.Stage{Scope: "station-street-assembly", Proposed: work.Executed + work.Reused, Unique: work.Executed, Skipped: work.Reused}
-		out.Stages = append(out.Stages, stage)
-		out.Proposed += stage.Proposed
-		out.Unique += stage.Unique
-		out.Skipped += stage.Skipped
-	}
-	if work := r.connectedStreets.Counts(); work.Executed+work.Reused > 0 {
-		stage := candidates.Stage{Scope: "connected-street-core", Proposed: work.Executed + work.Reused, Unique: work.Executed, Skipped: work.Reused}
+	// 各类试摆都按执行与复用次数统计；同一次合并不能同时算作执行和跳过。
+	record := func(scope string, work candidates.Counts) {
+		if work.Executed+work.Reused == 0 {
+			return
+		}
+		stage := candidates.Stage{Scope: scope, Proposed: work.Executed + work.Reused, Unique: work.Executed, Skipped: work.Reused}
 		out.Stages = append(out.Stages, stage)
 		out.Proposed += stage.Proposed
 		out.Unique += stage.Unique
 		out.Skipped += stage.Skipped
 	}
-	if work := r.stationLayoutHeights.Counts(); work.Executed+work.Reused > 0 {
-		stage := candidates.Stage{Scope: "station-layout-height", Proposed: work.Executed + work.Reused, Unique: work.Executed, Skipped: work.Reused}
-		out.Stages = append(out.Stages, stage)
-		out.Proposed += stage.Proposed
-		out.Unique += stage.Unique
-		out.Skipped += stage.Skipped
-	}
+	record("transport-row-allocation", r.rowAllocations.Counts())
+	record("station-street-assembly", r.stationStreets.Counts())
+	record("distributor-street-core", r.distributorStreets.Counts())
+	record("connected-street-core", r.connectedStreets.Counts())
+	record("station-layout-height", r.stationLayoutHeights.Counts())
 	for _, s := range r.stages {
 		out.Stages = append(out.Stages, s)
 		out.Proposed += s.Proposed

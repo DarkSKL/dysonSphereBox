@@ -1348,6 +1348,24 @@
                                               }
                                             ]
                                           },
+                                          "conveyorPlan": {
+                                            "anyOf": [
+                                              {
+                                                "allOf": [
+                                                  {
+                                                    "maximum": 3,
+                                                    "minimum": 0
+                                                  }
+                                                ],
+                                                "maximum": 9223372036854775807,
+                                                "minimum": -9223372036854775808,
+                                                "type": "integer"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
                                           "exchangeUnits": {
                                             "anyOf": [
                                               {
@@ -1455,6 +1473,16 @@
                                             ]
                                           },
                                           "recycleRack": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "refineStandardColumns": {
                                             "anyOf": [
                                               {
                                                 "type": "boolean"
@@ -2335,6 +2363,24 @@
                                               }
                                             ]
                                           },
+                                          "conveyorPlan": {
+                                            "anyOf": [
+                                              {
+                                                "allOf": [
+                                                  {
+                                                    "maximum": 3,
+                                                    "minimum": 0
+                                                  }
+                                                ],
+                                                "maximum": 9223372036854775807,
+                                                "minimum": -9223372036854775808,
+                                                "type": "integer"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
                                           "exchangeUnits": {
                                             "anyOf": [
                                               {
@@ -2442,6 +2488,16 @@
                                             ]
                                           },
                                           "recycleRack": {
+                                            "anyOf": [
+                                              {
+                                                "type": "boolean"
+                                              },
+                                              {
+                                                "$ref": "#/$defs/reference"
+                                              }
+                                            ]
+                                          },
+                                          "refineStandardColumns": {
                                             "anyOf": [
                                               {
                                                 "type": "boolean"
@@ -4507,6 +4563,24 @@
                                         }
                                       ]
                                     },
+                                    "conveyorPlan": {
+                                      "anyOf": [
+                                        {
+                                          "allOf": [
+                                            {
+                                              "maximum": 3,
+                                              "minimum": 0
+                                            }
+                                          ],
+                                          "maximum": 9223372036854775807,
+                                          "minimum": -9223372036854775808,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
                                     "exchangeUnits": {
                                       "anyOf": [
                                         {
@@ -4614,6 +4688,16 @@
                                       ]
                                     },
                                     "recycleRack": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "refineStandardColumns": {
                                       "anyOf": [
                                         {
                                           "type": "boolean"
@@ -5301,6 +5385,24 @@
                                                 }
                                               ]
                                             },
+                                            "conveyorPlan": {
+                                              "anyOf": [
+                                                {
+                                                  "allOf": [
+                                                    {
+                                                      "maximum": 3,
+                                                      "minimum": 0
+                                                    }
+                                                  ],
+                                                  "maximum": 9223372036854775807,
+                                                  "minimum": -9223372036854775808,
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
                                             "exchangeUnits": {
                                               "anyOf": [
                                                 {
@@ -5408,6 +5510,16 @@
                                               ]
                                             },
                                             "recycleRack": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "$ref": "#/$defs/reference"
+                                                }
+                                              ]
+                                            },
+                                            "refineStandardColumns": {
                                               "anyOf": [
                                                 {
                                                   "type": "boolean"
@@ -7699,6 +7811,24 @@
                                         }
                                       ]
                                     },
+                                    "conveyorPlan": {
+                                      "anyOf": [
+                                        {
+                                          "allOf": [
+                                            {
+                                              "maximum": 3,
+                                              "minimum": 0
+                                            }
+                                          ],
+                                          "maximum": 9223372036854775807,
+                                          "minimum": -9223372036854775808,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
                                     "exchangeUnits": {
                                       "anyOf": [
                                         {
@@ -7806,6 +7936,16 @@
                                       ]
                                     },
                                     "recycleRack": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "refineStandardColumns": {
                                       "anyOf": [
                                         {
                                           "type": "boolean"
@@ -8650,6 +8790,53 @@
               "type": "string"
             },
             "tool": {
+              "const": "transport.apply-reserve@1"
+            },
+            "with": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "index": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "minimum": 0
+                            }
+                          ],
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "$ref": "#/$defs/reference"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool": {
               "const": "transport.bind-records@1"
             },
             "with": {
@@ -8731,6 +8918,139 @@
                       "anyOf": [
                         {
                           "type": "number"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "$ref": "#/$defs/reference"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool": {
+              "const": "transport.freeze-reserve@1"
+            },
+            "with": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "type": "object"
+                },
+                {
+                  "$ref": "#/$defs/reference"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool": {
+              "const": "transport.prepare-reserve@1"
+            },
+            "with": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "adjustDenseBelts": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "budgetMs": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "maximum": 5000,
+                              "minimum": 1
+                            }
+                          ],
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "combineTaps": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "maxExtraPercent": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "maximum": 100,
+                              "minimum": 0
+                            }
+                          ],
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "utilizationPercent": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "maximum": 100,
+                              "minimum": 50
+                            }
+                          ],
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
                         },
                         {
                           "$ref": "#/$defs/reference"
@@ -9049,6 +9369,9 @@
                               "type": "object"
                             },
                             "type": "array"
+                          },
+                          "onlyIfUnsolved": {
+                            "type": "boolean"
                           }
                         },
                         "required": [

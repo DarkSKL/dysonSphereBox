@@ -42,11 +42,17 @@ func FirstConflictWithStatistics(ctx context.Context, boxes []OwnedBox) (left, r
 
 // firstConflict 职责：执行共享的空间哈希和 OBB 窄相位；使用：两种公开入口；边界：可选计数器不参与碰撞判断。
 func firstConflict(ctx context.Context, boxes []OwnedBox, statistics *ConflictStatistics) (int, int, error) {
-	occupied := map[cell][]int{}
-	for i, box := range boxes {
-		if err := ctx.Err(); err != nil {
-			return -1, -1, err
+	occupied := make(map[cell][]int, min(256, len(boxes)))
+	// 每个已登记的盒编号均小于当前编号。使用编号加一作为代次，跨桶只核验一次。
+	seen := make([]int, len(boxes))
+	done := ctx.Done()
+	for i := range boxes {
+		select {
+		case <-done:
+			return -1, -1, ctx.Err()
+		default:
 		}
+		box := &boxes[i]
 		if box.Owner < 0 || !box.Geometry.Valid() {
 			return -1, -1, fmt.Errorf("建筑 %d 的碰撞盒无效", box.Owner)
 		}
@@ -65,21 +71,20 @@ func firstConflict(ctx context.Context, boxes []OwnedBox, statistics *ConflictSt
 			}
 			cellCount *= count
 		}
-		seen := map[int]struct{}{}
 		for x := minimum[0]; x <= maximum[0]; x++ {
 			for y := minimum[1]; y <= maximum[1]; y++ {
 				for z := minimum[2]; z <= maximum[2]; z++ {
 					key := cell{x, y, z}
 					for _, j := range occupied[key] {
-						if _, checked := seen[j]; checked || box.Owner == boxes[j].Owner {
+						if seen[j] == i+1 || box.Owner == boxes[j].Owner {
 							continue
 						}
-						seen[j] = struct{}{}
+						seen[j] = i + 1
 						if statistics != nil {
 							statistics.CandidatePairs++
 							statistics.NarrowPhaseChecks++
 						}
-						if box.Geometry.Overlaps(boxes[j].Geometry) {
+						if BoxesOverlap(&box.Geometry, &boxes[j].Geometry) {
 							return boxes[j].Owner, box.Owner, nil
 						}
 					}

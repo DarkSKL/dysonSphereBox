@@ -11,11 +11,11 @@ import (
 
 // validateDynamicFacilities 职责：验证端口修正和分拣器互相占用；使用：最终记录出口；边界：按游戏预览规则分拣器与非分拣器互免，不混进静态占用集合。
 func (encoding *surfaceEncoding) validateDynamicFacilities(ctx context.Context, records []blueprint.Building) error {
-	return encoding.validateDynamicFacilitiesMeasured(ctx, records, nil)
+	return encoding.validateDynamicFacilitiesMeasured(ctx, records, nil, nil)
 }
 
-// validateDynamicFacilitiesMeasured 职责：完整复算动态占用并可记录同次实际跨度；使用：连续纬带探测；边界：始终保留机对机臂原配置和运动盒要求。
-func (encoding *surfaceEncoding) validateDynamicFacilitiesMeasured(ctx context.Context, records []blueprint.Building, spans map[int32]int32) error {
+// validateDynamicFacilitiesMeasured 职责：完整复算动态占用，可记录同次实际跨度及首个冲突编号；使用：连续纬带探测；边界：始终保留机对机臂原配置和运动盒要求。
+func (encoding *surfaceEncoding) validateDynamicFacilitiesMeasured(ctx context.Context, records []blueprint.Building, spans map[int32]int32, pair *[2]int) error {
 	restore, err := encoding.beginPositionSnapshot(records)
 	if err != nil {
 		return err
@@ -40,7 +40,7 @@ func (encoding *surfaceEncoding) validateDynamicFacilitiesMeasured(ctx context.C
 	if err != nil {
 		return err
 	}
-	if err := checkInserterBoxConflicts(ctx, boxes); err != nil {
+	if err := checkInserterBoxPair(ctx, boxes, pair); err != nil {
 		return err
 	}
 	encoding.plan.CollisionCoverage = "staticBuildColliders+powerNodeSpacing+stationSpacing+beltCrossings+beltBuildingOccupancy+spraycoaterChannels+inserterSlotPoses+inserterBuildColliders"

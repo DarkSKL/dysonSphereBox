@@ -56,6 +56,8 @@ type ToolSpec struct {
 	Invalidates []Artifact
 	// Consumes 职责：成功后释放输入值并保留版本证明；使用：线性不可变阶段；边界：必须 Requires 且可读，不得同时 Provides/Invalidates，失败取消不消费。
 	Consumes []Artifact
+	// ReplacesConsumed 职责：在已验收基线的候选内重新发布一份已消费的内容。使用：同一几何的可选精修。边界：只能替换单份不可变内容，旧验证全部失效。
+	ReplacesConsumed bool
 	// Defaults 职责：版本级默认参数；使用：优先级最底层；边界：同样严格校验。
 	Defaults map[string]any
 	// Required 职责：合并后必填顶层字段；使用：区分零值；边界：也可用 required 标签。
@@ -209,6 +211,15 @@ func NewRegistry(specs []ToolSpec, providers []StateProvider) (*Registry, error)
 				return nil, fmt.Errorf("%s: provides lacks write permission", s.ID)
 			}
 		}
+		if s.ReplacesConsumed {
+			if s.Role != Transform || len(s.Provides) != 1 || len(s.Writes) != 1 || len(s.Invalidates) != 0 || len(s.Consumes) != 0 || len(s.Requires) == 0 {
+				return nil, fmt.Errorf("%s: replacement requires a single content transform", s.ID)
+			}
+			out := s.Provides[0].artifact()
+			if !out.sharedClone || out.options.Diagnostic || out.options.Regional {
+				return nil, fmt.Errorf("%s: replacement requires immutable root content", s.ID)
+			}
+		}
 		if s.Role != Transform {
 			for _, a := range s.Invalidates {
 				if !a.artifact().options.Diagnostic {
@@ -278,7 +289,7 @@ func NewRegistry(specs []ToolSpec, providers []StateProvider) (*Registry, error)
 	var identity []any
 	for _, n := range names {
 		t := r.tools[n]
-		identity = append(identity, []any{n, t.spec.Method, reflect.TypeOf(t.spec.Receiver).String(), t.spec.Implementation, t.args.String(), typeSchema(t.args), t.spec.Defaults, t.spec.Required, t.spec.FailureCodes, t.spec.Role, artifactNames(t.spec.Reads), artifactNames(t.spec.Writes), artifactNames(t.spec.Requires), artifactNames(t.spec.Provides), artifactNames(t.spec.Invalidates), artifactNames(t.spec.AllRegions), artifactNames(t.spec.Consumes), t.spec.TraceFields})
+		identity = append(identity, []any{n, t.spec.Method, reflect.TypeOf(t.spec.Receiver).String(), t.spec.Implementation, t.args.String(), typeSchema(t.args), t.spec.Defaults, t.spec.Required, t.spec.FailureCodes, t.spec.Role, artifactNames(t.spec.Reads), artifactNames(t.spec.Writes), artifactNames(t.spec.Requires), artifactNames(t.spec.Provides), artifactNames(t.spec.Invalidates), artifactNames(t.spec.AllRegions), artifactNames(t.spec.Consumes), t.spec.ReplacesConsumed, t.spec.TraceFields})
 	}
 	names = names[:0]
 	for n := range r.states {

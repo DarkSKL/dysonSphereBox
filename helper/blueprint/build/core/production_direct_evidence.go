@@ -83,7 +83,7 @@ func (b *builder) checkProductionDirectTransfer(route *transportRoute, alive fun
 		if arm == nil || !alive(arm) || seen[arm] || arm.input == nil || arm.output == nil || !alive(arm.input) || !alive(arm.output) ||
 			arm.input != from.line.machines[i] || arm.output != to.line.machines[i] || arm.input.owner != from.owner || arm.output.owner != to.owner ||
 			arm.input.record.RecipeID != int16(from.info.RecipeID) || arm.output.record.RecipeID != int16(to.info.RecipeID) ||
-			arm.record.ItemID != int16(2010+b.setting.InserterLv) || int(arm.record.FilterID) != item ||
+			!arm.matchesTransport(2010+b.setting.InserterLv) || int(arm.record.FilterID) != item ||
 			arm.record.InputFromSlot < 0 || arm.record.OutputToSlot < 0 || len(arm.record.Parameters) != 1 {
 			return fail("直递臂重复、断开、错列、错槽或错误过滤")
 		}

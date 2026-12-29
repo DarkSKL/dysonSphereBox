@@ -12,6 +12,41 @@ func (b *builder) orientMallTracks(nets []*periodicNetwork) {
 	b.orientIndependentPeriodicTracks(nets)
 }
 
+// orientMallGradeHeads 职责：把单供单需的反向短接移到生产带的另一端。
+// 使用：只在未启动共轨择向的地面单元、接线和登记占位之前运行。
+// 边界：两处取放点始终不动。指定端口、原料入口、边界出口、偏移取放和分支保持原状。
+func (b *builder) orientMallGradeHeads(nets []*periodicNetwork) bool {
+	if !b.setting.DisableVerticalBelts || b.policy == nil || b.policy.mode != 1 || b.policy.nodePacking || !b.policy.logistics.mallCells {
+		return false
+	}
+	var selected []*periodicNetwork
+	for _, net := range nets {
+		if net.key.boundary != 0 || net.head != nil || net.tower != nil || net.stops != nil || len(net.routes) != 1 || len(net.taps[0]) != 1 || len(net.taps[1]) != 1 {
+			continue
+		}
+		src, dst := net.taps[0][0], net.taps[1][0]
+		if src.arm == nil || dst.arm == nil || src.sample == nil || src.tip == nil || dst.tip == nil || dst.sample == nil ||
+			src.arm.output != src.sample || src.arm.record.OutputOffset != 0 || dst.arm.input != dst.sample || dst.arm.record.InputOffset != 0 ||
+			src.arm.densityCargo.enabled || dst.arm.densityCargo.enabled || src.sample.output != src.tip || src.tip.output != nil ||
+			dst.tip.output != dst.sample || src.sample.a.z != src.tip.a.z || src.tip.a.z != dst.tip.a.z {
+			continue
+		}
+		if gradeJoinReturns(src.sample.a, src.tip.a, dst.tip.a) && periodicDistance(src.sample.a, dst.tip.a) < periodicDistance(src.tip.a, dst.tip.a) {
+			selected = append(selected, net)
+		}
+	}
+	if len(selected) == 0 {
+		return false
+	}
+	b.orientIndependentPeriodicTracks(selected)
+	for _, net := range selected {
+		if len(net.stops) == 2 && net.stops[0][1] == net.taps[0][0].sample {
+			return true
+		}
+	}
+	return false
+}
+
 // orientIndependentPeriodicTracks 只反转无分支、无塔接头的真实同料段。
 func (b *builder) orientIndependentPeriodicTracks(nets []*periodicNetwork) {
 	previous := make(map[*placed]int)

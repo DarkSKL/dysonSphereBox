@@ -6,6 +6,7 @@ package build
 import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
+	"DysonSphereBox/helper/blueprint/internal/recordindex"
 	"context"
 	"fmt"
 	"math"
@@ -57,20 +58,53 @@ func preserveFlowMonitorHosts(all []*placed, required map[*placed]bool) error {
 
 // alignFlowMonitorDirections 职责：按同区同点唯一宿主的实际输送切线同步朝向；使用：几何检查前；边界：每次重新计算，不把历史Yaw相等当作真实方向证明。
 func (b *builder) alignFlowMonitorDirections(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building, updatePlaced bool) error {
-	monitors := []int{}
-	indices := map[int32]int{}
-	previous := map[int32][]int{}
-	for i, r := range records {
-		indices[r.Index] = i
-		if r.ItemID == 2030 {
+	var monitors []int
+	for i := range records {
+		if records[i].ItemID == 2030 {
 			monitors = append(monitors, i)
-		}
-		if surfaceIsBelt(r.ItemID) {
-			previous[r.OutputObjIdx] = append(previous[r.OutputObjIdx], i)
 		}
 	}
 	if len(monitors) == 0 {
 		return nil
+	}
+	// 只索引监测器真正占用的位置。同一宿主的多个前驱不能猜成一条直线。
+	type hostPosition struct {
+		// area 职责：按区域分隔同点匹配；使用：监测器寻找宿主；边界：不跨区查找。
+		area int8
+		// point 职责：精确匹配游戏坐标；使用：确认宿主；边界：不按近似距离吸附。
+		point blueprint.Point
+	}
+	wanted := make(map[hostPosition]int, len(monitors))
+	for _, i := range monitors {
+		wanted[hostPosition{records[i].AreaIndex, records[i].LocalOffset}] = -1
+	}
+	var indices recordindex.Index
+	previous := make(map[int32]int, len(monitors))
+	for i := range records {
+		r := &records[i]
+		indices.Add(r.Index)
+		if !surfaceIsBelt(r.ItemID) {
+			continue
+		}
+		key := hostPosition{r.AreaIndex, r.LocalOffset}
+		if prior, ok := wanted[key]; ok {
+			if prior == -1 {
+				wanted[key] = i
+			} else {
+				wanted[key] = -2
+			}
+			previous[r.Index] = -1
+		}
+	}
+	for i := range records {
+		r := &records[i]
+		if prior, ok := previous[r.OutputObjIdx]; ok && surfaceIsBelt(r.ItemID) {
+			if prior == -1 {
+				previous[r.OutputObjIdx] = i
+			} else {
+				previous[r.OutputObjIdx] = -2
+			}
+		}
 	}
 	if encoding == nil {
 		encoding = newPlanarRuleEncoding()
@@ -83,27 +117,22 @@ func (b *builder) alignFlowMonitorDirections(ctx context.Context, encoding *surf
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		host := -1
-		for j, r := range records {
-			if surfaceIsBelt(r.ItemID) && r.AreaIndex == records[i].AreaIndex && r.LocalOffset == records[i].LocalOffset {
-				if host >= 0 {
-					return &blueprint.Error{Code: "GEN_E_FLOW_MONITOR", Message: "监测器对应多个宿主带"}
-				}
-				host = j
-			}
+		host, found := wanted[hostPosition{records[i].AreaIndex, records[i].LocalOffset}]
+		if found && host == -2 {
+			return &blueprint.Error{Code: "GEN_E_FLOW_MONITOR", Message: "监测器对应多个宿主带"}
 		}
-		if host < 0 {
+		if !found || host < 0 {
 			return &blueprint.Error{Code: "GEN_E_FLOW_MONITOR", Message: fmt.Sprintf("监测器%d缺少宿主带", records[i].Index)}
 		}
 		point := func(index int) placement.Vector {
 			return placement.Vector{world[index].x, world[index].y, world[index].z}
 		}
 		direction := placement.Vector{}
-		if next, ok := indices[records[host].OutputObjIdx]; ok && surfaceIsBelt(records[next].ItemID) {
+		if next, ok := indices.Lookup(records[host].OutputObjIdx); ok && surfaceIsBelt(records[next].ItemID) {
 			direction = direction.Add(surfaceUnit(point(next).Sub(point(host))))
 		}
-		if before := previous[records[host].Index]; len(before) == 1 {
-			direction = direction.Add(surfaceUnit(point(host).Sub(point(before[0]))))
+		if before := previous[records[host].Index]; before >= 0 {
+			direction = direction.Add(surfaceUnit(point(host).Sub(point(before))))
 		}
 		frame, err := encoding.recordPose(world[host], 0, 0, 0)
 		if err != nil {

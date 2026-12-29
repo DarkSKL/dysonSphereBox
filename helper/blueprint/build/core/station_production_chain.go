@@ -55,7 +55,64 @@ func stationProductionChainEligible(input *PreparedInput) bool {
 			return false
 		}
 	}
-	return true
+	return matchedStationChainFlows(input.graph, req.productions)
+}
+
+// matchedStationChainFlows 职责：用规范内部边验证固定直递所需的单路径和整排供需。
+// 使用：派发前比较相邻工序的配置满载毛量。等机数和计划流量守恒不足以推出满速相等。
+// 边界：只排除不满足必要条件的直递模板，塔场其它候选仍可按真实配额分带。实体装配继续独立验收。
+func matchedStationChainFlows(graph *quant.FlowGraph, lines []productionLine) bool {
+	if graph == nil || len(lines) < 2 || len(lines) > 3 {
+		return false
+	}
+	owner := make(map[string]int, len(lines))
+	for _, p := range graph.Nodes {
+		if p.Kind == "production" && p.ProductionIndex >= 0 && p.ProductionIndex < len(lines) {
+			owner[p.ID] = p.ProductionIndex
+		}
+	}
+	if len(owner) != len(lines) {
+		return false
+	}
+	// successor 使用一基下标，零表示末工序。
+	var prior [3]bool
+	var successor [3]int
+	links := 0
+	for _, e := range graph.Edges {
+		if e.FlowKind != "internal" {
+			continue
+		}
+		src, ok := owner[e.SourceNodeID]
+		dst, valid := owner[e.TargetNodeID]
+		if !ok || !valid || src == dst || prior[dst] || successor[src] != 0 || lines[src].facts == nil || lines[dst].facts == nil {
+			return false
+		}
+		sent := lines[src].facts.ConfiguredGrossOutputs[e.ItemID]
+		need := lines[dst].facts.ConfiguredGrossInputs[e.ItemID]
+		if !exact.IsPositive(sent) || !exact.IsPositive(need) || !exact.Equal(sent, need) {
+			return false
+		}
+		prior[dst], successor[src] = true, dst+1
+		links++
+	}
+	if links != len(lines)-1 {
+		return false
+	}
+	// 入度、出度至多为一仍可能存在互供小环和独立行。唯一无前驱的行应经过全部工序。
+	for start := range lines {
+		if prior[start] {
+			continue
+		}
+		at := start + 1
+		for range lines {
+			if at == 0 {
+				return false
+			}
+			at = successor[at-1]
+		}
+		return at == 0
+	}
+	return false
 }
 
 // assembleStationProductionChain 复用标准分行，并将专用固定几何送入现有黑盒终检。
@@ -83,7 +140,7 @@ func (b *builder) assembleStationProductionChain(ctx context.Context, input *Pre
 		return err
 	}
 	if len(rows) != len(input.request.productions) {
-		return productionChainUnsupported("标准带容量要求进一步拆排")
+		return &blueprint.Error{Code: "GEN_E_BELT_CAPACITY", Message: "固定塔直递链：标准带容量要求进一步拆排"}
 	}
 	units, err := b.directBoundaryUnits(ctx, rows)
 	if err != nil {
@@ -230,6 +287,19 @@ func (b *builder) buildStationProductionChain(ctx context.Context, chain []*prod
 		reach, dock, slot := i+2, i+1, 2-2*i
 		rails = append(rails, productionChainRail{route: route, stage: last, slot: slot, reach: reach, dock: dock, top: true})
 	}
+	// 两级等列直递若两格臂不足而一格可承载，把原料带放到首排外侧，给直递臂让出中间通道。
+	// 只在半格紧排候选上试摆，保留常规间距候选。实际跨度及各列满负荷仍逐项核验。
+	if closePitch && last == 1 && len(terminal.inputs) == 0 {
+		first := chain[0]
+		load := exact.MustQuo(first.row.info.facts.ConfiguredGrossOutputs[first.output.edge.ItemID], exact.Int(int64(first.row.count)))
+		if exact.Cmp(load, inserterCapacityPerMinute(b.setting.InserterLv, 2)) > 0 &&
+			exact.Cmp(load, inserterCapacityPerMinute(b.setting.InserterLv, 1)) <= 0 {
+			// 实体之间预留一格及四分之一格的净距，北侧交付带与塔口同轴，南侧由原接驳器补齐。
+			centers[last] = geometries[0].Top + geometries[last].Bottom + 1.25
+			towerY = centers[last] + geometries[last].Top + 1 - denseStationOuter(vector{}, rails[1].dock).y
+			rails[0].top, rails[0].dock = false, 8
+		}
+	}
 	// 按塔真实东口外端反推塔中心。东口直接接首个可取放节点，南北口沿各自留出的侧向走廊。
 	eastHead := 1
 	towerPosition := vector{float64(eastHead) - denseStationOuter(vector{}, 10).x, towerY, 0}
@@ -374,7 +444,7 @@ func (b *builder) buildProductionChainDirectArms(ctx context.Context, chain []*p
 		}
 		reach := min(3, max(1, int(math.RoundToEven(math.Hypot(a.x-z.x, a.y-z.y)-.3))))
 		if exact.Cmp(inserterCapacityPerMinute(b.setting.InserterLv, reach), exact.MustQuo(from.info.facts.ConfiguredGrossOutputs[route.edge.ItemID], exact.Int(int64(from.count)))) < 0 {
-			return productionChainUnsupported("分拣器在真实跨度下不能承担单列满载")
+			return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: "固定塔直递链：分拣器在真实跨度下不能承担单列满载"}
 		}
 		b.owner = -1
 		for j, machine := range from.line.machines {

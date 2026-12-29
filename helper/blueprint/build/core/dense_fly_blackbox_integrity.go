@@ -63,7 +63,7 @@ func finalizeDenseFlyBlackbox(ctx context.Context, b *builder, _ []blueprint.Bui
 		belts := map[*placed]bool{}
 		previous := endpoint.link
 		for _, belt := range endpoint.belts {
-			if !alive[belt] || !surfaceIsBelt(belt.record.ItemID) || int(belt.record.ItemID) != 2000+b.setting.BeltLv || belts[belt] || belt == endpoint.link {
+			if !alive[belt] || !surfaceIsBelt(belt.record.ItemID) || !belt.matchesTransport(2000+b.setting.BeltLv) || belts[belt] || belt == endpoint.link {
 				return fail("箱体尾带不是所选等级的唯一存活带链")
 			}
 			if endpoint.input && (belt.output != previous || belt.record.OutputToSlot != 1) || !endpoint.input && (previous.output != belt || previous.record.OutputToSlot != 1) {
@@ -79,7 +79,7 @@ func finalizeDenseFlyBlackbox(ctx context.Context, b *builder, _ []blueprint.Bui
 		}
 		capacity := exact.Zero()
 		for _, arm := range endpoint.arms {
-			if !alive[arm] || claimed[arm] || int(arm.record.ItemID) != 2010+b.setting.InserterLv {
+			if !alive[arm] || claimed[arm] || !arm.matchesTransport(2010+b.setting.InserterLv) {
 				return fail("真实箱臂缺失、重复或擅自升级")
 			}
 			claimed[arm] = true
@@ -125,7 +125,7 @@ func finalizeDenseFlyBlackbox(ctx context.Context, b *builder, _ []blueprint.Bui
 				} else {
 					branchCapacity := exact.Zero()
 					for _, arm := range route.filters {
-						if !alive[arm] || claimed[arm] || arm.input == nil || arm.output == nil || int(arm.record.ItemID) != 2010+b.setting.InserterLv || int(arm.record.FilterID) != endpoint.item || arm.record.InputFromSlot != -1 || arm.record.OutputToSlot != -1 || !flyBeltReaches(endpoint.link, arm.input) || !flyBeltReaches(arm.output, route.start) {
+						if !alive[arm] || claimed[arm] || arm.input == nil || arm.output == nil || !arm.matchesTransport(2010+b.setting.InserterLv) || int(arm.record.FilterID) != endpoint.item || arm.record.InputFromSlot != -1 || arm.record.OutputToSlot != -1 || !flyBeltReaches(endpoint.link, arm.input) || !flyBeltReaches(arm.output, route.start) {
 							return fail("输入分流缺少对应物料、方向和唯一真实过滤臂")
 						}
 						claimed[arm] = true

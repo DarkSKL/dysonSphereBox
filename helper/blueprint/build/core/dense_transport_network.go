@@ -72,13 +72,16 @@ type denseMaterialInputKey struct {
 	item int
 }
 
-// planDenseMaterialNetworks 职责：按真实配置毛需求组合有限共享组，并合并同来源同组的物理出货；使用：机器行几何创建之前；边界：直连原料通过真实四向分流共享入口并保留规范份额，机器回流保持原拓扑，喷涂组仅共享喷涂前的原料供给。
+// planDenseMaterialNetworks 职责：按真实配置毛需求组合有限共享组，并合并同来源同组的物理出货；使用：机器行几何创建之前；边界：直连原料通过整排串供或真实四向分流共享入口并保留规范份额，机器回流保持原拓扑，喷涂组仅共享喷涂前的原料供给。
+// 逻辑流：1. 核对各入口来源 => 2. 按整行能力和净流分组 => 3. 生成串供或分流的物理映射。
 func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transportRow) error {
-	if b.setting.EnableIntermediateBuffer {
+	if b.policy == nil || b.setting.EnableIntermediateBuffer {
 		return nil
 	}
 	enabled, _ := ctx.Value(denseMaterialNetworksKey{}).(bool)
-	serialSupply := b.policy.usesGroundRows() && b.policy.sharedSupply
+	// 串供候选沿用已有整排分组与物理带复核。分流候选仍独立按容量切片，两种做法不在同一入口上叠加。
+	groundSupply := b.policy.usesGroundRows() && b.policy.sharedSupply
+	serialSupply := groundSupply || b.policy.mode == 1 && b.policy.connectedRows.serialInputs
 	priorityItems := map[int]bool{}
 	for _, g := range byproductPriorityGroups(b.transportRoutes) {
 		if !serialSupply {
@@ -87,8 +90,9 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 		// 联产与外供竞争的原料继续使用真实优先门；不同物料仍可独立串供。
 		priorityItems[g.item] = true
 	}
-	enabled = enabled || serialSupply
-	if !b.denseSpatial || b.policy == nil || b.policy.mode < 1 || b.policy.mode > 4 || !enabled && b.policy.mode != 1 {
+	// 外供串联不授权额外合并中间工序。内部物料网继续遵守原有规模阈值。
+	enabled = enabled || groundSupply
+	if !b.denseSpatial || b.policy.mode < 1 || b.policy.mode > 4 || !enabled && b.policy.mode != 1 {
 		return nil
 	}
 	if err := b.markTerminalShares(ctx, rows); err != nil {
@@ -145,6 +149,10 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 	street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan)
 	byItem := map[int][]demand{}
 	capacity := b.logistics.beltCapacity
+	var headroom materialRate
+	if !wideband && preferDirectLayoutMargin(b.policy, b.setting) {
+		headroom = directReserveCapacity(capacity)
+	}
 	for order, row := range rows {
 		recycles := recipeHasMachineRecycle(row.recipe)
 		if !wideband && recycles {
@@ -201,6 +209,10 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 				}
 				soleProducer[denseMaterialInputKey{row, item}] = flows[0].from
 			}
+			// 密铺中单排已经超过目标余量时，额外拆开其余共享原料带无法改善最紧入口。
+			if external && headroom != nil && b.policy.density == densityDense && exact.Cmp(planned, headroom) > 0 {
+				headroom = nil
+			}
 			byItem[item] = append(byItem[item], demand{row, planned, maximum, order, external, local})
 		}
 	}
@@ -230,6 +242,11 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 			chosen := []demand{pending[0]}
 			pending = pending[1:]
 			load := chosen[0].maximum
+			var target, margin materialRate
+			if chosen[0].external && headroom != nil && chosen[0].row.info.IncreasePoints == 0 {
+				target = chosen[0].planned
+				margin = headroom
+			}
 			maximumGroup := 4
 			if _, casimir := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); casimir {
 				maximumGroup = 8
@@ -269,6 +286,10 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 					if candidate.external != chosen[0].external || candidate.street != chosen[0].street || len(rowRegion) != 0 && rowRegion[candidate.row] != rowRegion[chosen[0].row] || exact.Cmp(exact.Add(load, candidate.maximum), capacity) > 0 {
 						continue
 					}
+					// 供料合并后仍按各行配置毛流校验；外供支路保留目标吞吐余量。
+					if margin != nil && exact.Cmp(exact.Add(target, candidate.planned), margin) > 0 {
+						continue
+					}
 					if best < 0 || pending[best].row.recipe.ID == chosen[0].row.recipe.ID && candidate.row.recipe.ID != chosen[0].row.recipe.ID {
 						best = i
 					}
@@ -278,6 +299,9 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 				}
 				chosen = append(chosen, pending[best])
 				load = exact.Add(load, pending[best].maximum)
+				if margin != nil {
+					target = exact.Add(target, pending[best].planned)
+				}
 				pending = append(pending[:best], pending[best+1:]...)
 			}
 			if len(chosen) < 2 {

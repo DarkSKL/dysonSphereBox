@@ -26,6 +26,11 @@ type GeometrySnapshot struct {
 type finalizedGeometry struct {
 	// proofIdentity 职责：为本次定稿提供不可伪造的独立候选身份；使用：单项证明只引用轻量token；边界：同内容重新装配也必须创建不同token，不保留整图反向引用。
 	proofIdentity *ruleProofIdentity
+	// refinement 职责：标明单件升档的来源。使用：独立验收后与基线比较。边界：不承载原图或原证明。
+	refinement TransportRefinement
+	// geometryContext 职责：保存原候选的几何事实。使用：局部调整后复核连续纬度。边界：不继承旧证明、回调或取消状态。
+	geometryContext geometryContext
+	controls        assemblyControls
 	// document 职责：保存唯一待编码内容；使用：终检与编码；边界：创建后不再写入。
 	document blueprint.Document
 	// request 职责：保存规范需求；使用：独立终检；边界：与请求方切片和配置指针隔离。

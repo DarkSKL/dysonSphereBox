@@ -26,11 +26,11 @@ type CargoPathIdentity struct {
 // PathIdentity 职责：查询原生几何确定的连续货物路径身份；使用：合流诊断及世界坐标上的候选核验；边界：歧义分类明确失败，未承诺侧支追加曲线坐标已经建模。
 func (s *CargoSampler) PathIdentity(anchor int32) (CargoPathIdentity, error) {
 	result := CargoPathIdentity{MainInputIndex: -1, MainOutputIndex: -1, SideOutputIndex: -1}
-	node, exists := s.nodes[anchor]
-	if !exists {
+	entry := s.belt(anchor)
+	if entry == nil {
 		return result, ErrCargoBoundary
 	}
-	path := s.paths[anchor]
+	node, path := entry.node, entry.path
 	if path.err != nil {
 		return result, path.err
 	}
@@ -46,15 +46,16 @@ func (s *CargoSampler) PathIdentity(anchor int32) (CargoPathIdentity, error) {
 
 // resolvePathLinks 职责：先独立选择每个节点的主输入，再建立连续路径；使用：只读采样器构造；边界：错误只影响实际查询涉及的未知邻域，不阻断无关纯链。
 func (s *CargoSampler) resolvePathLinks() {
-	s.paths = make(map[int32]cargoPathLinks, len(s.nodes))
-	for index := range s.nodes {
-		previous, err := s.mainInput(index)
-		s.paths[index] = cargoPathLinks{previous: previous, next: -1, err: err}
+	for i := range s.belts {
+		entry := &s.belts[i]
+		previous, err := s.mainInput(entry.id)
+		entry.path = cargoPathLinks{previous: previous, next: -1, err: err}
 	}
-	for index, node := range s.nodes {
-		path := s.paths[index]
+	for i := range s.belts {
+		entry := &s.belts[i]
+		node, path, index := entry.node, &entry.path, entry.id
 		if node.next >= 0 {
-			next := s.paths[node.next]
+			next := s.belt(node.next).path
 			if next.err != nil {
 				path.exitErr = fmt.Errorf("%w：带%d后邻居主路径不确定", ErrCargoMerge, index)
 			} else if next.previous == index {
@@ -63,13 +64,13 @@ func (s *CargoSampler) resolvePathLinks() {
 				path.sideExit = true
 			}
 		}
-		s.paths[index] = path
+
 	}
 }
 
 // mainInput 职责：用投影方向的背向程度和环绕顺序识别原生主输入；使用：有出口的T/Y合流及可证明的末端合流；边界：打平时不以map/建筑编号猜测建造顺序。
 func (s *CargoSampler) mainInput(index int32) (int32, error) {
-	node := s.nodes[index]
+	node := s.belt(index).node
 	inputs := node.previous
 	if len(inputs) == 0 {
 		return -1, nil
@@ -90,7 +91,7 @@ func (s *CargoSampler) mainInput(index int32) (int32, error) {
 	}
 	up := s.upAt(node.position)
 	direction := func(other int32) CargoPoint {
-		delta := cargoSub(s.nodes[other].position, node.position)
+		delta := cargoSub(s.belt(other).node.position, node.position)
 		v, _ := cargoUnit(cargoSub(delta, cargoScale(up, .8*cargoDot(delta, up))))
 		return v
 	}
@@ -145,7 +146,7 @@ func (s *CargoSampler) mainInput(index int32) (int32, error) {
 	}
 	directions := make([]CargoPoint, len(inputs))
 	for i, input := range inputs {
-		directions[i], _ = cargoUnit(cargoSub(s.nodes[input].position, node.position))
+		directions[i], _ = cargoUnit(cargoSub(s.belt(input).node.position, node.position))
 	}
 	if len(inputs) == 2 {
 		dot := cargoDot(directions[0], directions[1])
@@ -155,7 +156,7 @@ func (s *CargoSampler) mainInput(index int32) (int32, error) {
 		if dot <= -.5 {
 			return -1, nil
 		}
-		first, second := math.Abs(float64(s.nodes[inputs[0]].tilt-node.tilt)), math.Abs(float64(s.nodes[inputs[1]].tilt-node.tilt))
+		first, second := math.Abs(float64(s.belt(inputs[0]).node.tilt-node.tilt)), math.Abs(float64(s.belt(inputs[1]).node.tilt-node.tilt))
 		if math.Abs(first-second) < 1e-6 {
 			return uncertain()
 		}

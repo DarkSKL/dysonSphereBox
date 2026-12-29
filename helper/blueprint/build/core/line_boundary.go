@@ -8,6 +8,16 @@ import (
 // orientProductionInlets 为已落位的直连工厂选择进出料边。内部相对位置保持刚性，
 // 只在纬圈高度容许的姿态中按真实输入/出货头到西边界的连接距离选向。
 func (b *builder) orientProductionInlets(ctx context.Context, rows []*transportRow, heightLimit float64) {
+	// 双面分栏已按西界交付槽的列距和错位完成落位。整厂再转动会把直通的独立走廊变为一组相交的纵向支路。
+	if b.standardPairColumns {
+		return
+	}
+
+	if conveyorPlanning(ctx) {
+		b.turnProductionRows(rows, b.chooseWestBoundaryDirection(ctx, rows, heightLimit))
+		b.selectConveyorDocks(ctx)
+		return
+	}
 	lo, hi := bounds(b.all)
 	maxHeight := denseLatitudeHeightLimit(ctx, heightLimit)
 	heads := make([]vector, 0, len(b.transportRoutes))
@@ -38,6 +48,11 @@ func (b *builder) orientProductionInlets(ctx context.Context, rows []*transportR
 			best, chosen = cost, turn
 		}
 	}
+	b.turnProductionRows(rows, chosen)
+}
+
+// turnProductionRows 职责：应用已选定的整厂刚性变换。使用：两种姿态搜索的统一提交。边界：所有机排同步累计转数，不单独移动端口。
+func (b *builder) turnProductionRows(rows []*transportRow, chosen int) {
 	if chosen == 0 {
 		return
 	}

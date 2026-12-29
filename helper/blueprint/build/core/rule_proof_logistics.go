@@ -221,6 +221,17 @@ func (e *ruleEnvironment) executeLogistics(kind RuleKind) error {
 
 // checkTransportTopology 职责：检查当前真实运输拓扑和绑定份额；使用：独立拓扑规则；边界：纯绑定由几何完成，重算只用于比对冻结证据，不替换实际路线。
 func (e *ruleEnvironment) checkTransportTopology(b *builder) error {
+	if limit := e.request.Setting; limit.LockTransportLevels {
+		// 专用布局也可能使用独立设备表。锁定按最终记录逐件复核，不只检查传入的档位设置。
+		for _, r := range e.document.Buildings {
+			switch id := int(r.ItemID); {
+			case id >= 2001 && id <= 2003 && id-2000 > limit.BeltLv:
+				return &blueprint.Error{Code: "GEN_E_BELT_CAPACITY", Message: "布局需要高于锁定档位的传送带"}
+			case id >= 2011 && id <= 2014 && id-2010 > limit.InserterLv:
+				return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: "布局需要高于锁定档位的分拣器"}
+			}
+		}
+	}
 	if b.policy.mode != e.request.Mode {
 		return &blueprint.Error{Code: "GEN_E_MODE", Message: "冻结运输策略与可信请求模式不一致"}
 	}
@@ -343,6 +354,12 @@ func (e *ruleEnvironment) measureLayout() error {
 	if err := updateTotalBeltMetrics(e.ctx, surface, e.document.Buildings, &b.logistics.Metrics); err != nil {
 		return err
 	}
+	if err := measureConveyorChains(e.ctx, e.document.Buildings, b.logistics.ExternalPorts, &b.logistics.Metrics); err != nil {
+		return err
+	}
+	if err := measureConveyorContacts(e.ctx, e.document.Buildings, &b.logistics.Metrics); err != nil {
+		return err
+	}
 	if err := updateDenseRootShapeMetrics(e.ctx, surface, e.document.Buildings, &b.logistics.Metrics); err != nil {
 		return err
 	}
@@ -350,6 +367,31 @@ func (e *ruleEnvironment) measureLayout() error {
 	if metrics.EnvelopeAspectRatio > metrics.acceptedAspect && e.request.shape.UniformStripAspect > metrics.acceptedAspect &&
 		uniformProductionStrip(e.document.Buildings, *metrics) {
 		metrics.acceptedAspect = e.request.shape.UniformStripAspect
+	}
+	if e.request.Mode >= 1 && e.request.Mode <= 4 && !e.request.Setting.UseMixed && LayoutShapeAccepted(*metrics) {
+		pressure, err := coProductImbalance(e.ctx, b.logistics.Lanes)
+		if err != nil {
+			return err
+		}
+		metrics.coProductMargin = pressure
+	}
+	if e.request.Density == densityDense && LayoutShapeAccepted(*metrics) {
+		first, second, risk, err := denseLocalBeltPair(e.ctx, e.document.Buildings, b.logistics.Lanes)
+		if err != nil {
+			return err
+		}
+		metrics.localBeltRisk = risk
+		if e.request.Mode == 1 && !e.request.Setting.UseMixed {
+			port, item, pressure := denseInputMargin(b.logistics.ExternalPorts, b.logistics.beltCapacity)
+			metrics.inputMarginCost = pressure
+			if pressure > 0 {
+				appendUniqueRuleChecks(b, LogisticsCheck{RuleID: "dense-input-headroom", Status: "unverified", Message: fmt.Sprintf("入口 %d 的物料 %d 计划净流量超过单带额定能力的 95%%，同料入口的负载有差异。请按各入口分配量分别供料。", port, item)})
+			}
+		}
+		if risk {
+			appendUniqueRuleChecks(b, LogisticsCheck{RuleID: "dense-local-belt-margin", Status: "unverified",
+				Message: fmt.Sprintf("密铺带节点 %d 与 %d 在区域局部投影中靠近，未确认同料。请在计划纬度粘贴后检查串料或断带。", first, second)})
+		}
 	}
 	if productionGapObjectiveEnabled(e.ctx) && LayoutShapeAccepted(*metrics) {
 		var plan *SurfacePlan

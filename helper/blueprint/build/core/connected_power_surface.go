@@ -20,6 +20,9 @@ func (b *builder) completeConnectedSurfacePower(ctx context.Context, req Request
 	}
 	// 外供监测器可能扩大包络并改变可用锚点；直连候选只能在这些附件全部完成后比较固定Area目标。
 	if req.Mode == 1 {
+		if err := b.connectedLayoutFloor(ctx, req, true); err != nil {
+			return err
+		}
 		if err := b.preflightDenseMachineSurface(ctx, req); err != nil {
 			return err
 		}
@@ -30,6 +33,11 @@ func (b *builder) completeConnectedSurfacePower(ctx context.Context, req Request
 	encoding, err := b.prepareSurfaceEncodingContext(ctx, req.SurfaceLayout)
 	if err != nil {
 		return err
+	}
+	// 全局电塔只支持同一坐标基准。自动装箱得到多个独立分区时，仅当前候选的容量不匹配。
+	// 继续由工作流尝试带有分区供电或原生坐标的其它布局，不能把未知球面事实降为可恢复错误。
+	if !encoding.planar && encoding.plan.GridSegment == 200 && !encoding.rootCoordinates && len(encoding.areas) > 1 {
+		return &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "全局补电候选需要同一坐标系，当前厂区已按多个独立区域装箱"}
 	}
 	if encoding.planar || (len(encoding.areas) != 1 && !encoding.rootCoordinates) || encoding.plan.GridSegment != 200 {
 		return &blueprint.Error{Code: "GEN_E_SURFACE_UNVERIFIED", Message: "全局紧凑补电目前只接受原版 200 分段的单区域球面候选"}
@@ -52,6 +60,9 @@ func (b *builder) completeConnectedSurfacePower(ctx context.Context, req Request
 	}
 	// 固定实际实体的区域原点；供电后不再平移或重选坐标系。
 	encoding.anchorCandidates = []int{encoding.plan.AnchorLatitudeGrid}
+	if err := b.checkBeforePower(ctx, req, encoding, records); err != nil {
+		return err
+	}
 	b.connectedPowerEncoding = encoding
 	if err := b.completeConnectedPower(ctx); err != nil {
 		return err

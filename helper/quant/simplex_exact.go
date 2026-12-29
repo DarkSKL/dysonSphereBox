@@ -121,12 +121,12 @@ func solveExactLP(ctx context.Context, spec exactLPSpec) (exactLPResult, error) 
 		if len(c.coeffs) != n {
 			return exactLPResult{}, qerror("Q_E_INTERNAL", "约束系数长度与变量数不匹配")
 		}
-		coeffs := make([]*big.Rat, n)
+		coeffs := mutableRationals(n)
 		rhs := ratClone(c.rhs)
 		sense := c.sense
 		negate := rhs.Sign() < 0
 		if negate {
-			rhs = ratNeg(rhs)
+			rhs.Neg(rhs)
 			if sense == senseGE {
 				sense = senseLE
 			} else if sense == senseLE {
@@ -138,11 +138,14 @@ func solveExactLP(ctx context.Context, spec exactLPSpec) (exactLPResult, error) 
 			negate = !negate
 			sense = senseLE
 		}
-		for j := 0; j < n; j++ {
+		for j, x := range c.coeffs {
+			if x == nil || x.Sign() == 0 {
+				continue
+			}
 			if negate {
-				coeffs[j] = ratNeg(c.coeffs[j])
+				coeffs[j].Neg(x)
 			} else {
-				coeffs[j] = ratClone(c.coeffs[j])
+				coeffs[j].Set(x)
 			}
 		}
 		norm[i] = exactLPConstraint{name: c.name, coeffs: coeffs, sense: sense, rhs: rhs}
@@ -171,28 +174,28 @@ func solveExactLP(ctx context.Context, spec exactLPSpec) (exactLPResult, error) 
 	initBasicCol := make([]int, m)
 	for i, c := range norm {
 		row := make([]*big.Rat, totalCols+1)
-		for j := 0; j < totalCols; j++ {
-			row[j] = ratZero()
-		}
-		for j := 0; j < n; j++ {
-			row[j] = c.coeffs[j]
+		// 职责：松弛列和人工列共用一次连续分配。使用：每格唯一地址，允许后续行变换就地写回。边界：原始列已经在规范化时深拷贝，不与请求或别行共享。
+		copy(row, c.coeffs)
+		extra := make([]big.Rat, totalCols-n)
+		for j := range extra {
+			row[n+j] = &extra[j]
 		}
 		row[totalCols] = c.rhs
 		switch c.sense {
 		case senseLE:
-			row[nextSlack] = ratOne()
+			row[nextSlack].SetInt64(1)
 			tab.basic[i] = nextSlack
 			initBasicCol[i] = nextSlack
 			nextSlack++
 		case senseGE:
-			row[nextSlack] = ratInt(-1)
+			row[nextSlack].SetInt64(-1)
 			nextSlack++
-			row[nextArt] = ratOne()
+			row[nextArt].SetInt64(1)
 			tab.basic[i] = nextArt
 			initBasicCol[i] = nextArt
 			nextArt++
 		case senseEQ:
-			row[nextArt] = ratOne()
+			row[nextArt].SetInt64(1)
 			tab.basic[i] = nextArt
 			initBasicCol[i] = nextArt
 			nextArt++
@@ -304,10 +307,7 @@ func solveExactLP(ctx context.Context, spec exactLPSpec) (exactLPResult, error) 
 		}
 	}
 	// 独立主目标值核对。
-	recomputedObj := ratZero()
-	for j := 0; j < n; j++ {
-		recomputedObj = ratAdd(recomputedObj, ratMul(spec.primaryCost[j], values[j]))
-	}
+	recomputedObj := dotExact(values, spec.primaryCost)
 	if recomputedObj.Cmp(primaryObj) != 0 {
 		return exactLPResult{}, qerror("Q_E_INTERNAL", "有理数单纯形目标值回代不一致")
 	}
@@ -316,22 +316,25 @@ func solveExactLP(ctx context.Context, spec exactLPSpec) (exactLPResult, error) 
 
 // computeObjective 职责：按当前基精确计算目标值与全列约化成本；使用：optimize 与最优性复核；边界：不修改单纯形表。
 func (t *exactTableau) computeObjective(costs []*big.Rat) (*big.Rat, []*big.Rat) {
-	rc := make([]*big.Rat, t.totalCols)
-	for j := 0; j < t.totalCols; j++ {
-		rc[j] = ratClone(costs[j])
+	rc := mutableRationals(t.totalCols)
+	for j, c := range costs[:t.totalCols] {
+		if c != nil && c.Sign() != 0 {
+			rc[j].Set(c)
+		}
 	}
 	obj := ratZero()
+	var product big.Rat
 	for i, bCol := range t.basic {
 		cb := costs[bCol]
 		if cb.Sign() == 0 {
 			continue
 		}
-		obj = ratAdd(obj, ratMul(cb, t.rows[i][t.totalCols]))
+		obj.Add(obj, product.Mul(cb, t.rows[i][t.totalCols]))
 		for j := 0; j < t.totalCols; j++ {
 			if t.rows[i][j].Sign() == 0 {
 				continue
 			}
-			rc[j] = ratSub(rc[j], ratMul(cb, t.rows[i][j]))
+			rc[j].Sub(rc[j], product.Mul(cb, t.rows[i][j]))
 		}
 	}
 	return obj, rc
@@ -340,6 +343,7 @@ func (t *exactTableau) computeObjective(costs []*big.Rat) (*big.Rat, []*big.Rat)
 // optimize 职责：在给定成本向量与可选允许入基列集合下执行严格 Bland 规则有理数单纯形；使用：solveExactLP 第一、二阶段；边界：遇到无界、超步、取消或位宽超限立即返回错误。
 func (t *exactTableau) optimize(costs []*big.Rat, allowed []bool) (*big.Rat, []*big.Rat, error) {
 	obj, rc := t.computeObjective(costs)
+	var product big.Rat
 	for {
 		if err := t.ctx.Err(); err != nil {
 			return nil, nil, qerror("Q_E_TIMEOUT", "量化求解超过截止时间")
@@ -387,12 +391,12 @@ func (t *exactTableau) optimize(costs []*big.Rat, allowed []bool) (*big.Rat, []*
 		// 同步精确更新约化成本与目标值，避免每步 O(mn) 从头重建。
 		enterRC := ratClone(rc[enter])
 		if enterRC.Sign() != 0 {
-			obj = ratAdd(obj, ratMul(enterRC, t.rows[leave][t.totalCols]))
+			obj.Add(obj, product.Mul(enterRC, t.rows[leave][t.totalCols]))
 			for j := 0; j < t.totalCols; j++ {
 				if t.rows[leave][j].Sign() == 0 {
 					continue
 				}
-				rc[j] = ratSub(rc[j], ratMul(enterRC, t.rows[leave][j]))
+				rc[j].Sub(rc[j], product.Mul(enterRC, t.rows[leave][j]))
 				if !ratBitLenOk(rc[j]) {
 					return nil, nil, qerror("Q_E_BAD_REQUEST", "有理数约化成本位宽超出限制")
 				}
@@ -414,35 +418,39 @@ func (t *exactTableau) pivot(row, col int) error {
 	if piv.Sign() == 0 {
 		return qerror("Q_E_INTERNAL", "单纯形枢轴为零")
 	}
-	rhsCol := t.totalCols
-	for j := 0; j <= rhsCol; j++ {
-		if t.rows[row][j].Sign() != 0 {
-			t.rows[row][j].Quo(t.rows[row][j], piv)
-			if !ratBitLenOk(t.rows[row][j]) {
-				return qerror("Q_E_BAD_REQUEST", "有理数求解位宽超出限制")
-			}
+	// 逻辑流：1. 归一化主行并记录非零列 => 2. 仅消去这些列，右端项同样参与 => 3. 最后清零主列，避免提前覆盖本行消元系数。
+	pivotRow := t.rows[row]
+	active := make([]int, 0, t.totalCols)
+	unit := piv.IsInt() && piv.Num().BitLen() == 1
+	for j, v := range pivotRow[:t.totalCols+1] {
+		if v.Sign() == 0 {
+			continue
+		}
+		if !unit {
+			v.Quo(v, piv)
+		} else if piv.Sign() < 0 {
+			v.Neg(v)
+		}
+		if !ratBitLenOk(v) {
+			return qerror("Q_E_BAD_REQUEST", "有理数求解位宽超出限制")
+		}
+		if j != col {
+			active = append(active, j)
 		}
 	}
-	for i := range t.rows {
-		if i == row {
+	var product big.Rat
+	for i, other := range t.rows {
+		factor := other[col]
+		if i == row || factor.Sign() == 0 {
 			continue
 		}
-		factor := t.rows[i][col]
-		if factor.Sign() == 0 {
-			continue
-		}
-		f := ratClone(factor)
-		for j := 0; j <= rhsCol; j++ {
-			if t.rows[row][j].Sign() == 0 {
-				continue
-			}
-			prod := new(big.Rat).Mul(f, t.rows[row][j])
-			t.rows[i][j].Sub(t.rows[i][j], prod)
-			if !ratBitLenOk(t.rows[i][j]) {
+		for _, j := range active {
+			other[j].Sub(other[j], product.Mul(factor, pivotRow[j]))
+			if !ratBitLenOk(other[j]) {
 				return qerror("Q_E_BAD_REQUEST", "有理数求解位宽超出限制")
 			}
 		}
-		t.rows[i][col] = ratZero()
+		factor.SetInt64(0)
 	}
 	t.basic[row] = col
 	return nil
@@ -548,13 +556,7 @@ func extractInfeasibleConstraints(norm []exactLPConstraint, initBasicCol []int, 
 
 // checkExactConstraint 职责：按精确有理数独立核对单条原始约束是否成立；使用：零变量校验与解后复核；边界：不允许任何容差放行。
 func checkExactConstraint(values []*big.Rat, c exactLPConstraint) bool {
-	lhs := ratZero()
-	for j, v := range values {
-		if v == nil || v.Sign() == 0 || c.coeffs[j] == nil || c.coeffs[j].Sign() == 0 {
-			continue
-		}
-		lhs = ratAdd(lhs, ratMul(c.coeffs[j], v))
-	}
+	lhs := dotExact(values, c.coeffs)
 	cmp := lhs.Cmp(c.rhs)
 	switch c.sense {
 	case senseGE:
@@ -566,4 +568,27 @@ func checkExactConstraint(values []*big.Rat, c exactLPConstraint) bool {
 	default:
 		return false
 	}
+}
+
+// dotExact 职责：精确计算系数与解的内积；使用：逐条原约束和目标值回代；边界：跳过零项，只修改局部累加器，返回独立有理数。
+func dotExact(values, coeffs []*big.Rat) *big.Rat {
+	total := ratZero()
+	var product big.Rat
+	for j, v := range values {
+		if v == nil || v.Sign() == 0 || coeffs[j] == nil || coeffs[j].Sign() == 0 {
+			continue
+		}
+		total.Add(total, product.Mul(coeffs[j], v))
+	}
+	return total
+}
+
+// mutableRationals 职责：连续分配可写的精确零向量；使用：规范化系数和约化成本；边界：每个指针对应独立单元，不写外部成本或复用前次求解内存。
+func mutableRationals(n int) []*big.Rat {
+	cells := make([]big.Rat, n)
+	result := make([]*big.Rat, n)
+	for j := range cells {
+		result[j] = &cells[j]
+	}
+	return result
 }

@@ -144,7 +144,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 
 // flyLeftoverPath 职责：复用有界三维寻路为独立回收箱建立完整真带；使用：箱体已落位、箱臂未装配时；边界：尾带槽位预留，最终严格碰撞仍为准入条件。
 func (b *builder) flyLeftoverPath(ctx context.Context, link *placed, tail []vector) ([]vector, error) {
-	env, err := newLocalTransportEnvironment(ctx, b.all, nil)
+	env, err := b.newLocalTransportEnvironment(ctx, b.all, nil)
 	if err != nil {
 		return nil, err
 	}

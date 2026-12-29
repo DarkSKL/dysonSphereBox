@@ -115,7 +115,7 @@ func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct pro
 		if !inputMachine && !outputMachine {
 			continue
 		}
-		if inputMachine && outputMachine || arm.record.ItemID != int16(2010+setting.InserterLv) || len(arm.record.Parameters) != 1 {
+		if inputMachine && outputMachine || !arm.matchesTransport(2010+setting.InserterLv) || len(arm.record.Parameters) != 1 {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器分拣器方向、等级或跨度参数与所选设置不符"}
 		}
 		var isDirect bool
@@ -155,7 +155,7 @@ func validateLineMachineInsertersWithDirect(l *line, setting Setting, direct pro
 		if !isDirect && reach != observedReach || reach < 1 || reach > 3 || !heightAllowed {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器分拣器跨度参数与实际端点不一致"}
 		}
-		capacities[machine][port] = exact.Add(capacities[machine][port], inserterCapacityPerMinute(setting.InserterLv, reach))
+		capacities[machine][port] = exact.Add(capacities[machine][port], inserterCapacityPerMinute(int(arm.record.ItemID)-2010, reach))
 	}
 	inputs, outputs, err := machineInserterRates(l.info, l.recipe)
 	if err != nil {

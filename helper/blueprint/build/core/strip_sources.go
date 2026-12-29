@@ -534,6 +534,10 @@ func (b *builder) joinStripDose(ctx context.Context, a, c *placed, turn, limit i
 				lead := vector{from.p.x - d*from.d.x, from.p.y - d*from.d.y, 1}
 				ground := vector{from.p.x - 2*d*from.d.x, from.p.y - 2*d*from.d.y, 0}
 				entry := vector{from.p.x - 3*d*from.d.x, from.p.y - 3*d*from.d.y, 0}
+				if b.setting.DisableVerticalBelts {
+					// 固定地面接点和真实供剂宿主，中间一格承担半层变化。
+					lead.z = .5
+				}
 				exit := vector{from.p.x + d*from.d.x, from.p.y + d*from.d.y, 1}
 				tip := vector{to.p.x - e*to.d.x, to.p.y - e*to.d.y, 1}
 				ways := [][]vector{
@@ -545,6 +549,9 @@ func (b *builder) joinStripDose(ctx context.Context, a, c *placed, turn, limit i
 				// increasing the horizontal area. Hosts still use their original altitude.
 				highA := vector{exit.x + d*from.d.x, exit.y + d*from.d.y, 2}
 				highB := vector{tip.x - e*to.d.x, tip.y - e*to.d.y, 2}
+				if b.setting.DisableVerticalBelts {
+					highA.z, highB.z = 1.5, 1.5
+				}
 				ways = append(ways, []vector{entry, ground, lead, from.p, exit, highA, highB, tip, to.p})
 				for _, way := range ways {
 					b.all = b.all[:base]

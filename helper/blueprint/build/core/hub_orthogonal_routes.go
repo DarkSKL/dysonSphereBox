@@ -74,7 +74,12 @@ func (env *transportEnvironment) hubOrthogonalAlternatives(head, tail, previous,
 			if level > env.maximum.z {
 				break
 			}
-			shape := hubOrthogonalElevation(way, level)
+			var shape []vector
+			if env.disableVerticalBelts {
+				shape = conveyorGradeCrest(nil, way, level, env.densePorts.polarFrame)
+			} else {
+				shape = hubOrthogonalElevation(way, level)
+			}
 			if shape == nil {
 				continue
 			}

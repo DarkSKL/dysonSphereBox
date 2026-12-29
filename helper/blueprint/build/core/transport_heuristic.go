@@ -40,17 +40,34 @@ func (env *transportEnvironment) prepareTransportHeuristic(ctx context.Context, 
 	if width <= 0 || height <= 0 || width > transportSearchLimit/height || root[0] < minX || root[0] >= minX+width || root[1] < minY || root[1] >= minY+height {
 		return
 	}
-	field := &transportCorridorPotential{version: env.version, minX: minX, minY: minY, width: width, height: height, root: root, distances: make([]uint32, width*height)}
-	for i := range field.distances {
-		field.distances[i] = corridorDistanceMask
+	// 四周各补一格距离为零的哨兵。正边权无法改善这些值，展开时可按原方向直接加偏移。
+	// 同一占位版本下的旧势场可能仍被局部走廊持有，只能复用已失效版本的存储。
+	stride := width + 2
+	size := stride * (height + 2)
+	distances := env.retiredDistances
+	env.retiredDistances = nil
+	if cap(distances) < size {
+		distances = make([]uint32, size)
+	} else {
+		distances = distances[:size]
+		clear(distances[:stride])
+		clear(distances[size-stride:])
+	}
+	field := &transportCorridorPotential{version: env.version, minX: minX, minY: minY, width: width, height: height, root: root, distances: distances}
+	for y := 1; y <= height; y++ {
+		row := distances[y*stride : (y+1)*stride]
+		row[0], row[stride-1] = 0, 0
+		for x := 1; x <= width; x++ {
+			row[x] = corridorDistanceMask
+		}
 	}
 	for column, occupied := range env.beltCorridors {
 		x, y := column[0]-minX, column[1]-minY
 		if occupied && x >= 0 && x < width && y >= 0 && y < height {
-			field.distances[y*width+x] |= corridorDistanceFlag
+			field.distances[(y+1)*stride+x+1] |= corridorDistanceFlag
 		}
 	}
-	start := (root[1]-minY)*width + root[0] - minX
+	start := (root[1]-minY+1)*stride + root[0] - minX + 1
 	field.distances[start] &= corridorDistanceFlag
 	// 权重只可能为四分之一格的 4/5，使用六个循环桶，避免为每格分配堆节点。
 	var buckets [6][]uint32
@@ -75,13 +92,8 @@ func (env *transportEnvironment) prepareTransportHeuristic(ctx context.Context, 
 			continue
 		}
 		expanded++
-		x, y := index%width, index/width
-		for _, delta := range [][2]int{{-1, 0}, {0, 1}, {1, 0}, {0, -1}} {
-			nx, ny := x+delta[0], y+delta[1]
-			if nx < 0 || nx >= width || ny < 0 || ny >= height {
-				continue
-			}
-			next := ny*width + nx
+		for _, offset := range [...]int{-1, stride, 1, -stride} {
+			next := index + offset
 			nextValue := field.distances[next]
 			cost := uint32(5)
 			if current&nextValue&corridorDistanceFlag != 0 {
@@ -110,5 +122,5 @@ func (field *transportCorridorPotential) distanceAt(point vector) (float64, bool
 	if x < 0 || x >= field.width || y < 0 || y >= field.height {
 		return 0, false
 	}
-	return float64(field.distances[y*field.width+x]&corridorDistanceMask) / 4, true
+	return float64(field.distances[(y+1)*(field.width+2)+x+1]&corridorDistanceMask) / 4, true
 }

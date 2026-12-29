@@ -9,8 +9,8 @@ import (
 )
 
 // findDenseNativeDestinationPath 职责：复用同一搜索器在较小平面走廊中重试预算不足的长线；使用：原生密铺全域未找到任何路径之后；边界：每次仍受原展开上限，调用及展开如实累计，任何退出均恢复完整边界及启发式缓存。
-func (env *transportEnvironment) findDenseNativeDestinationPath(ctx context.Context, start vector, goals []transportDestination, source, target *placed) (path []vector, selected, expanded, peak, calls int) {
-	path, selected, expanded = env.findTransportDestinationPathWithSuffix(ctx, start, goals, source, target)
+func (env *transportEnvironment) findDenseNativeDestinationPath(ctx context.Context, start vector, goals []transportDestination, source, target *placed, intent *conveyorIntent) (path []vector, selected, expanded, peak, calls int) {
+	path, selected, expanded = env.findTransportDestinationPathWithSuffix(ctx, start, goals, source, target, intent)
 	peak, calls = expanded, 1
 	if len(path) > 0 || ctx.Err() != nil || expanded < transportSearchLimit || env.densePorts == nil || env.densePorts.polarFrame == nil {
 		return
@@ -44,7 +44,7 @@ func (env *transportEnvironment) findDenseNativeDestinationPath(ctx context.Cont
 		env.minimum, env.maximum = localLow, localHigh
 		env.corridorPotential = potential
 		var steps int
-		path, selected, steps = env.findTransportDestinationPathWithSuffix(ctx, start, goals, source, target)
+		path, selected, steps = env.findTransportDestinationPathWithSuffix(ctx, start, goals, source, target, intent)
 		expanded, peak, calls = expanded+steps, max(peak, steps), calls+1
 		if len(path) > 0 {
 			return

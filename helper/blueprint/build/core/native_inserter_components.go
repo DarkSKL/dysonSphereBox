@@ -15,16 +15,17 @@ import (
 
 // nativeInserterConflictEdge 职责：缓存两个合法域之间的真实碰撞组合；使用：组件求解；边界：位图只描述已经执行过的OBB检查。
 type nativeInserterConflictEdge struct {
-	left, right, width int
-	bits               []uint64
+	left, right, width        int
+	leftClasses, rightClasses []int
+	bits                      []uint64
 }
 
 // clashes 职责：按查询方向读取候选碰撞位；使用：赋值和前向检查；边界：候选编号来自同一不可变域。
 func (edge *nativeInserterConflictEdge) clashes(domain, choice, otherChoice int) bool {
-	slot := choice*edge.width + otherChoice
 	if domain != edge.left {
-		slot = otherChoice*edge.width + choice
+		choice, otherChoice = otherChoice, choice
 	}
+	slot := edge.leftClasses[choice]*edge.width + edge.rightClasses[otherChoice]
 	return edge.bits[slot>>6]&(uint64(1)<<uint(slot&63)) != 0
 }
 
@@ -34,6 +35,9 @@ func nativeInserterConflictGraph(ctx context.Context, domains []nativeInserterDo
 	envelopes := make([]packingShape, len(domains))
 	cells := map[[3]int][]int{}
 	geometries := make([]nativeInserterGeometrySet, len(domains))
+	// 只有包络相遇的域才编号，临时表不随已处理的分拣器数量增长。
+	steps := make(map[nativeInserterGeometryStep]int)
+	groups := make(map[int]int)
 	marks := make([]int, len(domains))
 	neighbors := make([]int, 0)
 	progress := newNativeInserterProgress(ctx, "native-inserter-conflicts", "正在检查分拣器候选冲突", len(domains))
@@ -81,50 +85,42 @@ func nativeInserterConflictGraph(ctx context.Context, domains []nativeInserterDo
 				continue
 			}
 			other := domains[j]
-			edge := &nativeInserterConflictEdge{left: i, right: j, width: len(other.choices), bits: make([]uint64, (len(domain.choices)*len(other.choices)+63)/64)}
-			anyConflict := false
 			leftGeometry, rightGeometry := &geometries[i], &geometries[j]
 			if leftGeometry.choices == nil {
-				*leftGeometry = nativeInserterGeometries(domain)
+				*leftGeometry = nativeInserterGeometries(domain, steps, groups)
 			}
 			if rightGeometry.choices == nil {
-				*rightGeometry = nativeInserterGeometries(other)
+				*rightGeometry = nativeInserterGeometries(other, steps, groups)
 			}
-			// 先按精确盒序列缓存组合，再映射回全部原候选位；域与候选顺序不变。
-			var cache []uint64
-			if len(leftGeometry.boxes) < len(domain.choices) || len(rightGeometry.boxes) < len(other.choices) {
-				cache = make([]uint64, (len(leftGeometry.boxes)*len(rightGeometry.boxes)+31)/32)
-			}
-			for a := range domain.choices {
+			// 同一有序盒序列的所有端点共用一个碰撞位。域和候选各自保留，分组编号按首见顺序递增。
+			var edge *nativeInserterConflictEdge
+			next := 0
+			for _, leftID := range leftGeometry.choices {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
 				progress.report(i, false)
-				leftID := leftGeometry.choices[a]
-				for c := range other.choices {
-					rightID := rightGeometry.choices[c]
-					key := leftID*len(rightGeometry.boxes) + rightID
-					state := uint64(0)
-					if cache != nil {
-						state = (cache[key>>5] >> uint((key&31)*2)) & 3
+				if leftID < next {
+					continue
+				}
+				next++
+				for rightID, boxes := range rightGeometry.boxes {
+					if !nativeInserterGeometryConflict(leftGeometry.boxes[leftID], boxes) {
+						continue
 					}
-					if state == 0 {
-						state = 1
-						if nativeInserterGeometryConflict(leftGeometry.boxes[leftID], rightGeometry.boxes[rightID]) {
-							state = 2
+					if edge == nil {
+						width := len(rightGeometry.boxes)
+						edge = &nativeInserterConflictEdge{
+							left: i, right: j, width: width,
+							leftClasses: leftGeometry.choices, rightClasses: rightGeometry.choices,
+							bits: make([]uint64, (len(leftGeometry.boxes)*width+63)/64),
 						}
-						if cache != nil {
-							cache[key>>5] |= state << uint((key&31)*2)
-						}
 					}
-					if state == 2 {
-						slot := a*edge.width + c
-						edge.bits[slot>>6] |= uint64(1) << uint(slot&63)
-						anyConflict = true
-					}
+					slot := leftID*edge.width + rightID
+					edge.bits[slot>>6] |= uint64(1) << uint(slot&63)
 				}
 			}
-			if anyConflict {
+			if edge != nil {
 				graph[i] = append(graph[i], edge)
 				graph[j] = append(graph[j], edge)
 			}

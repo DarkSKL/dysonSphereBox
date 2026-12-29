@@ -96,8 +96,8 @@ func stationBankStackInputsEligible(input *PreparedInput) bool {
 	return ok
 }
 
-// planStationBankTransport 按已通过预检的整数行分拆唯一规范供需边。两边沿用同一机器份额，常规分配器完全不变。
-func (b *builder) planStationBankTransport(input *PreparedInput) ([]*transportRow, error) {
+// planStationBankTransport 职责：按已通过预检的整数行分拆唯一规范供需边。使用：两边沿用同一机器份额。边界：常规分配器不变。
+func (b *builder) planStationBankTransport(input *PreparedInput, counts [4]int) ([]*transportRow, error) {
 	p := input.request.productions[0]
 	recipe, err := datasetRecipeForProduction(input.dataset, p)
 	if err != nil {
@@ -108,7 +108,7 @@ func (b *builder) planStationBankTransport(input *PreparedInput) ([]*transportRo
 		return nil, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "塔集装候选需要唯一的外供和出货边"}
 	}
 	var rows []*transportRow
-	for _, n := range input.stationBanks.counts {
+	for _, n := range counts {
 		if n == 0 {
 			break
 		}

@@ -52,8 +52,10 @@ func (cells worldSpatialRange) each(visit func([3]int) bool) bool {
 
 // worldSpatialIndex 职责：保存对象编号的桶及可复用查询去重缓存；使用：调用内增量追加，零值可用；边界：编号非负且同一对象仅登记一次，实例不能并发或重入查询，几何变更须重建。
 type worldSpatialIndex struct {
-	cells map[[3]int][]int
-	query collisionQueryMarks
+	// compact 职责：在有界高密度区域按格直取有序链；使用：已知整张带网范围的终检；边界：区外格仍按坐标哈希，任何一个格只存一份。
+	compact *worldSpanGrid
+	cells   map[[3]int][]int
+	query   collisionQueryMarks
 	// size 职责：记录最大编号加一；使用：查询标记扩容；边界：允许记录下标有空洞。
 	size int
 	// spanning 职责：标识是否有跨桶对象；使用：纯点索引跳过去重开销；边界：一旦跨桶登记就保持为 true。
@@ -62,12 +64,18 @@ type worldSpatialIndex struct {
 
 // add 职责：将对象编号追加到全部覆盖桶；使用：几何确认后；边界：不排序、不变换世界坐标、不保留几何副本。
 func (index *worldSpatialIndex) add(cells worldSpatialRange, id int) {
-	if index.cells == nil {
-		index.cells = make(map[[3]int][]int)
-	}
 	index.size = max(index.size, id+1)
 	index.spanning = index.spanning || cells.low != cells.high
 	cells.each(func(cell [3]int) bool {
+		if index.compact != nil {
+			if key, inside := index.compact.key(cell); inside {
+				index.compact.add(key, id)
+				return true
+			}
+		}
+		if index.cells == nil {
+			index.cells = make(map[[3]int][]int)
+		}
 		index.cells[cell] = append(index.cells[cell], id)
 		return true
 	})
@@ -75,6 +83,10 @@ func (index *worldSpatialIndex) add(cells worldSpatialRange, id int) {
 
 // addPoint 职责：只登记点所在桶；使用：塔距和供电增量建图；边界：桶大小由调用方传入世界单位，保留原记录编号。
 func (index *worldSpatialIndex) addPoint(point vector, cellSize float64, id int) {
+	if index.compact != nil {
+		index.add(worldSpatialPoint(point, cellSize), id)
+		return
+	}
 	if index.cells == nil {
 		index.cells = make(map[[3]int][]int)
 	}
@@ -95,7 +107,20 @@ func (index *worldSpatialIndex) any(cells worldSpatialRange, visit func(int) boo
 	for x := cells.low[0]; x <= cells.high[0]; x++ {
 		for y := cells.low[1]; y <= cells.high[1]; y++ {
 			for z := cells.low[2]; z <= cells.high[2]; z++ {
-				for _, id := range index.cells[[3]int{x, y, z}] {
+				cell := [3]int{x, y, z}
+				if g := index.compact; g != nil {
+					if key, inside := g.key(cell); inside {
+						for n := g.chains[key].head; n != 0; {
+							entry := g.members[n-1]
+							if (!index.spanning || !index.query.seen(entry.id)) && visit(entry.id) {
+								return true
+							}
+							n = entry.next
+						}
+						continue
+					}
+				}
+				for _, id := range index.cells[cell] {
 					if index.spanning && index.query.seen(id) {
 						continue
 					}

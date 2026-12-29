@@ -136,15 +136,36 @@ func (catalog *Catalog) Shapes(item, model int16) ([]Collider, error) {
 
 // Geometry 职责：查询已核对的 PrefabDesc 端口几何；使用：球面生成器进行分拣器端点和附加区域预检；边界：缺少几何时返回错误，调用方不得用默认端口代替。
 func (catalog *Catalog) Geometry(item, model int16) (PrefabGeometry, error) {
+	geometry, err := catalog.lookupGeometry(item, model)
+	if err != nil {
+		return PrefabGeometry{}, err
+	}
+	return clonePrefabGeometry(*geometry), nil
+}
+
+// InserterSlot 职责：按物品、模型和槽号只取一个原生分拣器姿态；使用：端点落位及动态建造盒复核；边界：按值交付固定长度数组，缺模型报错，槽号越界返回 false。
+func (catalog *Catalog) InserterSlot(item, model int16, slot int) (Pose, bool, error) {
+	geometry, err := catalog.lookupGeometry(item, model)
+	if err != nil {
+		return Pose{}, false, err
+	}
+	if slot < 0 || slot >= len(geometry.SlotPoses) {
+		return Pose{}, false, nil
+	}
+	return geometry.SlotPoses[slot], true, nil
+}
+
+// lookupGeometry 职责：统一物品与模型的目录配对；使用：包内只读查询；边界：不向外部调用者暴露目录可变切片。
+func (catalog *Catalog) lookupGeometry(item, model int16) (*PrefabGeometry, error) {
 	entry, exists := catalog.models[int(model)]
 	if exists {
 		for _, id := range entry.Items {
 			if id == int(item) && entry.Geometry != nil {
-				return clonePrefabGeometry(*entry.Geometry), nil
+				return entry.Geometry, nil
 			}
 		}
 	}
-	return PrefabGeometry{}, fmt.Errorf("物品 %d / 模型 %d 缺少已核对的 PrefabDesc 端口几何", item, model)
+	return nil, fmt.Errorf("物品 %d / 模型 %d 缺少已核对的 PrefabDesc 端口几何", item, model)
 }
 
 // clonePrefabGeometry 职责：隔离设备事实中的所有可变切片；使用：目录查询向候选交接值时调用；边界：不修改共享目录，不改变数值与端口顺序。

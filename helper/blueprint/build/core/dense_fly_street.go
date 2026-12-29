@@ -140,6 +140,7 @@ func (b *builder) trimDenseFlyOrdinaryTails(works []*denseFlyStreetWork) error {
 
 // completeDenseFlyStreets 职责：在所有真实内部路径形成后提交附件与喷涂证明；使用：规范配送拓扑终检之前；边界：没有实际采用附件时不标记附件街道。
 func (b *builder) completeDenseFlyStreets(works []*denseFlyStreetWork) error {
+	var proof denseStreetProof
 	modules, wires := 0, 0
 	for _, work := range works {
 		for i, route := range work.routes {
@@ -148,7 +149,7 @@ func (b *builder) completeDenseFlyStreets(works []*denseFlyStreetWork) error {
 				entity.owner = work.rows[work.assembly.links[i].group].owner
 			}
 		}
-		if err := b.commitDenseStreetAccessories(work.assembly); err != nil {
+		if err := b.commitDenseStreetAccessories(&proof, work.assembly); err != nil {
 			return err
 		}
 		modules += len(work.assembly.accessories)

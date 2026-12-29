@@ -8,12 +8,19 @@ import (
 	"unsafe"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
 )
 
 // finalizationCloner 职责：维护一次复制中的指针身份；使用：图快照及校验临时视图；边界：映射不跨复制操作共享，不保留在最终产物中。
 type finalizationCloner struct {
 	// pointers 职责：打断关系图循环并保留共享实体身份；使用：复制指针；边界：键值为同一具体指针类型，无反射转换。
 	pointers map[any]any
+	// entities 职责：保存大批量实体指针之间的一对一映射；使用：预登记和反向关系重绑；边界：图外引用仍走通用复制，不跨复制器共享。
+	entities map[*placed]*placed
+	// rates 职责：按源指针保留物料速率的别名。使用：仅由 cloneRate 访问。边界：值相等但地址不同的有理数不合并。
+	rates map[materialRate]materialRate
+	// numbers 职责：保存无损量化数副本。使用：仅在需要复制量化字段时分配。边界：与报表的 Rational 为不同类型，不跨类型共享。
+	numbers map[*quant.ExactNumber]*quant.ExactNumber
 	// bytes 职责：累计本次复制保留的容器、值和字符串大小；使用：产物内存预算；边界：重复字符串按多次计量，映射与分配器开销保守上取，不代表RSS。
 	bytes int64
 }
@@ -37,17 +44,30 @@ func (c *finalizationCloner) seedPlacedGraph(source []*placed) {
 	if len(source) == 0 {
 		return
 	}
-	if len(c.pointers) == 0 {
-		c.pointers = make(map[any]any, len(source))
+	if c.entities == nil {
+		c.entities = make(map[*placed]*placed, len(source))
 	}
-	unseen := make([]*placed, 0, len(source))
-	for _, node := range source {
-		if node == nil {
+	// 通常整批都是新实体。只有空位、重复节点或早已通过图外引用登记时才建立过滤序列。
+	unseen := source
+	filtered := false
+	for i, node := range source {
+		_, exists := c.entities[node]
+		if node != nil && !exists && len(c.pointers) != 0 {
+			if saved, ok := c.pointers[node]; ok {
+				c.entities[node] = saved.(*placed)
+				exists = true
+			}
+		}
+		if node == nil || exists {
+			if !filtered {
+				unseen = make([]*placed, i, len(source))
+				copy(unseen, source[:i])
+				filtered = true
+			}
 			continue
 		}
-		if _, exists := c.pointers[node]; !exists {
-			// 预登记本轮发现的唯一节点，所有占位都会在复制字段之前替换成真实地址。
-			c.pointers[node] = nil
+		c.entities[node] = nil
+		if filtered {
 			unseen = append(unseen, node)
 		}
 	}
@@ -58,7 +78,7 @@ func (c *finalizationCloner) seedPlacedGraph(source []*placed) {
 	c.bytes += int64(len(arena))*int64(unsafe.Sizeof(placed{})) + 64
 	// 所有身份先登记，再复制字段，双向引用和其它证据回指不会触发重复实体分配。
 	for index, node := range unseen {
-		c.pointers[node] = &arena[index]
+		c.entities[node] = &arena[index]
 	}
 	for index, node := range unseen {
 		arena[index] = c.buildPlaced(*node)
@@ -69,6 +89,11 @@ func (c *finalizationCloner) seedPlacedGraph(source []*placed) {
 func copyFinalizationPointer[T any](c *finalizationCloner, source *T, clone func(T) T) *T {
 	if source == nil {
 		return nil
+	}
+	if entity, ok := any(source).(*placed); ok {
+		if stored := c.entities[entity]; stored != nil {
+			return any(stored).(*T)
+		}
 	}
 	if existing, ok := c.pointers[source]; ok {
 		return existing.(*T)

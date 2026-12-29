@@ -114,6 +114,7 @@ func newLogisticsSummary(graph quant.FlowGraph, setting Setting) *LogisticsSumma
 // planTransportRows 职责：按统一容量拆机器行并把每条供需边分配给实际行；使用：mode 1；边界：保留所有边、循环和副产物，不静默补供或减量。
 func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *quant.Dataset) ([]*transportRow, error) {
 	rows := []*transportRow{}
+	var coupled []coProductRows
 	wide, wideband := ctx.Value(widebandRailsKey{}).(widebandRailsPlan)
 	if plan, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok {
 		wide, wideband = widebandRailsPlan{regions: plan.regions, rowLimit: b.setting.MaxMachineInALine}, true
@@ -171,16 +172,42 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 		if err != nil {
 			return nil, err
 		}
+		if !capacityFill && !wideband && req.Mode == 1 {
+			counts = b.preferDirectBeltGroups(p, r, counts)
+		}
+		capacityGroups := counts
 		if wideband {
 			counts, err = b.widebandRowCounts(p, r, wide)
 			if err != nil {
 				return nil, err
 			}
 		} else if b.denseSpatial && b.denseMaxSpan > 0 {
-			counts, err = b.layoutSpatialRows(p, r, counts, b.denseMaxSpan)
+			counts, err = b.layoutSpatialRows(p, r, capacityGroups, b.denseMaxSpan)
 			if err != nil {
 				return nil, err
 			}
+			if len(r.Results) > 1 && len(counts) > len(capacityGroups) && conveyorPlanning(ctx) && currentCoproductSupply(ctx) == nil {
+				counts, err = b.chooseCoProductRows(ctx, owner, p, r, capacityGroups, counts)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		// 真实消费行可能晚于源工序建立。保留该候选原始容量组，等全部行分配完毕再检查跨行供料。
+		// 限坡时，普通及箱塔布局也可能把同一出货行分给用量不同的消费行。
+		// 只扩充整分核验入口，仍须通过原容量、额定毛产量、全内耗分流和两端压力检查。
+		directDense := req.Mode == 1 && req.Density == densityDense && b.directBoundaryUnits == nil
+		var gradeLimit materialRate
+		if !directDense && b.setting.DisableVerticalBelts && len(r.Results) == 2 && b.logistics != nil && exact.IsPositive(b.logistics.beltCapacity) {
+			gradeLimit = b.logistics.beltCapacity
+		}
+		if len(r.Results) > 1 && len(counts) > 1 && !wideband && (directDense || gradeLimit != nil) &&
+			!b.setting.UseMixed && b.setting.StationInputPilerLevel <= 1 && !b.setting.EnableIntermediateBuffer && currentCoproductSupply(ctx) == nil {
+			check := -1
+			if capacityFill {
+				check = len(b.logistics.Checks)
+			}
+			coupled = append(coupled, coProductRows{start: len(rows), end: len(rows) + len(counts), groups: capacityGroups, check: check, gradeLimit: gradeLimit})
 		}
 		if capacityFill {
 			b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-capacity-fill-grouping", Status: "passed", Message: fmt.Sprintf("配方%d保留%d台机器及原带/臂/层数设置，按真实单带毛能力优先填满并接受本候选跨度约束，实际分组%v；仍须完整路线、货物采样和最终规则核验", p.RecipeID, p.MachineCount, counts)})
@@ -253,6 +280,13 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 	allocations, err := b.allocateTransportRows(ctx, req, dataset, rows)
 	if err != nil {
 		return nil, err
+	}
+	// 固定分区、专用供给和优先料路不参与重排。
+	if len(coupled) > 0 && len(priority) == 0 && !usesStationProcessCells(ctx) && ctx.Value(refineryCellsKey{}) == nil && ctx.Value(casimirLayoutKey{}) == nil {
+		rows, allocations, err = b.alignCoProductDeliveries(ctx, req, dataset, rows, allocations, coupled)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if usesStationProcessCells(ctx) {
 		b.recordStationProcessAllocation(rows, allocations)

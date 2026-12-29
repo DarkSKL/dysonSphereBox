@@ -1,7 +1,7 @@
 package build
 
-// 文件职责：索引一次密铺直连路由的整数占位、入口预留和走廊。
-// 使用：固定候选的多目标 A*；边界：仍按原格点登记动态占位，分数或表外坐标读取原映射。
+// 文件职责：索引一次精确全图路由的整数占位、入口预留和走廊。
+// 使用：固定候选的多目标 A* 及其反向预检；边界：仍按原格点登记动态占位，分数或表外坐标读取原映射。
 
 const (
 	routeCellBlocked byte = 1 << iota
@@ -15,7 +15,7 @@ type transportCellGrid struct {
 	cells []byte
 }
 
-// buildTransportCellGrid 职责：在固定占位和端口预留登记后建立视图；使用：密铺直连的 A*；边界：无整数边表时沿用原坐标映射。
+// buildTransportCellGrid 职责：在固定占位和端口预留登记后建立视图；使用：精确全图布线的 A*；边界：无整数边表时沿用原坐标映射。
 func (env *transportEnvironment) buildTransportCellGrid() {
 	frame := env.densePorts.integerEdges
 	if frame == nil {

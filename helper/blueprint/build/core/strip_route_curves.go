@@ -1,5 +1,8 @@
 package build
 
+// 文件职责：把多组重复工艺板的出线接到实体带口。
+// 使用：两侧各自引出、允许同轴爬坡，用同层正交通道穿越机排；边界：每条通路仍须通过带端方向、净距及重复板的接缝复核。
+
 import (
 	"context"
 	"math"
@@ -47,7 +50,19 @@ func stripStraightEnds(src, dst stripPort, points []vector) bool {
 	return dx*a.x+dy*a.y > .93*math.Hypot(dx, dy) && ex*b.x+ey*b.y > .93*math.Hypot(ex, ey)
 }
 
-func stripCurveChoices(w stripWire) []stripCurve {
+// stripAxisAligned 职责：检查同一布局平面的控制线。使用：工艺板与备用升降接驳共用；边界：可同时改变一个平面坐标和高度，不把纯升降判为斜带。
+func stripAxisAligned(points []vector) bool {
+	for i := 1; i < len(points); i++ {
+		if conveyorSkew(points[i-1], points[i]) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// stripCurveChoices 职责：用切向引线与一至三段正交通道连接两个真实端口。使用：依物理距离与转向代价选取首条可建路线。边界：不移动已固定的设备和行内取放点。
+// 逻辑流：1. 引出两侧切线 => 2. 同高直连或换道 => 3. 排除方向无效与重复路径 => 4. 按路长及转向排序。
+func stripCurveChoices(w stripWire, limited bool) []stripCurve {
 	a, c := w.from.tip.a, w.to.tip.a
 	u, v := stripPortExit(w.from), stripPortExit(w.to)
 	out := []stripCurve{}
@@ -62,7 +77,7 @@ func stripCurveChoices(w stripWire) []stripCurve {
 		if stripCurveDistance(line[len(line)-1], c) > .02 {
 			line = append(line, c)
 		}
-		if !stripStraightEnds(w.from, w.to, line) || !hubStreetRailTurns(line) {
+		if limited && !conveyorTemplateGradeClear(line) || !stripAxisAligned(line) || !stripStraightEnds(w.from, w.to, line) || !hubStreetRailTurns(line) {
 			return
 		}
 		var key [9]vector
@@ -76,40 +91,61 @@ func stripCurveChoices(w stripWire) []stripCurve {
 		for i := 1; i < len(line); i++ {
 			dist += stripCurveDistance(line[i-1], line[i])
 		}
-		out = append(out, stripCurve{line, dist})
+		out = append(out, stripCurve{line, dist + measureConveyorMotion(line).penalty()})
 	}
-	add()
-	for _, lead := range []float64{.65, 1.10, 2.3, 3.6, 5.1} {
-		for _, height := range []float64{0, 2, 4.3, 6.4, 8.5, 11, 14} {
+	// 两端都沿各自实物切线引出。只有坐标对齐时才允许一段直达。
+	bridge := func(s0, s1, t1, t0 vector, wide bool) {
+		if s1.x == t1.x || s1.y == t1.y {
+			add(s0, s1, t1, t0)
+			return
+		}
+		z := s1.z
+		add(s0, s1, vector{s1.x, t1.y, z}, t1, t0)
+		add(s0, s1, vector{t1.x, s1.y, z}, t1, t0)
+		if !wide {
+			return
+		}
+		for _, p := range [...]float64{(s1.x + t1.x) / 2, min(s1.x, t1.x) - 2, max(s1.x, t1.x) + 2} {
+			add(s0, s1, vector{p, s1.y, z}, vector{p, t1.y, z}, t1, t0)
+		}
+		for _, p := range [...]float64{(s1.y + t1.y) / 2, min(s1.y, t1.y) - 2, max(s1.y, t1.y) + 2} {
+			add(s0, s1, vector{s1.x, p, z}, vector{t1.x, p, z}, t1, t0)
+		}
+	}
+	if a.x == c.x || a.y == c.y {
+		add()
+	}
+	heights := []float64{0, 2, 4.3, 6.4, 8.5, 11, 14}
+	slopes := []float64{0, .48, 1.05}
+	if limited {
+		heights = []float64{0, .5, 1, 1.5, 2, 4.3, 6.4, 8.5, 11, 14}
+		slopes = []float64{2, 2.5, 3}
+	}
+	for _, lead := range [...]float64{.65, 1.1, 2.3, 3.6, 5.1} {
+		s0, t0 := stripForward(a, u, lead, a.z), stripForward(c, v, lead, c.z)
+		for _, height := range heights {
 			z := max(a.z, c.z, height)
-			s0 := stripForward(a, u, lead, a.z)
-			t0 := stripForward(c, v, lead, c.z)
-			for _, slope := range []float64{0, .48, 1.05} {
-				if slope > 1 && z == a.z && z == c.z {
-					continue
+			for k, slope := range slopes {
+				if k > 0 && z == a.z && z == c.z {
+					break
 				}
 				s1 := stripForward(s0, u, slope*(z-a.z), z)
 				t1 := stripForward(t0, v, slope*(z-c.z), z)
-				add(s0, s1, t1, t0)
-				add(s0, s1, vector{s1.x, t1.y, z}, t1, t0)
-				add(s0, s1, vector{t1.x, s1.y, z}, t1, t0)
-				for _, side := range []float64{-3, 3, -6, 6} {
-					offsetX := side * (-u.y)
-					offsetY := side * u.x
-					add(s0, s1, vector{s1.x + offsetX, s1.y + offsetY, z}, vector{t1.x + offsetX, t1.y + offsetY, z}, t1, t0)
-				}
+				bridge(s0, s1, t1, t0, k == 0)
 			}
 		}
 	}
-	for _, z := range []float64{2.5, 4.5, 7.5, 10.5, 13.5, 16.5} {
-		for _, l0 := range []float64{.8, 1.8, 3.3, 5.2} {
-			for _, l1 := range []float64{.8, 1.8, 3.3, 5.2} {
+	for _, z := range [...]float64{2.5, 4.5, 7.5, 10.5, 13.5, 16.5} {
+		for _, l0 := range [...]float64{.8, 1.8, 3.3, 5.2} {
+			for _, l1 := range [...]float64{.8, 1.8, 3.3, 5.2} {
 				s0, t0 := stripForward(a, u, l0, a.z), stripForward(c, v, l1, c.z)
 				s1, t1 := s0, t0
 				s1.z, t1.z = z, z
-				add(s0, s1, t1, t0)
-				add(s0, s1, vector{s1.x, t1.y, z}, t1, t0)
-				add(s0, s1, vector{t1.x, s1.y, z}, t1, t0)
+				if limited {
+					s1 = stripForward(s0, u, 2*math.Abs(z-a.z), z)
+					t1 = stripForward(t0, v, 2*math.Abs(z-c.z), z)
+				}
+				bridge(s0, s1, t1, t0, false)
 			}
 		}
 	}
@@ -132,10 +168,17 @@ func (b *builder) joinStripCurves(ctx context.Context, wires []stripWire) ([]str
 			index.addBeltSpan(p)
 		}
 	}
-	env := &transportEnvironment{densePorts: index}
+	env := &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 	obstacles, err := b.stripRouteObstacles(ctx)
 	if err != nil {
 		return nil, err
+	}
+	corners := b.stripTowerCorners()
+	var gradeLow, gradeHigh vector
+	limited := b.setting.DisableVerticalBelts
+	board := limited && usesStripBoard(ctx)
+	if board {
+		gradeLow, gradeHigh = bounds(b.all)
 	}
 	var pending []stripWire
 	for _, w := range wires {
@@ -146,7 +189,7 @@ func (b *builder) joinStripCurves(ctx context.Context, wires []stripWire) ([]str
 			obstacles.trial = b.newStripBeltTrialIndex(ctx)
 		}
 		var path []vector
-		choices := stripCurveChoices(w)
+		choices := stripCurveChoices(w, b.setting.DisableVerticalBelts)
 		for _, choice := range choices {
 			points := stripCurveParts(choice.via)
 			if env.densePathClear(points, w.from.tip, w.to.tip) && b.exactStripTrial(ctx, obstacles, w, points) {
@@ -178,10 +221,23 @@ func (b *builder) joinStripCurves(ctx context.Context, wires []stripWire) ([]str
 		if len(path) < 2 {
 			path = b.escapeStripLink(ctx, obstacles, w)
 		}
+		if limited && len(path) < 2 {
+			path = b.escapeStripGrade(ctx, obstacles, w)
+		} else if board && len(path) >= 2 {
+			// 每八格复核一次沿线生产支撑。向短边外伸超过半段时，先尝试不增加带数的板内转弯坡。
+			spill := stripGradeOverhang(path, gradeLow, gradeHigh)
+			if spill > 4 {
+				alt := b.escapeStripGrade(ctx, obstacles, w)
+				if len(alt) > 1 && len(alt) <= len(path) && stripGradeOverhang(alt, gradeLow, gradeHigh) < spill-conveyorMotionEpsilon {
+					path = alt
+				}
+			}
+		}
 		if len(path) < 2 {
 			pending = append(pending, w)
 			continue
 		}
+		path = corners.approach(ctx, b, obstacles, w, path)
 		registerStripFieldPath(ctx, path)
 		b.owner = -1
 		nodes := b.byPath(path[1 : len(path)-1])
@@ -199,7 +255,7 @@ func (b *builder) joinStripCurves(ctx context.Context, wires []stripWire) ([]str
 }
 
 func (b *builder) exactStripTrial(ctx context.Context, obstacles *stripRouteObstacles, w stripWire, path []vector) bool {
-	if ctx.Err() != nil || !stripFieldPathFits(ctx, path) {
+	if ctx.Err() != nil || b.setting.DisableVerticalBelts && !conveyorTemplateGradeClear(path) || !stripFieldPathFits(ctx, path) {
 		return false
 	}
 	if obstacles != nil && obstacles.trial != nil {

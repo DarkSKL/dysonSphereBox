@@ -149,6 +149,10 @@ func (b *builder) assembleDenseFlyBlackbox(ctx context.Context, req Request, dat
 	}
 	// 机器数只给有限搜索边长，输入短轨、过滤臂及真实箱体同样需要进入该空间；评分仍按最终实际包络收紧。
 	limit := math.Max(24, math.Ceil(math.Sqrt(float64(req.Plan.MachineCount)*32)*scale))
+	ctx = b.prepareConveyorRows(ctx)
+	if conveyorPlanning(ctx) {
+		b.denseRefine = true
+	}
 	if err := b.prepareConnectedRows(ctx, req, dataset, limit, true); err != nil {
 		return err
 	}

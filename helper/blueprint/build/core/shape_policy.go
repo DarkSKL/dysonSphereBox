@@ -54,12 +54,12 @@ func validLayoutCandidateCost(metrics LayoutMetrics, facilities int) bool {
 
 // BetterLayoutCandidate 职责：按近方形达标档、真实设施数及最终包络面积稳定排序；使用：各生产模式完整终检后的共同比较器，无设施差异时两侧均传0。
 // 边界：不读取密度、拓扑或缓存ShapeObjective，不奖励填带降低BlankRatio；双方均未达标时只选较优失败形状，调用方须用LayoutShapeAccepted单独记录验收。
-// 逻辑流：1. 排除无效度量 => 2. 优先验收达标 => 3. 同档节省真实设施 => 4. 比较全 Area 包络面积 => 5. 同面积按几何和线路裁决。
+// 逻辑流：1. 排除无效度量 => 2. 优先验收达标 => 3. 同档节省真实设施 => 4. 比较计入有限密铺余量的全 Area 包络 => 5. 同面积按几何和线路裁决。
 func BetterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, facilitiesB int) bool {
 	return betterLayoutCandidate(a, facilitiesA, b, facilitiesB, false)
 }
 
-// betterLayoutCandidate 职责：统一布局与预览的占地择优顺序；使用：按验收和设施分档后的共同归约；边界：长斜带、生产空白和线路成本仅改变同面积的顺序。
+// betterLayoutCandidate 职责：统一布局与预览的占地择优顺序；使用：按验收和设施分档后的共同归约；边界：同档合格图权衡包络和实体线路代价，实际占地、塔场长斜带和生产空白参与后续破同分。
 func betterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, facilitiesB int, stationLayout bool) bool {
 	if !validLayoutCandidateCost(a, facilitiesA) {
 		return false
@@ -75,11 +75,14 @@ func betterLayoutCandidate(a LayoutMetrics, facilitiesA int, b LayoutMetrics, fa
 		return facilitiesA < facilitiesB
 	}
 	if acceptedA {
+		if x, y := candidateEnvelopeCost(a), candidateEnvelopeCost(b); x != y {
+			return x < y
+		}
 		if a.EnvelopeArea != b.EnvelopeArea {
 			return a.EnvelopeArea < b.EnvelopeArea
 		}
-		if stationLayout && a.stationDiagonalRuns != b.stationDiagonalRuns {
-			return a.stationDiagonalRuns < b.stationDiagonalRuns
+		if stationLayout && a.BeltDiagonalRuns != b.BeltDiagonalRuns {
+			return a.BeltDiagonalRuns < b.BeltDiagonalRuns
 		}
 		if a.productionGap.enabled != b.productionGap.enabled {
 			return a.productionGap.enabled

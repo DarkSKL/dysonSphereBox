@@ -26,10 +26,17 @@ type denseSurfaceRelocation struct {
 	centerX    float64
 	height     float64
 	halfTurn   bool
+	// meridians 按闭合工艺组分配经线。无分组和对应关系不可靠时，实物与采样点共用全图坐标。
+	meridians *stripMeridians
 }
 
 // mapPoint 职责：将位置转换到目标纬度，前三档按行补偿格距并保持正交朝向；使用：两端姿态及cargo目标；边界：高度独立于XY，堆叠和箱顶附件保持同轴，不修改pitch/tilt。
 func (move *denseSurfaceRelocation) mapPoint(point blueprint.Point, yaw float32) (blueprint.Point, float32) {
+	return move.mapBlockPoint(point, yaw, 0)
+}
+
+// mapBlockPoint 职责：对每个独立接线的工艺组按自身中线执行同一刚体变换。使用：两端和货物采样目标都必须随所属组移动；边界：不从坐标猜测所属组，普通单厂仍共用经线。
+func (move *denseSurfaceRelocation) mapBlockPoint(point blueprint.Point, yaw float32, group uint8) (blueprint.Point, float32) {
 	if move.sourceAnchor == move.targetAnchor && !move.halfTurn && move.shiftX == 0 && move.shiftY == 0 {
 		return point, yaw
 	}
@@ -37,7 +44,11 @@ func (move *denseSurfaceRelocation) mapPoint(point blueprint.Point, yaw float32)
 	if move.orthogonal {
 		return move.mapOrthogonalPoint(point, yaw)
 	}
-	oldLongitude := point.X * (float32(2*float32(math.Pi)) / float32(move.sourceSegments*5))
+	var origin float32
+	if move.meridians != nil && int(group) < len(move.meridians) {
+		origin = move.meridians[group]
+	}
+	oldLongitude := (point.X - origin) * (float32(2*float32(math.Pi)) / float32(move.sourceSegments*5))
 	oldLatitude := float32(move.sourceAnchor)*step + point.Y*step
 	cosLatitude := float32(math.Cos(float64(oldLatitude)))
 	oldUp := surfaceUnit(placement.Vector{float64(cosLatitude * float32(math.Sin(float64(oldLongitude)))), float64(float32(math.Sin(float64(oldLatitude)))), float64(-cosLatitude * float32(math.Cos(float64(oldLongitude))))})
@@ -55,7 +66,7 @@ func (move *denseSurfaceRelocation) mapPoint(point blueprint.Point, yaw float32)
 	longitude := math.Atan2(newUp[0], -newUp[2])
 	latitude := math.Asin(max(-1., min(1., newUp[1])))
 	newLongitudeStep := float64(float32(2*float32(math.Pi)) / float32(move.targetSegments*5))
-	return blueprint.Point{X: float32(longitude/newLongitudeStep - move.shiftX), Y: float32(latitude/float64(step) - float64(move.targetAnchor) - move.shiftY), Z: point.Z}, float32(math.Mod(float64(yaw)+yawShift+360, 360))
+	return blueprint.Point{X: origin + float32(longitude/newLongitudeStep-move.shiftX), Y: float32(latitude/float64(step) - float64(move.targetAnchor) - move.shiftY), Z: point.Z}, float32(math.Mod(float64(yaw)+yawShift+360, 360))
 }
 
 // relocatedSurfaceRecords 职责：生成目标纬度的新记录和Area；使用：边缘与高纬候选；边界：不修改source或records，整数原点平移与建议纬度同步，变形后的几何须重新校验。
@@ -66,6 +77,7 @@ func (b *builder) relocatedSurfaceRecords(source *surfaceEncoding, records []blu
 	move := &denseSurfaceRelocation{sourceRecords: append([]blueprint.Building(nil), records...), sourceAnchor: source.plan.AnchorLatitudeGrid, targetAnchor: target, sourceSegments: longitudeSegmentCount(source.plan.AnchorLatitudeGrid, 200), targetSegments: longitudeSegmentCount(target, 200)}
 	move.orthogonal, move.centerX = orthogonal, float64(source.areas[0].Width-1)/2
 	move.halfTurn, move.height = halfTurn, float64(source.areas[0].Height)
+	move.meridians = b.stripGroupMeridians(records, move)
 	// 同一原生锚点和朝向下，映射严格为恒等。沿用已建造区和真实包络，仍执行该区的全部落地、货物和连续起点验证。
 	if !halfTurn && target == move.sourceAnchor {
 		encoding, plan := *source, *source.plan
@@ -82,8 +94,12 @@ func (b *builder) relocatedSurfaceRecords(source *surfaceEncoding, records []blu
 		if record.AreaIndex != 0 {
 			return nil, nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: "单Area重定位记录包含其它区域"}
 		}
-		record.LocalOffset, record.Yaw = move.mapPoint(record.LocalOffset, record.Yaw)
-		record.LocalOffset2, record.Yaw2 = move.mapPoint(record.LocalOffset2, record.Yaw2)
+		var group uint8
+		if move.meridians != nil {
+			group = b.all[i].stripBlock
+		}
+		record.LocalOffset, record.Yaw = move.mapBlockPoint(record.LocalOffset, record.Yaw, group)
+		record.LocalOffset2, record.Yaw2 = move.mapBlockPoint(record.LocalOffset2, record.Yaw2, group)
 	}
 	if err := alignRelocatedSplitterColumns(move, records, transformed); err != nil {
 		return nil, nil, err
@@ -91,7 +107,7 @@ func (b *builder) relocatedSurfaceRecords(source *surfaceEncoding, records []blu
 	for i := range transformed {
 		record := &transformed[i]
 		view[i] = &placed{record: *record, a: vector{float64(record.LocalOffset.X), float64(record.LocalOffset.Y), float64(record.LocalOffset.Z)}, b: vector{float64(record.LocalOffset2.X), float64(record.LocalOffset2.Y), float64(record.LocalOffset2.Z)}}
-		if len(b.all) == len(records) && records[i].ItemID == b.all[i].record.ItemID && records[i].ModelIndex == b.all[i].record.ModelIndex {
+		if len(b.all) == len(records) && b.all[i] != nil && records[i].ItemID == b.all[i].record.ItemID && records[i].ModelIndex == b.all[i].record.ModelIndex {
 			view[i].layoutFootprint = b.all[i].layoutFootprint
 		}
 	}
@@ -129,7 +145,7 @@ func validateRelocatedSurface(ctx context.Context, req Request, encoding *surfac
 		return err
 	}
 	defer restore()
-	if err := encoding.validateBeltDistancesContext(ctx, records); err != nil {
+	if err := encoding.validateBeltConnections(ctx, records, req.Setting.DisableVerticalBelts); err != nil {
 		return err
 	}
 	encoding.plan.BeltConnectionsChecked = true
@@ -141,8 +157,18 @@ func validateRelocatedSurface(ctx context.Context, req Request, encoding *surfac
 			return err
 		}
 	}
-	spans := map[int32]int32{}
-	if err := encoding.validateDynamicFacilitiesMeasured(ctx, records, spans); err != nil {
+	var spans map[int32]int32
+	if buf := encoding.rangeBuffers(records); buf != nil {
+		if buf.spans == nil {
+			buf.spans = make(map[int32]int32)
+		} else {
+			clear(buf.spans)
+		}
+		spans = buf.spans
+	} else {
+		spans = make(map[int32]int32)
+	}
+	if err := encoding.validateDynamicFacilitiesMeasured(ctx, records, spans, nil); err != nil {
 		return err
 	}
 	// 建议锚点和逐个公布起点共享完整选择体积规则，不能只在最终建议点验一次。
@@ -253,10 +279,14 @@ func (b *builder) validateRelocatedCargoOffsets(encoding *surfaceEncoding, recor
 // cargoRangeTopology 仅属于同一次连续纬度验证，存储不随锚点改变的实体身份、合法带分量和喷涂宿主。
 // 各起点的球面位置、货物曲线、五点采样、喷涂枢轴及先后距离仍在该起点重新计算。
 type cargoRangeTopology struct {
-	indices map[*placed]int
-	scopes  []denseMachineCargoScope
-	allowed []map[int32]bool
-	coaters map[*placed]*placed
+	// sampler 职责：在本次固定落点区间内沿用编号及邻接；使用：逐轮替换世界坐标；边界：记录及顺序必须保持不变。
+	sampler *density.CargoProjection
+	// positions 职责：暂存一次世界点转换；使用：按记录顺序覆盖；边界：不作为跨轮坐标证据。
+	positions []density.CargoPoint
+	indices   map[*placed]int
+	scopes    []denseMachineCargoScope
+	allowed   []map[int32]bool
+	coaters   map[*placed]*placed
 }
 
 func (b *builder) cargoTopologyForRecords(records []blueprint.Building) (*cargoRangeTopology, error) {
@@ -303,21 +333,34 @@ func (b *builder) validateCargoAtAnchor(encoding *surfaceEncoding, records []blu
 		return err
 	}
 	coaterPivots := map[*placed]density.CargoSample{}
-	positions := make([]density.CargoPoint, len(world))
+	var positions []density.CargoPoint
+	if *fixed != nil {
+		positions = (*fixed).positions
+		if (*fixed).sampler == nil || len(positions) != len(world) {
+			return density.ErrCargoGeometry
+		}
+	} else {
+		positions = make([]density.CargoPoint, len(world))
+	}
 	for i, p := range world {
 		positions[i] = density.CargoPoint{p.x, p.y, p.z}
 	}
-	sampler, err := density.NewCargoSampler(records, positions)
-	if err != nil {
-		return err
-	}
 	if *fixed == nil {
-		*fixed, err = b.cargoTopologyForRecords(records)
+		sampler, err := density.NewCargoProjection(records, positions)
 		if err != nil {
 			return err
 		}
+		topology, err := b.cargoTopologyForRecords(records)
+		if err != nil {
+			return err
+		}
+		topology.sampler, topology.positions = sampler, positions
+		*fixed = topology
+	} else if err := (*fixed).sampler.Reproject(positions); err != nil {
+		return err
 	}
 	top := *fixed
+	sampler := top.sampler
 	indices := top.indices
 	for scopeIndex, scope := range top.scopes {
 		arm := scope.arm
@@ -396,7 +439,14 @@ func (b *builder) finalizeDenseRelocationRange(ctx context.Context, req Request,
 		return err
 	}
 	var topology *cargoRangeTopology
+	var scan surfaceAnchorScan
+	// 同一纬圈的距离、碰撞、喷涂和货物复核共享世界点。进入下一纬圈，只沿用输入不变的记录索引。
 	check := func(candidate *surfaceEncoding) error {
+		restore, err := scan.begin(candidate, records)
+		if err != nil {
+			return err
+		}
+		defer restore()
 		if err := validateRelocatedSurface(ctx, req, candidate, records); err != nil {
 			return err
 		}
@@ -418,6 +468,7 @@ func (b *builder) finalizeDenseRelocationRange(ctx context.Context, req Request,
 			trial, plan := *encoding, *encoding.plan
 			plan.AnchorLatitudeGrid, plan.BeltConnectionsChecked, plan.StaticCollidersChecked, plan.CollisionCoverage = next, false, false, "none"
 			trial.plan = &plan
+			trial.positionSnapshot = nil
 			if err := check(&trial); err != nil {
 				if ctx.Err() != nil {
 					return err

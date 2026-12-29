@@ -37,12 +37,14 @@ func (box productionPlacementBounds) size() (width, height float64) {
 
 // productionPlacement 职责：维护候选私有的主体足迹和真实接线对。使用：主体先摆，附属单元靠已摆端口选位。边界：缓存零朝向足迹与端点身份，不固定当前坐标。
 type productionPlacement struct {
+	// network 关联本候选的实物方向和已落位通廊。
+	network    *conveyorPlacement
 	footprints map[*placed]*[2]vector
 	wires      [][]denseSpatialWire
 	boundary   [][]productionPlacementPort
 	body       productionPlacementBounds
-	// shortBelts 让实际接线对参与整场排布，门的外壳和剩余端口继续参加完整净空检验。
-	shortBelts bool
+	// wireScale 让接线参与整场排布。普通机排需要更大净距，优先聚拢设备，密铺优先为直轨留路。零值沿用原装箱策略。
+	wireScale float64
 }
 
 // productionPlacementPort 职责：记录需到西边界的真实端点及相邻内带。使用：模式一姿态评分。边界：方向信息只用于计算额外转向代价。
@@ -73,7 +75,12 @@ func (b *builder) prepareProductionPlacement(ctx context.Context, ordered []dens
 		footprints: map[*placed]*[2]vector{},
 		wires:      make([][]denseSpatialWire, len(ordered)),
 		boundary:   make([][]productionPlacementPort, len(ordered)),
-		shortBelts: shortProductionBelts(ctx) && (b.policy.mode == 1 || productionPackingOptions(ctx).GroupConnectedUnits),
+	}
+	if shortProductionBelts(ctx) && (b.policy.mode == 1 || productionPackingOptions(ctx).GroupConnectedUnits) {
+		p.wireScale = .5
+		if b.policy.density == densityStandard {
+			p.wireScale = .36
+		}
 	}
 	prototypes := map[[2]int16]*[2]vector{}
 	owners := map[*placed]int{}
@@ -100,6 +107,9 @@ func (b *builder) prepareProductionPlacement(ctx context.Context, ordered []dens
 	if len(p.footprints) == 0 {
 		return nil, nil
 	}
+	if productionPackingOptions(ctx).ConveyorPlan >= conveyorByLink {
+		p.network = newConveyorPlacement(b.all, len(ordered))
+	}
 	connections := make([][]int, len(ordered))
 	wires := make([][]denseSpatialWire, len(ordered))
 	boundary := make([][]productionPlacementPort, len(ordered))
@@ -117,6 +127,14 @@ func (b *builder) prepareProductionPlacement(ctx context.Context, ordered []dens
 		}
 		i, sourcePlaced := owners[source]
 		j, targetPlaced := owners[target]
+		if p.network != nil {
+			if sourcePlaced {
+				p.network.bind(source, true, owners)
+			}
+			if targetPlaced {
+				p.network.bind(target, false, owners)
+			}
+		}
 		if b.policy.mode == 1 {
 			var port productionPlacementPort
 			var owner int
@@ -126,6 +144,13 @@ func (b *builder) prepareProductionPlacement(ctx context.Context, ordered []dens
 				owner, port = j, productionPlacementPort{target, target.output}
 			}
 			if port.head != nil && !seenBoundary[port.head] {
+				if p.network != nil {
+					port.inner = p.network.inner[port.head]
+					p.network.ranks[owner]++
+					if sourcePlaced && route.to == nil {
+						p.network.ranks[owner] += len(ordered)
+					}
+				}
 				boundary[owner] = append(boundary[owner], port)
 				seenBoundary[port.head] = true
 			}
@@ -138,7 +163,11 @@ func (b *builder) prepareProductionPlacement(ctx context.Context, ordered []dens
 		wires[j] = append(wires[j], denseSpatialWire{moving: target, fixed: source, weight: route.placementWeight})
 	}
 	if productionPackingOptions(ctx).GroupConnectedUnits {
-		order, err := connectedPlacementOrder(ctx, connections)
+		var priorities []int
+		if p.network != nil && productionPackingOptions(ctx).ConveyorPlan == conveyorFromDelivery {
+			priorities = p.network.ranks
+		}
+		order, err := rankedPlacementOrder(ctx, connections, priorities)
 		if err != nil {
 			return nil, err
 		}
@@ -204,21 +233,23 @@ func (p *productionPlacement) placedWires(index int, placedEntities map[*placed]
 
 // score 职责：用主体包络鼓励真实设备靠近，并按完整外形和实际端点距离保证附属单元就近。使用：整数及细格轮廓搜索。边界：评分只决定试探顺序，不绕过任何净空规则或改变成品评分。
 func (p *productionPlacement) score(index int, body productionPlacementBounds, dx, dy, west, area, aspect, wire float64, policy *LayoutShapePolicy) float64 {
-	for _, port := range p.boundary[index] {
-		wire += math.Max(0, port.head.a.x+dx-west)
-		if port.inner != nil {
-			// 朝东的口需要额外回到共同西边界。按伸出一格后折返估计绕行距离。
-			x := port.head.a.x - port.inner.a.x
-			y := port.head.a.y - port.inner.a.y
-			if span := math.Hypot(x, y); span > 1e-7 {
-				wire += 2 * (1 + x/span)
+	if p.network == nil {
+		for _, port := range p.boundary[index] {
+			wire += math.Max(0, port.head.a.x+dx-west)
+			if port.inner != nil {
+				// 朝东的口需要额外回到共同西边界。按伸出一格后折返估计绕行距离。
+				x := port.head.a.x - port.inner.a.x
+				y := port.head.a.y - port.inner.a.y
+				if span := math.Hypot(x, y); span > 1e-7 {
+					wire += 2 * (1 + x/span)
+				}
 			}
 		}
 	}
 	score := policy.packingCost(area, aspect, wire)
-	if p.shortBelts {
+	if p.wireScale > 0 {
 		// 按厂区的线性尺度计价：同样一格端口偏移在大包络中的面积代价也更高。
-		score = policy.packingCost(area, aspect, 0) + wire*math.Sqrt(area)
+		score = policy.packingCost(area, aspect, 0) + wire*math.Sqrt(area)*p.wireScale
 	}
 	if body.valid {
 		width, height := p.body.union(body, dx, dy).size()

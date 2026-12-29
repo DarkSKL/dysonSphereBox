@@ -14,9 +14,9 @@ func (env *transportEnvironment) denseSidePortals(endpoint, source, target *plac
 	return env.denseLateralPortals(endpoint, source, target, preferred, sourceSide, fixedGroundStem, []float64{.5}, 2)
 }
 
-// findDenseTransportPath 为边界供料和交付先找低层完整路线，再使用全高度和侧向备用接驳。
-// 其它路线直接使用完整高度。每次试算都计入搜索开销，返回前恢复候选原有的高度范围。
-func (env *transportEnvironment) findDenseTransportPath(ctx context.Context, route *transportRoute, tail []*placed, incoming map[*placed]int, preferred vector) (points []vector, tailIndex, expanded, maximum, searches int) {
+// findDenseTransportPath 职责：从已知可行通道的上界开始，按真实端口为每条接线选择可建路径。
+// 使用：边界供料和交付先找低层完整路线，再用全高度和侧向接驳。边界：其它路线直接使用完整高度，返回前恢复候选原有的高度范围。
+func (env *transportEnvironment) findDenseTransportPath(ctx context.Context, route *transportRoute, tail []*placed, incoming map[*placed]int, preferred vector, visible ...[]vector) (points []vector, tailIndex, expanded, maximum, searches int) {
 	// 小型普通图的预检比存取跨前缀证书更便宜；大型或密铺图才开启复用。
 	plane := (env.maximum.x - env.minimum.x + 1) * (env.maximum.y - env.minimum.y + 1)
 	if !env.densePorts.strictBelts || plane >= 16384 {
@@ -35,6 +35,12 @@ func (env *transportEnvironment) findDenseTransportPath(ctx context.Context, rou
 		env.minimum.z = floor
 		defer func() { env.minimum.z = previous }()
 	}
+	if ctx.Err() != nil {
+		return nil, -1, 0, 0, 0
+	}
+	if (len(visible) == 0 || len(visible[0]) == 0) && len(tail) == 0 && incoming[route.end] == 0 && env.directConveyorPort(route) {
+		return []vector{route.end.a}, -1, 0, 0, 0
+	}
 	fullHeight := env.maximum.z
 	limits := []float64{fullHeight}
 	if env.densePorts.boundary != nil && (route.from == nil || route.to == nil) && fullHeight > 4 {
@@ -47,9 +53,21 @@ func (env *transportEnvironment) findDenseTransportPath(ctx context.Context, rou
 			continue
 		}
 		env.maximum.z = limit
-		points, tailIndex, extra, peak, calls = env.findDenseTransportPathPrimary(ctx, route, tail, incoming, preferred)
+		points, tailIndex, extra, peak, calls = env.findDenseTransportPathPrimary(ctx, route, tail, incoming, preferred, visible...)
 		env.maximum.z = fullHeight
 		expanded, maximum, searches = expanded+extra, max(maximum, peak), searches+calls
+		if len(points) > 0 && len(tail) == 0 && ctx.Err() == nil && (limit < fullHeight || env.gradeBoundaryRetry()) && env.directCapacityCrossed(route.transportSource().a, points) {
+			if env.gradeBoundaryRetry() {
+				// 限坡单线的低层首解若实际穿带，沿用原上界再比较一次全高度接线。额外试装不递归，也不重复中层窗口。
+				retry := context.WithValue(ctx, gradeBoundaryRetryKey{}, true)
+				points, tailIndex, extra, peak, calls = env.findDenseTransportPathPrimary(retry, route, tail, incoming, preferred, points)
+				expanded, maximum, searches = expanded+extra, max(maximum, peak), searches+calls
+				return
+			}
+			// 地面窗口能连通，但接头穿过已铺带。把原可行链作为上界，在下一档原有高度中同时比较绕开方案。
+			visible = [][]vector{points}
+			continue
+		}
 		if len(points) > 0 || ctx.Err() != nil {
 			return
 		}
@@ -120,10 +138,10 @@ func (env *transportEnvironment) findDenseTransportPathSide(ctx context.Context,
 			} else {
 				triedSide[sideIndices[i-originalCount]] = true
 			}
-			if env.transportPathCost(prefix.points) > bestCost {
+			if env.densePrefixDominated(prefix.points, tail, env.transportPathCost(prefix.points), bestCost) {
 				continue
 			}
-			full, selected, cost, length, steps, peak, calls := env.findDenseTransportPrefixPath(ctx, route, tail, incoming, prefix, targets)
+			full, selected, cost, length, steps, peak, calls := env.findDenseTransportPrefixPath(ctx, route, tail, incoming, prefix, targets, bestCost)
 			expanded, maximum, searches = expanded+steps, max(maximum, peak), searches+calls
 			if len(full) > 0 && (cost < bestCost || cost == bestCost && length < bestLength) {
 				best, bestIndex, bestCost, bestLength = full, selected, cost, length
@@ -137,4 +155,33 @@ func (env *transportEnvironment) findDenseTransportPathSide(ctx context.Context,
 		}
 	}
 	return
+}
+
+// directCapacityCrossed 职责：判断整排单元的已选线路是否有需要进一步比较的穿越。
+// 使用：仅在限高首试尚可继续扩大时，从真实源头逐段检查。边界：不同高度的近接和共同端点不触发重试。
+func (env *transportEnvironment) directCapacityCrossed(source vector, points []vector) bool {
+	if env.densePorts == nil || env.densePorts.boundary == nil || (!env.densePorts.boundary.capacityGrid && !env.densePorts.boundary.gradeCrossing) {
+		return false
+	}
+	index := env.densePorts.crossings
+	if index == nil {
+		return false
+	}
+	for _, p := range points {
+		if index.segment(source, p) >= conveyorCrossCost {
+			return true
+		}
+		source = p
+	}
+	return false
+}
+
+// gradeBoundaryRetryKey 职责：标记限坡普通候选的穿带重试。使用：只在本次端点前缀搜索中恢复未放大的启发值。
+// 边界：沿用原取消信号与搜索预算，后续接线读取的仍是父上下文。
+type gradeBoundaryRetryKey struct{}
+
+// gradeBoundaryRetry 职责：判断能否进行仅一次的跨层复核。使用：已有低层解的接驳或其启发式选择。
+// 边界：整排候选仍按分级窗口比较，不在侧接、汇流或未限坡状态扩大搜索。
+func (env *transportEnvironment) gradeBoundaryRetry() bool {
+	return env.disableVerticalBelts && env.densePorts != nil && env.densePorts.boundary != nil && env.densePorts.boundary.gradeCrossing
 }

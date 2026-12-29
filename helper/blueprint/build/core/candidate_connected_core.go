@@ -35,6 +35,10 @@ type ConnectedObjectiveBound struct {
 
 // ConnectedCandidateSpec 职责：描述一个完整且可解释的直连空间策略；使用：单次求解；边界：只包含值，不持有实体、胜者或调度回调。
 type ConnectedCandidateSpec struct {
+	// GroundRow 职责：给独立产线加入地面短带候选；使用：密铺直连；边界：保持请求的球面、供电和碰撞规则。
+	GroundRow bool `json:"groundRow,omitempty"`
+	// SerialInputs 职责：允许同料的独立机器行串联取料；使用：无回流的密铺直连；边界：不把两个消费者的配置毛流当作同一笔带宽。
+	SerialInputs bool `json:"serialInputs,omitempty"`
 	// BufferedShelf 职责：把含中转缓存的普通机排收在实际单纬带行阵；使用：原布局失败后的完整候选；边界：不修改带档、配方或规范物料图。
 	BufferedShelf bool `json:"bufferedShelf,omitempty"`
 	// ProductionPacking 职责：比较接驳和机排的占地；使用：公共行装配；边界：零值使用原规格。
@@ -244,6 +248,64 @@ func validateConnectedSearchOptions(options ConnectedSearchOptions, dense bool) 
 	return nil
 }
 
+// connectedSerialInputsEligible 职责：确定能否增补整排外供候选；使用：密铺直连枚举及装配；边界：喷涂、回流、多目标和有额外边界约束的拓扑仍走原网络，多工序保留独立副产物出口。
+func connectedSerialInputsEligible(input *PreparedInput) bool {
+	if input == nil || input.policy == nil || input.graph == nil || input.dataset == nil {
+		return false
+	}
+	r := input.request
+	if r.Mode != 1 || r.Density != densityDense || len(r.productions) == 0 || r.Setting.UseMixed ||
+		r.Setting.EnableIntermediateBuffer || r.Setting.EnableFlowMonitor || input.policy.separateBelts {
+		return false
+	}
+	for _, p := range r.productions {
+		recipe, err := datasetRecipeForProduction(input.dataset, p)
+		if err != nil || p.IncreasePoints != 0 || (len(r.productions) == 1 && len(recipe.Results) != 1) || recipeHasMachineRecycle(recipe) {
+			return false
+		}
+	}
+	for _, component := range input.graph.Components {
+		if component.Cyclic {
+			return false
+		}
+	}
+	outputs := 0
+	for _, edge := range input.graph.Edges {
+		switch edge.FlowKind {
+		case "external-input", "internal":
+		case "leftover":
+			// 多工序只允许修改纯外供边。副产物有独立的原始出口，不并入目标产品。
+			if len(r.productions) == 1 {
+				return false
+			}
+		case "target-output":
+			outputs++
+		default:
+			return false
+		}
+	}
+	return outputs == 1
+}
+
+// connectedGroundRowEligible 职责：筛选地面短带有独立价值的产线；使用：单排收紧端口或多排共用进料；边界：各排均需独立入口时不额外展开长地面支线。
+func connectedGroundRowEligible(input *PreparedInput, planned []ConnectedCandidateSpec) bool {
+	if len(input.request.productions) != 1 || !connectedSerialInputsEligible(input) {
+		return false
+	}
+	for _, spec := range planned {
+		if spec.SerialInputs {
+			return true
+		}
+	}
+	p := input.request.productions[0]
+	recipe, err := datasetRecipeForProduction(input.dataset, p)
+	if err != nil {
+		return false
+	}
+	counts, err := layoutLineCounts(p, recipe, input.request.Setting, densityStandard)
+	return err == nil && len(counts) == 1
+}
+
 // EnumerateConnectedCandidates 职责：枚举可解释且容量等价去重后的两组规格；使用：工作流显式生成计划；边界：只探测局部容量，不执行完整候选、不编码、不选择备用。
 func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, options ConnectedSearchOptions) (out []ConnectedCandidateSpec, err error) {
 	if input == nil || input.dataset == nil || input.graph == nil {
@@ -327,6 +389,14 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 		seed.PolarNorthAnchor = true
 		planned = append([]ConnectedCandidateSpec{seed}, planned...)
 	}
+	// 独立产线先试地面短带。共用入口仍按每排的配置满载量归组，普通密铺模板参与同一评分。
+	if len(planned) > 0 && connectedGroundRowEligible(input, planned) {
+		seed := ConnectedCandidateSpec{
+			GroundRow: true, SerialInputs: true, Limit: planned[0].Limit, GlobalPower: planned[0].GlobalPower,
+			ProductionPacking: ProductionPackingOptions{CompactPorts: true, ShortBelts: true},
+		}
+		planned = append([]ConnectedCandidateSpec{seed}, planned...)
+	}
 	specs := make([]ConnectedCandidateSpec, 0, len(planned)*len(options.InputGroups))
 	if !input.policy.separateBelts && machineDirectEligible(input.request) {
 		if probe, err := input.newAssembly(ctx, nil); err == nil {
@@ -342,6 +412,8 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 		}
 		specs = append(cells, specs...)
 	}
+	planned = planConveyorLayouts(input, planned)
+	planned = planStandardColumnsFirst(ctx, input, assembly, planned)
 	seenGroups := map[ConnectedInputGroup]bool{}
 	for _, group := range options.InputGroups {
 		if seenGroups[group] {
@@ -366,7 +438,7 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 	if options.BufferedShelfRecovery {
 		specs = append(specs, connectedBufferedShelfSpecs(ctx, input, options.InputGroups)...)
 	}
-	return specs, nil
+	return input.firstDirectCapacityGrid(specs), nil
 }
 
 // assembleConnectedCandidate 职责：只创建一个短时装配器并执行一次指定装配；使用：单次 Solve 的局部装配；边界：不读取全局胜者，不枚举、不编码，失败撤销该候选预览。
@@ -470,6 +542,24 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 			ctx = context.WithValue(ctx, denseBentRowsKey{}, true)
 		}
 	}
+	if spec.GroundRow || spec.SerialInputs {
+		if !connectedSerialInputsEligible(input) || spec.GroundRow && len(input.request.productions) != 1 {
+			return nil, fmt.Errorf("整排串供需要无回流的密铺产线，地面短带还要求单工序")
+		}
+		policy := *candidate.policy
+		policy.connectedRows.serialInputs = spec.SerialInputs
+		policy.connectedRows.capacityGrid = spec.SerialInputs && !spec.GroundRow && spec.DenseSpan == 0 &&
+			input.geometry.Strategy == "native-window" && input.preferDirectCapacityGrid()
+		// 单工序原料只有一套边界，允许探测一格间距的低层槽。多工序保留原有升降接驳余量。
+		policy.connectedRows.preferGroundSlots = spec.SerialInputs && len(input.request.productions) == 1
+		if spec.GroundRow {
+			policy.groundRowGeometry = true
+			policy.connectedRows.preferGroundSlots = true
+			ctx = context.WithValue(ctx, denseGroundTracksKey{}, true)
+		}
+		candidate.policy = &policy
+	}
+	ctx = candidate.prepareConveyorRows(ctx)
 	candidate.generationCtx = ctx
 	candidate.beginPreview()
 	if err := candidate.prepareConnectedRows(ctx, input.request, input.dataset, spec.Limit, spec.Compact); err != nil {
@@ -477,6 +567,10 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 		return candidate, &ConnectedPreparationError{Cause: err}
 	}
 	if err := candidate.preflightConnectedBufferedBand(ctx, input); err != nil {
+		candidate.rollbackPreview()
+		return candidate, err
+	}
+	if err := candidate.connectedLayoutFloor(ctx, input.request, false); err != nil {
 		candidate.rollbackPreview()
 		return candidate, err
 	}

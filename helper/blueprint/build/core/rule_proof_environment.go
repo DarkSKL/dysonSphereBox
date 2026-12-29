@@ -19,8 +19,10 @@ type ruleEnvironment struct {
 	// cloner/document/request/surface 职责：隔离检查输入；使用：派生缓存及错误写入检测；边界：不与公开容器共享。
 	cloner   *finalizationCloner
 	document blueprint.Document
-	request  Request
-	surface  *surfaceEncoding
+	// temporary 职责：持有本条规则的可写建筑副本；使用：通过未修改校验后归还；边界：保留产物不得引用该暂存。
+	temporary *ruleBuildingScratch
+	request   Request
+	surface   *surfaceEncoding
 	// builder 职责：按需重建短时实体关系图；使用：机器和物流检查；边界：不进入最终RuleProof。
 	builder *builder
 	// kind 职责：决定规则视图的隔离范围；使用：在实体校验前选取视图；边界：有重建或写入能力的规则使用完整副本。
@@ -36,7 +38,8 @@ type ruleEnvironment struct {
 // newRuleEnvironment 职责：复制单项所需内容并显式消费前置结果；使用：CheckRule；边界：不运行前置规则。
 func newRuleEnvironment(ctx context.Context, g GeometrySnapshot, kind RuleKind, parents []RuleProof) *ruleEnvironment {
 	c := newFinalizationCloner()
-	e := &ruleEnvironment{geometry: g, ctx: g.data.rules.validationContext(ctx), cloner: c, kind: kind, document: c.blueprintDocument(g.data.document), request: c.buildRequest(ruleRequestInput(g.data.request, kind)), surface: copyRuleSurface(c, g.data.surface)}
+	temporary := borrowRuleBuildings()
+	e := &ruleEnvironment{temporary: temporary, geometry: g, ctx: g.data.rules.validationContext(ctx), cloner: c, kind: kind, document: temporary.copyDocument(c, g.data.document), request: c.buildRequest(ruleRequestInput(g.data.request, kind, g.data.evidence)), surface: copyRuleSurface(c, g.data.surface)}
 	for _, parent := range parents {
 		if e.logistics == nil && parent.data.logistics != nil {
 			e.logistics = cloneRuleLogisticsState(c, parent.data.logistics)
@@ -45,19 +48,47 @@ func newRuleEnvironment(ctx context.Context, g GeometrySnapshot, kind RuleKind, 
 	return e
 }
 
-// ruleRequestInput 职责：仅向无量化依赖的规则传递需求元数据；使用：建立和核对规则独占副本；边界：读取方案或规范产线的规则保留完整请求。
-func ruleRequestInput(req Request, kind RuleKind) Request {
+// ruleRequestInput 职责：只复制当前规则确实读取的需求字段。使用：建立独占副本和校验副本未变时用相同的投影。
+// 边界：机器和联合周期塔保留规范产线。级联关系、专项工艺、未知规则及缺少策略的路径仍用完整输入。
+func ruleRequestInput(req Request, kind RuleKind, source *finalizationEvidence) Request {
 	switch kind {
+	case RuleMachines, RuleTransportTopology:
+		if source == nil || source.policy == nil || source.policy.stripCasimir || source.policy.directFoundry {
+			return req
+		}
+		req.Plan = quant.Result{Dataset: req.Plan.Dataset}
+		if kind == RuleTransportTopology && !source.policy.logistics.periodicJoined {
+			req.productions = nil
+		}
+	case RuleByproductPriority:
+		if source == nil || source.flowGraph == nil || len(req.Plan.DeliverItemIDs) > 0 || hasCascadeOutputs(source.flowGraph) {
+			return req
+		}
+		req.Plan = quant.Result{Dataset: req.Plan.Dataset}
+		req.productions = nil
 	case RuleReferences, RuleLatitude, RulePastedSlots, RuleBeltDistance, RuleStaticColliders,
 		RuleTankPorts, RulePowerSpacing, RuleStationSpacing, RuleBeltCrossings, RuleBeltBuildingOccupancy,
 		RuleInserterGeometry, RuleSplitterClearance, RuleStationPorts, RuleStorageRoof, RulePowerNetwork,
 		RuleSprayChannels, RuleBuffers, RuleDeliveries, RuleProducerSplits, RuleMaterialNetworks,
 		RuleRoutes, RuleRecycles, RuleSelfSpray, RuleLeftovers, RuleSharedCapacity, RuleConservation,
-		RuleBoundaries, RuleLayoutMetrics, RuleDensityReport:
+		RuleBoundaries, RuleLayoutMetrics, RuleDensityReport, RuleMonitors:
 		req.Plan = quant.Result{Dataset: req.Plan.Dataset}
 		req.productions = nil
 	}
 	return req
+}
+
+// canInspectFrozenEntities 职责：限定机器和运输拓扑检查可共享的只读实体。使用：实体视图选择。
+// 边界：未审查的装配策略仍隔离整图，不把报告、警告或临时重绑结果交给其他规则。
+func canInspectFrozenEntities(p *assemblyPolicy) bool {
+	if p == nil || p.stripCasimir || p.packedCollider || p.directFoundry || p.logistics.periodicJoined {
+		return false
+	}
+	switch p.records {
+	case recordConnected, recordStation, recordFlyBlackbox, recordStationBlackbox, recordFly:
+		return true
+	}
+	return false
 }
 
 // entityView 职责：按需创建当前检查的独占关系图；使用：真正需要指针证据的规则；边界：只应用已有证明中的报告和索引值，不补跑规则。
@@ -68,10 +99,23 @@ func (e *ruleEnvironment) entityView() *builder {
 	source := e.geometry.data.evidence
 	var b *builder
 	switch e.kind {
+	case RuleMachines, RuleTransportTopology:
+		// 普通机器核验只读取实体并写本条报告。配送拓扑重绑只替换当前视图的路线表。
+		// 保留特殊工艺、周期拼接和未知策略的原有完整副本。
+		if !canInspectFrozenEntities(source.policy) {
+			b = source.validationView(e.cloner)
+			break
+		}
+		fallthrough
 	case RuleByproductPriority, RuleBuffers, RuleDeliveries, RuleProducerSplits, RuleMaterialNetworks,
 		RuleRoutes, RuleRecycles, RuleSelfSpray, RuleLeftovers, RuleSharedCapacity, RuleConservation,
 		RuleBoundaries, RuleMonitors, RuleLayoutMetrics, RuleDensityReport:
-		b = source.readOnlyValidationView(e.cloner)
+		view := *source
+		if e.logistics != nil {
+			// 父规则的报告已在 newRuleEnvironment 中独立复制，无需再复制一份即将被覆盖的几何初稿。
+			view.logistics = nil
+		}
+		b = view.readOnlyValidationView(e.cloner)
 	default:
 		b = source.validationView(e.cloner)
 	}
@@ -95,7 +139,7 @@ func (e *ruleEnvironment) entityView() *builder {
 // checkUnchanged 职责：拒绝单项检查误改文档或请求；使用：签发前；边界：不为新内容重签旧指纹。
 func (e *ruleEnvironment) checkUnchanged() error {
 	// 定稿摘要在首项检查前核对；用独占副本和定稿逐值比较，避免逐项重新编码并计算同一摘要。
-	if !sameRuleDocument(e.document, e.geometry.data.document) || !reflect.DeepEqual(e.request, ruleRequestInput(e.geometry.data.request, e.kind)) {
+	if !sameRuleDocument(e.document, e.geometry.data.document) || !reflect.DeepEqual(e.request, ruleRequestInput(e.geometry.data.request, e.kind, e.geometry.data.evidence)) {
 		return ruleProofError("单项规则意外修改冻结实体或需求")
 	}
 	return nil
@@ -167,6 +211,35 @@ func (e *ruleEnvironment) execute(kind RuleKind) error {
 
 // checkSprayChannels 职责：独立证明实际喷涂先后与每个供剂宿主可达；使用：机器证明后的喷涂工具；边界：不创建供剂或把喷涂参数当持续供给证明。
 func (e *ruleEnvironment) checkSprayChannels() error {
+	// 先排除没有装配喷涂、共享宿主或实体喷涂机的情形。即使无喷涂，也要拒绝悬空的共享剂口。
+	evidence := e.geometry.data.evidence
+	if evidence != nil && evidence.policy != nil && !evidence.policy.sprayStreets {
+		plain := true
+		for _, line := range evidence.machineLines {
+			if line == nil || len(line.coaters) > 0 {
+				plain = false
+				break
+			}
+		}
+		if plain {
+			for i := range e.document.Buildings {
+				if e.document.Buildings[i].ItemID == 2313 {
+					plain = false
+					break
+				}
+			}
+		}
+		if plain {
+			view := builder{denseMaterialNetworks: evidence.denseMaterialNetworks, transportRoutes: evidence.transportRoutes}
+			if !view.hasStationSharedCoaters() {
+				if err := e.ctx.Err(); err != nil {
+					return err
+				}
+				_, err := view.validateStationSharedCoaters(e.ctx, nil)
+				return err
+			}
+		}
+	}
 	b := e.entityView()
 	matches, err := proveSurfaceSprayChannels(e.ctx, e.surface, e.document.Buildings)
 	if err != nil {
@@ -178,7 +251,7 @@ func (e *ruleEnvironment) checkSprayChannels() error {
 		alive[entity] = true
 		positions[entity] = i
 	}
-	graph := finalMachineMaterialGraph(b.all)
+	graph := finalMaterialGraphFromLive(b.all, alive)
 	belts := indexFinalCoaterBelts(b.all)
 	b.appendProductionBufferEdges(graph)
 	filter := func(rows [][]*placed) [][]*placed {

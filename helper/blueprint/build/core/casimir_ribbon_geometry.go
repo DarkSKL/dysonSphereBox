@@ -177,7 +177,7 @@ func (b *builder) tryRibbonJoint(ctx context.Context, a, c denseSpatialUnit, rou
 			if err != nil {
 				return failure(err)
 			}
-			env := transportEnvironment{densePorts: index}
+			env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 			path := ribbonGroundJoint(&env, start, end, out, in)
 			if len(path) != 0 {
 				return b.commitRibbonJoint(a, c, route, offset.turns, nodes, path), len(path) - 1, nil

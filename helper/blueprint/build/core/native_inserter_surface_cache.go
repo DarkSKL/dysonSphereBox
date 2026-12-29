@@ -7,7 +7,6 @@ import (
 	"context"
 
 	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/blueprint/build/placement"
 )
 
 // nativeInserterSurfaceCacheKey 职责：隔离求解内的缓存上下文；使用：固定编码端点枚举；边界：不使用进程全局状态。
@@ -43,31 +42,14 @@ type nativeInserterPortValue struct {
 
 // nativeInserterSurfaceCache 职责：持有一次不可变编码下的纯变换结果；使用：枚举期间共享宿主计算；边界：编码由枚举调用独占且不可修改，每张表达到8192项后清空以限制峰值内存。
 type nativeInserterSurfaceCache struct {
-	encoding *surfaceEncoding
-	world    map[nativeInserterWorldKey]vector
-	poses    map[nativeInserterPoseKey]surfacePose
-	ports    map[nativeInserterPortKey]*nativeInserterPortValue
+	// projection 职责：沿用本次固定臂域的区域及纬度信息；使用：补充未命中端点；边界：不跨候选几何或编码复用。
+	projection *pasteProjection
+	encoding   *surfaceEncoding
+	world      map[nativeInserterWorldKey]vector
+	poses      map[nativeInserterPoseKey]surfacePose
+	ports      map[nativeInserterPortKey]*nativeInserterPortValue
 	// shapes 职责：保存端点枚举读取的实际臂盒原型；使用：每个候选复制单个值后变形；边界：切片只读，不缓存缺失原型。
-	shapes map[[2]int16][]placement.Collider
-}
-
-// colliderShapes 职责：复用原型只读盒列表；使用：同一臂的多组动态姿态；边界：各候选仍分别扩展局部盒的值副本。
-func (cache *nativeInserterSurfaceCache) colliderShapes(catalog *placement.Catalog, item, model int16) ([]placement.Collider, error) {
-	if cache == nil {
-		return catalog.Shapes(item, model)
-	}
-	key := [2]int16{item, model}
-	if shapes, ok := cache.shapes[key]; ok {
-		return shapes, nil
-	}
-	shapes, err := catalog.Shapes(item, model)
-	if err == nil {
-		if cache.shapes == nil {
-			cache.shapes = make(map[[2]int16][]placement.Collider)
-		}
-		cache.shapes[key] = shapes
-	}
-	return shapes, err
+	shapes colliderTemplates
 }
 
 // withNativeInserterSurfaceCache 职责：显式建立本次枚举的纯计算作用域；使用：固定encoding之后、候选枚举之前；边界：每次调用创建新表，禁止沿用上次纠正证据。
@@ -96,44 +78,27 @@ func (cache *nativeInserterSurfaceCache) positions(records []blueprint.Building,
 
 // positionsInto 职责：把映射结果写到调用者的临时空间；使用：三记录端点枚举复用栈空间；边界：结果与记录等长，失败不消费部分输出。
 func (cache *nativeInserterSurfaceCache) positionsInto(result []vector, records []blueprint.Building, secondary bool) error {
-	var recordStorage [3]blueprint.Building
-	var indexStorage [3]int
-	missing, indices := recordStorage[:0], indexStorage[:0]
-	for i, record := range records {
-		point := record.LocalOffset
+	// 缓存可清空，当前输出始终按原记录顺序重建。折返不复用候选的取货或碰撞结论。
+	for i := range records {
+		r := &records[i]
+		point := r.LocalOffset
 		if secondary {
-			point = record.LocalOffset2
+			point = r.LocalOffset2
 		}
-		if value, exists := cache.world[nativeInserterWorldKey{record.AreaIndex, point}]; exists {
-			result[i] = value
-		} else {
-			record.LocalOffset = point
-			// 递归端口试排大多只增加一根臂和两节带。有第四个真实未命中时再分配批量转换缓冲。
-			if len(missing) == len(recordStorage) && cap(missing) == len(recordStorage) {
-				extra := make([]blueprint.Building, len(missing), len(records))
-				copy(extra, missing)
-				missing = extra
-				at := make([]int, len(indices), len(records))
-				copy(at, indices)
-				indices = at
+		key := nativeInserterWorldKey{r.AreaIndex, point}
+		pos, ok := cache.world[key]
+		if !ok {
+			var err error
+			pos, err = fixedPastePoint(&cache.projection, cache.encoding, r.AreaIndex, point)
+			if err != nil {
+				return err
 			}
-			missing = append(missing, record)
-			indices = append(indices, i)
+			if len(cache.world) >= 8192 {
+				clear(cache.world)
+			}
+			cache.world[key] = pos
 		}
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-	positions, err := cache.encoding.surfaceWorldPositionsFor(missing, false)
-	if err != nil {
-		return err
-	}
-	if len(cache.world)+len(missing) > 8192 {
-		clear(cache.world)
-	}
-	for i, record := range missing {
-		cache.world[nativeInserterWorldKey{record.AreaIndex, record.LocalOffset}] = positions[i]
-		result[indices[i]] = positions[i]
+		result[i] = pos
 	}
 	return nil
 }

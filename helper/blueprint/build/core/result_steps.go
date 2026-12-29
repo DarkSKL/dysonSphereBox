@@ -6,6 +6,7 @@ package build
 import (
 	"context"
 	"crypto/sha256"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/factory/statistics"
@@ -32,7 +33,9 @@ type ResultTransportUpgrade struct {
 	// warnings/checks/bytes 职责：保存独立文案、规则说明和保留空间；使用：只读组合；边界：提示不是新的物理验证证明。
 	warnings []string
 	checks   []LogisticsCheck
-	bytes    int64
+	// shares 职责：在相同编码和计划身份内传递同料分口建议。使用：组合成品时按值复制。边界：不作为硬规则批准凭据。
+	shares []InputShare
+	bytes  int64
 }
 
 // EstimatedBytes 职责：返回运输说明保守空间；使用：实例预算；边界：零值无效，不代表没有完成说明步骤。
@@ -102,6 +105,11 @@ func CalculateResultTransportUpgrade(ctx context.Context, base, selected *Prepar
 		value.checks = []LogisticsCheck{{RuleID: "automatic-transport-upgrade", Status: "passed", Message: message + "；已按实际设备通过完整终检"}}
 		value.bytes += int64(len(message)+len(value.checks[0].Message)+128) * 2
 	}
+	value.addInputShares(ctx, selected.request, encoded.result)
+	value.addTransportCapacity(ctx, selected, encoded.result)
+	if err := ctx.Err(); err != nil {
+		return ResultTransportUpgrade{}, err
+	}
 	return value, nil
 }
 
@@ -121,6 +129,7 @@ func ComposeResult(ctx context.Context, encoded EncodedSnapshot, computed Result
 	c := newFinalizationCloner()
 	report := c.statisticsReport(*computed.report)
 	result.Statistics = &report
+	result.LogisticsSummary.InputShares = slices.Clone(upgrade.shares)
 	result.Warnings = append(result.Warnings, upgrade.warnings...)
 	for _, check := range upgrade.checks {
 		result.LogisticsSummary.Checks = append(result.LogisticsSummary.Checks, c.buildLogisticsCheck(check))

@@ -213,6 +213,11 @@ func (b *builder) preparePeriodicStationPortsWithAssignment(ctx context.Context,
 
 // routePeriodicNetworks 沿同一真实占位场连接已准备的塔口及内部物料。
 func (b *builder) routePeriodicNetworks(ctx context.Context, nets []*periodicNetwork, strategy int) error {
+	return b.routePeriodicNetworksWithSpans(ctx, nets, strategy, nil)
+}
+
+// routePeriodicNetworksWithSpans 职责：在当前候选独占的动态索引中连接周期网络。使用：物流塔让位角度和路线顺序可以共用同一平面静态净空结果；边界：固定占位逐项相符才复用，分层带网和权限不共享。
+func (b *builder) routePeriodicNetworksWithSpans(ctx context.Context, nets []*periodicNetwork, strategy int, spans *mallStationSpans) error {
 	if _, near := periodicNearMode(ctx); near {
 		if refineryMallMode(ctx) {
 			b.orientRefineryMallShortTracks(nets)
@@ -230,8 +235,11 @@ func (b *builder) routePeriodicNetworks(ctx context.Context, nets []*periodicNet
 	if err != nil {
 		return err
 	}
+	if spans != nil && spans.lend(b, index) {
+		defer func() { spans.edges = index.edges }()
+	}
 	low, high := bounds(b.all)
-	env := &transportEnvironment{
+	env := &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts,
 		blocked: blocked, densePorts: index, compactSteps: periodicBeltSteps(),
 		minimum: vector{math.Floor(low.x) - 1, math.Floor(low.y) - 1, 0},
 		maximum: vector{math.Ceil(high.x) + 1, math.Ceil(high.y) + 1, 3},
@@ -256,7 +264,7 @@ func (b *builder) routePeriodicNetworks(ctx context.Context, nets []*periodicNet
 	}
 	for _, p := range b.all {
 		if surfaceIsBelt(p.record.ItemID) {
-			blockDenseBeltNode(env.blocked, p.a)
+			env.blockDenseBeltNode(p.a)
 			index.addNode(p)
 		}
 	}
@@ -290,7 +298,7 @@ func periodicBeltSteps() []vector {
 	result := []vector{{-1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 	for _, a := range []float64{-1, 1} {
 		for _, c := range []float64{-1, 1} {
-			result = append(result, vector{a, c, 0}, vector{a, 0, c}, vector{0, a, c})
+			result = append(result, vector{a, 0, c}, vector{0, a, c})
 		}
 	}
 	return result
@@ -342,7 +350,7 @@ func (b *builder) connectPeriodicNetwork(ctx context.Context, env *transportEnvi
 		if _, near := periodicNearMode(ctx); near {
 			path = periodicNearDirectPath(ctx, env, from, to)
 		}
-		if len(path) < 2 {
+		if len(path) < 2 || env.gradeDockReturns(path, from, to) {
 			path, _ = env.findTransportPath(ctx, from.a, to.a, from, to, false)
 		}
 		if periodicSeamRouting(ctx) && len(path) < 2 {
@@ -370,6 +378,9 @@ func (b *builder) connectPeriodicNetwork(ctx context.Context, env *transportEnvi
 		if periodicSeamRouting(ctx) {
 			path = simplifyPeriodicSeamPath(ctx, env, path, from, to)
 		}
+		if env.gradeDockReturns(path, from, to) {
+			return periodicUnsupported(fmt.Sprintf("物品%d坡道接头沿原轴折返", net.key.item))
+		}
 		path = path[1:]
 		path, _ = env.compactDenseLongRouteWithGuard(path, from, to, 0, 1.02)
 		b.owner = -1
@@ -377,13 +388,13 @@ func (b *builder) connectPeriodicNetwork(ctx context.Context, env *transportEnvi
 		previous := from
 		for _, p := range newBelts {
 			connect(previous, p)
-			env.densePorts.addBeltSpan(previous)
+			// 周期网络先建节点再接线，在真实输出确定后登记节点与连续带段，防止先前接驳被后续线路穿过。
+			env.densePorts.addNode(previous)
 			previous = p
-			blockDenseBeltNode(env.blocked, p.a)
-			env.densePorts.addNode(p)
+			env.blockDenseBeltNode(p.a)
 		}
 		connect(previous, to)
-		env.densePorts.addBeltSpan(previous)
+		env.densePorts.addNode(previous)
 	}
 	for _, route := range net.routes {
 		route.start, route.end, route.boundary = net.head, net.head, net.tower

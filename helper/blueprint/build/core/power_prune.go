@@ -11,6 +11,7 @@ import (
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/internal/recordindex"
 	"DysonSphereBox/helper/transport"
 )
 
@@ -60,16 +61,16 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 		encoding = newPlanarRuleEncoding()
 	}
 	poll := finalPowerPrunePoll{ctx: ctx}
-	byIndex := make(map[int32]int, len(records))
+	var byIndex recordindex.Index
 	poles := make([]int, 0)
-	for i, record := range records {
+	for i := range records {
+		record := &records[i]
 		if err := poll.check(); err != nil {
 			return finalPowerPrune{}, err
 		}
-		if _, duplicate := byIndex[record.Index]; duplicate || record.Index < 0 {
+		if byIndex.Add(record.Index) || record.Index < 0 {
 			return finalPowerPrune{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余要求唯一且非负的建筑原索引"}
 		}
-		byIndex[record.Index] = i
 		if record.ItemID == 2201 {
 			poles = append(poles, i)
 		}
@@ -87,7 +88,7 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 	if err != nil {
 		return finalPowerPrune{}, err
 	}
-	centers, err := finalPowerConsumerCenters(ctx, records, byIndex, positions)
+	centers, err := finalPowerConsumerCenters(ctx, records, positions)
 	if err != nil {
 		return finalPowerPrune{}, err
 	}
@@ -165,11 +166,12 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 	// 每个消费者在每个原电网内的覆盖均保留；不允许偷偷切换其接入的电网。
 	coverGroups := make([]int, 0)
 	poleGroups := make([][]int, len(poles))
-	for i, record := range records {
+	for i := range records {
+		record := &records[i]
 		if err := poll.check(); err != nil {
 			return finalPowerPrune{}, err
 		}
-		if !finalPowerConsumer(record) {
+		if !finalPowerConsumer(*record) {
 			continue
 		}
 		groups := make(map[int]int)

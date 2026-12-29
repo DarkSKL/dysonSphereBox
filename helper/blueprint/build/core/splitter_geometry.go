@@ -92,7 +92,7 @@ func splitterPointOnPortRay(point, port, forward placement.Vector, short bool) b
 }
 
 // splitterShortConnectionAllowed 职责：只为正确槽位上的真实短接头及其相邻同向过渡带保留占用例外；使用：原生带建筑检查及保守选择体积；边界：最多追溯两条真实边，首端和带段都必须按模型位置、方向、高度复核。
-func (encoding *surfaceEncoding) splitterShortConnectionAllowed(belt, gate, end int, records []blueprint.Building, positions []vector, byIndex map[int32]int) bool {
+func (encoding *surfaceEncoding) splitterShortConnectionAllowed(belt, gate, end int, records []blueprint.Building, positions []vector, links *surfaceRecordLinks) bool {
 	if belt < 0 || gate < 0 || belt >= len(records) || gate >= len(records) || records[gate].ItemID != 2020 {
 		return false
 	}
@@ -108,11 +108,11 @@ func (encoding *surfaceEncoding) splitterShortConnectionAllowed(belt, gate, end 
 		for _, output := range []bool{false, true} {
 			current := anchor
 			for hops := 1; hops <= 2; hops++ {
-				reference, slot := records[current].InputObjIdx, records[current].InputFromSlot
+				reference, slot := links.incoming[current], records[current].InputFromSlot
 				if output {
 					reference, slot = records[current].OutputObjIdx, records[current].OutputToSlot
 				}
-				next, exists := byIndex[reference]
+				next, exists := links.Lookup(reference)
 				if !exists {
 					break
 				}

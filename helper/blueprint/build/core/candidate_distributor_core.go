@@ -398,6 +398,7 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 		return nil, err
 	}
 	if req.Mode == 2 {
+		specs = planDistributorConveyors(input, specs)
 		specs = cascadeCandidates(input.graph, specs, func(spec *DistributorCandidateSpec) *int16 {
 			if spec.Topology != DistributorDenseBlackbox && spec.Topology != DistributorStandardField {
 				return nil

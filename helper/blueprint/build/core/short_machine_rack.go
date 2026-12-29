@@ -185,6 +185,12 @@ func planShortMachineRack(p productionLine, r quant.Recipe, setting Setting, pol
 			break
 		}
 	}
+	// 共轨使对排一端必须跨全宽。仅当较短的单排能让全部端口留足 5% 目标余量时退到按流量排序的原单排。
+	if plan.paired && plan.outerInput < 0 && !plan.outerOutput && preferDirectHeadroom(policy, setting, p) {
+		if preferShortArmRow(p, rates, plan.rails, items, setting.InserterLv) {
+			plan.paired = false
+		}
+	}
 	if plan.paired {
 		if n == 3 {
 			plan.pitch = max(g.pitch, 4) + setting.extraSpace(p.MachineType)

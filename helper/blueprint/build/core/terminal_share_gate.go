@@ -132,7 +132,7 @@ func (b *builder) validateTerminalShareGate(g *terminalShareGate, alive map[*pla
 		}
 		visited := map[*placed]bool{}
 		for i, node := range path {
-			if !owned[node] || visited[node] || int(node.record.ItemID) != 2000+b.setting.BeltLv ||
+			if !owned[node] || visited[node] || !node.matchesTransport(2000+b.setting.BeltLv) ||
 				node.record.ModelIndex != node.record.ItemID-1966 {
 				return false
 			}

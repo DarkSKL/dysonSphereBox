@@ -660,12 +660,18 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 
 	varCount := len(primaryCost)
 	constraints := make([]exactLPConstraint, 0, len(itemOrder)+len(cappedItems))
+	// 职责：避免为只读约束矩阵的每个空格分配数值。使用：有系数的列直接替换指针，求解前由规范化步骤构造独立可写行。边界：空格共享的零仅限本次请求，不可作写入接收者。
+	zeroCoeff := ratZero()
+	newCoeffs := func() []*big.Rat {
+		row := make([]*big.Rat, varCount)
+		for j := range row {
+			row[j] = zeroCoeff
+		}
+		return row
+	}
 	itemRowCount := 0
 	for _, id := range itemOrder {
-		coeffs := make([]*big.Rat, varCount)
-		for j := 0; j < varCount; j++ {
-			coeffs[j] = ratZero()
-		}
+		coeffs := newCoeffs()
 		// 守恒式：sum(N_ik * r_k) + e_i - w_i = d_i
 		// 移项代入固定列与已有产线预置下界：sum_free(N_ik * r_k) + e_i_free [- w_i] {== | >=} d_i - sum_fixed(N_ik * r_k) - sum_nat(N_ik * r_nat) - e_i_fixed
 		rhs := ratClone(lpDemands[id])
@@ -713,10 +719,7 @@ func solveMaterialsExact(ctx context.Context, d *Dataset, req Request) (*solvedM
 	}
 	// 配额上界行：e_i <= cap_i。
 	for _, id := range cappedItems {
-		coeffs := make([]*big.Rat, varCount)
-		for j := 0; j < varCount; j++ {
-			coeffs[j] = ratZero()
-		}
+		coeffs := newCoeffs()
 		coeffs[colExt[id]] = ratOne()
 		constraints = append(constraints, exactLPConstraint{
 			name:   fmt.Sprintf("物品 %s(%d) 外供配额上限", d.ByID[id].Name, id),

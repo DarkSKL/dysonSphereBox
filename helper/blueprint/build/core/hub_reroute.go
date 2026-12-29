@@ -1,6 +1,6 @@
 package build
 
-// 文件职责：已落位后缩短无外接点的自由带，保留全部物料接口以及优先、回流和过滤实物。
+// 文件职责：在密铺塔组内用横纵走廊缩短无外接点的自由带，保留物料接口、优先、回流和过滤实物。
 // 使用：初次寻路成功后核对可替换的独占带段；边界：保持工程净空与真实端点，未找到更短的合法走线时保留原带。
 
 import (
@@ -11,18 +11,25 @@ import (
 	"sort"
 )
 
+// hubFreeRun 职责：保留两锚点之间的独占带链与实长。使用：筛选局部替换窗口。边界：不改变原带节点或接驳对象。
 type hubFreeRun struct {
 	route          *transportRoute
 	nodes          []*placed
 	length, excess float64
 }
+
+// hubRerouteKey 职责：标识接受自由段复核的候选。使用：在布线完成后读取。边界：仍受密铺塔组策略约束。
 type hubRerouteKey struct{}
 
-// rerouteHubFreeRuns 在已有锚点和实际占用上尝试换掉一段独占自由带。
-// 只在候选通过相同米制净空、坡度和端部规则且节点及带长都下降时提交。
+// rerouteHubFreeRuns 职责：只在密铺塔组中尝试固定锚点的横纵改接。
+// 使用：以完整的已布线路径和实际占用复核自由段。边界：普通布局直接保留已选路线，防止用跨厂斜带覆盖求路结果。
+// 逻辑流：1. 保护实物接驳和货物约束 => 2. 选取独占窗口 => 3. 复核横纵路径并同步引用。
 func (b *builder) rerouteHubFreeRuns(ctx context.Context, env *transportEnvironment, routes []*transportRoute, incoming map[*placed]int) int {
+	if !b.policy.usesOrthogonalStationRoutes() {
+		return 0
+	}
 	street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan)
-	denseInterleave := street != nil && street.interleave && b.policy.density == densityDense
+	denseInterleave := street != nil && street.interleave
 	if env.densePorts == nil || (!env.densePorts.strictBelts || usesDenseBeltCollisions(ctx)) && !denseInterleave {
 		return 0
 	}
@@ -54,7 +61,7 @@ func (b *builder) rerouteHubFreeRuns(ctx context.Context, env *transportEnvironm
 			known[node] = true
 		}
 	}
-	protectHubCoaterBelts(b.all,known)
+	protectHubCoaterBelts(b.all, known)
 	free := func(p *placed) bool {
 		return surfaceIsBelt(p.record.ItemID) && !protected[p] && !known[p] && p.owner == -1 &&
 			incoming[p] == 1 && p.input == nil && !env.densePorts.boundarySegment(p.a, p.a) &&
@@ -105,7 +112,7 @@ func (b *builder) rerouteHubFreeRuns(ctx context.Context, env *transportEnvironm
 	if active, _ := ctx.Value(hubFreeBeltShortcutsKey{}).(bool); active {
 		maxWork = 1300000
 	}
-	attempts:=min(80,max(1,maxWork/max(1,len(b.all))))
+	attempts := min(80, max(1, maxWork/max(1, len(b.all))))
 	for _, run := range runs[:min(len(runs), attempts)] {
 		if ctx.Err() != nil {
 			break
@@ -152,31 +159,46 @@ func (b *builder) rerouteHubFreeRuns(ctx context.Context, env *transportEnvironm
 	return removed
 }
 
-// protectHubCoaterBelts 以与原净空相同的三轴开区间保留喷涂机周围所有带。按坐标桶筛选后仍检查实际浮点坐标。
-func protectHubCoaterBelts(entities []*placed,protected map[*placed]bool) {
-	const reach=2.1
-	type cell struct{x,y,z int}
-	bucket:=func(p vector)cell{return cell{int(math.Floor(p.x/4)),int(math.Floor(p.y/4)),int(math.Floor(p.z/4))}}
-	near:=make(map[cell][]vector)
-	for _,entity:=range entities {
-		if entity.record.ItemID!=2313{continue}
-		p:=entity.a
-		lo,hi:=bucket(vector{x:p.x-reach,y:p.y-reach,z:p.z-reach}),bucket(vector{x:p.x+reach,y:p.y+reach,z:p.z+reach})
-		for x:=lo.x;x<=hi.x;x++ {for y:=lo.y;y<=hi.y;y++ {for z:=lo.z;z<=hi.z;z++{
-			at:=cell{x,y,z};near[at]=append(near[at],p)
-		}}}
+// protectHubCoaterBelts 职责：保护喷涂机周围所有带。使用：在改接或重采样前按坐标桶初筛。边界：按真实坐标复核三轴开区间。
+func protectHubCoaterBelts(entities []*placed, protected map[*placed]bool) {
+	const reach = 2.1
+	type cell struct{ x, y, z int }
+	bucket := func(p vector) cell {
+		return cell{int(math.Floor(p.x / 4)), int(math.Floor(p.y / 4)), int(math.Floor(p.z / 4))}
 	}
-	if len(near)==0{return}
-	for _,belt:=range entities{
-		if !surfaceIsBelt(belt.record.ItemID){continue}
-		for _,p:=range near[bucket(belt.a)]{
-			if math.Abs(belt.a.x-p.x)<reach && math.Abs(belt.a.y-p.y)<reach && math.Abs(belt.a.z-p.z)<reach{
-				protected[belt]=true;break
+	near := make(map[cell][]vector)
+	for _, entity := range entities {
+		if entity.record.ItemID != 2313 {
+			continue
+		}
+		p := entity.a
+		lo, hi := bucket(vector{x: p.x - reach, y: p.y - reach, z: p.z - reach}), bucket(vector{x: p.x + reach, y: p.y + reach, z: p.z + reach})
+		for x := lo.x; x <= hi.x; x++ {
+			for y := lo.y; y <= hi.y; y++ {
+				for z := lo.z; z <= hi.z; z++ {
+					at := cell{x, y, z}
+					near[at] = append(near[at], p)
+				}
+			}
+		}
+	}
+	if len(near) == 0 {
+		return
+	}
+	for _, belt := range entities {
+		if !surfaceIsBelt(belt.record.ItemID) {
+			continue
+		}
+		for _, p := range near[bucket(belt.a)] {
+			if math.Abs(belt.a.x-p.x) < reach && math.Abs(belt.a.y-p.y) < reach && math.Abs(belt.a.z-p.z) < reach {
+				protected[belt] = true
+				break
 			}
 		}
 	}
 }
 
+// hubPathMeters 职责：按带节点中心累计弦长。使用：估算原路线和局部窗口的米数。边界：不做整数网格近似。
 func hubPathMeters(index *denseRoutePortIndex, nodes []*placed) float64 {
 	total := 0.
 	for i := 1; i < len(nodes); i++ {
@@ -185,7 +207,9 @@ func hubPathMeters(index *denseRoutePortIndex, nodes []*placed) float64 {
 	return total
 }
 
-// replaceHubFreeRun 事务式在旧带中段腾出占用。旧链到候选验证完成之前均可原样恢复。
+// replaceHubFreeRun 职责：重建去掉独占旧带后的占用并试排横纵路线。
+// 使用：候选节点及带长均下降后提交。边界：任何失败都保留旧链、两端朝向及完整净空要求。
+// 逻辑流：1. 校验端点和旧链 => 2. 生成临时占用 => 3. 验证新链 => 4. 修改实体和路由引用。
 func (b *builder) replaceHubFreeRun(ctx context.Context, env *transportEnvironment, run hubFreeRun) (int, float64) {
 	nodes := run.nodes
 	head, tail := nodes[0], nodes[len(nodes)-1]
@@ -236,25 +260,7 @@ func (b *builder) replaceHubFreeRun(ctx context.Context, env *transportEnvironme
 	local.densePorts = index
 	index.boundary = env.densePorts.boundary
 	index.integerEdges = nil
-	var full []vector
-	var length float64
-	if b.policy.usesOrthogonalStationRoutes() {
-		full, length = local.hubOrthogonalAlternatives(head, tail, previous, next, len(nodes), run.length)
-	} else {
-		full, length = hubFreeAlternatives(&local, head, tail, previous, next, len(nodes), run.length)
-		if active, _ := ctx.Value(hubFreeBeltShortcutsKey{}).(bool); active {
-			points := make([]vector, 0, len(nodes)-1)
-			for _, node := range nodes[1:] {
-				points = append(points, node.a)
-			}
-			short, gain := local.tightenNeighborhoodRoute(ctx, points, head, tail)
-			if gain > 0 && (len(full) == 0 || len(short)+1 < len(full) ||
-				len(short)+1 == len(full) && run.length-gain < length) {
-				full = append([]vector{head.a}, short...)
-				length = run.length - gain
-			}
-		}
-	}
+	full, length := local.hubOrthogonalAlternatives(head, tail, previous, next, len(nodes), run.length)
 	if len(full) == 0 || ctx.Err() != nil {
 		return 0, 0
 	}
@@ -272,58 +278,4 @@ func (b *builder) replaceHubFreeRun(ctx context.Context, env *transportEnvironme
 	path := append(slices.Clone(run.route.path[:offset+1]), inserted...)
 	run.route.path = append(path, run.route.path[offset+len(nodes)-1:]...)
 	return len(nodes) - len(full), run.length - length
-}
-
-// hubFreeAlternatives 保持首末原朝向及坡度，比较直达、正交绕行和若干平滑过渡高度。
-func hubFreeAlternatives(env *transportEnvironment, head, tail, previous, next *placed, oldNodes int, oldLength float64) ([]vector, float64) {
-	a, c := head.a, tail.a
-	var ways [][]vector
-	ways = append(ways, []vector{a, c})
-	for _, rise := range []float64{0, 1, 2, 3, 4, 6} {
-		h := max(a.z, c.z) + rise
-		if h > env.maximum.z {
-			continue
-		}
-		dx, dy := c.x-a.x, c.y-a.y
-		// 升降在水平方向上过渡。保持段内高出至少一个水平格，不借垂直堆带。
-		for _, q := range []float64{.14, .28, .40} {
-			left, right := vector{a.x + dx*q, a.y + dy*q, h}, vector{c.x - dx*q, c.y - dy*q, h}
-			ways = append(ways, []vector{a, left, right, c})
-			for _, corner := range []vector{{left.x, right.y, h}, {right.x, left.y, h}} {
-				ways = append(ways, []vector{a, left, corner, right, c})
-			}
-		}
-	}
-	var best []vector
-	bestLength := oldLength
-	for _, way := range ways {
-		points := []vector{a}
-		length := 0.
-		for i := 1; i < len(way); i++ {
-			left, right := way[i-1], way[i]
-			horizontal := math.Hypot(right.x-left.x, right.y-left.y)
-			if horizontal < 1e-5 && math.Abs(left.z-right.z) < 1e-5 {
-				continue
-			}
-			if horizontal < .9*math.Abs(left.z-right.z) {
-				points = nil
-				break
-			}
-			dist := transportShortcutLength(transportShortcutCenter(env.densePorts, left), transportShortcutCenter(env.densePorts, right))
-			count := max(1, int(math.Ceil(dist/(denseRouteMaximumSpan-.045))))
-			length += dist
-			for j := 1; j <= count; j++ {
-				f := float64(j) / float64(count)
-				points = append(points, vector{left.x + f*(right.x-left.x), left.y + f*(right.y-left.y), left.z + f*(right.z-left.z)})
-			}
-		}
-		if len(points) < 2 || len(points) >= oldNodes || length > oldLength-.2 ||
-			len(best) > 0 && (len(best) < len(points) || len(best) == len(points) && bestLength <= length) ||
-			!transportShortcutForward(previous.a, a, points[1]) || !transportShortcutForward(points[len(points)-2], c, next.a) ||
-			!env.densePathClear(points, head, tail) {
-			continue
-		}
-		best, bestLength = points, length
-	}
-	return best, bestLength
 }

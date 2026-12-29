@@ -54,7 +54,7 @@ func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, a
 		armCapacity := exact.Zero()
 		seenArms := map[*placed]bool{}
 		for _, arm := range tap.filters {
-			if !alive[arm] || seenArms[arm] || !mainNodes[arm.input] || arm.output == nil || !surfaceIsBelt(arm.output.record.ItemID) || int(arm.record.ItemID) != 2010+b.setting.InserterLv || int(arm.record.FilterID) != group.item || arm.record.InputFromSlot != -1 || arm.record.OutputToSlot != -1 || !flyBeltReaches(arm.output, tap.route.start) {
+			if !alive[arm] || seenArms[arm] || !mainNodes[arm.input] || arm.output == nil || !surfaceIsBelt(arm.output.record.ItemID) || !arm.matchesTransport(2010+b.setting.InserterLv) || int(arm.record.FilterID) != group.item || arm.record.InputFromSlot != -1 || arm.record.OutputToSlot != -1 || !flyBeltReaches(arm.output, tap.route.start) {
 				return fail("分流臂的物料、等级、端点或有向支路错误")
 			}
 			seenArms[arm] = true
@@ -105,7 +105,7 @@ func (b *builder) validateDenseMaterialTapNetwork(group *denseMaterialNetwork, a
 		}
 		total, capacity := exact.Zero(), exact.Zero()
 		for _, arm := range source.filters {
-			if len(producer) == 0 || !alive[arm] || int(arm.record.ItemID) != 2010+b.setting.InserterLv || int(arm.record.FilterID) != group.item || !flyBeltReaches(producer[0], arm.input) || !flyBeltReaches(arm.output, source.start) {
+			if len(producer) == 0 || !alive[arm] || !arm.matchesTransport(2010+b.setting.InserterLv) || int(arm.record.FilterID) != group.item || !flyBeltReaches(producer[0], arm.input) || !flyBeltReaches(arm.output, source.start) {
 				return fail("上游独立过滤分支失去真实来源或物料身份")
 			}
 			if err := flyInserterSpanMatchesGeometry(arm); err != nil {

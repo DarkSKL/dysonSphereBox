@@ -139,6 +139,9 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 		spec("station.prepare-refinement@1", "PrepareRefinement", []workflow.Artifact{a.verified.Ref(), a.choice.Ref()}, one(a.refinement.Ref()), refinementArgs{Enabled: true}, workflow.Diagnostic),
 		spec("station.assemble-spec@1", "AssembleStationSpec", one(a.input.Ref()), []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, refinementSpecArgs{}, workflow.Transform),
 		spec("production-packing.begin-fallback@1", "BeginPackingFallback", one(a.base.Ref()), one(a.packingFallback.Ref()), emptyArgs{}, workflow.Transform),
+		spec("transport.prepare-reserve@1", "PrepareTransportReserve", one(a.approved.Ref()), one(a.reserve.Ref()), transportReserveArgs{UtilizationPercent: 95, MaxExtraPercent: 0, BudgetMS: 400}, workflow.Transform),
+		spec("transport.apply-reserve@1", "ApplyTransportReserve", []workflow.Artifact{a.approved.Ref(), a.reserve.Ref()}, one(a.geometryStages.cargoBound.Ref()), indexArgs{}, workflow.Transform),
+		spec("transport.freeze-reserve@1", "FreezeTransportReserve", one(a.geometryStages.rangeComputed.Ref()), one(a.geometry.Ref()), emptyArgs{}, workflow.Transform),
 		spec("production-packing.prepare@1", "PreparePacking", []workflow.Artifact{a.choice.Ref(), a.input.Ref(), a.packingFallback.Ref(), a.approved.Ref()}, one(a.packingSpecs.Ref()), packingPassArgs{}, workflow.Transform),
 		spec("production-packing.assemble@1", "AssemblePacking", one(a.input.Ref()), []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, packingCandidateInput{}, workflow.Transform),
 		spec("factory.select@1", "SelectValidated", []workflow.Artifact{a.verified.Ref(), a.choice.Ref()}, one(a.selected.Ref()), emptyArgs{}, workflow.Validate),
@@ -164,6 +167,12 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 	}
 	for index := range specs {
 		modeReadRequirements(a, &specs[index])
+		if specs[index].ID == "transport.freeze-reserve@1" {
+			specs[index].Consumes = one(a.geometryStages.rangeComputed.Ref())
+		}
+		if specs[index].ID == "transport.apply-reserve@1" {
+			specs[index].ReplacesConsumed = true
+		}
 		if specs[index].ID == "production-packing.prepare@1" {
 			specs[index].Reads = append(append([]workflow.Artifact(nil), specs[index].Reads...), a.connected.Ref(), a.distributor.Ref(), a.station.Ref())
 		}
@@ -193,7 +202,7 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 		distributorGroupProvider(a.distributor, a.input),
 		distributorLargeFieldProvider(a.choice),
 		distributorSurfaceProvider(a),
-		stationTrialSets(a.station),
+		stationTrialSets(a.station, a.input),
 		refinementProvider(a),
 		packingSpecProvider(a, "production-packing.candidates", func(s packingSpec, baseline core.VerifiedSnapshot) packingCandidateInput {
 			return packingCandidateInput{Specification: s, MaximumEnvelopeArea: baseline.Metrics().EnvelopeArea}
@@ -203,8 +212,9 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 			return shortBeltCandidateInput{Specification: s, MaximumEnvelopeArea: m.EnvelopeArea, MaximumBeltLengthMeters: m.TotalBeltLengthMeters,
 				MaximumFacilities: baseline.ShortBeltFacilityLimit()}
 		}),
+		transportReserveProvider(a), transportReserveCandidates(a),
 		packingAvailableProvider(a.packingSpecs),
-		indexProvider("transport.candidates", a.transportSpecs), indexProvider("surface.candidates", a.surfaceSpecs), indexProvider("connected.candidates", a.connected), indexProvider("station.candidates", a.station), indexProvider("distributor.candidates", a.distributor), indexProvider("bus.candidates", a.bus),
+		indexProvider("transport.candidates", a.transportSpecs), indexProvider("surface.candidates", a.surfaceSpecs), connectedIndexProvider(a.connected), indexProvider("station.candidates", a.station), indexProvider("distributor.candidates", a.distributor), indexProvider("bus.candidates", a.bus),
 		inputProvider("factory.production-belt-options", a.input, func(v *core.PreparedInput) ([]lineLayoutArgs, error) {
 			separate, err := v.PreferSeparateRecycleBelts()
 			if err != nil {

@@ -227,7 +227,7 @@ func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineI
 				permitTwoCoaters = permitTwoCoaters || permitSpray
 			}
 		}
-		if tracks, ok := planStandardSharedInputs(p, r, b.setting, permitSpray, permitTwoCoaters); ok {
+		if tracks, ok := planStandardRowTracks(p, r, b.setting, permitSpray, permitTwoCoaters, b.policy); ok {
 			if usesFoundryCore(b.generationCtx) && tracks.sprayPrefix > 0 {
 				tracks.sprayPrefix = 2
 			}
@@ -241,7 +241,7 @@ func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineI
 	l := &line{recipe: r, info: p}
 	ports := foundationPorts
 	if !useFoundationPorts {
-		ports = planMachineInserters(p, r, b.setting, count)
+		ports = planDirectMachineInserters(p, r, b.setting, count, b.policy)
 	}
 	if labSevenPorts(p, r) && count > ports.layers {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "七物料研究站单元必须按实际堆叠能力拆列"}

@@ -24,6 +24,9 @@ func (b *builder) validateFlyPathEndpoints(points []vector, link, target, splitt
 	if len(points) < 2 || len(points) > 4096 {
 		return &blueprint.Error{Code: "GEN_E_ROUTE", Message: "配送接驳路径为空或超过单路4096格候选预算"}
 	}
+	if b.setting.DisableVerticalBelts && !conveyorTemplateGradeClear(points) {
+		return &blueprint.Error{Code: "GEN_E_ROUTE", Message: "配送接驳在现有水平行程内无法满足坡度限制"}
+	}
 	catalog, err := placement.LoadCatalog()
 	if err != nil {
 		return err

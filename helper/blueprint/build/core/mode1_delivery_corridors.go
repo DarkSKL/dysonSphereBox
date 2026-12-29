@@ -26,6 +26,10 @@ func (b *builder) prepareDenseOutputCorridors(ctx context.Context, groups []*mod
 		index.addBeltSpan(p)
 	}
 	handoff := math.Floor(b.denseBoundary.levelLimitX) + 1
+	if b.directCapacityGrid() && b.polarFrame != nil {
+		// 同列多排时，原料带会先接入厂区。把地面出口直接铺到接口区末列，避免途中被原料接头包围。
+		handoff = math.Floor(b.denseBoundary.maximumX)
+	}
 	for _, g := range groups {
 		endpoint := g.head
 		if g.entry != nil {

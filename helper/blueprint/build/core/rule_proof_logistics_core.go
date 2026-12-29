@@ -10,6 +10,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/helper/transport"
 	"DysonSphereBox/utils/exact"
 )
 
@@ -84,10 +85,10 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof statio
 				}
 				index, alive := indices[arm]
 				if !alive || len(arm.record.Parameters) != 1 ||
-					arm.record.ItemID != int16(2010+b.setting.InserterLv) || int(arm.record.FilterID) != route.edge.ItemID {
+					!arm.matchesTransport(2010+b.setting.InserterLv) || int(arm.record.FilterID) != route.edge.ItemID {
 					return nil, nil, transportAllocationError(route.edge, route.rate, "单机路线缺少最终实际臂")
 				}
-				lane.capacity = exact.MinCap(lane.capacity, inserterCapacityPerMinute(b.setting.InserterLv, int(arm.record.Parameters[0])))
+				lane.capacity = exact.MinCap(lane.capacity, inserterCapacityPerMinute(int(arm.record.ItemID)-2010, int(arm.record.Parameters[0])))
 				lane.BuildingIndices = append(lane.BuildingIndices, index)
 			}
 			if !exact.IsPositive(lane.capacity) || exact.Cmp(route.rate, lane.capacity) > 0 {
@@ -248,7 +249,47 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof statio
 	if plan := b.mode1Deliveries; plan != nil {
 		summary.Checks = append(summary.Checks, LogisticsCheck{RuleID: "left-boundary-shared-deliveries", Status: "passed", Message: fmt.Sprintf("%d条对外规范份额按物品及所选带实际毛容量合并为%d根独立西向交付带；已核对真实来源、共享尾链、原料隔离及聚合净产量标注", len(plan.identities), len(plan.groups))})
 	}
+	if b.setting.EconomizeTransport {
+		if err := b.limitReducedLanes(); err != nil {
+			return nil, nil, err
+		}
+	}
 	return sharedBeltRates, edgeTotals, nil
+}
+
+// limitReducedLanes 职责：把已降档的传送带容量反馈给真实路线。使用：同一物料整组换档后，按每条路线最慢带更新能力及负载。
+// 边界：不改独立的塔端堆叠认证，不抬高原有容量，不接受以超额负荷换取省料。
+func (b *builder) limitReducedLanes() error {
+	var levels [4]materialRate
+	for k := range b.logistics.Lanes {
+		lane := &b.logistics.Lanes[k]
+		for _, i := range lane.BuildingIndices {
+			if i < 0 || i >= len(b.all) || b.all[i] == nil {
+				return ruleProofError("省料后的实体路线引用无效")
+			}
+			a := b.all[i]
+			if !a.transportReduced || !surfaceIsBelt(a.record.ItemID) {
+				continue
+			}
+			level := int(a.record.ItemID) - 2000
+			if levels[level] == nil {
+				cap, err := transport.BeltCapacityRat(level)
+				if err != nil {
+					return err
+				}
+				levels[level] = cap
+			}
+			cap := levels[level]
+			if !exact.IsPositive(lane.rate) || exact.Cmp(lane.rate, cap) > 0 {
+				return ruleProofError("省料后实体路线超过实际单带容量")
+			}
+			if exact.Cmp(lane.capacity, cap) > 0 {
+				lane.capacity = cap
+				lane.utilization = exact.MustQuo(lane.rate, cap)
+			}
+		}
+	}
+	return nil
 }
 
 // checkLogisticsSharedCapacity 职责：检查已聚合真实带负载；使用：共享容量规则；边界：不重新生成路线或更改等级。
@@ -272,12 +313,25 @@ func checkLogisticsSharedCapacity(b *builder, rates map[*placed]materialRate, pr
 		if exact.Cmp(rate, maxShared) > 0 {
 			maxShared = rate
 		}
-		if exact.Cmp(rate, summary.beltCapacity) > 0 {
+		capacity, level := summary.beltCapacity, summary.BeltLevel
+		if belt.transportBase != 0 && surfaceIsBelt(belt.record.ItemID) {
+			level = int(belt.record.ItemID) - 2000
+			actual, err := transport.BeltCapacityRat(level)
+			if err != nil {
+				return err
+			}
+			capacity = actual
+		}
+		if exact.Cmp(rate, capacity) > 0 {
 			index := indices[belt]
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("共享传送带 %d 承载 %.6f/min，超过等级 %d 单带容量 %.6f/min", index, exact.Float64(rate), summary.BeltLevel, exact.Float64(summary.beltCapacity))}
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("共享传送带 %d 承载 %.6f/min，超过等级 %d 单带容量 %.6f/min", index, exact.Float64(rate), level, exact.Float64(capacity))}
 		}
 	}
-	summary.Checks = append(summary.Checks, LogisticsCheck{RuleID: "shared-belt-capacity", Status: "passed", Message: fmt.Sprintf("逐实体传送带聚合合流与过滤支路流量；最大共享负载 %.3f/min，不超过等级 %d 容量 %.3f/min", exact.Float64(maxShared), summary.BeltLevel, exact.Float64(summary.beltCapacity))})
+	message := fmt.Sprintf("逐实体传送带聚合合流与过滤支路流量；最大共享负载 %.3f/min，不超过等级 %d 容量 %.3f/min", exact.Float64(maxShared), summary.BeltLevel, exact.Float64(summary.beltCapacity))
+	if b.setting.EconomizeTransport || exact.Cmp(maxShared, summary.beltCapacity) > 0 {
+		message = fmt.Sprintf("已按每段传送带实际档位复核合流与过滤支路，最大共享负载 %.3f/min。", exact.Float64(maxShared))
+	}
+	summary.Checks = append(summary.Checks, LogisticsCheck{RuleID: "shared-belt-capacity", Status: "passed", Message: message})
 	if len(proof.routes) > 0 {
 		summary.Checks = append(summary.Checks, LogisticsCheck{RuleID: "station-dedicated-input-stacks", Status: "passed", Message: fmt.Sprintf("%d个专用塔出带口和%d条实体带按逐段满负荷货包及计划件数复核，机器出货和未认证带仍用单层额定", len(proof.routes), len(proof.beltRate))})
 	}
@@ -374,9 +428,6 @@ func measureLogisticsLayout(b *builder, records []blueprint.Building, areas []bl
 	summary.Metrics.LaneCount = len(summary.Lanes)
 	if err := updateBeltConnectionMetrics(&summary.Metrics, records); err != nil {
 		return err
-	}
-	if b.policy.usesOrthogonalStationRoutes() {
-		summary.Metrics.stationDiagonalRuns = stationDiagonalRuns(records)
 	}
 	return nil
 }

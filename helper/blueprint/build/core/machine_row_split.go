@@ -57,7 +57,7 @@ func standardRowCounts(p productionLine, r quant.Recipe, setting Setting, counts
 	pairedLimit := 0
 	smallestPair := 4
 	if !policy.separateBelts {
-		if plan, ok := planStandardSharedTracks(p, r, setting); ok {
+		if plan, ok := planStandardRowTracks(p, r, setting, false, false, policy); ok {
 			pairedLimit = 2 * columns
 			if len(plan.ports) == 3 && float64(columns-1)*pitch+1 > maxSpan {
 				pairedLimit--
@@ -81,7 +81,7 @@ func standardRowCounts(p productionLine, r quant.Recipe, setting Setting, counts
 			limit = pairedLimit
 		}
 		if p.MachineType == 6 {
-			ports := planMachineInserters(p, r, setting, count)
+			ports := planDirectMachineInserters(p, r, setting, count, policy)
 			if ports.capacityError != nil {
 				return 0, ports.capacityError
 			}
@@ -109,7 +109,7 @@ func (b *builder) connectedCapacityGroups(p productionLine, r quant.Recipe, dens
 		b.policy.neighborPacking && b.policy.sharedSupply && !b.policy.separateBelts &&
 		b.denseSpatial && b.denseMaxSpan > 0 && !b.denseStreetCandidate && p.MachineCount > limit {
 		rack, hasRack := planShortMachineRack(p, r, b.setting, b.policy)
-		_, tracks := planStandardSharedTracks(p, r, b.setting)
+		_, tracks := planStandardRowTracks(p, r, b.setting, false, false, b.policy)
 		if hasRack && rack.paired || tracks && limit >= 3 {
 			return lineCountsWithinRows(p, r, b.setting, false, min(10000, 2*limit))
 		}

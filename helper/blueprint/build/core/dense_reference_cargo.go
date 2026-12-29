@@ -222,7 +222,7 @@ func (b *builder) rebindReferenceCargo(ctx context.Context, encoding *surfaceEnc
 		r.LocalOffset.Y = float32(float64(r.LocalOffset.Y) + delta.y)
 		r.LocalOffset.Z = float32(float64(r.LocalOffset.Z) + delta.z)
 		if encoding.relocation != nil {
-			r.LocalOffset, r.Yaw = encoding.relocation.mapPoint(r.LocalOffset, r.Yaw)
+			r.LocalOffset, r.Yaw = encoding.relocation.mapBlockPoint(r.LocalOffset, r.Yaw, anchor.stripBlock)
 		}
 		targetRecords[n] = r
 	}

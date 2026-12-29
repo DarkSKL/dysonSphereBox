@@ -7,7 +7,9 @@ import "math"
 
 // transportGoalProofMemo 职责：保留一次布线的可复用端点证明；使用：原始和备用前缀；边界：完整候选之间不共享可变占位。
 type transportGoalProofMemo struct {
-	entries     map[transportGoalProofKey]transportGoalProof
+	entries map[transportGoalProofKey]transportGoalProof
+	// closed 职责：保存上次穷尽的反向区域；使用：同一物理路线的相邻前缀复验；边界：只保存一份，不跨占位版本。
+	closed      *transportClosedDomain
 	calls, hits int
 }
 

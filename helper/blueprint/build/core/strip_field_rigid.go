@@ -39,6 +39,7 @@ func (b *builder) packTighterStripField(ctx context.Context, group *builder, cou
 	if err != nil {
 		return false, err
 	}
+	fixed := newStripSeamStatic(group)
 	for _, candidate := range options {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -56,11 +57,15 @@ func (b *builder) packTighterStripField(ctx context.Context, group *builder, cou
 			poses[i] = stripFieldGroupPose{group: group, x: s, y: t, turn: turn}
 		}
 		// 相邻组是必要条件。每种方向的下一道接缝也先于整场检查。
+		alternate := count > 2 && (candidate.offset != 0 || candidate.alternating)
+		if fixed.collides(ctx, poses[:2]) || alternate && fixed.collides(ctx, poses[1:3]) {
+			continue
+		}
 		if err := local.placeStripFieldGroups(ctx, poses[:2]); err != nil {
 			continue
 		}
 		local.all, local.machineLines, local.stationLinks = nil, nil, nil
-		if count > 2 && (candidate.offset != 0 || candidate.alternating) {
+		if alternate {
 			if err := local.placeStripFieldGroups(ctx, poses[1:3]); err != nil {
 				continue
 			}

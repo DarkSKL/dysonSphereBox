@@ -185,6 +185,7 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 		}
 		return candidate.buildDenseStationBoundaries(ctx, config, spec.LinearTowers)
 	}
+	ctx = candidate.prepareConveyorRows(ctx)
 	limits, err := candidate.stationLayoutHeightCandidates(ctx, req, dataset, spec)
 	if err != nil {
 		return err

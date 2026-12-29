@@ -222,7 +222,7 @@ func (b *builder) validateProductionBuffers() error {
 			if !surfaceIsBelt(node.record.ItemID) && node.record.ItemID != 2020 {
 				return fail("主出货路径经过库存或分拣器")
 			}
-			if surfaceIsBelt(node.record.ItemID) && node.record.ItemID != int16(2000+b.setting.BeltLv) {
+			if surfaceIsBelt(node.record.ItemID) && !node.matchesTransport(2000+b.setting.BeltLv) {
 				return fail("主带等级被缓存降档")
 			}
 			if node.record.ItemID == 2020 {

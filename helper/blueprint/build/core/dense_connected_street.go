@@ -287,11 +287,12 @@ func (b *builder) reserveDenseConnectedStreetPower(ctx context.Context, assembly
 
 // commitDenseConnectedStreets 职责：在真实辅助线完成后提交附件和最终出货干线；使用：mode1裁剪及供电前；边界：未接上的喷涂或监测宿主不能通过构造期检查冒充完整结果。
 func (b *builder) commitDenseConnectedStreets() error {
+	var proof denseStreetProof
 	for _, work := range b.denseConnectedStreets {
 		for index, route := range work.routes {
 			work.assembly.links[index].path = append([]*placed{}, route.path...)
 		}
-		if err := b.commitDenseStreetAccessories(work.assembly); err != nil {
+		if err := b.commitDenseStreetAccessories(&proof, work.assembly); err != nil {
 			return err
 		}
 		for _, feedback := range work.feedbacks {

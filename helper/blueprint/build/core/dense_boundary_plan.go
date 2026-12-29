@@ -20,13 +20,24 @@ type denseBoundaryLayout struct {
 	handoffX, maximumX float64
 	// staggerInputs 让叠放的原料口在不同列交给寻路器，保持各自槽高。
 	staggerInputs bool
+	// parallelRails 职责：标记输入与输出各自同轴的独立分栏。使用：接入坡道与跨列供电净空。边界：只在整批接口可保留实际行距时启用。
+	parallelRails bool
+	// parallelPower 职责：标记接线后还需按全场补电的分栏。使用：优先预留电塔净空。边界：关闭供电或已预装电塔时只按现有实物试接。
+	parallelPower bool
+	// capacityGrid 职责：标记整排边界。使用：单标签搜索保留连续带段代价。边界：不改变其他候选。
+	capacityGrid bool
+	// gradeCrossing 职责：标记大型单工序的限坡接线。使用：仅在首次低层路线穿带时继续比较。边界：不改变原有机排或初始窗口。
+	gradeCrossing bool
+	// rampCrossing 职责：标记允许陡坡的单路直连。使用：遇到升降段穿带时比较沿主轴升降。边界：只对已选的双折高架比较一次。
+	rampCrossing bool
 	// levelLimitX 职责：划定三层平直接口末端；使用：接口之后允许在模型盒外升降接入厂内线路；边界：整个 maximumX 以西仍禁止独立带段交叉。
 	levelLimitX                  float64
 	minimumX, minimumY, maximumY float64
 	outputs                      map[*transportRoute]vector
 }
 
-// planDenseBoundaries 职责：先保留就近地面输出，再按消费者纬向位置匹配三层输入槽；使用：原料位置草案完成后；边界：不使用已拉长的旧入口 y 作为目标，容量不足明确失败。
+// planDenseBoundaries 职责：安排直连边界的真实接口。使用：原料草案完成后。
+// 边界：有向候选优先联合安排地面口，不能全部落地时仍按原三层容量和地面隔离要求分配。
 func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, low, high vector) ([]vector, error) {
 	groups, err := b.planMode1DeliveryGroups(ctx)
 	if err != nil {
@@ -43,7 +54,13 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	// 实体原点外仍有模型盒；在盒外结束三层接口，留下厂内接驳升降空间，不能将低层接口硬贴到机器侧面。
 	handoff := math.Floor(low.x) - 4
 	left = min(left, handoff-3)
-	plan := &denseBoundaryLayout{handoffX: handoff, levelLimitX: handoff + .5, maximumX: math.Floor(low.x) - .5, minimumX: left, minimumY: bottom, maximumY: top, outputs: make(map[*transportRoute]vector)}
+	// 分栏的交付带头止于交接列以东一格。组件完整供需已经逐行核实，紧排只需保留共同西界至带头的两节水平接线。
+	// 输入端仍按原槽位和高度错开，后续坡道接入的起点不变。未通过真实分栏时不得使用这条边界。
+	if options := productionPackingOptions(ctx); b.standardPairColumns && options.RefineStandardColumns && options.CompactPorts {
+		left = handoff - 1
+	}
+	grade, ramp := b.directBoundaryChecks(ctx)
+	plan := &denseBoundaryLayout{capacityGrid: b.directCapacityGrid(), gradeCrossing: grade, rampCrossing: ramp, handoffX: handoff, levelLimitX: handoff + .5, maximumX: math.Floor(low.x) - .5, minimumX: left, minimumY: bottom, maximumY: top, outputs: make(map[*transportRoute]vector)}
 	if b.polarFrame != nil {
 		bottom, top, err = b.mode1NativeMonitoredBoundaryRows(ctx, bottom, top)
 		if err != nil {
@@ -56,12 +73,22 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	}
 	pitch := 2.
 	rows := int((top-bottom)/pitch) + 1
-	if !b.setting.EnableFlowMonitor && (len(groups) > rows || denseBoundaryLevels*rows-len(groups) < len(positions)) {
+	// 分栏已经按独立出货槽错开了真实机排。厂界沿用相同行距，输入槽仍按层和原有避让规则匹配。
+	if !b.setting.EnableFlowMonitor && (b.standardPairColumns || b.policy.connectedRows.preferGroundSlots || len(groups) > rows || denseBoundaryLevels*rows-len(groups) < len(positions)) {
 		pitch = 1
 		rows = int(top-bottom) + 1
 	}
 	if len(groups) > rows || len(positions) > denseBoundaryLevels*rows-len(groups) {
 		return nil, &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: fmt.Sprintf("当前工厂高度最多容纳%d条独立原料带（三层），实际需要%d条；请提高带等级或使用物流设施", max(0, denseBoundaryLevels*rows-len(groups)), len(positions))}
+	}
+	if conveyorPlanning(ctx) {
+		result, e := b.matchWestGroundBoundary(ctx, groups, len(positions), plan, bottom, top, pitch)
+		if e != nil {
+			return nil, e
+		}
+		if result != nil {
+			return b.bindDenseBoundary(ctx, plan, result, low.x)
+		}
 	}
 	reserved := make(map[int]bool)
 	outputRows := make(map[int]bool)
@@ -99,6 +126,7 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 		}
 		plan.outputs[group.members[0]] = vector{left, bottom + float64(chosen)*pitch, 0}
 	}
+	parallel := b.standardPairColumns && pitch == 1 && len(positions) == len(groups)
 	desired := append([]vector(nil), positions...)
 	index := 0
 	for _, route := range b.transportRoutes {
@@ -108,6 +136,7 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 		if index >= len(desired) {
 			return nil, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "原料接口草案与真实路线数量不一致"}
 		}
+		parallel = parallel && route.end != nil && route.end.a.y >= bottom && route.end.a.y <= top
 		desired[index].x = left
 		if route.end != nil {
 			desired[index].y = min(top, max(bottom, route.end.a.y))
@@ -117,14 +146,28 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	if index != len(desired) {
 		return nil, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "原料接口草案与真实路线数量不一致"}
 	}
+	if parallel && standardPairInputRows(desired) {
+		// 独立进料与交付带相差半格，若把二者都取整会使每条原料线全长偏斜。保留实际进料纬线，交付继续走地面。
+		for i := range desired {
+			desired[i].z = 2
+		}
+		plan.parallelRails = true
+		plan.parallelPower = b.connectedGlobalPower && (b.setting.NeedPower == nil || *b.setting.NeedPower)
+		return b.bindDenseBoundary(ctx, plan, desired, low.x)
+	}
 	result, err := matchDenseBoundarySlots(ctx, desired, bottom, pitch, rows, reserved)
 	if err != nil {
 		return nil, err
 	}
+	return b.bindDenseBoundary(ctx, plan, result, low.x)
+}
+
+// bindDenseBoundary 职责：登记地面短带或分层接驳。使用：全部位置确定后。边界：继续使用原有物理占位和最终带段校验。
+func (b *builder) bindDenseBoundary(ctx context.Context, plan *denseBoundaryLayout, result []vector, left float64) ([]vector, error) {
 	for _, point := range result {
 		plan.staggerInputs = plan.staggerInputs || point.z > 0
 	}
-	if err := b.compactDenseGroundBoundary(ctx, plan, result, low.x); err != nil {
+	if err := b.compactDenseGroundBoundary(ctx, plan, result, left); err != nil {
 		return nil, err
 	}
 	b.denseBoundary = plan
@@ -327,7 +370,7 @@ func (b *builder) fitsDenseGroundBoundary(ctx context.Context, index *denseRoute
 		}
 	}
 	_, high := bounds(b.all)
-	env := transportEnvironment{densePorts: index,
+	env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index,
 		minimum: vector{plan.minimumX, plan.minimumY - 8, 0},
 		maximum: vector{math.Ceil(high.x) + 8, plan.maximumY + 8, transportMaxHeight}}
 	if b.polarFrame != nil {
@@ -412,4 +455,27 @@ func matchDenseBoundarySlots(ctx context.Context, desired []vector, bottom, pitc
 		}
 	}
 	return result, nil
+}
+
+// directBoundaryChecks 职责：按实际请求和可用装备选择大型独立机排的穿带复查。
+// 使用：直连边界冻结时，限坡接头比较完整高度，允许陡坡时只比较双折高架。
+// 边界：两种候选互斥，整排专用装箱和非独立工序沿用原策略。
+func (b *builder) directBoundaryChecks(ctx context.Context) (grade, ramp bool) {
+	machines, _ := ctx.Value(generationWorkloadKey{}).(int)
+	if !b.singleDenseLane(1) || !b.policy.search.largeDenseLane(machines) {
+		return false, false
+	}
+	return b.setting.DisableVerticalBelts, !b.setting.DisableVerticalBelts
+}
+
+// singleDenseLane 职责：识别单进单出的独立密铺机排。使用：直连边界和配送端口的适用性检查。
+// 边界：不扩大模式、工序、辅助功能或给定产量。
+func (b *builder) singleDenseLane(mode int) bool {
+	if b.policy == nil || b.policy.mode != mode || b.policy.density != densityDense || b.policy.separateBelts ||
+		b.setting.UseMixed || b.setting.EnableFlowMonitor || b.setting.EnableIntermediateBuffer || b.flowGraph == nil ||
+		len(b.flowGraph.ProductionOrder) != 1 || len(b.flowGraph.Edges) != 2 {
+		return false
+	}
+	a, c := b.flowGraph.Edges[0].FlowKind, b.flowGraph.Edges[1].FlowKind
+	return a == "external-input" && c == "target-output" || c == "external-input" && a == "target-output"
 }

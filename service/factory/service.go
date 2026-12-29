@@ -239,9 +239,9 @@ func (s *Service) Generate(req build.Request) (response contract.GenerateRespons
 		generationContext = factoryHelper.GenerationContext(ctx, req.TaskID)
 	}
 	if writer != nil {
-		generationContext = build.WithWorkflowStart(generationContext, func(graph workflow.PlanDescription) error {
+		generationContext = build.WithWorkflowSource(generationContext, func(source workflow.DescriptionSource) error {
 			boundWorkflow = true
-			_ = writer.BindPlan(graph)
+			_ = writer.BindSource(source)
 			return nil
 		})
 		generationContext = build.WithWorkflowTracking(generationContext, writer.Append)

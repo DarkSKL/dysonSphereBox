@@ -174,6 +174,22 @@ func (b *builder) trimConnectedTails() error {
 	for _, route := range physicalOutputs {
 		route.sharedPath = keep(route.sharedPath)
 	}
+	// 共享货路同步职责：保持源前缀和已复制给消费者的公共段一致。
+	// 使用：提交共享供料后裁尾。边界：只同步已移除的实体，保留各消费者的输入负载和真实主路。
+	// 逻辑流：1. 跳过没有消费者的来源 => 2. 找到已删除实体 => 3. 重建这一来源的公共前缀。
+	if plan := b.denseMaterialNetworks; plan != nil && plan.committed && len(removed) > 0 {
+		for source, members := range plan.members {
+			if source == nil || len(members) == 0 {
+				continue
+			}
+			for _, node := range source.sharedPath {
+				if removed[node] {
+					source.sharedPath = keep(source.sharedPath)
+					break
+				}
+			}
+		}
+	}
 	b.all = keep(b.all)
 	return nil
 }

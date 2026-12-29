@@ -199,8 +199,13 @@ func (b *builder) buildStripFurnaceRows(ctx context.Context, stage stripSourceSt
 	local.owner = -1
 	x := coaterX - 1
 	leadY := -2 * g.railOffset
+	rise := vector{x, -.9, 1}
+	if b.setting.DisableVerticalBelts {
+		// 两节均分一层高度。首个塔口接入点和喷涂机供剂端不移动。
+		rise = vector{x, (leadY + stripFurnaceInletLead) / 2, .5}
+	}
 	dose := local.byPath([]vector{
-		{x, leadY, 0}, {x, leadY + stripFurnaceInletLead, 0}, {x, -.9, 1},
+		{x, leadY, 0}, {x, leadY + stripFurnaceInletLead, 0}, rise,
 		{x, 0, 1}, {x, g.middleGap, 1}, {x, g.middleGap + tail, 1},
 	})
 	for _, belt := range dose {

@@ -61,6 +61,10 @@ func (b *builder) compactPeriodicNearTurns(ctx context.Context) {
 			}
 			for length := len(candidates); length >= 3; length-- {
 				a, c := first.a, candidates[length-1].a
+				if conveyorSkew(a, c) > 0 {
+					continue
+				}
+
 				dx, dy, dz := c.x-a.x, c.y-a.y, c.z-a.z
 				height := 1 + (max(a.z, c.z)+1)*1.3333333/200
 				distance := math.Hypot(math.Hypot(dx*longitude, dy)*planarGridLength*height, dz*1.3333333)

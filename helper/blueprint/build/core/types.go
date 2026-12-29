@@ -17,6 +17,12 @@ type Setting struct {
 	BeltLv int `json:"beltLv"`
 	// InserterLv 职责：保存分拣器等级；使用：布局约束；边界：不修改全局设置。
 	InserterLv int `json:"inserterLv"`
+	// DisableVerticalBelts 职责：限制传送带坡度。使用：未解锁垂直输送时开启。边界：缺省关闭，独立于带速、等级锁和布局密度。
+	DisableVerticalBelts bool `json:"disableVerticalBelts,omitempty"`
+	// LockTransportLevels 职责：限制运输设备不超过所选等级。使用：尚未解锁上级设备或需要固定档位时开启。边界：保持密铺错位和同档布局搜索，容量不足时返回原有错误。
+	LockTransportLevels bool `json:"lockTransportLevels,omitempty"`
+	// EconomizeTransport 职责：请求满载上界允许的低档运输件。使用：获选整图上单独试算。边界：缺省关闭，锁定等级时不生效。
+	EconomizeTransport bool `json:"economizeTransport,omitempty"`
 	// MaxLays 职责：保存研究站层数；使用：布局约束；边界：不修改全局设置。
 	MaxLays int `json:"maxLays"`
 	// NeedPower 职责：保存是否创建供电；使用：布局约束；边界：不修改全局设置。

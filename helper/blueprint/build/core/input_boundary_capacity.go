@@ -15,9 +15,18 @@ import (
 // parallelFactoryImports 职责：从真实原矿或外部供给识别需要多带并行的原料；使用：选择先在原生窗口试算的配送工厂；
 // 边界：只影响已授权窗口的顺序，不能改带档位、选区或缩减后续规格。
 func parallelFactoryImports(req Request) bool {
+	return parallelFactoryImportsAtLeast(req, 2)
+}
+
+// parallelFactoryImportsAtLeast 职责：判定单种原料是否需要至少给定数量的并行入口。
+// 使用：大厂几何试装排序。边界：至少两带，整带等值不增加入口，不跨物料相加，也不调整运输等级。
+func parallelFactoryImportsAtLeast(req Request, lanes int) bool {
 	capacity, err := transport.BeltCapacityRat(req.Setting.BeltLv)
 	if err != nil {
 		return false
+	}
+	if lanes > 2 {
+		capacity = exact.Mul(capacity, exact.Int(int64(lanes-1)))
 	}
 	for _, item := range req.Plan.RawInputs {
 		amount, err := quant.ItemRateExact(item)

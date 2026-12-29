@@ -7,6 +7,17 @@ import "math"
 
 // transportHeuristicGoals 职责：保留足以计算相同代价及长度下界的目标下标；使用：大量不同高度接驳点共享平面坐标时；边界：同一平面格的势能相同，垂直松弛距离为 1.5 倍高度差，严格比较不添加容差。
 func transportHeuristicGoals(goals []transportDestination) []int {
+	return reduceTransportHeuristicGoals(goals, false)
+}
+
+// reduceTransportHeuristicGoals 职责：只剔除距离和节数都不会改变下界的同列目标。
+// 使用：缓坡到达另一层还要经过水平格，正常规划允许原地升降。
+// 边界：不合并候选的真实路径、来向和入口权限。
+func reduceTransportHeuristicGoals(goals []transportDestination, limited bool) []int {
+	rate, steps := 1.5, 1.
+	if limited {
+		rate, steps = 3.5, 2
+	}
 	indices := make([]int, 0, len(goals))
 	columns := make(map[[2]float64][]int)
 	for i, goal := range goals {
@@ -21,7 +32,7 @@ func transportHeuristicGoals(goals []transportDestination) []int {
 			}
 			other := goals[j]
 			height := math.Abs(candidate.point.z - other.point.z)
-			if other.cost+1.5*height <= candidate.cost && other.length <= candidate.length-int(math.Ceil(height)) {
+			if other.cost+rate*height <= candidate.cost && other.length <= candidate.length-int(math.Ceil(steps*height)) {
 				// 完全相等时保留原来的第一项，避免相互支配导致集合为空。
 				if height != 0 || other.cost < candidate.cost || other.length < candidate.length || j < i {
 					dominated = true

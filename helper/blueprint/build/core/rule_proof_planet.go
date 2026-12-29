@@ -17,7 +17,7 @@ func executePlanetRule(ctx context.Context, kind RuleKind, req Request, encoding
 	case RulePastedSlots:
 		return 0, validatePastedConnections(ctx, records)
 	case RuleBeltDistance:
-		return 0, encoding.validateBeltDistancesContext(ctx, records)
+		return 0, encoding.validateBeltConnections(ctx, records, req.Setting.DisableVerticalBelts)
 	case RuleStaticColliders:
 		return 0, encoding.validateStaticColliders(ctx, records)
 	case RuleTankPorts:
@@ -64,10 +64,16 @@ func (encoding *surfaceEncoding) validateInserterGeometry(ctx context.Context, r
 	if err != nil {
 		return err
 	}
-	return checkInserterBoxConflicts(ctx,boxes)
+	return checkInserterBoxConflicts(ctx, boxes)
 }
 
-func checkInserterBoxConflicts(ctx context.Context,boxes []placement.OwnedBox)error{
+// checkInserterBoxConflicts 职责：核验分拣器动态占用。使用：普通几何检查。边界：未订阅冲突编号的调用者沿用原诊断。
+func checkInserterBoxConflicts(ctx context.Context, boxes []placement.OwnedBox) error {
+	return checkInserterBoxPair(ctx, boxes, nil)
+}
+
+// checkInserterBoxPair 职责：一次碰撞查询同时提供诊断和可选的实体编号。使用：普通塔场下一纬度可精确复验。边界：失败或取消时不把部分数据当成冲突见证。
+func checkInserterBoxPair(ctx context.Context, boxes []placement.OwnedBox, pair *[2]int) error {
 	left, right, statistics, err := placement.FirstConflictWithStatistics(ctx, boxes)
 	recordPerformanceCollision(ctx, "inserterBuildColliders", statistics.CandidatePairs, statistics.NarrowPhaseChecks)
 	if err != nil {
@@ -77,6 +83,9 @@ func checkInserterBoxConflicts(ctx context.Context,boxes []placement.OwnedBox)er
 		return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 	}
 	if left >= 0 {
+		if pair != nil {
+			*pair = [2]int{left, right}
+		}
 		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("分拣器动态建造盒冲突：建筑 %d 与建筑 %d", left, right)}
 	}
 	return nil

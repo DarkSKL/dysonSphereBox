@@ -14,11 +14,13 @@ import (
 
 // selection 职责：保存一个被执行的具名候选规格；使用：只读比较及诊断；边界：不持有装配器，不控制调度。
 type selection struct {
-	Family      string
-	Connected   core.ConnectedCandidateSpec
-	Station     core.StationCandidateSpec
-	Distributor core.DistributorCandidateSpec
-	Bus         core.BusCandidateSpec
+	Family string
+	// OriginalPosition 职责：保留直连窗口内原始的一基次序。使用：重排后的几何完全同分时裁决。边界：不跨窗口比较或改写候选身份。
+	OriginalPosition int
+	Connected        core.ConnectedCandidateSpec
+	Station          core.StationCandidateSpec
+	Distributor      core.DistributorCandidateSpec
+	Bus              core.BusCandidateSpec
 }
 
 // selectedFactory 职责：封闭获选验证产物；使用：最终发布和编码；边界：策略及其版本仍由candidate.specification槽保留，不重复携带可写规格。
@@ -47,6 +49,7 @@ type artifacts struct {
 	distributor     workflow.ArtifactKey[[]core.DistributorCandidateSpec]
 	bus             workflow.ArtifactKey[[]core.BusCandidateSpec]
 	choice          workflow.ArtifactKey[selection]
+	reserve         workflow.ArtifactKey[core.TransportRefinement]
 	packingSpecs    workflow.ArtifactKey[[]packingSpecArgs]
 	packingFallback workflow.ArtifactKey[bool]
 	geometry        workflow.ArtifactKey[core.GeometrySnapshot]
@@ -177,6 +180,9 @@ func newArtifacts() (artifacts, error) {
 		return a, err
 	}
 	if a.choice, err = addArtifact(&a.all, "candidate.specification", cloneValue[selection], valueBytes[selection], false); err != nil {
+		return a, err
+	}
+	if a.reserve, err = addImmutableArtifact(&a.all, "transport.reserve-plan", func(v core.TransportRefinement) int64 { return v.EstimatedBytes() }, true); err != nil {
 		return a, err
 	}
 	if a.packingSpecs, err = addArtifact(&a.all, "search.production-packing", cloneValue[[]packingSpecArgs], valueBytes[[]packingSpecArgs], true); err != nil {

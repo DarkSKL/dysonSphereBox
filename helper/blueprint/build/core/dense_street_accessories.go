@@ -51,7 +51,7 @@ type denseStreetAssembly struct {
 
 // buildDenseStreetAccessories 职责：保留真实喷涂/监测配置构建核心和独立附件；使用：无附件时也可裁剪单容量组；边界：至少两台机器，返回时内部链尚待真实接驳。
 func (b *builder) buildDenseStreetAccessories(ctx context.Context, p productionLine, r quant.Recipe, counts []int) (*denseStreetAssembly, error) {
-	street, err := b.selectDenseStreet(ctx, p, r, counts, true)
+	street, err := b.selectDenseStreet(ctx, p, r, counts)
 	if err != nil {
 		return nil, err
 	}
@@ -270,21 +270,21 @@ func (b *builder) detachDenseStreetAccessories(l *line, group int) ([]*denseStre
 }
 
 // rebindDetachedStreetCargo 职责：在附件尚未接回的构造阶段只证明真实cargo几何；使用：核心周期/相位试探；边界：保留coater指针且不写喷涂通过诊断，提交接驳后必须执行完整喷涂顺序和最终重绑。
-func (b *builder) rebindDetachedStreetCargo(ctx context.Context, records []blueprint.Building) error {
+func (b *builder) rebindDetachedStreetCargo(ctx context.Context, records []blueprint.Building, indices map[*placed]int) error {
 	if len(records) != len(b.all) {
 		return &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "附件构造期记录与实体数量不一致"}
 	}
 	world := make([]density.CargoPoint, len(b.all))
-	indices := map[*placed]int{}
-	byIndex := map[int32]*placed{}
+	arms := 0
 	for i, entity := range b.all {
 		p, err := connectedPowerWorld(entity.a)
 		if err != nil {
 			return err
 		}
 		world[i] = density.CargoPoint{p[0], p[1], p[2]}
-		indices[entity] = i
-		byIndex[records[i].Index] = entity
+		if entity.densityCargo.enabled {
+			arms++
+		}
 	}
 	up := density.CargoPoint{0, 1, 0}
 	options := density.CargoOptions{PlanarUp: &up}
@@ -302,7 +302,8 @@ func (b *builder) rebindDetachedStreetCargo(ctx context.Context, records []bluep
 		target  vector
 		binding density.CargoBinding
 	}
-	decisions := []choice{}
+	decisions := make([]choice, 0, arms)
+	var allowed []int32
 	for index, arm := range b.all {
 		if !arm.densityCargo.enabled {
 			continue
@@ -318,7 +319,7 @@ func (b *builder) rebindDetachedStreetCargo(ctx context.Context, records []bluep
 		if err != nil {
 			return err
 		}
-		allowed := []int32{}
+		allowed = allowed[:0]
 		for _, node := range arm.densityCargo.track {
 			if i, ok := indices[node]; ok {
 				p := world[i]
@@ -331,11 +332,12 @@ func (b *builder) rebindDetachedStreetCargo(ctx context.Context, records []bluep
 		if err != nil {
 			return fmt.Errorf("附件构造期货物几何：%w", err)
 		}
-		anchor, exists := byIndex[binding.AnchorIndex]
-		if !exists {
+		// 输入与指针索引由同一轮 numberedRecords 构造，位置与锚点编号应严格相同。
+		anchor := int(binding.AnchorIndex)
+		if anchor < 0 || anchor >= len(records) || records[anchor].Index != binding.AnchorIndex {
 			return &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "附件构造期采样返回无效锚点"}
 		}
-		decisions = append(decisions, choice{arm: arm, index: index, anchor: anchor, target: target, binding: binding})
+		decisions = append(decisions, choice{arm: arm, index: index, anchor: b.all[anchor], target: target, binding: binding})
 	}
 	for _, value := range decisions {
 		arm, r := value.arm, &records[value.index]
@@ -355,21 +357,32 @@ func (b *builder) rebindDetachedStreetCargo(ctx context.Context, records []bluep
 	return nil
 }
 
+// denseStreetProof 职责：同一批已接线街道共用一次实体存活表，首次核对喷涂时再构建物料图与带索引。
+// 使用：仅在单次街道提交循环中持有。边界：循环内只登记逻辑行、路径和归属，增删实体、改变带端或移动实体后须重新构造。
+type denseStreetProof struct {
+	// alive 保存当批实际实体集合，graph 和 belts 只描述这些实体的原有连线和位置。
+	alive map[*placed]bool
+	graph map[*placed][]finalMaterialEdge
+	belts finalCoaterBelts
+}
+
 // commitDenseStreetAccessories 职责：核对已存在实体路径并重建每行的完整有向物料/供剂证明；使用：所有模块完成全场路由后；边界：不生成虚拟带、不清空喷涂要求，失败整个候选丢弃。
-func (b *builder) commitDenseStreetAccessories(assembly *denseStreetAssembly) error {
+func (b *builder) commitDenseStreetAccessories(proof *denseStreetProof, assembly *denseStreetAssembly) error {
 	if assembly == nil || assembly.street == nil || assembly.committed {
 		return &blueprint.Error{Code: "GEN_E_DENSITY_PORT", Message: "附件提交缺少构造结果或重复提交"}
 	}
-	alive := map[*placed]bool{}
-	for _, entity := range b.all {
-		alive[entity] = true
+	if proof.alive == nil {
+		proof.alive = make(map[*placed]bool, len(b.all))
+		for _, entity := range b.all {
+			proof.alive[entity] = true
+		}
 	}
 	for _, wire := range assembly.links {
 		if len(wire.path) < 2 || wire.path[0] != wire.start || wire.path[len(wire.path)-1] != wire.end {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "附件内部线没有返回实际首尾完整路径"}
 		}
 		for i, node := range wire.path {
-			if !alive[node] || !surfaceIsBelt(node.record.ItemID) || i+1 < len(wire.path) && node.output != wire.path[i+1] {
+			if !proof.alive[node] || !surfaceIsBelt(node.record.ItemID) || i+1 < len(wire.path) && node.output != wire.path[i+1] {
 				return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "附件内部线缺少实体节点或有向连接"}
 			}
 		}
@@ -409,8 +422,6 @@ func (b *builder) commitDenseStreetAccessories(assembly *denseStreetAssembly) er
 			}
 		}
 	}
-	graph := finalMachineMaterialGraph(b.all)
-	belts := indexFinalCoaterBelts(b.all)
 	for _, l := range assembly.street.groups {
 		if err := validateLineMachineInserters(l, b.setting); err != nil {
 			return err
@@ -418,7 +429,11 @@ func (b *builder) commitDenseStreetAccessories(assembly *denseStreetAssembly) er
 		if err := validateLineSprayOrder(l); err != nil {
 			return err
 		}
-		if err := validateIndexedFinalLineCoaters(l, alive, belts, graph); err != nil {
+		if len(l.coaters) > 0 && proof.graph == nil {
+			proof.graph = finalMaterialGraphFromLive(b.all, proof.alive)
+			proof.belts = indexFinalCoaterBelts(b.all)
+		}
+		if err := validateIndexedFinalLineCoaters(l, proof.alive, proof.belts, proof.graph); err != nil {
 			return err
 		}
 		for _, arm := range l.all {

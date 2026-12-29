@@ -114,7 +114,7 @@ func (b *builder) proveStandardCofeedRoute(route *transportRoute, indices map[*p
 	}
 	load := exact.Zero()
 	for i, belt := range path {
-		if belt.record.ItemID != int16(2000+b.setting.BeltLv) || belt.input != nil ||
+		if !belt.matchesTransport(2000+b.setting.BeltLv) || belt.input != nil ||
 			i == len(path)-1 && belt.output != nil ||
 			i < len(path)-1 && belt.output != path[i+1] {
 			return fail("实体带级、连接或封闭尾端不匹配")
@@ -124,7 +124,7 @@ func (b *builder) proveStandardCofeedRoute(route *transportRoute, indices map[*p
 			if i > 0 && entity == path[i-1] {
 				continue
 			}
-			if entity.record.ItemID != int16(2010+b.setting.InserterLv) || len(entity.record.Parameters) != 1 ||
+			if !entity.matchesTransport(2010+b.setting.InserterLv) || len(entity.record.Parameters) != 1 ||
 				entity.record.Parameters[0] != 1 || entity.record.FilterID != 0 && int(entity.record.FilterID) != route.edge.ItemID {
 				return fail("存在独占带外部连接或错误等级、跨度和物品的臂")
 			}

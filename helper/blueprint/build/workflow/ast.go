@@ -167,6 +167,9 @@ type CandidateGroup struct {
 	Items []map[string]any `json:"items"`
 	// AfterNoSuccess 职责：列出允许触发本组的前组；使用：任一前组无成功且有非排除真实失败时启用；边界：只允许指向此前组。
 	AfterNoSuccess []string `json:"afterNoSuccess,omitempty"`
+	// OnlyIfUnsolved 职责：限制昂贵的救援组只在本轮尚无完整解时运行。
+	// 使用：与前置组及失败码条件同时生效。边界：不检查其他区域、其他轮次或部分生成记录。
+	OnlyIfUnsolved bool `json:"onlyIfUnsolved,omitempty"`
 	// ExcludeFailureCodes 职责：排除不能触发备用的真实失败码；使用：前组失败树过滤；边界：汇总包装及局部截止不冒充真实算法失败。
 	ExcludeFailureCodes []string `json:"excludeFailureCodes,omitempty"`
 }

@@ -7,11 +7,54 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 )
+
+// unitPowerStorage 职责：复用同一批预置单元内的临时存储，消除每个单元重新扩容和重建相同偏移表。
+// 使用：仅由 reserveDenseUnitPower 串行持有。边界：前一单元已提交并放弃求解器后才能复用，不携带任何可行性结论。
+type unitPowerStorage struct {
+	// offsets 是精确半径下的固定偏移表，调用者只读遍历。
+	radius  float64
+	offsets []vector
+	// choices 和 boxes 按各自的静态检查结果重新填入，每次借用前重置长度。
+	choices []connectedPowerChoice
+	boxes   []placement.Box
+	// values、members 和 counts 分别保存正向覆盖、反向成员和本轮计数，重新计数前归零。
+	values, members, counts []int
+	// pages 独立存储尚有使用者的互斥区间，按页号串行分配，不覆盖前一个塔位。
+	pages [][]int
+	used  int
+}
+
+// conflictPage 职责：为一批塔位分配独占的互斥编号页。使用：当前页不够时按序借用。
+// 边界：同一求解期间每页只能借出一次，单个区间超过一页时仍由 append 正常扩容。
+func (u *unitPowerStorage) conflictPage(capacity int) []int {
+	if u == nil {
+		return make([]int, 0, capacity)
+	}
+	if u.used == len(u.pages) {
+		u.pages = append(u.pages, nil)
+	}
+	i := u.used
+	u.used++
+	u.pages[i] = slices.Grow(u.pages[i][:0], capacity)
+	return u.pages[i]
+}
+
+// offsetsFor 职责：返回当前精确半径的固定采样次序。使用：调用方只读遍历。边界：不缓存真实塔位，切换半径即重建。
+func (u *unitPowerStorage) offsetsFor(radius float64) []vector {
+	if u == nil {
+		return connectedPowerCandidateOffsets(radius)
+	}
+	if u.offsets == nil || u.radius != radius {
+		u.radius, u.offsets = radius, connectedPowerCandidateOffsets(radius)
+	}
+	return u.offsets
+}
 
 // connectedPowerDomain 职责：保存一个独立耗电中心的静态合法域及当前可用数；使用：最小剩余域选择和前向检查；边界：covered 只来自真正选中塔的三维覆盖，不能把可选塔当已供电。
 type connectedPowerDomain struct {
@@ -38,12 +81,18 @@ type connectedPowerChoice struct {
 
 // connectedPowerSolver 职责：协调空间索引、共享覆盖、前向检查与有限回溯；使用：一次独立候选；边界：搜索成功前不向 builder 添加实体，失败或预算耗尽不留下部分电塔。
 type connectedPowerSolver struct {
-	index          *connectedPowerIndex
-	domains        []connectedPowerDomain
-	choices        []connectedPowerChoice
-	choiceCells    map[[2]int][]int
-	conflictCells  map[[2]int][]int
+	index       *connectedPowerIndex
+	domains     []connectedPowerDomain
+	choices     []connectedPowerChoice
+	choiceCells map[[2]int][]int
+	// conflictGrid 按原 x、y、登记次序保存互斥宽相位的塔位编号，跨度过大时改用稀疏表。
+	conflictGrid  *denseStaticBuckets
+	conflictCells map[[2]int][]int
+	// conflictSpace 仅保留当前求解器已分配页中未使用的尾部，不覆盖已交给各塔位的区间。
+	conflictSpace  []int
 	conflictRadius float64
+	// conflictPlane 记录两个展开最充分的世界轴及对应的保守检索半径，只用于互斥候选宽相位。
+	conflictPlane  powerConflictPlane
 	spacingSquared float64
 	selected       []int
 	losses         []int
@@ -149,9 +198,20 @@ func findConnectedPower(index *connectedPowerIndex, consumers []connectedPowerCo
 // newConnectedPowerSolver 职责：以固定几何一次性枚举有限合法域并合并相同耗电中心；使用：搜索前；边界：不截断稀少消费者的合法塔位，不在动态试探中污染静态拒绝缓存。
 func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPowerConsumer, offsets []vector) (*connectedPowerSolver, error) {
 	minimumSpacing := math.Sqrt(float64(surfacePowerDistanceLimit(2201, 2201))) + 1e-4
-	solver := &connectedPowerSolver{index: index, choiceCells: map[[2]int][]int{}, conflictCells: map[[2]int][]int{}, conflictRadius: minimumSpacing, spacingSquared: minimumSpacing * minimumSpacing}
-	centers := map[placement.Vector]bool{}
-	positions := map[vector]int{}
+	solver := &connectedPowerSolver{index: index, choiceCells: map[[2]int][]int{}, conflictRadius: minimumSpacing, spacingSquared: minimumSpacing * minimumSpacing}
+	// 只预留首批容量。不同消费者共享塔位时照常按实际几何增减，不限定枚举域。
+	reserve := 16 * min(len(consumers), 256)
+	if u := index.units; u != nil {
+		// 解除上一批盒与邻接表的所有引用。每次 add 仍会生成新的完整塔位。
+		clear(u.choices)
+		solver.choices = slices.Grow(u.choices[:0], reserve)
+		u.choices, u.boxes, u.used = nil, u.boxes[:0], 0
+	} else {
+		solver.choices = make([]connectedPowerChoice, 0, reserve)
+	}
+	solver.domains = make([]connectedPowerDomain, 0, len(consumers))
+	centers := make(map[placement.Vector]bool, len(consumers))
+	positions := newPowerPointIndex(consumers, offsets)
 	coverLimit := (index.coverRadius - 1e-4) * (index.coverRadius - 1e-4)
 	for _, consumer := range consumers {
 		if err := index.builder.checkGeneration("直连约束静态合法域"); err != nil {
@@ -169,47 +229,50 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 			if point.z != 0 {
 				return nil
 			}
-			number, exists := positions[point]
+			number, exists := positions.lookup(point)
 			if exists {
+				// 负号只记录固定几何的拒绝，不能跨消费者缓存单次覆盖不足。
+				if number < 0 {
+					return nil
+				}
 				// 已登记塔位在固定区域内，用同一个世界点和三维阈值核对当前域。
 				delta := solver.choices[number].world.Sub(consumer.world)
 				if !(delta.Dot(delta) <= coverLimit) {
 					return nil
 				}
 			} else {
-				if index.rejected[point] {
+				if index.rejected[point] || !index.insideArea(point) {
+					positions.store(point, -1)
 					return nil
 				}
-				covered, err := index.withinCover(point, consumer.world)
-				if err != nil || !covered {
+				w, err := index.projectPowerPoint(point)
+				if err != nil {
 					return err
 				}
+				delta := w.Sub(consumer.world)
+				if !(delta.Dot(delta) <= coverLimit) {
+					return nil
+				}
 				var choice connectedPowerChoice
-				available, err := index.availableWithShape(point, &choice)
+				available, err := index.checkPoleShape(point, w, &choice)
 				if err != nil {
 					return err
 				}
 				if !available {
+					positions.store(point, -1)
 					return nil
 				}
 				number = len(solver.choices)
-				positions[point] = number
+				positions.store(point, number)
 				world := choice.world
-				if len(choice.boxes) > 0 {
-					x := math.Max(math.Abs(choice.low[0]-world[0]), math.Abs(choice.high[0]-world[0]))
-					z := math.Max(math.Abs(choice.low[2]-world[2]), math.Abs(choice.high[2]-world[2]))
-					// 互斥宽相位只需覆盖世界XZ投影，塔高不应把地面查询半径膨胀成整个三维外接球。
-					solver.conflictRadius = math.Max(solver.conflictRadius, 2*math.Hypot(x, z)+1e-6)
-				}
 				solver.choices = append(solver.choices, choice)
 				key := connectedPowerCell(world[0], world[2])
 				solver.choiceCells[key] = append(solver.choiceCells[key], number)
-				conflictKey := connectedPowerObstacleCell(world[0], world[2])
-				solver.conflictCells[conflictKey] = append(solver.conflictCells[conflictKey], number)
 			}
 			if solver.choices[number].discoveredBy != domainSerial {
 				solver.choices[number].discoveredBy = domainSerial
-				domain.values = append(domain.values, number)
+				// 细化前只需要域内去重数量。实际覆盖成员由共享阶段按原桶序统一登记。
+				domain.remaining++
 			}
 			return nil
 		}
@@ -222,12 +285,12 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 				return nil, err
 			}
 		}
-		if len(domain.values) < 8 && (!index.encoding.planar || usesStripBoard(index.ctx)) {
+		if domain.remaining < 8 && (!index.encoding.planar || usesStripBoard(index.ctx)) {
 			// 球面补偿后的窄缝可能位于任意小数坐标。先保留共享格网，仍稀缺时再沿真实耗电中心的相对格网采样。
 			// 后者恢复原始局部几何的平移相位；所有候选继续通过同一个米制覆盖和原生净空检查。
 			limit := int(math.Ceil(index.coverRadius / planarGridLength * 4))
 			for phase, center := range []vector{origin, {consumer.center.x, consumer.center.y, 0}} {
-				if len(domain.values) >= 8 {
+				if domain.remaining >= 8 {
 					break
 				}
 				for x := -limit; x <= limit; x++ {
@@ -246,8 +309,10 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 				}
 			}
 		}
-		domain.remaining = len(domain.values)
 		solver.domains = append(solver.domains, domain)
+	}
+	if u := index.units; u != nil {
+		u.choices = solver.choices
 	}
 	if err := solver.shareGroundChoices(); err != nil {
 		return nil, err
@@ -258,14 +323,27 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 			return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("建筑 %d（物品 %d，产线 %d）的球面耗电中心(%.2f,%.2f,%.2f)在固定单区内没有满足真实球面覆盖、碰撞和塔距的地面候选塔位", consumer.number, consumer.entity.record.ItemID, consumer.entity.owner, consumer.center.x, consumer.center.y, consumer.center.z)}
 		}
 	}
+	solver.chooseConflictPlane()
+	solver.indexPowerConflicts()
 	solver.losses, solver.lossEpoch, solver.coverEpoch = make([]int, len(solver.domains)), make([]int, len(solver.domains)), make([]int, len(solver.domains))
 	return solver, nil
 }
 
 // shareGroundChoices 职责：把全局合法地面塔位纳入其实际覆盖的全部消费者域；使用：静态枚举结束、前向检查之前；边界：只共享已有且几何合法的点，不能把各中心不同采样相位遗漏的点误判为不可用。
+// 逻辑流：按去重采样量预留正向表，重算每个域的真实覆盖并统计反向长度，最后按域号升序填入反向表。
 func (solver *connectedPowerSolver) shareGroundChoices() error {
-	for number := range solver.choices {
-		solver.choices[number].domains = nil
+	reserve := 0
+	for i := range solver.domains {
+		reserve += solver.domains[i].remaining
+	}
+	var values, domains, counts []int
+	if u := solver.index.units; u != nil {
+		values = slices.Grow(u.values[:0], reserve)
+		counts = slices.Grow(u.counts[:0], len(solver.choices))[:len(solver.choices)]
+		clear(counts)
+	} else {
+		values = make([]int, 0, reserve)
+		counts = make([]int, len(solver.choices))
 	}
 	limitSquared := (solver.index.coverRadius - 1e-4) * (solver.index.coverRadius - 1e-4)
 	for domainNumber := range solver.domains {
@@ -273,7 +351,7 @@ func (solver *connectedPowerSolver) shareGroundChoices() error {
 			return err
 		}
 		domain := &solver.domains[domainNumber]
-		domain.values = domain.values[:0]
+		start := len(values)
 		world := domain.consumer.world
 		minimum := connectedPowerCell(world[0]-solver.index.coverRadius, world[2]-solver.index.coverRadius)
 		maximum := connectedPowerCell(world[0]+solver.index.coverRadius, world[2]+solver.index.coverRadius)
@@ -282,13 +360,32 @@ func (solver *connectedPowerSolver) shareGroundChoices() error {
 				for _, number := range solver.choiceCells[[2]int{x, y}] {
 					delta := solver.choices[number].world.Sub(world)
 					if delta.Dot(delta) <= limitSquared {
-						domain.values = append(domain.values, number)
-						solver.choices[number].domains = append(solver.choices[number].domains, domainNumber)
+						values = append(values, number)
+						counts[number]++
 					}
 				}
 			}
 		}
-		domain.remaining = len(domain.values)
+		domain.remaining = len(values) - start
+	}
+	if u := solver.index.units; u != nil {
+		domains = slices.Grow(u.members[:0], len(values))[:len(values)]
+		u.values, u.members, u.counts = values, domains, counts
+	} else {
+		domains = make([]int, len(values))
+	}
+	for number, count := range counts {
+		solver.choices[number].domains = domains[:0:count]
+		domains = domains[count:]
+	}
+	for i := range solver.domains {
+		domain := &solver.domains[i]
+		domain.values = values[:domain.remaining:domain.remaining]
+		values = values[domain.remaining:]
+		for _, number := range domain.values {
+			choice := &solver.choices[number]
+			choice.domains = append(choice.domains, i)
+		}
 	}
 	return nil
 }
@@ -300,17 +397,42 @@ func (solver *connectedPowerSolver) prepare(number int) error {
 	}
 	choice := &solver.choices[number]
 	world := choice.world
-	minimum := connectedPowerObstacleCell(world[0]-solver.conflictRadius, world[2]-solver.conflictRadius)
-	maximum := connectedPowerObstacleCell(world[0]+solver.conflictRadius, world[2]+solver.conflictRadius)
+	x0, y0, rx, ry := solver.conflictWindow(world)
+	minimum := connectedPowerObstacleCell(x0-rx, y0-ry)
+	maximum := connectedPowerObstacleCell(x0+rx, y0+ry)
+	// 暂存页仅用于本候选。页尾不足时另取一页，单个高密度域仍允许按实际规模增长。
+	if cap(solver.conflictSpace) < 32 {
+		solver.conflictSpace = solver.index.units.conflictPage(32 * min(64, len(solver.choices)))
+	}
+	conflicts := solver.conflictSpace
+	grid := solver.conflictGrid
+	if grid != nil {
+		minimum[0] = max(minimum[0], grid.low[0])
+		minimum[1] = max(minimum[1], grid.low[1])
+		maximum[0] = min(maximum[0], grid.low[0]+grid.size[0]-1)
+		maximum[1] = min(maximum[1], grid.low[1]+grid.size[1]-1)
+	}
 	for x := minimum[0]; x <= maximum[0]; x++ {
 		for y := minimum[1]; y <= maximum[1]; y++ {
-			for _, other := range solver.conflictCells[[2]int{x, y}] {
+			var ids []int
+			if grid != nil {
+				// 同一 x 的连续 y 桶按原序合并读出，避免逐桶查找。
+				lo := grid.key([3]int{x, y})
+				hi := lo + maximum[1] - y + 1
+				ids = grid.numbers[grid.offsets[lo]:grid.offsets[hi]]
+				y = maximum[1]
+			} else {
+				ids = solver.conflictCells[[2]int{x, y}]
+			}
+			for _, other := range ids {
 				if connectedPowerChoicesConflict(choice, &solver.choices[other], solver.spacingSquared) {
-					choice.conflicts = append(choice.conflicts, other)
+					conflicts = append(conflicts, other)
 				}
 			}
 		}
 	}
+	choice.conflicts = conflicts[:len(conflicts):len(conflicts)]
+	solver.conflictSpace = conflicts[len(conflicts):]
 	solver.choices[number].prepared = true
 	return solver.index.builder.checkGeneration("直连约束局部互斥登记")
 }
@@ -321,10 +443,15 @@ func connectedPowerChoicesConflict(left, right *connectedPowerChoice, spacingSqu
 	if dx*dx+dy*dy+dz*dz < spacingSquared {
 		return true
 	}
-	for axis := 0; axis < 3; axis++ {
-		if left.high[axis]+1e-8 < right.low[axis] || right.high[axis]+1e-8 < left.low[axis] {
-			return false
-		}
+	return connectedPowerBoxesOverlap(left, right)
+}
+
+// connectedPowerBoxesOverlap 职责：用原轴向外包及精确盒检验塔位。使用：间距合规后继续判定互斥。边界：保持接触误差和所有盒对的窄相位。
+func connectedPowerBoxesOverlap(left, right *connectedPowerChoice) bool {
+	if left.high[0]+1e-8 < right.low[0] || right.high[0]+1e-8 < left.low[0] ||
+		left.high[2]+1e-8 < right.low[2] || right.high[2]+1e-8 < left.low[2] ||
+		left.high[1]+1e-8 < right.low[1] || right.high[1]+1e-8 < left.low[1] {
+		return false
 	}
 	for _, leftBox := range left.boxes {
 		for _, rightBox := range right.boxes {

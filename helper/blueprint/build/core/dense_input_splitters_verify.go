@@ -193,7 +193,7 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 		if exact.Cmp(load, capacity) > 0 {
 			return exact.Zero(), &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("外供分流或合流带段物品%d的配置毛负载%.6f/min超过实际原型容量%.6f/min", node.record.ItemID, exact.Float64(load), exact.Float64(capacity))}
 		}
-		if int(node.record.ItemID) != 2000+b.setting.BeltLv || node.record.ModelIndex != node.record.ItemID-1966 {
+		if !node.matchesTransport(2000+b.setting.BeltLv) || node.record.ModelIndex != node.record.ItemID-1966 {
 			return fail("实际带段原型或模型与用户所选带等级不一致")
 		}
 		if exact.Cmp(load, b.logistics.beltCapacity) > 0 {

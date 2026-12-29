@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/internal/recordindex"
 )
 
 var (
@@ -86,6 +87,8 @@ type cargoNode struct {
 
 // cargoSegment 职责：保存单个带节点的曲线样本；使用：有向索引定位；边界：pivot在samples内。
 type cargoSegment struct {
+	// curve 职责：保存球面落点复核时的完整曲线。使用：仅按所需偏移展开世界点。边界：普通采样器仍直接保存全部样本。
+	curve *cargoBaseCurve
 	// samples 职责：保存有序货物中心位置；使用：按offset取样；边界：包含端部保护样本，取放时另行限制。
 	samples []CargoPoint
 	// pivot 职责：保存该带枢轴的数组下标；使用：相对偏移；边界：不是节点的空间坐标。
@@ -102,20 +105,45 @@ type cargoCachedSegment struct {
 	err error
 }
 
+// cargoBeltSlot 职责：为一条实际带合并只读邻接、主路径与采样结果；使用：由记录位置定位；边界：查询期间仅在采样锁内修改缓存。
+type cargoBeltSlot struct {
+	// id 职责：保留原编号；使用：建立主输入；边界：不以紧凑下标代替协议索引。
+	id int32
+	// node 职责：保存中心点和带邻接；使用：曲线及主链；边界：初始化后只读。
+	node cargoNode
+	// path 职责：保存解析后的连续主链；使用：跨段采样；边界：侧向出口仍独立验证。
+	path cargoPathLinks
+	// cache 职责：保存曲线或错误；使用：多臂共用；边界：不共享给另一批几何。
+	cache cargoCachedSegment
+	// ready 职责：标记首次采样结束；使用：同步复用；边界：失败与成功均缓存。
+	ready bool
+}
+
 // CargoSampler 职责：保存不可变的主带图和线程安全采样缓存；使用：读取原图或重标定新图；边界：构造后不随外部records或positions变更。
 type CargoSampler struct {
-	// nodes 职责：保存不可变的带邻接；使用：段间移动；边界：只含已识别原版带。
-	nodes map[int32]cargoNode
-	// paths 职责：保存同CargoPath的连接身份；使用：固定offset跨段；边界：侧向output不能当作缓冲区连续后继。
-	paths map[int32]cargoPathLinks
+	// projectionCurves 职责：为单个落点独占控制点。使用：仅由 CargoProjection 启用。边界：nil 时仍完整生成，换锚后先清空所有段缓存再复用存储。
+	projectionCurves []cargoBaseCurve
+	// records 职责：把协议编号投影到原数组位置；使用：读取带槽位；边界：乱序与稀疏编号仍逐项解析。
+	records recordindex.Index
+	// slots 职责：保存记录对应的带槽下标加一；使用：排除外部节点和非带；边界：零并非首条带。
+	slots []int
+	// belts 职责：连续保存实际带状态；使用：按稳定输入次序构造；边界：不按最大协议编号分配。
+	belts []cargoBeltSlot
 	// up 职责：可选固定平面法向；使用：兼容平面诊断；边界：nil使用径向法向。
 	up *CargoPoint
 	// planarSamples 职责：共享固定法向的基础曲线；使用：通过邻接检查后；边界：不共享侧支校验。
 	planarSamples *CargoPlanarSamples
 	// mu 职责：保护曲线缓存；使用：并行候选查询；边界：不保护外部可写对象。
 	mu sync.Mutex
-	// cache 职责：复用段计算结果；使用：同一位置多臂引用；边界：构造后记录不可变化。
-	cache map[int32]cargoCachedSegment
+}
+
+// belt 职责：取协议编号对应的实际带；使用：只读邻接和缓存入口；边界：未知编号及非带返回 nil。
+func (s *CargoSampler) belt(index int32) *cargoBeltSlot {
+	pos, found := s.records.Lookup(index)
+	if !found || s.slots[pos] == 0 {
+		return nil
+	}
+	return &s.belts[s.slots[pos]-1]
 }
 
 // NewCargoSampler 职责：从记录与同序世界位置建立采样器；使用：源图与最终候选各建一份；边界：支持显式裁切，未知合流只在请求涉及该邻域时失败。
@@ -123,7 +151,7 @@ func NewCargoSampler(records []blueprint.Building, positions []CargoPoint, optio
 	if len(records) != len(positions) || len(options) > 1 {
 		return nil, ErrCargoGeometry
 	}
-	s := &CargoSampler{nodes: map[int32]cargoNode{}, cache: map[int32]cargoCachedSegment{}}
+	s := &CargoSampler{}
 	var option CargoOptions
 	if len(options) == 1 {
 		option = options[0]
@@ -136,12 +164,21 @@ func NewCargoSampler(records []blueprint.Building, positions []CargoPoint, optio
 		s.up = &up
 		s.planarSamples = option.PlanarSamples
 	}
-	byIndex := make(map[int32]blueprint.Building, len(records))
-	for i, record := range records {
-		if _, exists := byIndex[record.Index]; exists || record.Index < 0 {
+
+	beltCount := 0
+	for i := range records {
+		if records[i].ItemID >= 2001 && records[i].ItemID <= 2003 {
+			beltCount++
+		}
+	}
+	s.slots = make([]int, len(records))
+	s.belts = make([]cargoBeltSlot, 0, beltCount)
+	incoming := make([]int32, beltCount)
+	for i := range records {
+		record := &records[i]
+		if s.records.Add(record.Index) || record.Index < 0 {
 			return nil, fmt.Errorf("%w：重复或负建筑编号%d", ErrCargoGeometry, record.Index)
 		}
-		byIndex[record.Index] = record
 		if record.ItemID < 2001 || record.ItemID > 2003 {
 			continue
 		}
@@ -153,45 +190,44 @@ func NewCargoSampler(records []blueprint.Building, positions []CargoPoint, optio
 				return nil, fmt.Errorf("%w：带%d位于行星原点", ErrCargoGeometry, record.Index)
 			}
 		}
-		s.nodes[record.Index] = cargoNode{position: positions[i], next: -1, tilt: record.Tilt}
+		// 大多只有一个前驱。容量截为一，发生汇流时 append 必须独立扩容。
+		pos := len(s.belts)
+		s.slots[i] = pos + 1
+		node := cargoNode{position: positions[i], next: -1, tilt: record.Tilt, previous: incoming[pos : pos : pos+1]}
+		s.belts = append(s.belts, cargoBeltSlot{id: record.Index, node: node})
 	}
-	for index, node := range s.nodes {
-		record := byIndex[index]
+	for i := range records {
+		if s.slots[i] == 0 {
+			continue
+		}
+		record := &records[i]
+		node := &s.belts[s.slots[i]-1].node
 		if record.OutputObjIdx >= 0 {
-			if target, belt := s.nodes[record.OutputObjIdx]; belt {
-				if record.OutputObjIdx == index {
-					return nil, fmt.Errorf("%w：带%d自连接", ErrCargoGeometry, index)
+			if target := s.belt(record.OutputObjIdx); target != nil {
+				if record.OutputObjIdx == record.Index {
+					return nil, fmt.Errorf("%w：带%d自连接", ErrCargoGeometry, record.Index)
 				}
 				node.next = record.OutputObjIdx
-				target.previous = append(target.previous, index)
-				s.nodes[record.OutputObjIdx] = target
-			} else if _, exists := byIndex[record.OutputObjIdx]; !exists {
+				target.node.previous = append(target.node.previous, record.Index)
+			} else if _, exists := s.records.Lookup(record.OutputObjIdx); !exists {
 				node.unknownNext = true
 			}
 		}
 		if record.InputObjIdx >= 0 {
-			if _, exists := byIndex[record.InputObjIdx]; !exists {
+			if _, exists := s.records.Lookup(record.InputObjIdx); !exists {
 				node.unknownPrevious = true
 			}
 		}
-		// 其它边可能刚向该节点登记了前驱，不能用迭代开始时的旧切片覆盖它。
-		updated := s.nodes[index]
-		updated.next, updated.unknownNext, updated.unknownPrevious = node.next, node.unknownNext, node.unknownPrevious
-		s.nodes[index] = updated
 	}
 	for _, boundary := range option.Boundaries {
-		from, hasFrom := s.nodes[boundary.FromIndex]
-		to, hasTo := s.nodes[boundary.ToIndex]
-		if hasFrom == hasTo {
+		from, to := s.belt(boundary.FromIndex), s.belt(boundary.ToIndex)
+		if (from == nil) == (to == nil) {
 			return nil, fmt.Errorf("%w：裁切边%d→%d", ErrCargoGeometry, boundary.FromIndex, boundary.ToIndex)
 		}
-		if hasFrom {
-			from.unknownNext = true
-			s.nodes[boundary.FromIndex] = from
-		}
-		if hasTo {
-			to.unknownPrevious = true
-			s.nodes[boundary.ToIndex] = to
+		if from != nil {
+			from.node.unknownNext = true
+		} else {
+			to.node.unknownPrevious = true
 		}
 	}
 	s.resolvePathLinks()
@@ -240,8 +276,8 @@ func (s *CargoSampler) sampleAt(anchor int32, offset int, protectCenter bool) (C
 	}
 	index := segment.pivot + offset
 	visited := map[int32]bool{anchor: true}
-	for index < 0 || index >= len(segment.samples) {
-		path := s.paths[anchor]
+	for index < 0 || index >= segment.sampleCount() {
+		path := s.belt(anchor).path
 		var next int32
 		backward := index < 0
 		if backward {
@@ -256,7 +292,7 @@ func (s *CargoSampler) sampleAt(anchor int32, offset int, protectCenter bool) (C
 			if path.next < 0 {
 				return CargoSample{}, fmt.Errorf("%w：超过带尾%d", ErrCargoRange, anchor)
 			}
-			index -= len(segment.samples)
+			index -= segment.sampleCount()
 			next = path.next
 		}
 		if visited[next] {
@@ -269,7 +305,7 @@ func (s *CargoSampler) sampleAt(anchor int32, offset int, protectCenter bool) (C
 			return CargoSample{}, err
 		}
 		if backward {
-			index += len(segment.samples)
+			index += segment.sampleCount()
 		}
 	}
 	if protectCenter {
@@ -278,7 +314,7 @@ func (s *CargoSampler) sampleAt(anchor int32, offset int, protectCenter bool) (C
 			return CargoSample{}, fmt.Errorf("%w：带%d的端部保护区", ErrCargoRange, anchor)
 		}
 	}
-	return CargoSample{NodeIndex: anchor, SampleIndex: index, Position: segment.samples[index]}, nil
+	return CargoSample{NodeIndex: anchor, SampleIndex: index, Position: s.samplePosition(segment, index)}, nil
 }
 
 // ForwardSampleDistance 职责：计算同一原生连续货物路径上两个实际样本的先后距离；使用：喷涂枢轴与最早可取样本比较；边界：其它路径、未知合流/邻域和闭环不能被当作已喷涂路径。
@@ -291,7 +327,7 @@ func (s *CargoSampler) ForwardSampleDistance(from, to CargoSample) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	if from.SampleIndex < 0 || from.SampleIndex >= len(segment.samples) || to.SampleIndex < 0 || to.SampleIndex >= len(target.samples) {
+	if from.SampleIndex < 0 || from.SampleIndex >= segment.sampleCount() || to.SampleIndex < 0 || to.SampleIndex >= target.sampleCount() {
 		return 0, ErrCargoRange
 	}
 	distance, node := -from.SampleIndex, from.NodeIndex
@@ -305,8 +341,8 @@ func (s *CargoSampler) ForwardSampleDistance(from, to CargoSample) (int, error) 
 		if err != nil {
 			return 0, err
 		}
-		distance += len(segment.samples)
-		node = s.paths[node].next
+		distance += segment.sampleCount()
+		node = s.belt(node).path.next
 	}
 	return distance + to.SampleIndex, nil
 }
@@ -323,10 +359,11 @@ func (s *CargoSampler) Nearest(anchors []int32, target CargoPoint, maxDistance f
 			return CargoBinding{}, err
 		}
 		first, last := s.usableSamples(anchor, segment)
-		for index, point := range segment.samples {
+		for index := range segment.sampleCount() {
 			if index < first || index > last {
 				continue
 			}
+			point := s.samplePosition(segment, index)
 			distance := cargoDistance(point, target)
 			offset := index - segment.pivot
 			sameDistance := math.Abs(distance-best.Distance) <= 1e-9
@@ -356,35 +393,38 @@ func absCargoOffset(offset int) int {
 
 // segment 职责：缓存并同步访问单个邻域的样本；使用：PointAt和Nearest；边界：缓存错误与成功结果同样稳定。
 func (s *CargoSampler) segment(index int32) (cargoSegment, error) {
-	if s == nil || s.nodes == nil || s.cache == nil {
+	if s == nil || s.belts == nil {
 		return cargoSegment{}, ErrCargoGeometry
+	}
+	slot := s.belt(index)
+	if slot == nil {
+		return cargoSegment{}, fmt.Errorf("%w：带%d不存在", ErrCargoBoundary, index)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cached, ok := s.cache[index]; ok {
-		return cached.segment, cached.err
+	if !slot.ready {
+		slot.cache.segment, slot.cache.err = s.makeSegment(index)
+		slot.ready = true
 	}
-	segment, err := s.makeSegment(index)
-	s.cache[index] = cargoCachedSegment{segment: segment, err: err}
-	return segment, err
+	return slot.cache.segment, slot.cache.err
 }
 
 // usableSamples 职责：排除自然带头四点与带尾五点保护区；使用：严格取放与最近点绑定；边界：缺失边界已在segment阶段拒绝，不模拟游戏自动夹取。
 func (s *CargoSampler) usableSamples(index int32, segment cargoSegment) (int, int) {
-	path := s.paths[index]
-	first, last := 0, len(segment.samples)-1
+	path := s.belt(index).path
+	first, last := 0, segment.sampleCount()-1
 	if path.previous < 0 {
 		first = 4
 	}
 	if path.next < 0 && (!path.sideExit || segment.extensionSamples == 0) {
-		last = len(segment.samples) - 6
+		last = segment.sampleCount() - 6
 	}
 	return first, last
 }
 
 // makeSegment 职责：构造实际主路径基础样本并辨明侧支末端保护；使用：首次访问带段；边界：不猜测歧义主输入，不把侧支追加曲线直接接到主路径。
 func (s *CargoSampler) makeSegment(index int32) (cargoSegment, error) {
-	path := s.paths[index]
+	path := s.belt(index).path
 	if path.exitErr != nil {
 		return cargoSegment{}, path.exitErr
 	}
@@ -393,14 +433,14 @@ func (s *CargoSampler) makeSegment(index int32) (cargoSegment, error) {
 		return cargoSegment{}, err
 	}
 	if path.sideExit {
-		node := s.nodes[index]
+		node := s.belt(index).node
 		target, err := s.makeBaseSegment(node.next)
 		if err != nil {
 			return cargoSegment{}, err
 		}
-		pivot := target.samples[target.pivot]
+		pivot := s.samplePosition(target, target.pivot)
 		pivot = cargoSub(pivot, cargoScale(s.upAt(pivot), .15))
-		middle := cargoLerp(node.position, s.nodes[node.next].position, .5)
+		middle := cargoLerp(node.position, s.belt(node.next).node.position, .5)
 		length := cargoDistance(pivot, middle) / .06
 		if math.Abs(length-math.Floor(length)-.5) < 1e-4 {
 			return cargoSegment{}, fmt.Errorf("%w：侧支追加长度接近单精度取整边界", ErrCargoGeometry)
@@ -415,14 +455,15 @@ func (s *CargoSampler) makeSegment(index int32) (cargoSegment, error) {
 
 // makeBaseSegment 职责：独立计算当前节点的原生Bezier枢轴与基础样本；使用：主干、侧支前缀及追加尾长；边界：不递归选择创建顺序，也不生成侧向追加曲线的猜测坐标。
 func (s *CargoSampler) makeBaseSegment(index int32) (cargoSegment, error) {
-	node, exists := s.nodes[index]
-	if !exists {
+	entry := s.belt(index)
+	if entry == nil {
 		return cargoSegment{}, fmt.Errorf("%w：带%d不存在", ErrCargoBoundary, index)
 	}
+	node := entry.node
 	if node.unknownNext || node.unknownPrevious {
 		return cargoSegment{}, fmt.Errorf("%w：带%d邻居缺失", ErrCargoBoundary, index)
 	}
-	path := s.paths[index]
+	path := s.belt(index).path
 	if path.err != nil {
 		return cargoSegment{}, path.err
 	}
@@ -437,14 +478,14 @@ func (s *CargoSampler) makeBaseSegment(index int32) (cargoSegment, error) {
 	}
 	center, previous, next := node.position, node.position, node.position
 	if hasPrevious {
-		neighbor := s.nodes[path.previous]
+		neighbor := s.belt(path.previous).node
 		if neighbor.unknownPrevious {
 			return cargoSegment{}, fmt.Errorf("%w：带%d前邻居", ErrCargoBoundary, index)
 		}
 		previous = neighbor.position
 	}
 	if hasNext {
-		neighbor := s.nodes[node.next]
+		neighbor := s.belt(node.next).node
 		if neighbor.unknownPrevious {
 			return cargoSegment{}, fmt.Errorf("%w：带%d后邻居", ErrCargoBoundary, index)
 		}
@@ -462,22 +503,47 @@ func (s *CargoSampler) makeBaseSegment(index int32) (cargoSegment, error) {
 	if err != nil {
 		return cargoSegment{}, err
 	}
+	if s.projectionCurves != nil {
+		s.projectionCurves = append(s.projectionCurves, c)
+		return cargoSegment{curve: &s.projectionCurves[len(s.projectionCurves)-1], pivot: c.leftCount}, nil
+	}
 	result := cargoSegment{pivot: c.leftCount, samples: make([]CargoPoint, c.leftCount+c.rightCount+1)}
 	for offset := -c.leftCount; offset <= c.rightCount; offset++ {
-		t := .5
-		if offset < 0 {
-			t += float64(offset) * .5 / (float64(c.leftCount) + .5)
-		}
-		if offset > 0 {
-			t += float64(offset) * .5 / (float64(c.rightCount) + .5)
-		}
-		point := cargoBezier(c.left, c.controlA, c.controlB, c.right, t)
-		result.samples[c.leftCount+offset] = cargoAdd(point, cargoScale(s.upAt(point), .15))
+		result.samples[c.leftCount+offset] = s.curveSample(&c, offset)
 	}
 	if s.planarSamples != nil {
 		s.planarSamples.store(key, result)
 	}
 	return result, nil
+}
+
+// sampleCount 职责：返回基础样本的完整数量。使用：跨段偏移、端点保护和沿带距离。边界：追加尾段仍遵循单独的保护规则。
+func (segment cargoSegment) sampleCount() int {
+	if c := segment.curve; c != nil {
+		return c.leftCount + c.rightCount + 1
+	}
+	return len(segment.samples)
+}
+
+// samplePosition 职责：读取实际需要的段内世界点。使用：偏移、取货窗口及侧支枢轴。边界：下标须先通过段长与端部检查。
+func (s *CargoSampler) samplePosition(segment cargoSegment, index int) CargoPoint {
+	if segment.curve != nil {
+		return s.curveSample(segment.curve, index-segment.pivot)
+	}
+	return segment.samples[index]
+}
+
+// curveSample 职责：按原三次曲线求单点货物中心。使用：全段展开和逐点读取共用。边界：左右样本数、插值次序和高度修正相同。
+func (s *CargoSampler) curveSample(c *cargoBaseCurve, offset int) CargoPoint {
+	t := .5
+	if offset < 0 {
+		t += float64(offset) * .5 / (float64(c.leftCount) + .5)
+	}
+	if offset > 0 {
+		t += float64(offset) * .5 / (float64(c.rightCount) + .5)
+	}
+	point := cargoBezier(c.left, c.controlA, c.controlB, c.right, t)
+	return cargoAdd(point, cargoScale(s.upAt(point), .15))
 }
 
 type cargoBaseCurve struct {

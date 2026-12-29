@@ -2,12 +2,13 @@ package exact
 
 // 文件职责：提供无副作用的 *big.Rat 精确四则运算、比较、无损向上/向下/四舍五入取整、有界整数转换与无上界最小值工具。
 // 使用：全链路量化求解、运力核验、蓝图拆行/拆路、统计汇总共用；所有函数均返回新对象，绝不就地修改入参。
-// 边界：仅依赖标准库 math 与 math/big；除数校验、整数范围校验均显式返回错误而非静默截断或使用 float64 哨兵。
+// 边界：仅依赖标准库数学包；除数校验、整数范围校验均显式返回错误而非静默截断或使用 float64 哨兵。
 
 import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 )
 
 // Zero 职责：分配值为 0 的新有理数；使用：累加器与净流初始化；边界：每次返回独立对象，禁止共享可变状态。
@@ -30,19 +31,27 @@ func Clone(r *big.Rat) *big.Rat {
 	return new(big.Rat).Set(r)
 }
 
+// operand 职责：为只读算术提供非空输入；使用：仅传给全新接收者的运算参数；边界：不得将返回值作为接收者、存入快照或对外返回，nil 仍视为零。
+func operand(v *big.Rat) *big.Rat {
+	if v == nil {
+		return new(big.Rat)
+	}
+	return v
+}
+
 // Add 职责：返回 a + b 的新有理数；使用：精确求和；边界：不修改入参，nil 视为 0。
 func Add(a, b *big.Rat) *big.Rat {
-	return new(big.Rat).Add(Clone(a), Clone(b))
+	return new(big.Rat).Add(operand(a), operand(b))
 }
 
 // Sub 职责：返回 a - b 的新有理数；使用：精确差值与余量计算；边界：不修改入参，nil 视为 0。
 func Sub(a, b *big.Rat) *big.Rat {
-	return new(big.Rat).Sub(Clone(a), Clone(b))
+	return new(big.Rat).Sub(operand(a), operand(b))
 }
 
 // Mul 职责：返回 a * b 的新有理数；使用：精确缩放与利用率折算；边界：不修改入参，nil 视为 0。
 func Mul(a, b *big.Rat) *big.Rat {
-	return new(big.Rat).Mul(Clone(a), Clone(b))
+	return new(big.Rat).Mul(operand(a), operand(b))
 }
 
 // Quo 职责：安全返回 a / b 的新有理数；使用：需要防除零检查的除法；边界：b 为 nil 或 0 时返回错误而非 panic。
@@ -50,27 +59,49 @@ func Quo(a, b *big.Rat) (*big.Rat, error) {
 	if b == nil || b.Sign() == 0 {
 		return nil, fmt.Errorf("精确除法除数不能为零")
 	}
-	return new(big.Rat).Quo(Clone(a), Clone(b)), nil
+	return new(big.Rat).Quo(operand(a), operand(b)), nil
 }
 
 // MustQuo 职责：在已确保除数非零时返回 a / b 的新有理数；使用：常数分母或已验正分母除法；边界：b 为零时 panic。
 func MustQuo(a, b *big.Rat) *big.Rat {
-	return new(big.Rat).Quo(Clone(a), Clone(b))
+	return new(big.Rat).Quo(operand(a), operand(b))
 }
 
 // Neg 职责：返回 -a 的新有理数；使用：净耗翻转；边界：不修改入参，nil 视为 0。
 func Neg(a *big.Rat) *big.Rat {
-	return new(big.Rat).Neg(Clone(a))
+	return new(big.Rat).Neg(operand(a))
 }
 
 // Abs 职责：返回 |a| 的新有理数；使用：差额与残差比较；边界：不修改入参，nil 视为 0。
 func Abs(a *big.Rat) *big.Rat {
-	return new(big.Rat).Abs(Clone(a))
+	return new(big.Rat).Abs(operand(a))
 }
 
 // Cmp 职责：安全比较两个有理数大小（返回 -1/0/+1）；使用：所有零容差顺序与上限判定；边界：nil 视为 0。
 func Cmp(a, b *big.Rat) int {
-	return Clone(a).Cmp(Clone(b))
+	if a == b {
+		return 0
+	}
+	if Sign(a) == 0 {
+		return -Sign(b)
+	}
+	if Sign(b) == 0 {
+		return a.Sign()
+	}
+	// 常见正数直接比较两组完整 128 位交叉乘积。负数和超出 64 位的分子或分母交给任意精度比较。
+	an, bn, ad, bd := a.Num(), b.Num(), a.Denom(), b.Denom()
+	if an.IsUint64() && bn.IsUint64() && ad.IsUint64() && bd.IsUint64() {
+		ah, al := bits.Mul64(an.Uint64(), bd.Uint64())
+		bh, bl := bits.Mul64(bn.Uint64(), ad.Uint64())
+		if ah < bh || ah == bh && al < bl {
+			return -1
+		}
+		if ah > bh || ah == bh && al > bl {
+			return 1
+		}
+		return 0
+	}
+	return a.Cmp(b)
 }
 
 // Equal 职责：精确判定两个有理数是否相等；使用：零容差守恒与身份校验；边界：nil 视为 0。
@@ -98,20 +129,18 @@ func IsNonNegative(a *big.Rat) bool {
 
 // Min 职责：返回两者中较小的新有理数；使用：贪心配对与自循环抵消；边界：nil 视为 0，不修改入参。
 func Min(a, b *big.Rat) *big.Rat {
-	left, right := Clone(a), Clone(b)
-	if left.Cmp(right) <= 0 {
-		return left
+	if Cmp(a, b) <= 0 {
+		return Clone(a)
 	}
-	return right
+	return Clone(b)
 }
 
 // Max 职责：返回两者中较大的新有理数；使用：峰值带宽与单机最大需求；边界：nil 视为 0，不修改入参。
 func Max(a, b *big.Rat) *big.Rat {
-	left, right := Clone(a), Clone(b)
-	if left.Cmp(right) >= 0 {
-		return left
+	if Cmp(a, b) >= 0 {
+		return Clone(a)
 	}
-	return right
+	return Clone(b)
 }
 
 // MinCap 职责：在可选上界语义下取较小值（nil 表示尚未施加任何上界，替代 math.Inf(1) 哨兵）；使用：逐段路线瓶颈与臂运力汇总；边界：两者均为 nil 返回 nil，仅一方非 nil 返回该方副本。
@@ -162,7 +191,7 @@ func CeilInt(r *big.Rat) *big.Int {
 	if r == nil || r.Sign() == 0 {
 		return big.NewInt(0)
 	}
-	q, rem := new(big.Int).QuoRem(new(big.Int).Set(r.Num()), new(big.Int).Set(r.Denom()), new(big.Int))
+	q, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
 	// Go QuoRem 向零截断：正数有正余数时 +1，负数截断本身即向上取整。
 	if r.Sign() > 0 && rem.Sign() > 0 {
 		q.Add(q, big.NewInt(1))
@@ -175,7 +204,7 @@ func FloorInt(r *big.Rat) *big.Int {
 	if r == nil || r.Sign() == 0 {
 		return big.NewInt(0)
 	}
-	q, rem := new(big.Int).QuoRem(new(big.Int).Set(r.Num()), new(big.Int).Set(r.Denom()), new(big.Int))
+	q, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
 	// Go QuoRem 向零截断：负数有负余数时 -1，正数截断本身即向下取整。
 	if r.Sign() < 0 && rem.Sign() != 0 {
 		q.Sub(q, big.NewInt(1))
@@ -190,7 +219,7 @@ func RoundHalfAwayFromZeroInt(r *big.Rat) *big.Int {
 	}
 	neg := r.Sign() < 0
 	abs := Abs(r)
-	q, rem := new(big.Int).QuoRem(new(big.Int).Set(abs.Num()), new(big.Int).Set(abs.Denom()), new(big.Int))
+	q, rem := new(big.Int).QuoRem(abs.Num(), abs.Denom(), new(big.Int))
 	if new(big.Int).Lsh(rem, 1).Cmp(abs.Denom()) >= 0 {
 		q.Add(q, big.NewInt(1))
 	}

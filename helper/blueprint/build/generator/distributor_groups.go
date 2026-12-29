@@ -14,7 +14,7 @@ import (
 )
 
 // distributorGroups 职责：保留核心稳定组序、参数下标及备用因果；使用：状态属性；边界：拒绝同组不一致的条件而非猜测。
-func distributorGroups(specs []core.DistributorCandidateSpec) ([]workflow.CandidateGroup, error) {
+func distributorGroups(specs []core.DistributorCandidateSpec, limited bool) ([]workflow.CandidateGroup, error) {
 	groups := []workflow.CandidateGroup{}
 	positions := map[string]int{}
 	conditions := map[string]core.DistributorFallback{}
@@ -33,6 +33,9 @@ func distributorGroups(specs []core.DistributorCandidateSpec) ([]workflow.Candid
 				}
 			}
 			group := workflow.CandidateGroup{ID: spec.GroupID, Items: []map[string]any{}, AfterNoSuccess: append([]string(nil), spec.Fallback.AfterGroups...)}
+			// 缓坡下，多分区备用常为不同净空参数反复排列同批机器。
+			// 已有完整方案时只保留单区和主拓扑比较。无解仍按原依赖及排除码调度。
+			group.OnlyIfUnsolved = limited && len(group.AfterNoSuccess) > 0 && spec.Topology == core.DistributorDenseDetached && spec.Street && spec.Groups > 1
 			if spec.Fallback.ExcludedFailureCode != "" {
 				group.ExcludeFailureCodes = []string{spec.Fallback.ExcludedFailureCode}
 			}
@@ -97,14 +100,14 @@ func distributorGroupProvider(key workflow.ArtifactKey[[]core.DistributorCandida
 		if err != nil {
 			return nil, err
 		}
-		groups, err := distributorGroups(specs)
+		input, err := workflow.Read(s, inputKey)
+		if err != nil {
+			return nil, err
+		}
+		groups, err := distributorGroups(specs, input.RequiresBeltRamps())
 		if err == nil {
 			if state := surfaceExhaustionFrom(ctx); state != nil {
 				if parent, ok := strings.CutSuffix(s.Node(), "/$state:distributor.groups"); ok {
-					input, err := workflow.Read(s, inputKey)
-					if err != nil {
-						return nil, err
-					}
 					if state.visitDistributorGroups(parent, input.Fingerprint(), specs, groups) {
 						return []workflow.CandidateGroup{}, nil
 					}

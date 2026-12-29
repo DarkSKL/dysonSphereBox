@@ -1,6 +1,7 @@
 package build
 
 // 文件职责：把四列钛晶石和八列卡西米尔直接合成双条纵列，现场共享取放与供剂。
+// 使用：双纵列的刚性工艺板拼接。边界：只构造板内实物和端口，整厂接线与最终校验由上层完成。
 
 import (
 	"context"
@@ -31,6 +32,14 @@ type stripPairSide struct {
 
 func (s stripPairSide) point(x, y, z float64) vector {
 	return vector{x, (s.origin + s.sign*y) * stripPairTransverse, z}
+}
+
+// stripPairOrganicLane 职责：为有机晶体喷涂机选取实际带轨。使用：物料轨、喷涂宿主和供剂端共用。边界：限坡扩大板的纵向跨度，为较窄格距保留两侧净空。
+func (b *builder) stripPairOrganicLane() float64 {
+	if b.setting.DisableVerticalBelts {
+		return stripPairProduct - .035
+	}
+	return stripPairProduct
 }
 
 func stripPairPhaseX() (float64, float64) {
@@ -77,12 +86,13 @@ func (b *builder) buildStripTerminalPair(ctx context.Context, input *PreparedInp
 	b.owner = plan.crystal
 	rawDoseX := stripPairRawCoaterX - 1
 	rawDose := b.stripPairPolyline(
-		sides[0].point(rawDoseX, 1.62, 1), sides[0].point(rawDoseX, stripPairGraphene, 1), sides[0].point(rawDoseX, stripPairProduct, 1),
-		sides[1].point(rawDoseX, stripPairProduct, 1), sides[1].point(rawDoseX, stripPairGraphene, 1))
+		sides[0].point(rawDoseX, 1.62, 1), sides[0].point(rawDoseX, stripPairGraphene, 1), sides[0].point(rawDoseX, b.stripPairOrganicLane(), 1),
+		sides[1].point(rawDoseX, b.stripPairOrganicLane(), 1), sides[1].point(rawDoseX, stripPairGraphene, 1))
 	b.owner = plan.casimir
+	// 分段供剂在成品带上方整段横移，保留两侧喷涂机取料位置与镜像顺序，不斜穿错列间隙。
 	stageSites := func(s stripPairSide) []vector {
 		return []vector{s.point(lowerDoseX, -stripPairOuter, 1), s.point(lowerDoseX, stripPairCrystal, 1),
-			s.point(lowerDoseX, 2.35, 1), s.point(upperDoseX, 2.82, 1), s.point(upperDoseX, stripPairOppositeRow+stripPairOuter, 1)}
+			s.point(lowerDoseX, stripPairProduct, 1), s.point(upperDoseX, stripPairProduct, 1), s.point(upperDoseX, stripPairOppositeRow+stripPairOuter, 1)}
 	}
 	second := stageSites(sides[1])
 	slices.Reverse(second)
@@ -115,9 +125,9 @@ func (b *builder) buildStripPairSide(ctx context.Context, plan stripCasimirPlan,
 	}
 	b.owner = plan.crystal
 	titanium := line(stripPairGraphene, stripPairLead, stripPairRawCoaterX, lastCrystal+1.03)
-	organic := line(stripPairProduct, stripPairLead, stripPairRawCoaterX, lastCrystal+stripPairStagger+.24)
+	organic := line(b.stripPairOrganicLane(), stripPairLead, stripPairRawCoaterX, lastCrystal+stripPairStagger+.24)
 	b.stripPairCoater(s.point(stripPairRawCoaterX, stripPairGraphene, 0), 90)
-	b.stripPairCoater(s.point(stripPairRawCoaterX, stripPairProduct, 0), 90)
+	b.stripPairCoater(s.point(stripPairRawCoaterX, b.stripPairOrganicLane(), 0), 90)
 	crystal := line(stripPairCrystal, stripPairStart-.26, lowerCoaterX, lastCasimir+stripPairStagger+1.03)
 	b.owner = plan.casimir
 	lowerHydrogen := line(-stripPairOuter, stripPairLead, lowerCoaterX, lastCasimir+.30)

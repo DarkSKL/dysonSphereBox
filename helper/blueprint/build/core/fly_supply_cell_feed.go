@@ -10,7 +10,7 @@ import (
 
 // tryFlyCellFeed 职责：从箱口切线沿有限步长尝试接入真实低轨；使用：双侧及梳状端口的局部单元。
 // 边界：只保留通过箱侧实体、机器原型、带长及真实方向规则的完整接线。
-func (b *builder) tryFlyCellFeed(ctx context.Context, fixed, moving denseSpatialUnit, route *transportRoute, before *placed, turnsFromAlignment []int) (denseSpatialUnit, bool, error) {
+func (b *builder) tryFlyCellFeed(ctx context.Context, fixed, moving denseSpatialUnit, route *transportRoute, before *placed, turnsFromAlignment []int, gaps []float64) (denseSpatialUnit, bool, error) {
 	source, target := route.start, route.end
 	if before == nil || source == nil || target == nil || source.output != nil ||
 		target.output == nil || len(route.path) == 0 || route.path[len(route.path)-1] != source {
@@ -54,7 +54,7 @@ func (b *builder) tryFlyCellFeed(ctx context.Context, fixed, moving denseSpatial
 		}
 		into := denseRotateVector(last, turns)
 		for _, shiftY := range []float64{0, 2, -2, 4, -4, 6, -6} {
-			for _, gap := range []float64{3, 5, 7, 9} {
+			for _, gap := range gaps {
 				if err := ctx.Err(); err != nil {
 					return fixed, false, err
 				}
@@ -72,7 +72,7 @@ func (b *builder) tryFlyCellFeed(ctx context.Context, fixed, moving denseSpatial
 					if err != nil {
 						return fixed, false, err
 					}
-					env := transportEnvironment{densePorts: index}
+					env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 					if env.densePathClear(points, source, target) {
 						committed = true
 						return b.commitJoinedRows(fixed, moving, route, turns, nodes, points), true, nil
@@ -85,18 +85,38 @@ func (b *builder) tryFlyCellFeed(ctx context.Context, fixed, moving denseSpatial
 	return fixed, false, nil
 }
 
-// sampleFlyCellFeed 职责：将真实切线和接入斜坡生成实体带点；使用：箱侧有限形态试装。
-// 边界：在两端保留原高度和方向，禁止折返、过陡和过长段。
+// sampleFlyCellFeed 职责：用真实出入切线和最短正交折线试装箱侧接线。
+// 使用：同轴保持原取样；错轴先顺出箱方向走，末端会反走时先横移。
+// 边界：固定两端各一格切线，按累计平面行程分配高差；实际坡度和净距仍由 densePathClear 逐边核验。
 func sampleFlyCellFeed(start, end, first, into vector) []vector {
 	near := vector{start.x + first.x, start.y + first.y, start.z}
 	far := vector{end.x - into.x, end.y - into.y, end.z}
-	horizontal := math.Hypot(far.x-near.x, far.y-near.y)
+	dx, dy := math.Abs(far.x-near.x), math.Abs(far.y-near.y)
+	horizontal := math.Hypot(dx, dy)
 	if horizontal < math.Abs(far.z-near.z)*1.25 || horizontal < .5 {
 		return nil
 	}
 	points := []vector{start, near}
-	meters := denseRouteLength([]vector{near, far})
-	points = neighborhoodSubdivide(points, near, far, max(1, int(math.Ceil(meters/1.35))))
+	if dx < conveyorMotionEpsilon || dy < conveyorMotionEpsilon {
+		meters := denseRouteLength([]vector{near, far})
+		points = neighborhoodSubdivide(points, near, far, max(1, int(math.Ceil(meters/1.35))))
+	} else {
+		bend, other := vector{x: far.x, y: near.y}, vector{x: near.x, y: far.y}
+		if first.y != 0 {
+			bend, other = other, bend
+		}
+		if !transportShortcutForward(bend, far, end) {
+			bend = other
+		}
+		run := math.Abs(bend.x-near.x) + math.Abs(bend.y-near.y)
+		bend.z = near.z + (far.z-near.z)*(run/(dx+dy))
+		// 沿用街道直轨的跨度余量，按两条轴段分别等分，拐点恰好保留一次。
+		for _, next := range [...]vector{bend, far} {
+			prev := points[len(points)-1]
+			meters := denseRouteLength([]vector{prev, next})
+			points = neighborhoodSubdivide(points, prev, next, max(1, int(math.Ceil(meters/(denseRouteMaximumSpan-.045)))))
+		}
+	}
 	points = append(points, end)
 	if !hubStreetRailTurns(points) {
 		return nil
@@ -130,7 +150,7 @@ func (b *builder) mergeFlySupplyCellFeed(ctx context.Context, unit *denseSpatial
 		}
 	}
 	low, high := bounds(unit.entities)
-	env := transportEnvironment{
+	env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts,
 		densePorts: index, blocked: blocked, reserved: map[vector]map[*placed]bool{},
 		minimum: vector{math.Floor(low.x) - 2, math.Floor(low.y) - 2, 0},
 		maximum: vector{math.Ceil(high.x) + 2, math.Ceil(high.y) + 2, math.Max(max(source.a.z, route.end.a.z)+1, 2)},

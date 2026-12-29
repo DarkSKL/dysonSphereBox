@@ -16,6 +16,7 @@ const denseLatitudeProjectionTolerance = .01
 
 // validateDenseStaticLatitude 职责：逐角点验证已导出静态实体的纬向范围；使用：最终重定位及补电之后；边界：仅作用于有效五档选区，未知原型与越界实体均不输出。
 func (encoding *surfaceEncoding) validateDenseStaticLatitude(ctx context.Context, layout *SurfaceLayout, records []blueprint.Building) error {
+	done := ctx.Done()
 	if layout == nil || layout.LatitudeZone == "" || encoding.planar {
 		return nil
 	}
@@ -36,9 +37,10 @@ func (encoding *surfaceEncoding) validateDenseStaticLatitude(ctx context.Context
 	if err != nil {
 		return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 	}
-	for i, record := range records {
-		if err := ctx.Err(); err != nil {
-			return err
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
+			return ctx.Err()
 		}
 		if surfaceIsBelt(record.ItemID) || record.ItemID >= 2011 && record.ItemID <= 2014 {
 			continue

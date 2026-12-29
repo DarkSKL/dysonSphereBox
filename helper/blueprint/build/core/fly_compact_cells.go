@@ -209,7 +209,7 @@ func (b *builder) placeCompactFlyNeighbor(ctx context.Context, fixed []*placed, 
 			slices.Reverse(points)
 		}
 		points[0], points[len(points)-1] = route.start.a, route.end.a
-		env := transportEnvironment{densePorts: index}
+		env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 		if hubStreetRailTurns(points) && env.densePathClear(points, route.start, route.end) {
 			committed = true
 			return points, nil

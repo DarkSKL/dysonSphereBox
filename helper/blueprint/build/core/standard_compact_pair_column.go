@@ -1,7 +1,7 @@
 package build
 
-// 文件职责：把只有外部进出料的普通双面排沿同一接驳边叠放。
-// 使用：Mode 1 的独立紧凑共轨候选；边界：保留每行满载供需和单独外部口，内部联网及原生窗口保持原有装箱。
+// 文件职责：把只有外部进出料的普通双面排沿同一接驳边叠放或错位分栏。
+// 使用：Mode 1 的独立紧凑共轨候选；边界：保留每行满载供需和实际交付分组，内部联网及原生窗口保持原有装箱。
 
 import (
 	"context"
@@ -9,7 +9,8 @@ import (
 )
 
 // placeStandardCompactPairColumn 职责：试排同朝向且共享厂界一侧的独立双面排；使用：普通直连生产单元落位；边界：实体轮廓碰撞或实际纬带容纳不足时交给原装箱。
-func (b *builder) placeStandardCompactPairColumn(ctx context.Context, units []denseSpatialUnit) (bool, error) {
+// 逻辑流：1. 检查同向独立行 => 2. 以实体轮廓试摆单列 => 3. 单列过长时试摆分栏 => 4. 仅提交可用布局。
+func (b *builder) placeStandardCompactPairColumn(ctx context.Context, units []denseSpatialUnit, heightHint float64, layout *SurfaceLayout) (bool, error) {
 	polar, _ := ctx.Value(densityPolarRootKey{}).(bool)
 	if b.policy == nil || b.policy.mode != 1 || b.policy.density != densityStandard || polar || b.polarFrame != nil || len(units) < 2 {
 		return false, nil
@@ -30,7 +31,7 @@ func (b *builder) placeStandardCompactPairColumn(ctx context.Context, units []de
 		limit = min(limit, b.denseLatitudeSpan)
 	}
 	packing := packingIndex{}
-	shifts := make([]vector, len(units))
+	trials := make([]standardPairTrial, len(units))
 	next := 0.
 	for i, unit := range units {
 		if err := b.checkGeneration("普通双面排共同边界落位"); err != nil {
@@ -54,7 +55,7 @@ func (b *builder) placeStandardCompactPairColumn(ctx context.Context, units []de
 				break
 			}
 			if packing.fits(ctx, contour, dx, dy) {
-				shifts[i] = vector{x: dx, y: dy}
+				trials[i] = standardPairTrial{delta: vector{x: dx, y: dy}, low: low, high: high, contour: contour}
 				packing.register(contour, dx, dy)
 				next = math.Ceil(high.y+dy) - 1
 				chosen = true
@@ -68,8 +69,12 @@ func (b *builder) placeStandardCompactPairColumn(ctx context.Context, units []de
 			return false, nil
 		}
 	}
+	// 先完成整列真实试摆，保留相邻机排可以交错的净距。只对过长单列比较多栏。
+	if placed, err := b.placeStandardPairColumns(ctx, units, trials, min(heightHint, limit), layout); err != nil || placed {
+		return placed, err
+	}
 	for i, unit := range units {
-		delta := shifts[i]
+		delta := trials[i].delta
 		shift(unit.entities, delta.x, delta.y, 0)
 	}
 	if b.logistics != nil {

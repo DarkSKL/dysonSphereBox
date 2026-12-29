@@ -178,7 +178,7 @@ func (b *builder) buildFlySupplyCells(ctx context.Context, units []denseSpatialU
 		join.to = moved
 		combined, ok, err := b.tryConsumptionJoinWithPhase(ctx, units[from], units[to], &join, predecessor[source], true)
 		if err == nil && !ok {
-			combined, ok, err = b.tryFlyCellFeed(ctx, units[from], units[to], &join, predecessor[source], []int{0, 1, 3})
+			combined, ok, err = b.tryFlyCellFeed(ctx, units[from], units[to], &join, predecessor[source], []int{0, 1, 3}, []float64{3, 5, 7, 9})
 		}
 		if err != nil {
 			return nil, err
@@ -223,15 +223,90 @@ func (b *builder) buildFlySupplyCells(ctx context.Context, units []denseSpatialU
 	if joins == 0 {
 		return units, nil
 	}
+	field, large := largeDistributorAssembly(ctx)
+	if large && field.GroupID == distributorDeliveryGroup && field.Topology == DistributorDenseBlackbox && field.ProductionPacking.LocalSupplyCells {
+		if err := b.dockFlyDeliveries(ctx, units, removed, members, predecessor, incoming, outgoing); err != nil {
+			return nil, err
+		}
+	}
 	result := make([]denseSpatialUnit, 0, len(units))
 	for i, unit := range units {
 		if !removed[i] {
 			result = append(result, unit)
 		}
 	}
+	if large && field.Topology == DistributorDenseBlackbox &&
+		field.ProductionPacking.LocalSupplyCells && b.denseLatitudeSpan == 0 {
+		b.denseLatitudeSpan = balancedSupplyLatitude(result, denseLatitudeHeightLimit(ctx, math.Inf(1)))
+	}
 	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "fly-local-supply-cells", Status: "passed",
 		Message: fmt.Sprintf("%d条真实外供份额（合计%.3f件/分钟）在各自箱体附近完成局部接线", joins, exact.Float64(total))})
 	return result, nil
+}
+
+// dockFlyDeliveries 职责：在全场落位前将出货箱的一面接到真实生产带末端。
+// 使用：专用交付组完成供料单元后。边界：每个机排块至多贴合一座箱，另一面、合流口和未成功贴合的出货交回全局路由。
+func (b *builder) dockFlyDeliveries(ctx context.Context, units []denseSpatialUnit, removed []bool, members map[*placed]int, predecessor map[*placed]*placed, incoming, outgoing map[*placed]int) error {
+	attached := make(map[int]bool)
+	for _, facility := range b.denseFlyBlackbox.facilities {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if facility.endpoint.input || len(facility.routes) != 1 {
+			continue
+		}
+		route := facility.routes[0]
+		from, ok1 := members[route.start]
+		to, ok2 := members[route.end]
+		if !ok1 || !ok2 || from == to || attached[from] || removed[from] || removed[to] ||
+			route.edge.FlowKind != "target-output" || route.from == nil || route.to != nil || route.placedJoin ||
+			route.priorityInput != nil || route.routingEntry != nil || route.cascade != nil ||
+			incoming[route.end] != 1 || outgoing[route.start] != 1 ||
+			len(units[from].transportRows()) == 0 || len(units[to].transportRows()) != 0 {
+			continue
+		}
+		join := *route
+		join.to = &transportRow{}
+		combined, hit, err := b.tryConsumptionJoinWithPhase(ctx, units[from], units[to], &join, predecessor[route.start], true)
+		if err == nil && !hit {
+			// 首末切线各占一格。先试两格相位，横向错位由一段正交带完成。
+			combined, hit, err = b.tryFlyCellFeed(ctx, units[from], units[to], &join, predecessor[route.start], []int{0, 1, 3}, []float64{2, 3, 5, 7, 9})
+		}
+		if err != nil {
+			return err
+		}
+		if !hit {
+			continue
+		}
+		route.path, route.placedJoin = join.path, true
+		combined.rows = units[from].transportRows()
+		for _, entity := range combined.entities {
+			members[entity] = from
+		}
+		units[from], removed[to], attached[from] = combined, true, true
+	}
+
+	return nil
+}
+
+// balancedSupplyLatitude 职责：按双排供给单元的真实外包，避免两列机排只在首列排满。
+// 使用：在全场占位前给出均衡纬向跨度。边界：单列可放、两列过高或窄于主单元时沿用原窗口。实际摆放和完整验证仍由原求解器执行。
+func balancedSupplyLatitude(units []denseSpatialUnit, available float64) float64 {
+	count, widest, tallest := 0, 0., 0.
+	for _, unit := range units {
+		if len(unit.transportRows()) != 2 || len(unit.entities) == 0 {
+			continue
+		}
+		lo, hi := bounds(unit.entities)
+		count++
+		widest = math.Max(widest, math.Ceil(hi.x-lo.x))
+		tallest = math.Max(tallest, math.Ceil(hi.y-lo.y))
+	}
+	target := float64((count+1)/2) * tallest
+	if float64(count)*tallest <= available || target >= available || target < widest {
+		return 0
+	}
+	return target
 }
 
 // flyCellExternalFeeds 职责：核对消费轨待接份额均来自同一外供规范边；使用：固定首条短接。

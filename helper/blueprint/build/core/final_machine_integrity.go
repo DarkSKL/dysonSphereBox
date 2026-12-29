@@ -46,7 +46,7 @@ func (b *builder) checkFinalMachineIntegrity(ctx context.Context, req Request, d
 		return err
 	}
 	claimed := map[*placed]bool{}
-	materialGraph := finalMachineMaterialGraph(b.all)
+	materialGraph := finalMaterialGraphFromLive(b.all, alive)
 	b.appendProductionBufferEdges(materialGraph)
 	for _, registered := range b.machineLines {
 		if ctx.Err() != nil {

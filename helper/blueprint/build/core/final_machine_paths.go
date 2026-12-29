@@ -19,11 +19,17 @@ type finalMaterialEdge struct {
 
 // finalMachineMaterialGraph 职责：从最终实体重建带、地面分流门及带间过滤臂；使用：供料口到机器链的证明；边界：不穿越箱库存、生产过程或远程机队。
 func finalMachineMaterialGraph(entities []*placed) map[*placed][]finalMaterialEdge {
-	graph := map[*placed][]finalMaterialEdge{}
-	alive := map[*placed]bool{}
+	alive := make(map[*placed]bool, len(entities))
 	for _, entity := range entities {
 		alive[entity] = true
 	}
+	return finalMaterialGraphFromLive(entities, alive)
+}
+
+// finalMaterialGraphFromLive 职责：直接从同批实体及其存活表构造物料图。
+// 使用：街道、机器及喷涂规则已核对实体范围时。边界：每次新建出边，不向其它检查泄漏后加的缓存箱边。
+func finalMaterialGraphFromLive(entities []*placed, alive map[*placed]bool) map[*placed][]finalMaterialEdge {
+	graph := make(map[*placed][]finalMaterialEdge, len(entities))
 	for _, entity := range entities {
 		if surfaceIsBelt(entity.record.ItemID) {
 			if alive[entity.output] && (surfaceIsBelt(entity.output.record.ItemID) || entity.output.record.ItemID == 2020 || entity.output.record.ItemID == packedPiler && entity.record.OutputToSlot == 1) {
@@ -188,18 +194,6 @@ func indexFinalCoaterBelts(entities []*placed) finalCoaterBelts {
 		}
 	}
 	return index
-}
-
-// validateFinalLineCoaters 职责：证明每个实际喷涂机的供剂槽均从本行已登记入口可达；使用：喷涂顺序之外的补充核验；边界：一台有供剂不能代表整行所有喷涂机均可用。
-func validateFinalLineCoaters(l *line, entities []*placed, graph map[*placed][]finalMaterialEdge) error {
-	if len(l.coaters) == 0 {
-		return nil
-	}
-	alive := make(map[*placed]bool, len(entities))
-	for _, entity := range entities {
-		alive[entity] = true
-	}
-	return validateIndexedFinalLineCoaters(l, alive, indexFinalCoaterBelts(entities), graph)
 }
 
 // validateIndexedFinalLineCoaters 职责：按共享索引核对本行全部真实供剂槽；使用：批量喷涂核验；边界：必须持有当前实体视图的存活表和坐标索引。

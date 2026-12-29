@@ -5,8 +5,6 @@ package build
 
 import (
 	"context"
-	"errors"
-	"strings"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
@@ -15,37 +13,9 @@ import (
 // validateStationAnchorCandidates 职责：在已核对的真实候选锚点范围内复验分拣器碰撞见证。
 // 使用：普通塔黑盒供电前的实际原生几何；边界：首个锚点及任何见证不再成立的锚点继续走全部正式规则。
 func (b *builder) validateStationAnchorCandidates(ctx context.Context, req Request, encoding *surfaceEncoding, records []blueprint.Building) error {
-	if req.Density != densityStandard || b.policy == nil || b.policy.records != recordStationBlackbox ||
-		encoding.planar || encoding.rootCoordinates || len(encoding.areas) != 1 || len(encoding.anchorCandidates) < 2 {
-		return encoding.validateAnchorCandidates(ctx, records)
-	}
-	var witness []blueprint.Building
-	var lastErr error
-	for i, anchor := range encoding.anchorCandidates {
-		if ctx.Err() != nil {
-			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "锚点预检已取消或超时"}
-		}
-		encoding.reanchorSurfaceEncoding(anchor)
-		// 最后一档仍产生原先的完整诊断，供调用方决定是否启用其它退路。
-		if len(witness) != 0 && i+1 < len(encoding.anchorCandidates) {
-			boxes, err := encoding.surfaceInserterBoxes(ctx, witness)
-			if err == nil && stationAnchorPairOverlaps(ctx, boxes) {
-				continue
-			}
-		}
-		lastErr = encoding.checkAnchor(ctx, records)
-		if lastErr == nil || !surfaceAnchorRetryable(lastErr) {
-			return lastErr
-		}
-		witness = nil
-		var domain *blueprint.Error
-		// 诊断只决定是否尝试提取见证。跳过锚点必须重新计算出两台实体臂的真实冲突。
-		if errors.As(lastErr, &domain) && domain.Code == "GEN_E_COLLISION" &&
-			strings.HasPrefix(domain.Message, "分拣器动态建造盒冲突") {
-			witness = stationAnchorInserterWitness(ctx, encoding, records)
-		}
-	}
-	return lastErr
+	witness := req.Density == densityStandard && b.policy != nil && b.policy.records == recordStationBlackbox &&
+		!encoding.planar && !encoding.rootCoordinates && len(encoding.areas) == 1 && len(encoding.anchorCandidates) > 2
+	return encoding.validateAnchorSequence(ctx, records, witness)
 }
 
 // stationAnchorPairOverlaps 职责：判断两台实际分拣器在当前候选锚点是否依然冲突。
@@ -72,17 +42,9 @@ func stationAnchorPairOverlaps(ctx context.Context, boxes []placement.OwnedBox) 
 	return false
 }
 
-// stationAnchorInserterWitness 职责：从一次实际冲突提取两台分拣器和其直接连接的真实实体。
+// stationAnchorInserterWitness 职责：按本次窄相位返回的实体编号提取两台分拣器及其直接连接，不再按错误文案重跑整厂碰撞。
 // 使用：完整锚点失败之后；边界：只保存本次冻结记录，每次新锚点从原版规则复算盒体。
-func stationAnchorInserterWitness(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building) []blueprint.Building {
-	boxes, err := encoding.surfaceInserterBoxes(ctx, records)
-	if err != nil {
-		return nil
-	}
-	a, c, err := placement.FirstConflict(ctx, boxes)
-	if err != nil || a < 0 || c < 0 {
-		return nil
-	}
+func stationAnchorInserterWitness(records []blueprint.Building, a, c int) []blueprint.Building {
 	required := map[int32]bool{int32(a): true, int32(c): true}
 	for _, record := range records {
 		if record.Index == int32(a) || record.Index == int32(c) {

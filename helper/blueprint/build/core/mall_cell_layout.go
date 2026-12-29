@@ -115,6 +115,7 @@ func (b *builder) buildMallTile(ctx context.Context, plan periodicPlan, ids []in
 }
 
 // mallCombine 恢复跨组规范边的两个实际机器并跨同一对端物品共享物理带路。
+// 逻辑流：1. 关联规范路线和原取放点 => 2. 按物料和边界拆分独立分量 => 3. 核定入带数并保留各自流量。
 func (b *builder) mallCombine(plan periodicPlan, tiles []mallTile, transit bool) ([]denseSpatialUnit, []*periodicNetwork, error) {
 	routeIndex := map[*transportRoute]int{}
 	for i, r := range plan.routes {
@@ -242,6 +243,10 @@ func (b *builder) mallCombine(plan periodicPlan, tiles []mallTile, transit bool)
 		for _, r := range net.routes {
 			flow = exact.Add(flow, r.rate)
 		}
+		if lanes := b.directMallInputLanes(net, tapByArm, flow); len(lanes) > 0 {
+			physical = append(physical, lanes...)
+			continue
+		}
 		if exact.Cmp(flow, b.logistics.beltCapacity) <= 0 {
 			physical = append(physical, net)
 			continue
@@ -308,6 +313,31 @@ func splitMallInternalComponents(net *periodicNetwork, tapByArm map[*placed]mach
 		}
 	}
 	return result
+}
+
+// directMallInputLanes 职责：直连制造组以真实端口组为粒度保留外供余量；使用：只在合流超过额定运力的 95% 时试排；边界：若不可分、超出一条额外入带或非普通制造组则继续原额定规则。
+// 逻辑流：1. 限定独立边界的输入 => 2. 复用同取放点不可打散的硬分组 => 3. 约束物理入带数量后提交。
+func (b *builder) directMallInputLanes(net *periodicNetwork, taps map[*placed]machineDirectPort, flow materialRate) []*periodicNetwork {
+	if net.key.boundary >= 0 || len(net.routes) < 2 || !preferDirectLayoutMargin(b.policy, b.setting) || b.logistics == nil || !exact.IsPositive(b.logistics.beltCapacity) {
+		return nil
+	}
+	capacity := b.logistics.beltCapacity
+	spare := directReserveCapacity(capacity)
+	if exact.Cmp(flow, spare) <= 0 {
+		return nil
+	}
+	if exact.Cmp(flow, capacity) <= 0 {
+		// 原先单带可以覆盖的需求先尝试对半分给两个真实入口，避免大股和极小尾数组合。
+		halves, err := splitMallBoundaryNetwork(net, taps, exact.MustQuo(flow, exact.Int(2)))
+		if err == nil && len(halves) == 2 {
+			return halves
+		}
+	}
+	lanes, err := splitMallBoundaryNetwork(net, taps, spare)
+	if err != nil || len(lanes) > rateCeilCount(exact.MustQuo(flow, capacity))+1 {
+		return nil
+	}
+	return lanes
 }
 
 // splitMallBoundaryNetwork 在真实端口组之间拆分带宽。已经共用同一带头和尾的机器不能被拆到两根供给线上。
@@ -691,6 +721,7 @@ func (b *builder) connectMallGround(ctx context.Context, nets []*periodicNetwork
 		ctx = context.WithValue(ctx, periodicSeamModeKey{}, periodicSeamMode{routing: true})
 	}
 	b.orientMallTracks(nets)
+	gradeHeads := b.orientMallGradeHeads(nets)
 	blocked, err := denseTransportObstacles(ctx, b.all)
 	if err != nil {
 		return err
@@ -700,7 +731,7 @@ func (b *builder) connectMallGround(ctx context.Context, nets []*periodicNetwork
 		return err
 	}
 	low, high := bounds(b.all)
-	env := &transportEnvironment{blocked: blocked, densePorts: index, compactSteps: periodicBeltSteps(),
+	env := &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, blocked: blocked, densePorts: index, compactSteps: periodicBeltSteps(),
 		minimum: vector{math.Floor(low.x) - 2, math.Floor(low.y) - 2, 0},
 		maximum: vector{math.Ceil(high.x) + 2, math.Ceil(high.y) + 2, 3}}
 	if len(b.machineLines) > 24 {
@@ -712,7 +743,7 @@ func (b *builder) connectMallGround(ctx context.Context, nets []*periodicNetwork
 	}
 	for _, p := range b.all {
 		if surfaceIsBelt(p.record.ItemID) {
-			blockDenseBeltNode(env.blocked, p.a)
+			env.blockDenseBeltNode(p.a)
 			index.addNode(p)
 		}
 	}
@@ -727,13 +758,18 @@ func (b *builder) connectMallGround(ctx context.Context, nets []*periodicNetwork
 		}
 		return len(a.routes) < len(c.routes)
 	})
-	if nearPorts {
+	// 密铺接缝绕开已占用带时也要保护后续口的出入段，避免局部避让封死下一个真实端点。
+	if nearPorts || index.crossings != nil {
 		reservePeriodicNearPorts(env, order)
 	}
 	for _, net := range order {
 		if err := b.connectPeriodicNetwork(ctx, env, net); err != nil {
 			return err
 		}
+	}
+	if gradeHeads {
+		// 新的实际起点由所有规范份额确认后，旧引出段才可能成为裸带。仍受已有臂、台账、标注和前驱约束。
+		b.trimMallUnusedEnds()
 	}
 	return nil
 }

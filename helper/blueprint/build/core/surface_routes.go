@@ -10,7 +10,6 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
-	buildgeometry "DysonSphereBox/helper/blueprint/build/geometry"
 )
 
 // surfaceAreaOrigin 职责：保存原生区域的经纬弧度；使用：最终坐标映射；边界：使用游戏 float32 运算。
@@ -19,127 +18,60 @@ type surfaceAreaOrigin struct{ longitude, latitude float32 }
 // surfaceWorldPositionsFor 职责：复现指定端点的建议锚点坐标；使用：第一、第二端点共用映射；边界：未知主网格拒绝，不修改记录或浮点计算顺序。
 // 逻辑流：解析区域父链，按实体首次引用构建区域框架，再按原记录顺序逐点投影。
 func (encoding *surfaceEncoding) surfaceWorldPositionsFor(records []blueprint.Building, secondary bool) ([]vector, error) {
-	if encoding.planar {
-		positions := make([]vector, len(records))
-		for i, record := range records {
-			offset := record.LocalOffset
-			if secondary {
-				offset = record.LocalOffset2
-			}
-			if record.AreaIndex != 0 {
-				return nil, &blueprint.Error{Code: "GEN_E_SURFACE_UNVERIFIED", Message: "切平面规则适配不支持未经球面映射的多 Area"}
-			}
-			world, err := planarWorldPoint(vector{float64(offset.X), float64(offset.Y), float64(offset.Z)}, buildgeometry.BaseLift)
-			if err != nil {
-				return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: err.Error()}
-			}
-			positions[i] = vector{world[0], world[1], world[2]}
-		}
-		return positions, nil
-	}
-	if encoding.plan.GridSegment != 200 {
-		return nil, &blueprint.Error{Code: "GEN_E_SURFACE_UNVERIFIED", Message: "当前游戏坐标验证仅覆盖原版 200 分段行星"}
-	}
-	latitudeRadians, err := buildgeometry.LatitudeStep32(buildgeometry.Vanilla200)
-	if err != nil {
+	return encoding.projectRecordPositions(records, secondary, nil, nil)
+}
+
+// projectRecordPositions 职责：对同一锚点和记录重算球面点。使用：范围复核可传独占目的切片，同点双端复用当前第一端。边界：上一纬度的任何点都不得保留。
+func (encoding *surfaceEncoding) projectRecordPositions(records []blueprint.Building, secondary bool, positions, first []vector) ([]vector, error) {
+	var scope pasteProjection
+	var local [4]pasteAreaFrame
+	if err := scope.init(encoding, local[:]); err != nil {
 		return nil, err
 	}
-	latitudeStep := float32(latitudeRadians)
-	origins := make([]surfaceAreaOrigin, len(encoding.areas))
-	resolved := make([]bool, len(encoding.areas))
-	var resolve func(int) error
-	resolve = func(index int) error {
-		if index < 0 || index >= len(origins) {
-			return &blueprint.Error{Code: "GEN_E_SURFACE", Message: "区域父索引无效"}
-		}
-		if resolved[index] {
-			return nil
-		}
-		area := encoding.areas[index]
-		if index == encoding.plan.PrimaryAreaIndex {
-			origins[index].latitude = float32(encoding.plan.AnchorLatitudeGrid) * latitudeStep
-		} else {
-			parent := int(area.ParentIndex)
-			if parent == index || parent < 0 || parent >= len(origins) || absInt(parent-encoding.plan.PrimaryAreaIndex) >= absInt(index-encoding.plan.PrimaryAreaIndex) {
-				return &blueprint.Error{Code: "GEN_E_SURFACE", Message: "区域父链未朝主区域收敛"}
-			}
-			if err := resolve(parent); err != nil {
-				return err
-			}
-			latitude := origins[parent].latitude + float32(area.AnchorLocalOffsetY)*latitudeStep
-			parentRadians, err := buildgeometry.PasteLongitudeStep32(buildgeometry.Radians(origins[parent].latitude), buildgeometry.Vanilla200)
-			if err != nil {
-				return err
-			}
-			childRadians, err := buildgeometry.PasteLongitudeStep32(buildgeometry.Radians(latitude), buildgeometry.Vanilla200)
-			if err != nil {
-				return err
-			}
-			parentStep, childStep := float32(parentRadians), float32(childRadians)
-			origins[index] = surfaceAreaOrigin{longitude: origins[parent].longitude + float32(area.TropicAnchor)*parentStep - float32(area.AnchorLocalOffsetX)*childStep, latitude: latitude}
-		}
-		resolved[index] = true
-		return nil
+	if cap(positions) < len(records) {
+		positions = make([]vector, len(records))
+	} else {
+		positions = positions[:len(records)]
 	}
-	for i := range origins {
-		if err := resolve(i); err != nil {
+	for i := range records {
+		r := &records[i]
+		offset := r.LocalOffset
+		if secondary {
+			if len(first) == len(records) && r.LocalOffset == r.LocalOffset2 {
+				positions[i] = first[i]
+				continue
+			}
+			offset = r.LocalOffset2
+		}
+		pos, err := scope.at(r.AreaIndex, offset)
+		if err != nil {
 			return nil, err
 		}
-	}
-	// 区域框架只在本次映射内共享。延迟到首次引用时构建，保留空区域及前序实体出错时的行为。
-	var localFrames [4]buildgeometry.SurfaceFrame
-	frames := localFrames[:]
-	if len(origins) > len(frames) {
-		frames = make([]buildgeometry.SurfaceFrame, len(origins))
-	}
-	positions := make([]vector, len(records))
-	for i, record := range records {
-		offset := record.LocalOffset
-		if secondary {
-			offset = record.LocalOffset2
-		}
-		area := int(record.AreaIndex)
-		if area < 0 || area >= len(origins) {
-			return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: "建筑区域索引无效"}
-		}
-		frame := &frames[area]
-		if frame.Grid.ID == "" {
-			origin := origins[area]
-			step, err := buildgeometry.PasteLongitudeStep32(buildgeometry.Radians(origin.latitude), buildgeometry.Vanilla200)
-			if err != nil {
-				return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: err.Error()}
-			}
-			*frame = buildgeometry.SurfaceFrame{
-				Grid:          buildgeometry.Frame{Planet: buildgeometry.Vanilla200, ID: fmt.Sprintf("area/%d", area), Space: buildgeometry.SurfaceGrid},
-				Origin:        buildgeometry.SurfacePosition{Frame: buildgeometry.PlanetWorldFrame(), Longitude: buildgeometry.Radians(origin.longitude), Latitude: buildgeometry.Radians(origin.latitude)},
-				LongitudeStep: step,
-				LatitudeStep:  latitudeRadians,
-			}
-		}
-		world, err := frame.Project32(buildgeometry.GridPoint{Frame: frame.Grid, East: buildgeometry.GridLength(offset.X), North: buildgeometry.GridLength(offset.Y), Height: buildgeometry.HeightLayers(offset.Z)})
-		if err != nil {
-			return nil, &blueprint.Error{Code: "GEN_E_SURFACE", Message: err.Error()}
-		}
-		positions[i] = vector{float64(world.X), float64(world.Y), float64(world.Z)}
+		positions[i] = pos
 	}
 	return positions, nil
 }
 
 // validateBeltDistancesContext 职责：检查球面带接线距离并响应生成取消；使用：候选锚点预检；边界：只验证已知距离，不能替代路线或端口碰撞规则。
 func (encoding *surfaceEncoding) validateBeltDistancesContext(ctx context.Context, records []blueprint.Building) error {
-	if ctx.Err() != nil {
+	return encoding.validateBeltConnections(ctx, records, false)
+}
+
+// validateBeltConnections 职责：逐边检查实物距离和可选的科技坡度限制。使用：成图验收与连续纬格验证。
+// 边界：每条带带边只按出货方向读取一次，不把分拣器和连接塔身的距离算作坡度。
+func (encoding *surfaceEncoding) validateBeltConnections(ctx context.Context, records []blueprint.Building, limited bool) error {
+	done := ctx.Done()
+	if generationCancelled(done) {
 		return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "传送带距离检查已取消或超时"}
 	}
 	positions, err := encoding.surfaceWorldPositions(records)
 	if err != nil {
 		return err
 	}
-	byIndex := make(map[int32]int, len(records))
-	for i, record := range records {
-		byIndex[record.Index] = i
-	}
-	for i, record := range records {
-		if ctx.Err() != nil {
+	links := encoding.recordLinks(records)
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "传送带距离检查已取消或超时"}
 		}
 		if !surfaceIsBelt(record.ItemID) {
@@ -152,7 +84,7 @@ func (encoding *surfaceEncoding) validateBeltDistancesContext(ctx context.Contex
 			if connection.index < 0 {
 				continue
 			}
-			j, exists := byIndex[connection.index]
+			j, exists := links.Lookup(connection.index)
 			if !exists {
 				return &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: "传送带连接指向蓝图外部"}
 			}
@@ -164,6 +96,9 @@ func (encoding *surfaceEncoding) validateBeltDistancesContext(ctx context.Contex
 			// 与 5.3/16/28 比较；这些已经是平方阈值，不可再次平方放宽。
 			limit := float32(16)
 			if otherBelt {
+				if limited && !surfaceGradeOK(positions[i], positions[j], encoding.planar) {
+					return &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: fmt.Sprintf("当前限制传送带坡度，带节 %d 到 %d 的线路过陡。请放宽布局空间或调整排长后重试", record.Index, records[j].Index)}
+				}
 				limit = 5.3
 			} else if records[j].ItemID == 2307 {
 				limit = 28

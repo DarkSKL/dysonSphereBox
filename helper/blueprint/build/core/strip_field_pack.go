@@ -15,6 +15,9 @@ type stripFieldGroupPose struct {
 // placeStripFieldGroups 以完整物流实体复制每组，允许空包络相交。
 // 候选试排失败时保留调用方原状态，端口、产线和供电设施随各自闭合图移动。
 func (b *builder) placeStripFieldGroups(ctx context.Context, poses []stripFieldGroupPose) error {
+	if len(poses) > stripMaxPairs {
+		return stripFactoryError("闭合工艺组数超过验证范围")
+	}
 	if len(poses) == 0 {
 		return stripFactoryError("整厂缺少闭合工艺组")
 	}
@@ -31,7 +34,7 @@ func (b *builder) placeStripFieldGroups(ctx context.Context, poses []stripFieldG
 			b.stationLinks = b.stationLinks[:links]
 		}
 	}()
-	for _, pose := range poses {
+	for group, pose := range poses {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -44,6 +47,9 @@ func (b *builder) placeStripFieldGroups(ctx context.Context, poses []stripFieldG
 		rotatePlacedQuarter(body, pose.turn)
 		lo, _ := bounds(body)
 		shift(body, pose.x-lo.x, pose.y-lo.y, 0)
+		for _, record := range body {
+			record.stripBlock = uint8(group + 1)
+		}
 		b.all = append(b.all, body...)
 		for _, l := range pose.group.machineLines {
 			b.machineLines = append(b.machineLines, copyFinalizationPointer(cloner, l, cloner.buildLine))

@@ -80,7 +80,7 @@ func (b *builder) buildCompactColliderReturnTrack(taps []*placed, reverseOrder b
 
 // joinCompactColliderBelts 以实际高度对折线分段，连接紧凑候选的两个实物带端点。球面距离和所有占用仍由最终规则判定。
 func (b *builder) joinCompactColliderBelts(start, end *placed, bends ...vector) {
-	points := append(append([]vector{start.a}, bends...), end.a)
+	points := b.conveyorTemplateWay(append(append([]vector{start.a}, bends...), end.a))
 	tail := start
 	for i := 1; i < len(points); i++ {
 		from, to := points[i-1], points[i]

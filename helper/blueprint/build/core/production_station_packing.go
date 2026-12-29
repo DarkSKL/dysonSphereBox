@@ -35,6 +35,9 @@ func (b *builder) packProductionStations(ctx context.Context, units []denseSpati
 		size   surfaceBlockSize
 		towers []*placed
 	}
+	recovery := recoveryStationField(ctx)
+	compact := recovery && b.policy.density == densityStandard
+	rotate := !recovery || compact || b.setting.DisableVerticalBelts
 	blocks := make([]block, len(units))
 	vertical := stackFieldColumns(ctx) || colliderBankRotate(ctx)
 	columnHeight := int(math.Floor(denseLatitudeHeightLimit(ctx, heightLimit)))
@@ -43,7 +46,10 @@ func (b *builder) packProductionStations(ctx context.Context, units []denseSpati
 	for i, unit := range units {
 		lo, hi := bounds(unit.entities)
 		width, height := int(math.Ceil(hi.x)-math.Floor(lo.x))+1, int(math.Ceil(hi.y)-math.Floor(lo.y))+1
-		if !vertical && height > width || vertical && width > height && width <= columnHeight {
+		if rotate && (!vertical && height > width || vertical && width > height && width <= columnHeight) {
+			if recovery {
+				b.rotateRecoveryOffsets(unit)
+			}
 			rotatePlacedQuarter(unit.entities, 1)
 			lo, hi = bounds(unit.entities)
 			width, height = int(math.Ceil(hi.x)-math.Floor(lo.x))+1, int(math.Ceil(hi.y)-math.Floor(lo.y))+1
@@ -58,7 +64,13 @@ func (b *builder) packProductionStations(ctx context.Context, units []denseSpati
 		widest = max(widest, width)
 		area += float64((width + 2) * (height + 2))
 	}
-	sort.SliceStable(blocks, func(i, j int) bool { return blocks[i].size.height > blocks[j].size.height })
+	sort.SliceStable(blocks, func(i, j int) bool {
+		a, c := blocks[i].size, blocks[j].size
+		if compact {
+			return a.width*a.height > c.width*c.height
+		}
+		return a.height > c.height
+	})
 	sizes := make([]surfaceBlockSize, len(blocks))
 	for i := range blocks {
 		sizes[i] = blocks[i].size
@@ -94,6 +106,10 @@ func (b *builder) packProductionStations(ctx context.Context, units []denseSpati
 	}
 	var best *surfacePackAttempt
 	trials, step := 10, max(3, start/12)
+	if recovery {
+		// 每块已有独立塔口及闭合带路，仅在小范围列宽内评估单格间距，不重复生成机器。
+		gap, trials, step = 1, 32, 3
+	}
 	if colliderCorridorStyle(ctx) == 3 {
 		trials, step = 20, 3
 	}

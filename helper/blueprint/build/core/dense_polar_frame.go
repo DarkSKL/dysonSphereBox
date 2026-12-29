@@ -79,10 +79,14 @@ func (index *denseRoutePortIndex) blockNode(blocked map[vector]bool, p vector) {
 	index.visitBlockedNodes(p, func(cell vector) { blocked[cell] = true })
 }
 
-// visitBlockedNodes 职责：枚举与节点净距冲突的整数格；使用：同步路由占位和索引；边界：保持原平面及原生的米制判断。
+// visitBlockedNodes 职责：枚举与节点净距冲突的整层或半层格；使用：同步路由占位和索引；边界：保持原平面及原生的米制判断。
 func (index *denseRoutePortIndex) visitBlockedNodes(p vector, block func(vector)) {
+	step := 1.
+	if index.disableVerticalBelts {
+		step = .5
+	}
 	if index.polarFrame == nil {
-		visitBlockedBeltCells(p, block)
+		visitBeltLevels(p, step, block)
 		return
 	}
 	frame := index.polarFrame
@@ -91,7 +95,7 @@ func (index *denseRoutePortIndex) visitBlockedNodes(p vector, block func(vector)
 	world := index.world(p)
 	for x := math.Floor(p.x - radiusX); x <= math.Ceil(p.x+radiusX); x++ {
 		for y := math.Floor(p.y - 1); y <= math.Ceil(p.y+1); y++ {
-			for z := math.Max(0, math.Floor(p.z-1)); z <= math.Ceil(p.z+1); z++ {
+			for z := math.Max(0, math.Floor(p.z-1)); z <= math.Ceil(p.z+1); z += step {
 				q := vector{x, y, z}
 				delta := index.world(q).Sub(world)
 				if delta.Dot(delta) < .35*.35 {
@@ -138,6 +142,13 @@ func (b *builder) placePolarUnitFrames(ctx context.Context, units []denseSpatial
 	}
 	compact := denseBalancedFrameEnabled(ctx) && (selection.tier < 5 || expand) && (len(units) >= 64 || expand && len(units) > 1)
 	if compact {
+		// 交付单元在预置电塔前按共同朝向旋转，后续电力和球面验证使用同一姿态。
+		if b.directCapacityGrid() {
+			alignDirectCapacityGrid(units)
+		}
+		if b.distributorGridEligible(ctx) {
+			b.alignDistributorGrid(units)
+		}
 		if err := b.reserveDenseUnitPower(ctx, units); err != nil {
 			return err
 		}
@@ -163,7 +174,9 @@ func (b *builder) placePolarUnitFrames(ctx context.Context, units []denseSpatial
 	}
 	low, high := bounds(b.all)
 	// 按实体包络加接线余量定位，不能因借用较大搜索预算而偏离所选中心或边缘。
-	localFlyShelves := b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells && b.policy.density == densityStandard
+	// 双列供给布局已按单元高度收紧，定位时以真实外包居中，不能继续使用整窗高度。
+	localFlyShelves := b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells &&
+		(b.policy.density == densityStandard || b.denseLatitudeSpan > 0)
 	if !compact || localFlyShelves {
 		height = min(height, int(math.Ceil(high.y-low.y))+5)
 	}

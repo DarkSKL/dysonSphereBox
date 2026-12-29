@@ -5,7 +5,6 @@ package build
 
 import (
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
@@ -91,6 +90,11 @@ func machineInserterPlanError(p productionLine, recipe quant.Recipe, setting Set
 
 // planMachineInserters 职责：搜索两侧有限槽位，七物料研究站分派第三侧出货；使用：所有基础机器行；边界：通用枚举最多六物料、十五层，研究站专用方案不占用已有输入槽。
 func planMachineInserters(p productionLine, recipe quant.Recipe, setting Setting, count int) machineInserterPlan {
+	return planDirectMachineInserters(p, recipe, setting, count, nil)
+}
+
+// planDirectMachineInserters 职责：在直连通用行争取同级物理臂的余量；使用：普通行的预排与装配共同调用；边界：其他策略沿用基础容量解。
+func planDirectMachineInserters(p productionLine, recipe quant.Recipe, setting Setting, count int, policy *assemblyPolicy) machineInserterPlan {
 	if !setting.UseMixed && labSevenPorts(p, recipe) {
 		return planLabSevenInserters(p, recipe, setting, count)
 	}
@@ -109,59 +113,26 @@ func planMachineInserters(p productionLine, recipe quant.Recipe, setting Setting
 		return baseline
 	}
 	baseline.capacityError = machineInserterPlanError(p, recipe, setting, baseline)
-	if baseline.capacityError == nil {
-		return baseline
+	rates := append(append(make([]materialRate, 0, len(inputs)+len(outputs)), inputs...), outputs...)
+	resolve := func(plan machineInserterPlan) machineInserterPlan {
+		if preferDirectHeadroom(policy, setting, p) {
+			return balanceMachineArms(p, setting.InserterLv, rates, plan)
+		}
+		return plan
 	}
-	rates := append(append([]materialRate{}, inputs...), outputs...)
+	if baseline.capacityError == nil {
+		return resolve(baseline)
+	}
 	for stack := layers; stack >= 1; stack-- {
-		original := defaultMachineInserters(recipe, stack)
-		if machineInserterPlanError(p, recipe, setting, original) == nil {
-			return original
-		}
-		bestScore := math.MaxInt
-		best := machineInserterPlan{}
-		order := make([]int, len(rates))
-		used := make([]bool, len(order))
-		var visit func(int)
-		visit = func(depth int) {
-			if depth != len(order) {
-				for index := range order {
-					if !used[index] {
-						used[index], order[depth] = true, index
-						visit(depth + 1)
-						used[index] = false
-					}
-				}
-				return
-			}
-			for bottom := max(0, len(order)-3); bottom <= min(3, len(order)); bottom++ {
-				candidate := orderedMachineInserters(len(inputs), len(outputs), stack, bottom, order)
-				if !allocateMachineInserterSlots(&candidate, rates, setting.InserterLv) {
-					continue
-				}
-				score := 0
-				for index, port := range candidate.inputs {
-					score += (len(port.slots) - 1) * 100
-					if port.top != baseline.inputs[index].top {
-						score += 10
-					}
-					score += absInt(port.reach - baseline.inputs[index].reach)
-				}
-				for index, port := range candidate.outputs {
-					score += (len(port.slots) - 1) * 100
-					if port.top != baseline.outputs[index].top {
-						score += 10
-					}
-					score += absInt(port.reach - baseline.outputs[index].reach)
-				}
-				if score < bestScore {
-					best, bestScore = candidate, score
-				}
+		if stack < layers {
+			original := defaultMachineInserters(recipe, stack)
+			if machineInserterPlanError(p, recipe, setting, original) == nil {
+				return resolve(original)
 			}
 		}
-		visit(0)
-		if bestScore != math.MaxInt {
-			return best
+		choice, ok := selectMachineArmAssignment(rates, setting.InserterLv, baseline, stack, nil)
+		if ok {
+			return resolve(choice)
 		}
 	}
 	return baseline

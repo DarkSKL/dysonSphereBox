@@ -178,9 +178,7 @@ func ratFromExact(e *ExactNumber) (*big.Rat, error) {
 
 // exactFromRat 职责：将 *big.Rat 封装为规范约分的 ExactNumber；使用：所有求解输出字段构造；边界：nil 视为 0/1。
 func exactFromRat(r *big.Rat) *ExactNumber {
-	raw := exact.FromRat(r)
-	out := ExactNumber(*raw)
-	return &out
+	return (*ExactNumber)(exact.FromRat(r))
 }
 
 // formatExactDecimal 职责：把有理数格式化为无损有限十进制或半进高精度十进制文本；使用：ExactNumber.Decimal 及诊断消息；边界：委托 exact.FormatDecimal。

@@ -11,7 +11,7 @@ import (
 
 // denseEnvelopeDominated 职责：以不会因补电减少的格网面积提供保守下界；使用：已存在近方形完整解时；边界：临时格网比例不能与最终物理比例比较，未达标胜者不能剪掉可能达标的更大候选。
 func denseEnvelopeDominated(areaLower float64, best LayoutMetrics) bool {
-	return LayoutShapeAccepted(best) && envelopeAreaDominated(areaLower, best.EnvelopeArea)
+	return LayoutShapeAccepted(best) && envelopeAreaDominated(areaLower, candidateEnvelopeCost(best))
 }
 
 // rejectDominatedDenseEnvelope 职责：在构造固定Area前用相同宽高口径剪去严格劣解；使用：实际routes/附件/裁剪均完成后；边界：多区可能重排时不剪枝。

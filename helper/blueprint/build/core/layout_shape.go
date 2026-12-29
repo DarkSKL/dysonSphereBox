@@ -25,6 +25,11 @@ func (b *builder) layoutHeightCandidates(ctx context.Context, req Request, datas
 	probe.logistics = newLogisticsSummary(*b.flowGraph, b.setting)
 	if connected {
 		probe.connectedCompactBelts = true
+		// 试排与实际装配必须使用同一种供电边界。全场接线后统一补电的候选不在估高时为每一行强制插入孤立电塔。
+		// 正式布局仍需完成电塔布置、三维覆盖、全网连通与最终独立检查。
+		if conveyorPlanning(ctx) && b.connectedGlobalPower {
+			probe.connectedGlobalPower = true
+		}
 		err = probe.prepareConnectedRows(ctx, req, dataset, math.Inf(1), false)
 	} else {
 		err = probe.assembleFlyLayout(ctx, req, dataset, flyLayoutVariant{HeightLimit: math.Inf(1)})
@@ -118,6 +123,37 @@ func layoutShapeObjective(metrics LayoutMetrics) float64 {
 // physicalShapePoint 职责：保存共同米制平面中的实体采样；使用：凸包与最小面积矩形；边界：不是Area局部网格或绘图坐标。
 type physicalShapePoint struct{ x, y float64 }
 
+// beltContour 职责：保存传送带球轮廓的 32 个固定采样方向。使用：与原序号及弧度计算一致。边界：球面基向量和半径仍逐节点重算。
+var beltContour = func() [32][2]float64 {
+	var result [32][2]float64
+	for i := range result {
+		result[i][0], result[i][1] = math.Sincos(float64(i) * 2 * math.Pi / float64(len(result)))
+	}
+	return result
+}()
+
+// physicalSampleCapacity 职责：按带球采样方向和实际原型盒数预留轮廓缓冲。使用：每个值盒八角，分拣器沿用原型盒数。
+// 边界：只估计容量，不改变正式校验、采样数和顶点追加顺序。目录错误交由原检查按原顺序报告。
+func physicalSampleCapacity(ctx context.Context, records []blueprint.Building, catalog *placement.Catalog, templates *colliderTemplates) (int, error) {
+	n := 0
+	for i := range records {
+		if i&255 == 0 && ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		b := &records[i]
+		if surfaceIsBelt(b.ItemID) {
+			n += len(beltContour)
+			continue
+		}
+		shapes, err := templates.get(catalog, b.ItemID, b.ModelIndex)
+		if err != nil {
+			return n, nil
+		}
+		n += len(shapes) * 8
+	}
+	return n, nil
+}
+
 // updatePhysicalLayoutShapeMetrics 职责：从最终实体的共同物理包络重算形状；使用：所有模式最终度量；边界：保留既有格网面积/足迹统计契约，EnvelopeArea不是平方米，形状代价为格面积与物理比例的混合软目标；不使用空Area或根网格伸缩替代实体外形。
 // 逻辑流：1. 正式世界映射 => 2. 实体真实建造盒、正式分拣器拉伸盒和节点球轮廓采样 => 3. 球面共同中心等距展开 => 4. 最小面积矩形，拒绝旋转加空白凑方形；不替代碰撞规则。
 func updatePhysicalLayoutShapeMetrics(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building, metrics *LayoutMetrics) error {
@@ -142,7 +178,12 @@ func updatePhysicalLayoutShapeMetrics(ctx context.Context, encoding *surfaceEnco
 	if err != nil {
 		return err
 	}
-	points := make([]placement.Vector, 0, len(records)*8)
+	templates := encoding.templatesFor(records)
+	n, err := physicalSampleCapacity(ctx, records, catalog, templates)
+	if err != nil {
+		return err
+	}
+	points := make([]placement.Vector, 0, n)
 	hasInserters := false
 	for i, record := range records {
 		if err := ctx.Err(); err != nil {
@@ -156,7 +197,7 @@ func updatePhysicalLayoutShapeMetrics(ctx context.Context, encoding *surfaceEnco
 			hasInserters = true
 			continue
 		}
-		shapes, err := catalog.Shapes(record.ItemID, record.ModelIndex)
+		shapes, err := templates.get(catalog, record.ItemID, record.ModelIndex)
 		if err != nil {
 			return err
 		}
@@ -229,8 +270,8 @@ func appendPhysicalShapeBelt(points []placement.Vector, encoding *surfaceEncodin
 		point = point.Scale(factor)
 		radius *= math.Sqrt(factor)
 	}
-	for i := 0; i < 32; i++ {
-		sine, cosine := math.Sincos(float64(i) * 2 * math.Pi / 32)
+	for _, direction := range beltContour {
+		sine, cosine := direction[0], direction[1]
 		points = append(points, point.Add(east.Scale(radius*cosine)).Add(north.Scale(radius*sine)))
 	}
 	return points

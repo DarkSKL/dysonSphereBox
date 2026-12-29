@@ -55,6 +55,15 @@ func CompleteValidation(ctx context.Context, g GeometrySnapshot, proofs ...RuleP
 	}
 	c := newFinalizationCloner()
 	logistics := copyFinalizationPointer(c, metrics.summary, c.buildLogisticsSummary)
+	if p := g.data.refinement; p.Available() {
+		if len(p.moves) > 0 {
+			logistics.Checks = append(logistics.Checks, LogisticsCheck{RuleID: "dense-belt-clearance", Status: "passed", Message: (TransportRefinement{moves: p.moves}).message()})
+		}
+		if len(p.plan.Changes) > 0 || len(p.taps) > 0 || len(p.savings) > 0 {
+			p.moves = nil
+			logistics.Checks = append(logistics.Checks, LogisticsCheck{RuleID: "transport-reserve", Status: "passed", Message: p.message()})
+		}
+	}
 	if err := transferLogistics(logistics, false); err != nil {
 		return VerifiedSnapshot{}, ruleProofError(err.Error())
 	}

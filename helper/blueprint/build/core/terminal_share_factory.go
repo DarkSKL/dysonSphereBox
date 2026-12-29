@@ -345,7 +345,7 @@ func (b *builder) checkTerminalShareFeed(row *transportRow, feed *transportRoute
 		output[node] = true
 	}
 	for i, node := range nodes {
-		if node == nil || node.record.ItemID != int16(2000+b.setting.BeltLv) {
+		if node == nil || !node.matchesTransport(2000+b.setting.BeltLv) {
 			return terminalShareError("根带等级不符")
 		}
 		if _, repeat := previous[node]; repeat {
@@ -368,7 +368,7 @@ func (b *builder) checkTerminalShareFeed(row *transportRow, feed *transportRoute
 	for _, p := range b.all {
 		allowed, enters := previous[p.output]
 		if enters && p != allowed {
-			if !output[p.output] || !machines[p.input] || p.record.ItemID != int16(2010+b.setting.InserterLv) || p.record.FilterID != 0 && int(p.record.FilterID) != feed.edge.ItemID {
+			if !output[p.output] || !machines[p.input] || !p.matchesTransport(2010+b.setting.InserterLv) || p.record.FilterID != 0 && int(p.record.FilterID) != feed.edge.ItemID {
 				return terminalShareError("共用出货带接入其它原料或无关机器")
 			}
 			seen[p.input] = true

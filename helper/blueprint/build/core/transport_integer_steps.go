@@ -17,10 +17,13 @@ func (env *transportEnvironment) transportCellReserved(cell vector, source, targ
 
 // destinationStepCost 职责：对精确整数邻边简化恒为0或1的水平长度；使用：多终点展开；边界：横向权重与原浮点累加顺序一致，分数路径保留通用成本。
 func (env *transportEnvironment) destinationStepCost(from, to vector, integer, dense bool) float64 {
-	if !integer {
+	if !integer && !env.disableVerticalBelts {
 		return env.transportStepCost(from, to)
 	}
-	if from.z != to.z {
+	if env.disableVerticalBelts && (!denseIntegerXY(from) || !denseIntegerXY(to)) {
+		return env.transportStepCost(from, to)
+	}
+	if !env.disableVerticalBelts && from.z != to.z {
 		return 1.5
 	}
 	weight := 1.
@@ -28,8 +31,15 @@ func (env *transportEnvironment) destinationStepCost(from, to vector, integer, d
 		weight = 1.25
 	}
 	if dense {
-		weight += denseRouteHeightPenalty * max(0, from.z)
+		weight += denseRouteHeightPenalty * max(0, (from.z+to.z)*.5)
 		weight += denseRouteOuterPenalty * (env.transportFootprintOverflow(from) + env.transportFootprintOverflow(to)) / 2
+	}
+	if from.z != to.z {
+		return weight + .75
 	}
 	return weight
 }
+
+// denseIntegerXY 职责：判断是否能直接访问列缓存。使用：缓坡的单位平移。
+// 边界：半层不改变横纵列，分数端头仍需通用格长计算。
+func denseIntegerXY(p vector) bool { return float64(int(p.x)) == p.x && float64(int(p.y)) == p.y }

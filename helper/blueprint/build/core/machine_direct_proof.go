@@ -92,7 +92,7 @@ func (b *builder) checkMachineDirectRoutes(productions []productionLine) (map[*t
 			seenBelts := map[*placed]bool{}
 			for _, paths := range [][]*placed{route.path, route.sharedPath} {
 				for _, belt := range paths {
-					if !alive[belt] || belt.record.ItemID != int16(2000+b.setting.BeltLv) || seenBelts[belt] ||
+					if !alive[belt] || !belt.matchesTransport(2000+b.setting.BeltLv) || seenBelts[belt] ||
 						beltItems[belt] != 0 && beltItems[belt] != route.edge.ItemID {
 						return nil, fail("带路引用重复、缺失、不同等级或混料实体")
 					}
@@ -140,7 +140,7 @@ func (b *builder) checkMachineDirectRoutes(productions []productionLine) (map[*t
 				return nil, fail("实际机器与原规范份额、配方或归属不匹配")
 			}
 			sharedOut := end == 0 && !direct && !collection && outArms[arm] == row
-			if arm.record.ItemID != int16(2010+b.setting.InserterLv) || int(arm.record.FilterID) != route.edge.ItemID ||
+			if !arm.matchesTransport(2010+b.setting.InserterLv) || int(arm.record.FilterID) != route.edge.ItemID ||
 				len(arm.record.Parameters) != 1 || arm.record.Parameters[0] < 1 || arm.record.Parameters[0] > 3 ||
 				known[arm] && (!direct || end == 0) && !sharedOut {
 				return nil, fail("分拣器重复登记或物品、等级、跨度不符")

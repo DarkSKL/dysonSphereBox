@@ -126,7 +126,7 @@ func (b *builder) validateDenseProducerSplits() error {
 			return denseProducerSplitFailure("缺少原机器出货臂")
 		}
 		for _, arm := range group.feeds {
-			if !alive[arm] || !machineSet[arm.input] || !bandSet[arm.output] || int(arm.record.ItemID) != 2010+b.setting.InserterLv {
+			if !alive[arm] || !machineSet[arm.input] || !bandSet[arm.output] || !arm.matchesTransport(2010+b.setting.InserterLv) {
 				return denseProducerSplitFailure("原机器到带分拣器被删除、换接或改变等级")
 			}
 			allow(arm, arm.output)
@@ -263,7 +263,7 @@ func (b *builder) validateDenseProducerSplits() error {
 					for _, node := range route.path {
 						onPath = onPath || node == arm.output
 					}
-					original = original && alive[arm] && members[arm.input] && onPath && int(arm.record.FilterID) == route.edge.ItemID && int(arm.record.ItemID) == 2010+b.setting.InserterLv
+					original = original && alive[arm] && members[arm.input] && onPath && int(arm.record.FilterID) == route.edge.ItemID && arm.matchesTransport(2010+b.setting.InserterLv)
 				}
 				if !original {
 					continue
@@ -289,7 +289,7 @@ func (b *builder) validateDenseProducerSplits() error {
 					return denseProducerSplitFailure("共享来源原机器带配置毛流超过所选带宽")
 				}
 				for _, node := range band {
-					if !alive[node] || int(node.record.ItemID) != 2000+b.setting.BeltLv {
+					if !alive[node] || !node.matchesTransport(2000+b.setting.BeltLv) {
 						return denseProducerSplitFailure("共享来源机器轨缺失或带等级改变")
 					}
 					protected[node] = true
@@ -310,7 +310,7 @@ func (b *builder) validateDenseProducerSplits() error {
 				feeds := 0
 				for _, arm := range row.line.all {
 					if machines[arm.input] && members[arm.output] {
-						if !alive[arm] || int(arm.record.ItemID) != 2010+b.setting.InserterLv || len(row.recipe.Results) > 1 && int(arm.record.FilterID) != route.edge.ItemID {
+						if !alive[arm] || !arm.matchesTransport(2010+b.setting.InserterLv) || len(row.recipe.Results) > 1 && int(arm.record.FilterID) != route.edge.ItemID {
 							return denseProducerSplitFailure("共享来源出货臂缺失、过滤或等级改变")
 						}
 						allow(arm, arm.output)
@@ -543,7 +543,7 @@ func (b *builder) validateDenseProducerNode(group *denseProducerSplitGroup, node
 	members := map[*placed]bool{node.gate: true}
 	addTrack := func(path []*placed) error {
 		for _, p := range path {
-			if !alive[p] || members[p] || int(p.record.ItemID) != 2000+b.setting.BeltLv {
+			if !alive[p] || members[p] || !p.matchesTransport(2000+b.setting.BeltLv) {
 				return denseProducerSplitFailure("门接带缺失、重用或带等级变化")
 			}
 			members[p] = true

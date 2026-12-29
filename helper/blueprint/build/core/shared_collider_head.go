@@ -90,7 +90,7 @@ func (b *builder) routeSharedColliderHead(ctx context.Context, from, to *placed,
 			index.blockNode(blocked, entity.a)
 		}
 	}
-	env := &transportEnvironment{
+	env := &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts,
 		densePorts: index, blocked: blocked, cache: map[transportPathCacheKey][]vector{}, compactSteps: periodicBeltSteps(),
 		minimum: vector{-36, -9, 0}, maximum: vector{math.Max(3, max(from.a.x, to.a.x)+2), max(33, max(from.a.y, to.a.y)+3), 6},
 	}

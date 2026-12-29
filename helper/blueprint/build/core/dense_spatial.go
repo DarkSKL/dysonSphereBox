@@ -112,18 +112,38 @@ func denseSpatialConflict(a, c *packingShape) bool {
 		return delta.Dot(delta) < .35*.35
 	}
 	if a.kind == "belt" && c.kind == "belt" {
-		return false
+		// 两条预装轨在装箱时已经占有连续带段。密铺节点间距沿整段生效，不为投影交叉排斥异层桥。
+		return a.reserveTrack && c.reserveTrack && surfaceSpanDistanceSquared(a.span, c.span) < .35*.35-1e-6
 	}
 	return packingShapesConflict(a, c)
 }
 
 // denseSpatialContour 职责：提取当前姿态的真实轮廓并仅预留端口接线柱；使用：四向候选；边界：不为整条产线保留走廊或独占外包矩形。
 func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit, turns int) (packingContour, error) {
-	contour, err := b.connectedBlockShape(ctx, &transportRow{}, unit.entities)
+	ordinarySpacing := b.policy != nil && (b.policy.density == densityStandard || compactProcessActive(ctx)) && !b.policy.nodePacking
+	// 一个实体通常贡献一个轮廓。密铺还会为带节点、流量监测和进出端口追加独立的碰撞体。
+	extension := 2 * len(unit.ports)
+	if unit.row != nil {
+		extension += len(unit.row.inputs) + len(unit.row.outputs) + 2*len(unit.row.recycles)
+	}
+	if !ordinarySpacing {
+		for _, v := range unit.entities {
+			if surfaceIsBelt(v.record.ItemID) || b.setting.EnableFlowMonitor && v.record.ItemID >= 2011 && v.record.ItemID <= 2014 {
+				extension++
+			}
+		}
+	}
+	contour, err := b.connectedBlockWithCapacity(ctx, &transportRow{}, unit.entities, extension)
 	if err != nil {
 		return contour, err
 	}
-	ordinarySpacing := b.policy != nil && (b.policy.density == densityStandard || compactProcessActive(ctx)) && !b.policy.nodePacking
+	// 预装轨已占用连续通道。所有密铺朝向均保留它，防止一排的带节被错落塞进另一排带节间隙。
+	if !ordinarySpacing {
+		for i := range contour.shapes {
+			shape := &contour.shapes[i]
+			shape.reserveTrack = shape.kind == "belt"
+		}
+	}
 	roofs, err := b.storageRoofContours(unit.entities)
 	if err != nil {
 		return contour, err
@@ -226,21 +246,7 @@ func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit
 	if field, ok := largeDistributorAssembly(ctx); ok && !field.Compact {
 		contour = largeDistributorContour(contour, b.policy.density == densityStandard)
 	}
-	priority := func(kind string) int {
-		switch kind {
-		case "static":
-			return 0
-		case "inserter":
-			return 1
-		case "port":
-			return 2
-		case "dense-node":
-			return 3
-		default:
-			return 4
-		}
-	}
-	sort.SliceStable(contour.shapes, func(i, j int) bool { return priority(contour.shapes[i].kind) < priority(contour.shapes[j].kind) })
+	orderDenseContour(contour.shapes)
 	return contour, nil
 }
 
@@ -272,6 +278,13 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 	if len(units) == 0 {
 		return false, nil
 	}
+	// 一轮装箱始终使用本候选的生成上下文。循环内直接查询取消信号，避免逐格遍历所有策略值。
+	var done <-chan struct{}
+	if b.generationCtx != nil {
+		done = b.generationCtx.Done()
+	}
+	// 轮廓守卫使用调用方上下文，独立于整轮搜索使用的生成上下文。
+	packingDone := ctx.Done()
 	heightLimit = denseLatitudeHeightLimit(ctx, heightLimit)
 	if math.IsInf(heightLimit, 1) {
 		// 普通平面请求以无限高表示不分栏；轮廓搜索必须先转换为有限格数，否则转int会把可搜索行压成零。
@@ -339,7 +352,22 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 		// 重试以少占地为先，接线距离仍用于同面积裁决，物理比例由原终检确认。
 		scorePacking = func(area, _, _ float64) float64 { return area }
 	}
+	// 从实际单元估算初始轮廓容量，固定在本次装箱中。大型图先保留一部分，后续仍可扩容。
+	totalShapes := 0
+	for _, u := range ordered {
+		totalShapes += len(u.entities)
+	}
+	packing.shapes = make([]packingShape, 0, min(totalShapes, 4096))
 	for number, unit := range ordered {
+		// 塔中心间距只依赖物流塔。保留实体指针，以便四次旋转和微调共享最新坐标。
+		var towers []*placed
+		if len(placedStations) > 0 {
+			for _, p := range unit.entities {
+				if surfaceIsStation(p.record.ItemID) {
+					towers = append(towers, p)
+				}
+			}
+		}
 		stationClearance := 0
 		if extendStationLongitude {
 			stationClearance = stationPackingLongitudeExtra(unit, placedStations)
@@ -360,6 +388,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 			var body productionPlacementBounds
 			if production != nil {
 				body = production.bodyBounds(unit)
+				production.prepareWireCosts(number, wires)
 			}
 			contour, err := b.denseSpatialContour(ctx, unit, turns)
 			if err != nil {
@@ -409,31 +438,37 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 				// 大厂仍保留同一搜索预算，但覆盖完整纬向范围；不能把预算全部耗在前几行。
 				columns = max(2, budget/rows)
 			}
+			originX, originY := math.Floor(low.x), math.Floor(low.y)
 			for y := minY; y <= maxY && attempts < budget; y++ {
+				dy := float64(y) - originY
+				yHigh, yLow := math.Max(packing.high.y, float64(y)+height), min(south, float64(y))
+				layoutHeight := yHigh - yLow
 				for column := 0; column < columns && attempts < budget; column++ {
 					x := minX + column
 					if columns < totalColumns {
 						x = minX + column*(maxX-minX)/(columns-1)
 					}
 					attempts++
-					if err := b.checkGeneration("全场实体密铺位置搜索"); err != nil {
+					if generationCancelled(done) {
 						rotatePlacedQuarter(unit.entities, 4-turns)
-						return false, err
+						return false, b.checkGeneration("全场实体密铺位置搜索")
 					}
 					if forbidden.blocks(x, y) {
 						continue
 					}
-					dx, dy := float64(x)-math.Floor(low.x), float64(y)-math.Floor(low.y)
-					xHigh, yHigh := math.Max(packing.high.x, float64(x)+width), math.Max(packing.high.y, float64(y)+height)
+					dx := float64(x) - originX
+					xHigh := math.Max(packing.high.x, float64(x)+width)
 					xLow := math.Min(west, float64(x))
 					layoutWidth := xHigh - xLow
 					if layoutWidth > maxWidth {
 						continue
 					}
-					yLow := min(south, float64(y))
-					layoutHeight := yHigh - yLow
 					area := layoutWidth * layoutHeight
-					wire := denseSpatialWireCost(wires, dx, dy)
+					// 普通评分为面积乘不小于一的系数，外加非负线长。只跳过严格劣势，保留原有同分和生产定制规则。
+					if production == nil && area > bestScore {
+						continue
+					}
+					wire := production.wiringCost(wires, dx, dy, xLow)
 					aspect := math.Max(layoutWidth, layoutHeight) / math.Max(1, math.Min(layoutWidth, layoutHeight))
 					weightedWire := 0.
 					if b.denseSpatialOrder >= 2 {
@@ -446,7 +481,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					if score > bestScore || score == bestScore && (area > bestArea || area == bestArea && (wire > bestWire || wire == bestWire && aspect >= bestAspect)) {
 						continue
 					}
-					if !stationPlacementClear(unit.entities, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, contour, dx, dy) {
+					if !stationPlacementClear(towers, placedStations, vector{x: dx, y: dy}) || !packing.fitsUntilDone(packingDone, contour, dx, dy) {
 						continue
 					}
 					bestArea, bestWire, bestAspect = area, wire, aspect
@@ -468,13 +503,14 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 			var body productionPlacementBounds
 			if production != nil {
 				body = production.bodyBounds(unit)
+				production.prepareWireCosts(number, wires)
 			}
 			low, high := bounds(unit.entities)
 			baseX, baseY := bestX, bestY
 			for iy := -4; iy <= 4; iy++ {
 				for ix := -4; ix <= 4; ix++ {
-					if err := b.checkGeneration("密铺四分之一格微调"); err != nil {
-						return false, err
+					if generationCancelled(done) {
+						return false, b.checkGeneration("密铺四分之一格微调")
 					}
 					dx, dy := baseX+float64(ix)/4, baseY+float64(iy)/4
 					if !netOrder && low.y+dy < 0 || (production == nil && low.x+dx < 0) {
@@ -496,7 +532,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					}
 					area := layoutWidth * layoutHeight
 					aspect := math.Max(layoutWidth, layoutHeight) / math.Max(1, math.Min(layoutWidth, layoutHeight))
-					wire := denseSpatialWireCost(wires, dx, dy)
+					wire := production.wiringCost(wires, dx, dy, xLow)
 					weightedWire := 0.
 					if b.denseSpatialOrder >= 2 {
 						weightedWire = wire
@@ -508,7 +544,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					if score > bestScore || score == bestScore && (area > bestArea || area == bestArea && wire >= bestWire) {
 						continue
 					}
-					if !stationPlacementClear(unit.entities, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, bestContour, dx, dy) {
+					if !stationPlacementClear(towers, placedStations, vector{x: dx, y: dy}) || !packing.fitsUntilDone(packingDone, bestContour, dx, dy) {
 						continue
 					}
 					bestArea, bestWire, bestAspect, bestScore = area, wire, aspect, score
@@ -522,6 +558,10 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 		shift(unit.entities, bestX, bestY, 0)
 		if production != nil {
 			production.body = production.body.union(production.bodyBounds(unit), 0, 0)
+			if production.network != nil {
+				production.network.commit(wires, production.boundary[number])
+				production.network.west = bestWest
+			}
 		}
 		for _, entity := range unit.entities {
 			placedEntities[entity] = true
@@ -545,8 +585,13 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 			}
 		}
 	}
+	if options.ConveyorPlan == conveyorFromDelivery && !polarRoot {
+		if err := b.refineConveyorPoses(ctx, ordered, production, heightLimit); err != nil {
+			return false, err
+		}
+	}
 	if enabled, _ := ctx.Value(denseSpatialCompactKey{}).(bool); enabled {
-		if err := b.compactDenseSpatialUnits(ctx, ordered, heightLimit); err != nil {
+		if err := b.compactProductionUnits(ctx, ordered, heightLimit, production); err != nil {
 			return false, err
 		}
 	}

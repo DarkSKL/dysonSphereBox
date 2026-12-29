@@ -11,7 +11,11 @@ func (b *builder) escapeStripLink(ctx context.Context, obstacles *stripRouteObst
 	if len(b.all) > 2500 {
 		return nil
 	}
-	for _, height := range []float64{2.5, 4.5, 7, 10.5, 15} {
+	heights := []float64{2.5, 4.5, 7, 10.5, 15}
+	if b.setting.DisableVerticalBelts {
+		heights = []float64{.5, 1, 1.5, 2.5, 4.5, 7, 10.5, 15}
+	}
+	for _, height := range heights {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -26,7 +30,7 @@ func (b *builder) escapeStripLink(ctx context.Context, obstacles *stripRouteObst
 		for _, from := range a {
 			for _, to := range z {
 				p, q := from[len(from)-1], to[len(to)-1]
-				for _, cross := range [][]vector{nil, {{p.x, q.y, height}}, {{q.x, p.y, height}}} {
+				for _, cross := range [][]vector{{{p.x, q.y, height}}, {{q.x, p.y, height}}} {
 					nodes := slices.Clone(from)
 					for _, pt := range cross {
 						if stripCurveDistance(nodes[len(nodes)-1], pt) > .05 {
@@ -38,7 +42,7 @@ func (b *builder) escapeStripLink(ctx context.Context, obstacles *stripRouteObst
 							nodes = append(nodes, to[k])
 						}
 					}
-					if !hubStreetRailTurns(nodes) {
+					if !stripAxisAligned(nodes) || !hubStreetRailTurns(nodes) {
 						continue
 					}
 					line := stripCurveParts(nodes)
@@ -64,14 +68,20 @@ func (b *builder) stripLifts(ctx context.Context, obstacles *stripRouteObstacles
 		leads = []float64{.55, .65, .8, 1, 1.35, 2.1, 3.1, 4.4}
 	}
 	for _, d := range leads {
-		for _, angle := range []float64{0, -.48, .48, -.88, .88, -1.28, 1.28} {
-			v := vector{u.x*math.Cos(angle) - u.y*math.Sin(angle), u.x*math.Sin(angle) + u.y*math.Cos(angle), 0}
+		for _, v := range [...]vector{u, {u.y, -u.x, 0}, {-u.y, u.x, 0}} {
 			for _, rise := range []float64{0, .7, 1.3} {
 				if ctx.Err() != nil {
 					return paths
 				}
+				if b.setting.DisableVerticalBelts {
+					rise = min(rise, d*.5)
+				}
 				mid := stripForward(p, v, d, min(height, p.z+rise))
 				for _, advance := range []float64{0, 1.4, 2.8} {
+					if b.setting.DisableVerticalBelts {
+						// 转弯前按每层 1.75 格预留坡长，实际带边仍由统一坡度和球面净距规则检查。
+						advance += 1.75 * math.Abs(height-mid.z)
+					}
 					top := stripForward(mid, v, advance, height)
 					identity := [2]int{int(math.Round(2 * top.x)), int(math.Round(2 * top.y))}
 					if used[identity] {
@@ -95,7 +105,7 @@ func (b *builder) stripLifts(ctx context.Context, obstacles *stripRouteObstacles
 }
 
 func (b *builder) stripOpenLift(ctx context.Context, obstacles *stripRouteObstacles, port stripPort, points []vector) bool {
-	if ctx.Err() != nil || !stripFieldPathFits(ctx, points) {
+	if ctx.Err() != nil || b.setting.DisableVerticalBelts && !conveyorTemplateGradeClear(points) || !stripFieldPathFits(ctx, points) {
 		return false
 	}
 	if obstacles != nil && obstacles.trial != nil {

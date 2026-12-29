@@ -14,9 +14,10 @@ import (
 
 // validateSplitterClearance 职责：拒绝无关设施或带段穿过分流器的保守选择体积；使用：最终共同规则出口；边界：原生细分建造盒继续独立执行，不把本检查报告成游戏内放置验收。
 func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, original []blueprint.Building) error {
+	done := ctx.Done()
 	count := 0
-	for _, record := range original {
-		if record.ItemID == 2020 {
+	for i := range original {
+		if original[i].ItemID == 2020 {
 			count++
 		}
 	}
@@ -31,26 +32,19 @@ func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	records := append([]blueprint.Building(nil), original...)
-	byIndex := make(map[int32]int, len(records))
-	for i, record := range records {
-		byIndex[record.Index] = i
-	}
-	for _, record := range records {
-		if target, exists := byIndex[record.OutputObjIdx]; exists && surfaceIsBelt(record.ItemID) && surfaceIsBelt(records[target].ItemID) {
-			records[target].InputObjIdx = record.Index
-		}
-	}
+	records := original
+	links := encoding.recordLinks(records)
 	// 箱体与其真实承托的双层分流器共用额外选择包络；实际建造盒仍由原生碰撞规则独立核对。
-	stackOwners, err := splitterStackOwners(records, byIndex)
+	stackOwners, err := splitterStackOwners(records, links)
 	if err != nil {
 		return err
 	}
 	static := []placement.OwnedBox{}
 	selections := []placement.OwnedBox{}
 	cells := map[[3]int][]int{}
-	for i, record := range records {
-		if ctx.Err() != nil {
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return ctx.Err()
 		}
 		if surfaceIsBelt(record.ItemID) || record.ItemID >= 2011 && record.ItemID <= 2014 {
@@ -119,15 +113,16 @@ func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, 
 		position := placement.Vector{positions[i].x, positions[i].y, positions[i].z}
 		return position.Add(encoding.localUp(position).Scale(.2))
 	}
-	for i, record := range records {
-		if ctx.Err() != nil {
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return ctx.Err()
 		}
 		if !surfaceIsBelt(record.ItemID) {
 			continue
 		}
 		end := i
-		if next, exists := byIndex[record.OutputObjIdx]; exists && surfaceIsBelt(records[next].ItemID) {
+		if next, exists := links.Lookup(record.OutputObjIdx); exists && surfaceIsBelt(records[next].ItemID) {
 			end = next
 		}
 		first, second := world(i), world(end)
@@ -143,7 +138,7 @@ func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, 
 				if selection.Geometry.SegmentDistanceSquared(first, second) >= surfaceBeltNodeRadius*surfaceBeltNodeRadius-1e-6 {
 					continue
 				}
-				if encoding.splitterShortConnectionAllowed(i, selection.Owner, end, records, positions, byIndex) {
+				if encoding.splitterShortConnectionAllowed(i, selection.Owner, end, records, positions, links) {
 					continue
 				}
 				gate := records[selection.Owner]
@@ -160,11 +155,11 @@ func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, 
 }
 
 // splitterStackOwners 职责：核对箱体是否确实装在双层分流器顶槽。使用：保守选择包络将已验证装配视作一体。边界：型号、位置、连接槽和唯一承托均须吻合；其它设施继续逐对核验。
-func splitterStackOwners(records []blueprint.Building, indices map[int32]int) (map[int32]int32, error) {
+func splitterStackOwners(records []blueprint.Building, links *surfaceRecordLinks) (map[int32]int32, error) {
 	owners := make(map[int32]int32)
 	occupied := make(map[int32]bool)
 	for _, box := range records {
-		i, ok := indices[box.InputObjIdx]
+		i, ok := links.Lookup(box.InputObjIdx)
 		if !ok {
 			continue
 		}

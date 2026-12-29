@@ -15,14 +15,17 @@ const denseRouteOuterPenalty = .2
 func (env *transportEnvironment) transportStepCost(from, to vector) float64 {
 	horizontal := math.Hypot(from.x-to.x, from.y-to.y)
 	weight := 1.
-	if env.preferCorridor && !(env.beltCorridors[beltColumn(from)] && env.beltCorridors[beltColumn(to)]) {
-		weight = 1.25
+	if env.preferCorridor {
+		a, b := beltColumn(from), beltColumn(to)
+		if !(env.isTransportBeltColumn(a[0], a[1]) && env.isTransportBeltColumn(b[0], b[1])) {
+			weight = 1.25
+		}
 	}
 	if env.densePorts != nil && !env.densePorts.strictBelts {
 		weight += denseRouteHeightPenalty * max(0, (from.z+to.z)/2)
 		weight += denseRouteOuterPenalty * (env.transportFootprintOverflow(from) + env.transportFootprintOverflow(to)) / 2
 	}
-	return horizontal*weight + math.Abs(from.z-to.z)*1.5
+	return horizontal*weight + math.Abs(from.z-to.z)*1.5 + conveyorSkew(from, to)
 }
 
 // transportFootprintOverflow 职责：计算离原实体包络的平面距离；使用：完整路线统一计价；边界：不读取已铺路线的扩展包络，不影响未登记包络的独立寻路。
@@ -59,6 +62,9 @@ func (env *transportEnvironment) transportHeuristic(from, to vector) float64 {
 			horizontal = max(horizontal, math.Abs(left-right))
 		}
 	}
+	if env.disableVerticalBelts {
+		horizontal = max(horizontal, 2*math.Abs(from.z-to.z))
+	}
 	return horizontal + env.transportElevationLowerBound(from, to)
 }
 
@@ -80,4 +86,20 @@ func (env *transportEnvironment) retainedTailCosts(tail []*placed) []float64 {
 		}
 	}
 	return costs
+}
+
+// conveyorAxisTolerance 职责：将两度容差转成短边与长边之比。使用：同区平面带边。边界：包含角度阈值本身，求解热循环内不做三角函数运算。
+var conveyorAxisTolerance = math.Tan(2*math.Pi/180) + 1e-14
+
+// conveyorSkew 职责：以轴向为连续通道的基准，计入非轴向接驳的占用。使用：端口和成图统一口径。
+// 边界：不将分拣器、只有升降的垂直段或经纬展开的微小误差计为斜带。
+func conveyorSkew(a, b vector) float64 {
+	if a.x == b.x || a.y == b.y {
+		return 0
+	}
+	dx, dy := math.Abs(a.x-b.x), math.Abs(a.y-b.y)
+	if min(dx, dy) <= max(conveyorMotionEpsilon, conveyorAxisTolerance*max(dx, dy)) {
+		return 0
+	}
+	return 3 + 2*min(dx, dy)
 }

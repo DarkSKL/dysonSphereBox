@@ -123,7 +123,7 @@ func (b *builder) joinStripFoldAxes(ctx context.Context, oreFrom, oreTo, product
 	if err != nil {
 		return nil, nil, err
 	}
-	env := &transportEnvironment{densePorts: index}
+	env := &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 	ore := ribbonGroundJoint(env, oreFrom, oreTo, vector{x: 1}, side)
 	if len(ore) < 3 {
 		return nil, nil, nil

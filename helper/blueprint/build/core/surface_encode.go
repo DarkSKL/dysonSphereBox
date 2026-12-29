@@ -5,11 +5,9 @@ package build
 // 边界：只编码原生格网，不写入地心坐标；尚未完成的游戏碰撞验证由 SurfacePlan 单独披露。
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"math"
-	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 )
@@ -115,37 +113,22 @@ func (b *builder) prepareSurfaceEncodingContext(ctx context.Context, layout *Sur
 // surfaceAnchorCandidates 职责：按硬容量约束生成确定性的整块锚点候选；使用：初选和碰撞失败回退；边界：不以软权重放行跨圈或重排。
 func surfaceAnchorCandidates(mode string, segment, preferred int, expand bool, width, height int) []int {
 	maxLatitude := segment * 5 / 4
-	candidates := make([]int, 0, maxLatitude*2+1)
-	seen := make(map[int]struct{}, maxLatitude*2+1)
-	for delta := 0; delta <= maxLatitude*2; delta++ {
-		for _, candidate := range []int{preferred - delta, preferred + delta} {
-			if candidate < -maxLatitude || candidate > maxLatitude {
-				continue
-			}
-			if _, exists := seen[candidate]; exists {
-				continue
-			}
-			seen[candidate] = struct{}{}
-			candidates = append(candidates, candidate)
-		}
-	}
+	// 自动模式直接从赤道向两极交替枚举，等距时先南后北。显式模式以请求锚点为轴。
 	if mode == "autoTropic" {
-		// 自动模式从赤道向两极搜索，不受指定锚点的禁止回退选项限制。
-		candidates = candidates[:0]
-		for candidate := -maxLatitude; candidate <= maxLatitude; candidate++ {
-			candidates = append(candidates, candidate)
-		}
-		slices.SortStableFunc(candidates, func(left, right int) int {
-			return cmp.Or(cmp.Compare(absInt(left), absInt(right)), cmp.Compare(left, right))
-		})
+		preferred = 0
 	}
-	valid := make([]int, 0, len(candidates))
-	for i, candidate := range candidates {
-		if i > 0 && mode == "explicitTropic" && !expand {
-			break
-		}
-		if candidateFitsRing(candidate, 0, height-1, width, segment) {
-			valid = append(valid, candidate)
+	valid := make([]int, 0, maxLatitude*2+1)
+	for delta := 0; delta <= maxLatitude*2; delta++ {
+		for side, candidate := range [2]int{preferred - delta, preferred + delta} {
+			if side == 1 && delta == 0 || candidate < -maxLatitude || candidate > maxLatitude {
+				continue
+			}
+			if candidateFitsRing(candidate, 0, height-1, width, segment) {
+				valid = append(valid, candidate)
+			}
+			if mode == "explicitTropic" && !expand {
+				return valid
+			}
 		}
 	}
 	return valid
@@ -174,25 +157,45 @@ func (encoding *surfaceEncoding) reanchorSurfaceEncoding(latitude int) {
 
 // validateAnchorCandidates 职责：对完整平面蓝图逐个执行锚点硬约束预检；使用：finish 的编码出口；边界：空候选、取消或未知规则立即拒绝，只有几何冲突和接线距离失败可以换圈。
 func (encoding *surfaceEncoding) validateAnchorCandidates(ctx context.Context, records []blueprint.Building) error {
+	return encoding.validateAnchorSequence(ctx, records, false)
+}
+
+// validateAnchorSequence 职责：统一按原次序校验普通、密铺和塔场锚点。
+// 使用：同一组只读记录共享拓扑及临时容量。边界：每次换纬度均重算几何，塔场只复验已发现的实际冲突，末次必须给出完整诊断。
+// 逻辑流：1. 固定当前纬度 => 2. 如有已知塔场冲突，重算对应盒 => 3. 依次执行各项预检，按原错误决定是否继续。
+func (encoding *surfaceEncoding) validateAnchorSequence(ctx context.Context, records []blueprint.Building, witnessEnabled bool) error {
 	var lastError error = &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "没有可验证的整块蓝图锚点"}
-	for _, latitude := range encoding.anchorCandidates {
+	var scan surfaceAnchorScan
+	var witness []blueprint.Building
+	for i, latitude := range encoding.anchorCandidates {
 		if ctx.Err() != nil {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "锚点预检已取消或超时"}
 		}
 		if len(encoding.areas) == 1 {
 			encoding.reanchorSurfaceEncoding(latitude)
 		}
-		lastError = encoding.checkAnchor(ctx, records)
+		if len(witness) != 0 && i+1 < len(encoding.anchorCandidates) {
+			boxes, err := encoding.surfaceInserterBoxes(ctx, witness)
+			if err == nil && stationAnchorPairOverlaps(ctx, boxes) {
+				continue
+			}
+		}
+		pair := [2]int{-1, -1}
+		lastError = encoding.checkAnchor(ctx, records, &scan, &pair)
 		if lastError == nil || len(encoding.areas) != 1 || !surfaceAnchorRetryable(lastError) {
 			return lastError
+		}
+		witness = nil
+		if witnessEnabled && pair[0] >= 0 && pair[1] >= 0 && i+2 < len(encoding.anchorCandidates) {
+			witness = stationAnchorInserterWitness(records, pair[0], pair[1])
 		}
 	}
 	return lastError
 }
 
-// checkAnchor 职责：在一个固定锚点上共用建筑的世界坐标；使用：整块布局预检；边界：坐标只在当前只读检查中有效，多区域的相对位置已固定。
-func (encoding *surfaceEncoding) checkAnchor(ctx context.Context, records []blueprint.Building) error {
-	restore, err := encoding.beginPositionSnapshot(records)
+// checkAnchor 职责：在单一纬度上校验全部实物。使用：预检扫描。边界：只有分拣器盒冲突会设置实体对，不跨纬度共享位置或结论。
+func (encoding *surfaceEncoding) checkAnchor(ctx context.Context, records []blueprint.Building, scan *surfaceAnchorScan, pair *[2]int) error {
+	restore, err := scan.begin(encoding, records)
 	if err != nil {
 		return err
 	}
@@ -204,7 +207,7 @@ func (encoding *surfaceEncoding) checkAnchor(ctx context.Context, records []blue
 	if err := encoding.validateStaticColliders(ctx, records); err != nil {
 		return err
 	}
-	if err := encoding.validateDynamicFacilities(ctx, records); err != nil {
+	if err := encoding.validateDynamicFacilitiesMeasured(ctx, records, nil, pair); err != nil {
 		return err
 	}
 	return encoding.validateSplitterClearance(ctx, records)

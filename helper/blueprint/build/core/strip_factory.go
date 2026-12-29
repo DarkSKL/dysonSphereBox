@@ -40,7 +40,7 @@ func planStripFactory(input *PreparedInput) (stripCasimirPlan, int, bool) {
 		return p, 0, false
 	}
 	n := r.Plan.MachineCount / 36
-	if n < 2 || n%2 != 0 || n > 20 || r.Plan.MachineCount != 36*n || !exact.Equal(targetAmount(r.Plan.Targets[0]), exact.Mul(exact.Int(225), exact.Int(int64(n)))) {
+	if n < 2 || n%2 != 0 || n > 2*stripMaxPairs || r.Plan.MachineCount != 36*n || !exact.Equal(targetAmount(r.Plan.Targets[0]), exact.Mul(exact.Int(225), exact.Int(int64(n)))) {
 		return p, 0, false
 	}
 	for i, stage := range r.productions {
@@ -308,11 +308,7 @@ func (b *builder) stripPrototype(ctx context.Context, input *PreparedInput, plan
 	if err != nil {
 		return local, prototype, err
 	}
-	if err = local.routeStripLinks(ctx, prototype.internal); err != nil {
-		return local, prototype, fmt.Errorf("块内接驳：%w", err)
-	}
 	prototype.body = slices.Clone(local.all)
-	prototype.internal = nil
 	return local, prototype, nil
 }
 
@@ -343,6 +339,14 @@ func (b *builder) buildStripFactory(ctx context.Context, input *PreparedInput, p
 		proto, local := prototype, first
 		c := newFinalizationCloner()
 		cell := stripCell{body: clonePlacedSlice(c, proto.body), external: slices.Clone(proto.external)}
+		cell.internal = slices.Clone(proto.internal)
+		for j := range cell.internal {
+			link := &cell.internal[j]
+			for _, p := range []*stripPort{&link.from, &link.to} {
+				p.tip = copyFinalizationPointer(c, p.tip, c.buildPlaced)
+				p.inner = copyFinalizationPointer(c, p.inner, c.buildPlaced)
+			}
+		}
 		for j := range cell.external {
 			p := &cell.external[j]
 			p.tip = copyFinalizationPointer(c, p.tip, c.buildPlaced)
@@ -369,7 +373,11 @@ func (b *builder) buildStripFactory(ctx context.Context, input *PreparedInput, p
 	if err = b.completeConnectedPowerWithin(ctx, &limit); err != nil {
 		return err
 	}
-	return b.routeStripLinks(ctx, external)
+	var all []stripWire
+	for _, v := range cells {
+		all = append(all, v.internal...)
+	}
+	return b.routeStripLinks(ctx, append(all, external...))
 }
 
 func (b *builder) assembleStripFactory(ctx context.Context, input *PreparedInput, config contract.StationConfig) error {

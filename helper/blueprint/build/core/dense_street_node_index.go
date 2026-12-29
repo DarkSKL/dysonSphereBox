@@ -8,24 +8,19 @@ import (
 	"DysonSphereBox/helper/blueprint"
 )
 
-// denseStreetNodeIndex 职责：保存固定带中心；使用：活动段平移后的同高节点核验；边界：跨容量段提交后重新建立。
+// denseStreetNodeIndex 职责：保存固定带中心；使用：活动段平移后的同高节点核验；边界：只登记已经验收、后续不再移动的容量段。
 type denseStreetNodeIndex map[[3]int][]vector
 
-// newDenseStreetNodeIndex 职责：登记活动段以外的带中心；使用：进入一组接缝试探前；边界：不依赖建筑序号或带连接。
-func newDenseStreetNodeIndex(all, current []*placed) denseStreetNodeIndex {
-	members := make(map[*placed]bool, len(current))
-	for _, entity := range current {
-		members[entity] = true
-	}
-	cells := make(denseStreetNodeIndex)
-	for _, entity := range all {
-		if surfaceIsBelt(entity.record.ItemID) && !members[entity] {
+// register 职责：一次登记新固定的带节点，省去后续容量段重新扫描整个前缀。
+// 使用：每一组接缝验收后调用，登记次序与实体建立顺序一致。边界：失败试摆、分离出来的附件及活动段不进入索引。
+func (cells denseStreetNodeIndex) register(group []*placed) {
+	for _, entity := range group {
+		if surfaceIsBelt(entity.record.ItemID) {
 			point := denseStreetNodeWorld(entity)
 			cell := denseStreetNodeCell(point)
 			cells[cell] = append(cells[cell], point)
 		}
 	}
-	return cells
 }
 
 // denseStreetNodeWorld 职责：将带节点中心转为米制坐标；使用：桶登记及查询；边界：保留接缝规则的原切平面和层高。

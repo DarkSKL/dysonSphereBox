@@ -2,11 +2,12 @@ package build
 
 // 文件职责：为可移动的生产排增加以生产设备位置为依据的排布候选。
 // 使用：独立优化阶段为直连、配送黑盒及物流塔黑盒派生紧排规格。
-// 边界：不扩充原候选表，不运行装配，紧排方案须完成相同的接线、球面和终检步骤。
+// 边界：不运行装配，紧排方案须完成相同的接线、球面和终检步骤。
 
 import (
 	"DysonSphereBox/helper/blueprint"
 	"context"
+	"slices"
 )
 
 // productionPackingKey 职责：隔离当前候选的机排摆放和回流端口策略；使用：行装配与空间搜索；边界：仅在当前候选上下文生效。
@@ -14,6 +15,8 @@ type productionPackingKey struct{}
 
 // ProductionPackingOptions 职责：独立控制行内接驳与全厂摆放；使用：完整候选在相同产量和运力下比较占地；边界：零值沿用原装配。
 type ProductionPackingOptions struct {
+	// ConveyorPlan 职责：指定工序间走线方案。使用：机器排列、端口和路径搜索。边界：零值沿用原有策略，不关闭硬校验。
+	ConveyorPlan int `json:"conveyorPlan,omitempty" min:"0" max:"3"`
 	// CompactPorts 职责：按真实接头和障碍选择接口位置；使用：回流排及地面接驳；边界：不指定机排排序。
 	CompactPorts bool `json:"compactPorts,omitempty"`
 	// ClusterRows 职责：先摆生产设备与塔，再就近接入附属设施；使用：全场轮廓搜索；边界：既有端口也可参与该摆放。
@@ -26,6 +29,8 @@ type ProductionPackingOptions struct {
 	PairedRows bool `json:"pairedRows,omitempty"`
 	// StandardPairedRows 职责：启用普通密度的紧凑相向共轨候选；使用：独立候选对照原轨；边界：适用性由实际原型、毛流和安装限制共同判定。
 	StandardPairedRows bool `json:"standardPairedRows,omitempty"`
+	// RefineStandardColumns 职责：只在已选普通双面分栏的精修中收紧厂界。使用：与端口选项联用。边界：普通短带和非分栏方案不启用。
+	RefineStandardColumns bool `json:"refineStandardColumns,omitempty"`
 	// ProcessCells 职责：按规范流量把上游和消费生产排组合为本地塔供料单元；使用：普通塔黑盒候选；边界：保留真实余量接驳和独立证明。
 	ProcessCells bool `json:"processCells,omitempty"`
 	// ExchangeUnits 职责：在相同槽形的完整机排或箱体间优化指派；使用：固定原布局后；边界：已有跨单元实物接线的设备保持原位。
@@ -150,9 +155,10 @@ func (input *PreparedInput) ShortBeltOptions(base ProductionPackingOptions, casc
 	if cascade && input.Mode() == 1 {
 		alternate := short
 		alternate.ClusterRows = !short.ClusterRows
-		return append(choices, short, alternate)
+		return distinctPackingOptions(base, append(choices, short, alternate))
 	}
-	if input.CanPairStandardRows() {
+	// 已通过的直连双面排不再按完全相同的装配规格重复排一次。其它物理起点仍可派生。
+	if input.CanPairStandardRows() && (input.Mode() != 1 || !base.StandardPairedRows) {
 		standard := base
 		standard.StandardPairedRows = true
 		choices = append(choices, standard)
@@ -190,7 +196,22 @@ func (input *PreparedInput) ShortBeltOptions(base ProductionPackingOptions, casc
 		short.GroupConnectedUnits = true
 		choices = append(choices, short)
 	}
-	return choices
+	return distinctPackingOptions(base, choices)
+}
+
+// distinctPackingOptions 职责：消除与已完成布局相同或同批重复的短带选项；使用：生产布局已包含短带、接驳或网表时；边界：只按完整的值相等判定。
+func distinctPackingOptions(base ProductionPackingOptions, choices []ProductionPackingOptions) []ProductionPackingOptions {
+	if base.ConveyorPlan == 0 {
+		return choices
+	}
+	unique := choices[:0]
+	for _, next := range choices {
+		if next == base || slices.Contains(unique, next) {
+			continue
+		}
+		unique = append(unique, next)
+	}
+	return unique
 }
 
 // CanPairStandardRows 职责：在派发前检查普通相向排的必要工况；使用：基础机排及有相同物料边界的其它规格；边界：槽位和完整带宽仍在装配时核验。
@@ -280,6 +301,11 @@ func productionPackingVariants[T any](input *PreparedInput, winner *T, base []T,
 
 // ConnectedProductionPackingVariants 职责：派生直连紧排规格；使用：原直连列表或其获选规格；边界：单机直递、街道等采用独立的布局机制。
 func ConnectedProductionPackingVariants(input *PreparedInput, winner *ConnectedCandidateSpec, base []ConnectedCandidateSpec) []ConnectedCandidateSpec {
+	// 首轮已选双面分栏时，沿其真实共享行、补电和厂界规格派生。未选时仍保留全部单排及原始回退。
+	if variants := standardPairRefinements(input, winner, base); len(variants) > 0 {
+		return variants
+	}
+
 	return productionPackingVariants(input, winner, base, func(spec *ConnectedCandidateSpec) (productionPackingSeed, *ProductionPackingOptions) {
 		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 || spec.Street || spec.ProducerSplits || spec.BentRows {
 			return productionPackingSeed{}, nil

@@ -25,9 +25,9 @@ type denseCompactIndex struct {
 // replace 职责：更新一个单元的轮廓和桶；使用：初始化或有效移动后；边界：其他单元索引保持不变。
 func (index *denseCompactIndex) replace(group int, contour packingContour) {
 	entry := compactContourBounds(contour)
-	entry.packing = &packingIndex{dense: index.dense}
+	entry.packing = &packingIndex{dense: index.dense, shapes: make([]packingShape, 0, len(contour.shapes))}
 	entry.packing.register(contour, 0, 0)
-	entry.packing.compactOrdinaryCells()
+	entry.packing.compactRegisteredCells()
 	index.entries[group] = entry
 }
 

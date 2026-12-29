@@ -29,30 +29,39 @@ type stationBankRow struct {
 
 // stationBanksEligible 职责：在规范输入上过滤有明确适用范围的短候选；使用：枚举及单规格校验；边界：实际可建性仍交最终规则。
 func stationBanksEligible(input *PreparedInput) bool {
+	_, ok := stationBanksPlan(input)
+	return ok
+}
+
+// stationBanksPlan 职责：区分单塔与独立整塔候选。使用：枚举和实际建造共用资格。边界：旧单塔资格优先保留。
+func stationBanksPlan(input *PreparedInput) (int, bool) {
 	req := input.request
-	if input.policy.separateBelts || !stationCellSurfaceAvailable(input) || len(req.productions) != 1 || len(input.graph.Edges) != 2 ||
+	if input.graph == nil || input.policy.separateBelts || !stationCellSurfaceAvailable(input) || len(req.productions) != 1 || len(input.graph.Edges) != 2 ||
 		req.Setting.UseMixed || req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor {
-		return false
+		return 0, false
 	}
 	p := req.productions[0]
 	recipe, err := datasetRecipeForProduction(input.dataset, p)
 	if err != nil || (p.MachineType != 1 && p.MachineType != 2) || !densePairRecipe(p, recipe) || !densePairPortsSupported(p, recipe, req.Setting) || p.Capacity == nil {
-		return false
+		return 0, false
 	}
 	counts, err := layoutLineCounts(p, recipe, req.Setting, densityStandard)
-	if err != nil || len(counts) < 2 || len(counts) > 4 {
-		return false
+	if err != nil || len(counts) < 2 {
+		return 0, false
+	}
+	if len(counts) > 4 {
+		return repeatedStationCount(input, recipe, len(counts))
 	}
 	fullOutput := p.facts.ConfiguredGrossOutputs[recipe.Results[0]]
 	if !exact.IsPositive(fullOutput) || p.MachineCount <= 0 {
-		return false
+		return 0, false
 	}
 	rows := make([]stationBankRow, len(counts))
 	for i, count := range counts {
 		rows[i].maximum = exact.MustQuo(exact.Mul(fullOutput, exact.Int(int64(count))), exact.Int(int64(p.MachineCount)))
 	}
 	capacity, err := transport.BeltCapacityRat(req.Setting.BeltLv)
-	return err == nil && len(pairStationBanks(rows, capacity)) <= 2
+	return 1, err == nil && len(pairStationBanks(rows, capacity)) <= 2
 }
 
 // pairStationBanks 职责：用最大组和最小组优先配对；使用：单塔支持的两个相对面；边界：每组至多两排，超容量保留独立输出。
@@ -75,8 +84,14 @@ func pairStationBanks(rows []stationBankRow, capacity materialRate) [][]stationB
 
 // assembleStationBanks 职责：挂接专用普通塔几何并保留公共黑盒终检；使用：单候选装配入口；边界：失败由既有候选接续。
 func (b *builder) assembleStationBanks(ctx context.Context, input *PreparedInput, config contract.StationConfig, stacked bool) error {
-	if stacked && !stationBankStackInputsEligible(input) || !stacked && !stationBanksEligible(input) {
-		return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "当前请求不具备单塔独立容量组资格"}
+	towers, eligible := 0, false
+	if stacked {
+		eligible = stationBankStackInputsEligible(input)
+	} else {
+		towers, eligible = stationBanksPlan(input)
+	}
+	if !eligible {
+		return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "当前请求不具备物流塔独立容量组资格"}
 	}
 	policy := *b.policy
 	policy.groundRowGeometry = true
@@ -84,13 +99,20 @@ func (b *builder) assembleStationBanks(ctx context.Context, input *PreparedInput
 	policy.logistics = logisticsFinalization{validateConnectedRoutes: true, validateSelfSprays: true, validateEdgeConservation: true}
 	b.policy = &policy
 	b.denseSpatial = true // 独立带可直达真实塔带头，碰撞规则仍按普通密度选择。
+	// 固定端口终检按真实供需路线逐排验收。多塔依次提交各自的完整份额，跨塔不得借用料带。
+	routeBegin := 0
 	b.directBoundaryUnits = func(ctx context.Context, rows []*transportRow) ([]denseSpatialUnit, error) {
-		return b.buildStationBanks(ctx, rows, config, stacked)
+		routes := b.transportRoutes[routeBegin:]
+		routeBegin = len(b.transportRoutes)
+		return b.buildStationBanks(ctx, rows, routes, config, stacked)
+	}
+	if towers > 1 {
+		return b.assembleRepeatedStation(ctx, input, config, towers)
 	}
 	var rows []*transportRow
 	var err error
 	if stacked {
-		rows, err = b.planStationBankTransport(input)
+		rows, err = b.planStationBankTransport(input, input.stationBanks.counts)
 	} else {
 		rows, err = b.planTransportRows(ctx, input.request, input.dataset)
 	}
@@ -105,14 +127,14 @@ func (b *builder) assembleStationBanks(ctx context.Context, input *PreparedInput
 }
 
 // buildStationBanks 职责：把已有分行和规范份额装成一个固定塔块；使用：普通单工序直连接驳；边界：不改变任何份额或机器数。
-func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, config contract.StationConfig, stacked bool) ([]denseSpatialUnit, error) {
+func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, routes []*transportRoute, config contract.StationConfig, stacked bool) ([]denseSpatialUnit, error) {
 	capacity := b.logistics.beltCapacity
-	if len(rows) == 0 || !stacked && len(rows) < 2 || len(rows) > 4 || len(b.transportRoutes) != 2*len(rows) {
+	if len(rows) == 0 || !stacked && len(rows) < 2 || len(rows) > 4 || len(routes) != 2*len(rows) {
 		return nil, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "固定塔容量组仅接受每排独立的一进一出份额"}
 	}
 	inputItem, outputItem := rows[0].recipe.Items[0], rows[0].recipe.Results[0]
 	inputs := make(map[*transportRow]*transportRoute, len(rows))
-	for _, route := range b.transportRoutes {
+	for _, route := range routes {
 		if route.from == nil && route.to != nil && route.edge.ItemID == inputItem && route.inputRole == recipeInputRole {
 			if inputs[route.to] != nil {
 				return nil, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "固定塔容量组不能合并独立输入份额"}
@@ -147,6 +169,7 @@ func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, c
 	}
 	conf := facts.geometry[rows[0].info.MachineType]
 	b.owner = -1
+	begin := len(b.all)
 	tower := b.createStation(vector{}, []stationItem{{id: inputItem}, {id: outputItem, provide: true}}, config)
 	for slot := 0; slot < 12; slot++ {
 		tower.record.Parameters[192+slot*4], tower.record.Parameters[193+slot*4] = 0, 0
@@ -159,7 +182,7 @@ func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, c
 			return nil, err
 		}
 	}
-	return []denseSpatialUnit{{entities: b.all}}, nil
+	return []denseSpatialUnit{{entities: b.all[begin:]}}, nil
 }
 
 // buildStationBank 职责：装一侧同料生产排及其向塔的短接；使用：单侧一排或共用中间出货带的两排；边界：北侧、南侧原料永远物理分离。

@@ -193,20 +193,7 @@ func RelocateGeometry(ctx context.Context, draft GeometryDraft) (GeometryDraft, 
 		}
 		return finalizedZonesOnly(ctx, draft)
 	}
-	work, err := restoreGeometry(ctx, draft, geometryPowerPruned)
-	if err != nil {
-		return GeometryDraft{}, err
-	}
-	ctx = work.builder.generationCtx
-	work.surface, work.records, err = work.builder.relocateDenseSurface(ctx, work.request, work.surface, work.records)
-	if err != nil {
-		return GeometryDraft{}, err
-	}
-	work.zones = work.builder.finalProductionZones()
-	if work.surface != nil && work.surface.relocation != nil {
-		work.zones = work.builder.relocatedProductionZones(work.records)
-	}
-	return freezeGeometryWork(ctx, work, geometryRelocated)
+	return relocateFrozenRecords(ctx, draft)
 }
 
 // AlignGeometryMonitors 职责：按实际连接统一监测器方向；使用：重定位之后；边界：不将方向修正当作监测规则通过。
@@ -242,15 +229,7 @@ func BindGeometryCargo(ctx context.Context, draft GeometryDraft) (GeometryDraft,
 			return advanceUnchangedGeometry(ctx, draft, geometryMonitorsAligned, geometryCargoBound)
 		}
 	}
-	work, err := restoreGeometry(ctx, draft, geometryMonitorsAligned)
-	if err != nil {
-		return GeometryDraft{}, err
-	}
-	ctx = work.builder.generationCtx
-	if err := work.builder.rebindReferenceCargo(ctx, work.surface, work.records); err != nil {
-		return GeometryDraft{}, err
-	}
-	return freezeGeometryWork(ctx, work, geometryCargoBound)
+	return editFrozenRecords(ctx, draft, geometryCargoBound)
 }
 
 // ComputeGeometryRange 职责：计算固定内容的连续安全起点范围；使用：货物锚点固定后；边界：范围结果在文档冻结前写入，不替代最终规则。
@@ -258,15 +237,7 @@ func ComputeGeometryRange(ctx context.Context, draft GeometryDraft) (GeometryDra
 	if draft.data != nil && draft.data.assembly.data != nil && !requiresRelocationRange(draft.data.assembly.data.request, draft.data.surface) {
 		return advanceUnchangedGeometry(ctx, draft, geometryCargoBound, geometryRangeComputed)
 	}
-	work, err := restoreGeometry(ctx, draft, geometryCargoBound)
-	if err != nil {
-		return GeometryDraft{}, err
-	}
-	ctx = work.builder.generationCtx
-	if err := work.builder.finalizeDenseRelocationRange(ctx, work.request, work.surface, work.records); err != nil {
-		return GeometryDraft{}, err
-	}
-	return freezeGeometryWork(ctx, work, geometryRangeComputed)
+	return computeFrozenRange(ctx, draft)
 }
 
 // BindGeometryTransport 职责：把真实记录编号绑定到模式运输证据；使用：表面范围固定后；边界：不编码，不替代后续独立物流守恒检查。
@@ -277,17 +248,7 @@ func BindGeometryTransport(ctx context.Context, draft GeometryDraft) (GeometryDr
 			return advanceUnchangedGeometry(ctx, draft, geometryRangeComputed, geometryTransportBound)
 		}
 	}
-	work, err := restoreGeometry(ctx, draft, geometryRangeComputed)
-	if err != nil {
-		return GeometryDraft{}, err
-	}
-	ctx = work.builder.generationCtx
-	if work.builder.policy != nil && work.builder.policy.records == recordFly {
-		if err := work.builder.bindFlyTransportRecords(work.builder.policy.mode); err != nil {
-			return GeometryDraft{}, err
-		}
-	}
-	return freezeGeometryWork(ctx, work, geometryTransportBound)
+	return bindFrozenFlyRoutes(ctx, draft)
 }
 
 // CommitGeometryPriorities 职责：提交真实副产物优先输入关系；使用：记录绑定之后；边界：不得生成没有物料来源的优先端点。
@@ -306,15 +267,13 @@ func CommitGeometryPriorities(ctx context.Context, draft GeometryDraft) (Geometr
 
 // AnnotateGeometryRates 职责：把已经核对的生产速率写入实际带参数；使用：优先关系提交后；边界：注解属于最终文档内容，必须先于冻结。
 func AnnotateGeometryRates(ctx context.Context, draft GeometryDraft) (GeometryDraft, error) {
-	work, err := restoreGeometry(ctx, draft, geometryPrioritiesCommitted)
-	if err != nil {
-		return GeometryDraft{}, err
+	if draft.data != nil && draft.data.assembly.data != nil {
+		evidence := draft.data.assembly.data.evidence
+		if evidence != nil && evidence.logistics != nil && len(evidence.all) == len(draft.data.records) && !hasRateMarkers(evidence.all) {
+			return withoutRateMarkers(ctx, draft)
+		}
 	}
-	ctx = work.builder.generationCtx
-	if err := work.builder.finalizeProductionRateAnnotations(work.records); err != nil {
-		return GeometryDraft{}, err
-	}
-	return freezeGeometryWork(ctx, work, geometryRatesAnnotated)
+	return editFrozenRecords(ctx, draft, geometryRatesAnnotated)
 }
 
 // FreezeGeometry 职责：构造唯一待校验文档并封闭实际关系图；使用：所有变换完成后；边界：不执行完整校验，也不授予编码权限。
@@ -322,7 +281,11 @@ func FreezeGeometry(ctx context.Context, draft GeometryDraft) (GeometrySnapshot,
 	if err := draft.checkPhase(ctx, geometryRatesAnnotated); err != nil {
 		return GeometrySnapshot{}, err
 	}
-	data := draft.data
+	return freezeGeometryContent(ctx, draft.data)
+}
+
+// freezeGeometryContent 职责：用最新坐标、有效纬度范围与原需求生成正式文档。使用：完成初次标注或同一已标注图复测。边界：两条路径都只发布几何，后续规则须重新出具。
+func freezeGeometryContent(ctx context.Context, data *geometryDraftData) (GeometrySnapshot, error) {
 	assembly := data.assembly.data
 	req, surface := assembly.request, data.surface
 	minimum, maximum := bounds(assembly.evidence.all)

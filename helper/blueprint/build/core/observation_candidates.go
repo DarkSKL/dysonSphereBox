@@ -167,9 +167,11 @@ func WithCandidateObservation(ctx context.Context, path string, ordinal int) (co
 func (state *candidateObservations) matching(prefix string) []*observedCandidate {
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	// 同一前缀的边界只拼接一次，禁止把 candidate:1 当作 candidate:10 的父级。
+	descendant := prefix + "/"
 	keys := []string{}
 	for path := range state.entries {
-		if prefix == "" || path == prefix || strings.HasPrefix(path, prefix+"/") {
+		if prefix == "" || path == prefix || strings.HasPrefix(path, descendant) {
 			keys = append(keys, path)
 		}
 	}
@@ -209,10 +211,11 @@ func ObserveCandidate(ctx context.Context, kind, path string, ordinal int, verif
 				return err
 			}
 		}
-		for _, entry := range state.matching(canonical) {
-			if entry.path == canonical {
-				entry.finish(nil)
-			}
+		state.mu.Lock()
+		entry := state.entries[canonical]
+		state.mu.Unlock()
+		if entry != nil {
+			entry.finish(nil)
 		}
 	case "rejected":
 		state.lifecycle.Lock()

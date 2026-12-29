@@ -131,12 +131,62 @@ type SearchCandidateDiagnostic struct {
 
 // LayoutMetrics 职责：记录候选预算内可复现的空间和路线指标；使用：紧凑度回归；边界：有界启发式不等于数学全局最优。
 type LayoutMetrics struct {
+	// BeltGeometryMeasured 职责：表明已按实物输出图进行走线度量。使用：新旧结果兼容。边界：未度量不能据缺省值断言无折返。
+	BeltGeometryMeasured bool `json:"beltGeometryMeasured,omitempty"`
+	// BeltAxisMeasured 职责：标明同区实物走线已按网格轴复核。使用：区分历史结果和零斜段。边界：跨区接缝不作本区判断。
+	BeltAxisMeasured bool `json:"beltAxisMeasured,omitempty"`
+	// BeltDiagonalEdges 职责：统计水平投影与两轴夹角均超过两度的有向带边。使用：走线明细。边界：不计分拣器和纯升降。
+	BeltDiagonalEdges int `json:"beltDiagonalEdges,omitempty"`
+	// BeltDiagonalGrid 职责：累加偏轴带的平面长度。使用：按所在区本地格计量。边界：与球面实长分列。
+	BeltDiagonalGrid float64 `json:"beltDiagonalGrid,omitempty"`
+	// BeltDiagonalRuns 职责：统计同向延伸至少两格的斜段。使用：端口短接和延伸通道分开统计。边界：合流、升降和五度以上方向变化处截断。
+	BeltDiagonalRuns int `json:"beltDiagonalRuns,omitempty"`
+	// BeltDiagonalLongest 职责：记录最长连续偏轴段的投影格数。使用：按带链定位。边界：单边短接也参与，保留四位小数。
+	BeltDiagonalLongest float64 `json:"beltDiagonalLongest,omitempty"`
+	// BeltDiagonalIndex 职责：记录最长偏轴带的起点。使用：按成品编号跳转。边界：只有确有斜带时才使用。
+	BeltDiagonalIndex int `json:"beltDiagonalIndex,omitempty"`
+	// BeltNarrowReturns 职责：记录间隔两格以内的同向双直角回头弯。使用：区分反向、回头和换道。边界：按八向来向识别。
+	BeltNarrowReturns int `json:"beltNarrowReturns,omitempty"`
+	// BeltReturnIndex 职责：记录首个窄回头弯第二次转向处的实体。使用：预览定位。边界：零号也是合法实体。
+	BeltReturnIndex int `json:"beltReturnIndex,omitempty"`
+	// BeltReversalIndex 职责：定位首个水平折返的出边。使用：有折返时可选中对应带。边界：零也是合法实体编号，不能单凭编号认定折返。
+	BeltReversalIndex int `json:"beltReversalIndex,omitempty"`
+	// BeltContactIndex 职责：保存首组同高投影接触的一条实物带边起点。使用：有重叠时优先定位重叠。边界：只用于静态预览定位。
+	BeltContactIndex int `json:"beltContactIndex,omitempty"`
+	// BeltContactPeer 职责：保存同组接触另一条边的起点。使用：和 BeltContactIndex 配对。边界：没有接触时忽略两个编号。
+	BeltContactPeer int `json:"beltContactPeer,omitempty"`
+	// BeltAccessTurns 职责：统计外接带头到首个取放或汇合点的变向。使用：建造明细。边界：不统计物流塔槽。
+	BeltAccessTurns int `json:"beltAccessTurns,omitempty"`
+	// BeltAccessDetourGrid 职责：记录外接段沿水平轴多绕的格数。使用：建造明细和择优。边界：按带头去重，仅计首个服务点以外的实物段。
+	BeltAccessDetourGrid float64 `json:"beltAccessDetourGrid,omitempty"`
+	// BeltCrossings 职责：记录同区实际带段在同高处贯穿的次数。使用：定位与择优。边界：跳过共用节点，不能推断动态碰撞。
+	BeltCrossings int `json:"beltCrossings,omitempty"`
+	// BeltVerticalContacts 职责：记录独立带段与纯升降段的同高接触对数。使用：同区静态带路核对。边界：不计共享节点的相邻边。
+	BeltVerticalContacts int `json:"beltVerticalContacts,omitempty"`
+	// BeltOverlapGrid 职责：记录独立同高带段共线的局部格数。使用：查看重叠。边界：同一编码区内按段对计。
+	BeltOverlapGrid float64 `json:"beltOverlapGrid,omitempty"`
+	// conveyorEffort 职责：保存当前实物带的连接和动作代价。使用：同档择优。边界：不替代真实米数或更改物料。
+	conveyorEffort float64
+	// coProductMargin 职责：记录联产输出分流失衡代价。使用：供料兼顾余料时的同档比较。边界：不改任何配额。
+	coProductMargin float64
+	// BeltTurns 职责：统计同区实物带沿输出方向的变向次数。使用：建造明细。边界：按八个方向归类。
+	BeltTurns int `json:"beltTurns,omitempty"`
+	// BeltTightTurns 职责：统计两格内再次变向的次数。使用：定位紧转弯集中的布局。边界：包含在变向总数中。
+	BeltTightTurns int `json:"beltTightTurns,omitempty"`
+	// BeltReversals 职责：统计水平反向的次数。使用：折返定位和择优。边界：已计入变向次数。
+	BeltReversals int `json:"beltReversals,omitempty"`
+	// BeltLifts 职责：统计连续同向升降的段数。使用：比较跨层走线。边界：连续上行或下行只记一次。
+	BeltLifts int `json:"beltLifts,omitempty"`
+	// BeltLiftReversals 职责：统计短程反向升降。使用：显示起伏。边界：仅计间隔不足两格的连续升降。
+	BeltLiftReversals int `json:"beltLiftReversals,omitempty"`
 	// productionGap 职责：保存最终蓝图生产空框和分布；使用：同任务归约；边界：内部值，不写入 JSON。
 	productionGap productionGapMetrics
-	// stationDiagonalRuns 记录超密度塔布局中跨排长斜带的实际段数，短端口接驳不计。
-	stationDiagonalRuns int
 	// entityCount 只来自当前候选的最终建筑记录，供占地及实体总成本排序。
 	entityCount int
+	// localBeltRisk 职责：记录局部投影下未证明同料的密铺近邻；使用：同档候选择优；边界：不改真实面积、球面核验或 JSON 契约。
+	localBeltRisk bool
+	// inputMarginCost 职责：保存密铺直连同料多入口的局部余量信号；使用：小幅占地差的择优；边界：不改变外部契约及额定运力。
+	inputMarginCost float64
 	// acceptedAspect 职责：携带同任务冻结的验收上限；使用：共同判定；边界：按值复制，不序列化为用户输入。
 	acceptedAspect float64
 	// preferredAspect 随最终度量传递给排序、剪枝和预览。
@@ -177,10 +227,12 @@ type LayoutMetrics struct {
 
 // LogisticsSummary 职责：汇总规范流图、实际 lane、边界与有限规则验证；使用：所有模式统一诊断；边界：不代替真实游戏运行窗口。
 type LogisticsSummary struct {
+	// InputShares 职责：披露实际成品支持的同料均分接线量。使用：只在整图联合试算通过时提供。边界：原有 ExternalPorts 的分配和坐标保持不变。
+	InputShares []InputShare     `json:"inputShares,omitempty"`
 	PacketBelts []PacketBeltLoad `json:"packetBelts,omitempty"`
 	// FlowGraphDigest 职责：记录规范边指纹；使用：前后端一致性；边界：与画板坐标无关。
 	FlowGraphDigest string `json:"flowGraphDigest"`
-	// BeltLevel 职责：记录实际生成的传送带等级；使用：诊断；边界：自动升档时与实际建筑一致，升级原因另列说明。
+	// BeltLevel 职责：记录整体布线采用的传送带基准等级。使用：诊断起始能力。边界：逐段调整另列明细，最终型号以建筑统计为准。
 	BeltLevel int `json:"beltLevel"`
 	// BeltCapacityPerMinute 职责：记录唯一容量表结果；使用：UI 展示；边界：始终为单带。
 	BeltCapacityPerMinute float64 `json:"beltCapacityPerMinute"`

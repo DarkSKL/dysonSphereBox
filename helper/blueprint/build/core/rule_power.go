@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/internal/recordindex"
 	"DysonSphereBox/helper/transport"
 )
 
@@ -30,6 +31,7 @@ func validPowerLabSupport(upper, lower blueprint.Building, top, bottom vector) b
 
 // validateFinalPowerCoverage 职责：检查实际消费者接电位置的感应塔覆盖，并统计塔网络；使用：NeedPower 请求；边界：分拣器使用首端实体位置，研究站上层复用有效连接的底层，不以碰撞盒中点代替接电点。
 func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building) (int, error) {
+	done := ctx.Done()
 	coverRadius, err := transport.TeslaPowerCoverRadius()
 	if err != nil {
 		return 0, err
@@ -42,11 +44,7 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 	if err != nil {
 		return 0, err
 	}
-	byIndex := make(map[int32]int, len(records))
-	for i := range records {
-		byIndex[records[i].Index] = i
-	}
-	centers, err := finalPowerConsumerCenters(ctx, records, byIndex, positions)
+	centers, err := finalPowerConsumerCenters(ctx, records, positions)
 	if err != nil {
 		return 0, err
 	}
@@ -65,8 +63,9 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 		}
 		return i
 	}
-	for i, record := range records {
-		if ctx.Err() != nil {
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return 0, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "供电网络检查已取消或超时"}
 		}
 		if record.ItemID != 2201 {
@@ -81,11 +80,12 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 		poles = append(poles, i)
 		occupied.addPoint(positions[i], connectDistance, i)
 	}
-	for i, record := range records {
-		if ctx.Err() != nil {
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return 0, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "供电覆盖检查已取消或超时"}
 		}
-		if !finalPowerConsumer(record) {
+		if !finalPowerConsumer(*record) {
 			continue
 		}
 		point := centers[i]
@@ -104,19 +104,30 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 }
 
 // finalPowerConsumerCenters 职责：从正式记录解析消费者接电位置；使用：覆盖审计与剪塔共用；边界：破损的研究站链明确失败，分拣器仍使用实体首端。
-func finalPowerConsumerCenters(ctx context.Context, records []blueprint.Building, byIndex map[int32]int, positions []vector) ([]vector, error) {
-	centers := append([]vector(nil), positions...)
-	for i, record := range records {
-		if ctx.Err() != nil {
+func finalPowerConsumerCenters(ctx context.Context, records []blueprint.Building, positions []vector) ([]vector, error) {
+	done := ctx.Done()
+	// 仅堆叠研究站的接电点不同于首端。无堆叠时可直接借用只读世界端点。
+	centers := positions
+	var byIndex *recordindex.Index
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return nil, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "接电位置检查已取消或超时"}
 		}
-		if !powerResearchLab(record) {
+		if !powerResearchLab(*record) {
 			continue
+		}
+		if record.InputObjIdx >= 0 && byIndex == nil {
+			centers = append([]vector(nil), positions...)
+			byIndex = new(recordindex.Index)
+			for j := range records {
+				byIndex.Add(records[j].Index)
+			}
 		}
 		current := i
 		for records[current].InputObjIdx >= 0 {
 			upper := records[current]
-			j, exists := byIndex[upper.InputObjIdx]
+			j, exists := byIndex.Lookup(upper.InputObjIdx)
 			if !exists || records[j].AreaIndex != upper.AreaIndex ||
 				!validPowerLabSupport(upper, records[j], localPowerOffset(upper), localPowerOffset(records[j])) {
 				return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠供电链无效", record.Index)}
@@ -126,7 +137,9 @@ func finalPowerConsumerCenters(ctx context.Context, records []blueprint.Building
 		if records[current].LocalOffset.Z != 0 {
 			return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠缺少接地底层", record.Index)}
 		}
-		centers[i] = positions[current]
+		if current != i {
+			centers[i] = positions[current]
+		}
 	}
 	return centers, nil
 }

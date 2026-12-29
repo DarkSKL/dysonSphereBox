@@ -45,13 +45,13 @@ func (env *transportEnvironment) guardDenseRouteSuffixNodes(start vector, suffix
 			}
 		}
 	}
-	// 没有新增任何整数约束时重搜只会重复原结果，不占用备用搜索预算。
-	return restore, len(added) > 0
+	// 有向规划额外保留整段后缀，整数节点约束未变时仍可避开穿线。
+	return restore, len(added) > 0 || env.densePorts.planned
 }
 
 // findDenseRouteSuffixDetour 职责：在目标私有后缀约束下重试一次原整数寻路并复核完整带链。
 // 使用：仅由原四次尝试的实际拒绝记录调用；边界：恢复所有临时节点，取消不返回部分结果，仍由原搜索器执行预算、静态盒、带段、预留及原生权限规则。
-func (env *transportEnvironment) findDenseRouteSuffixDetour(ctx context.Context, route *transportRoute, prefix denseRoutePortal, suffix denseRouteRejectedSuffix) (full []vector, expanded, maximum, searches int) {
+func (env *transportEnvironment) findDenseRouteSuffixDetour(ctx context.Context, route *transportRoute, prefix denseRoutePortal, suffix denseRouteRejectedSuffix, plan *conveyorIntent) (full []vector, expanded, maximum, searches int) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -61,7 +61,15 @@ func (env *transportEnvironment) findDenseRouteSuffixDetour(ctx context.Context,
 	if !possible {
 		return
 	}
-	path, _, expanded, maximum, searches := env.findDenseNativeDestinationPath(ctx, start, []transportDestination{suffix.goal}, route.transportSource(), route.end)
+	// 复用当前前缀的来向和已知可行解上界。拒绝记录只来自非合流目标，末端限制只在本次搜索有效。
+	var intent *conveyorIntent
+	if plan != nil {
+		probe := *plan
+		intent = &probe
+		intent.suffixes = [][]vector{suffix.points}
+		intent.barrier = suffix.points
+	}
+	path, _, expanded, maximum, searches := env.findDenseNativeDestinationPath(ctx, start, []transportDestination{suffix.goal}, route.transportSource(), route.end, intent)
 	if ctx.Err() != nil || len(path) == 0 {
 		return nil, expanded, maximum, searches
 	}

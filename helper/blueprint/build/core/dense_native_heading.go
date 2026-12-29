@@ -9,28 +9,32 @@ import (
 	"math"
 )
 
-// nativeBeltEndHeading 职责：使带端水平朝向随实际弧面连线变化；使用：极区臂候选；边界：机器端仍由真实slotPoses决定，最终24/30度检查不变。
-func nativeBeltEndHeading(encoding *surfaceEncoding, r blueprint.Building, second bool) (blueprint.Building, error) {
-	end := r
-	end.LocalOffset = r.LocalOffset2
-	world, err := encoding.surfaceWorldPositions([]blueprint.Building{r, end})
-	if err != nil {
-		return r, err
+// nativeBeltEndHeading 职责：按同一条球面弦计算一个或两个带端的水平朝向。
+// 使用：固定编码内的原生端点枚举，沿用本轮粘贴投影。边界：按首端、次端顺序核查，机器端仍由真实槽位决定，最终角度和跨度校验不变。
+func (cache *nativeInserterSurfaceCache) nativeBeltEndHeading(r blueprint.Building, inputBelt, outputBelt bool) (blueprint.Building, error) {
+	var world [2]vector
+	for i, point := range [2]blueprint.Point{r.LocalOffset, r.LocalOffset2} {
+		p, err := fixedPastePoint(&cache.projection, cache.encoding, r.AreaIndex, point)
+		if err != nil {
+			return r, err
+		}
+		world[i] = p
 	}
 	direction := placement.Vector{world[1].x - world[0].x, world[1].y - world[0].y, world[1].z - world[0].z}
-	point := world[0]
-	if second {
-		point = world[1]
-	}
-	frame, err := encoding.recordPose(point, 0, 0, 0)
-	if err != nil {
-		return r, err
-	}
-	yaw := float32(math.Mod(math.Atan2(direction.Dot(frame.axes[0]), direction.Dot(frame.axes[2]))*180/math.Pi+360, 360))
-	if second {
-		r.Yaw2 = yaw
-	} else {
-		r.Yaw = yaw
+	for i, enabled := range [2]bool{inputBelt, outputBelt} {
+		if !enabled {
+			continue
+		}
+		frame, err := cache.encoding.recordPose(world[i], 0, 0, 0)
+		if err != nil {
+			return r, err
+		}
+		yaw := float32(math.Mod(math.Atan2(direction.Dot(frame.axes[0]), direction.Dot(frame.axes[2]))*180/math.Pi+360, 360))
+		if i == 0 {
+			r.Yaw = yaw
+		} else {
+			r.Yaw2 = yaw
+		}
 	}
 	return r, nil
 }

@@ -14,6 +14,11 @@ import (
 
 // connectDenseStationField 职责：按距离分配实际塔口并连接全部需求、供货和自产供剂；使用：密铺塔路由阶段；边界：仍由现有站点逐边审计核验角色、毛流和端口。
 func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseStationRow, routes []denseStationRoute, towers []denseStationTower, config contract.StationConfig) error {
+	// 同配方的前组供货只参与规范份额累计，当前塔只能导回本组实际产生的余料。
+	linkBegin := 0
+	if recoveryStationField(ctx) {
+		linkBegin = len(b.stationLinks)
+	}
 	continuous := b.policy.density == densityStandard
 	for _, row := range rows {
 		continuous = continuous || row.unit != nil || row.line.info.MachineType == 4 && !row.line.referenceLowTracks
@@ -63,10 +68,10 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 		return err
 	}
 	low, high := bounds(b.all)
-	env := &transportEnvironment{blocked: blocked, reserved: map[vector]map[*placed]bool{}, cache: map[transportPathCacheKey][]vector{}, minimum: vector{math.Floor(low.x) - 6, math.Floor(low.y) - 6, 0}, maximum: vector{math.Ceil(high.x) + 6, math.Ceil(high.y) + 6, transportMaxHeight}, preferCorridor: true, beltCorridors: map[[2]int]bool{}}
+	env := &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, blocked: blocked, reserved: map[vector]map[*placed]bool{}, cache: map[transportPathCacheKey][]vector{}, minimum: vector{math.Floor(low.x) - 6, math.Floor(low.y) - 6, 0}, maximum: vector{math.Ceil(high.x) + 6, math.Ceil(high.y) + 6, transportMaxHeight}, preferCorridor: true, beltCorridors: map[[2]int]bool{}}
 	for _, p := range b.all {
 		if surfaceIsBelt(p.record.ItemID) {
-			blockDenseBeltNode(env.blocked, p.a)
+			env.blockDenseBeltNode(p.a)
 			env.beltCorridors[beltColumn(p.a)] = true
 		}
 	}
@@ -89,7 +94,7 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 		reserve(route.head.a, route.head)
 		reserve(ends[i].a, ends[i])
 		for _, point := range denseStationInner(tower.a, route.slot) {
-			blockDenseBeltNode(env.blocked, point)
+			env.blockDenseBeltNode(point)
 			reserve(point, ends[i])
 		}
 	}
@@ -97,7 +102,7 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 		for _, slot := range tower.reserved {
 			for _, point := range append(denseStationInner(tower.tower.a, slot), denseStationOuter(tower.tower.a, slot)) {
 				reserve(point, tower.tower)
-				blockDenseBeltNode(env.blocked, point)
+				env.blockDenseBeltNode(point)
 			}
 		}
 	}
@@ -108,8 +113,9 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 		if err := b.routeDenseStationAccessories(ctx, env, rows); err != nil {
 			return err
 		}
+		var proof denseStreetProof
 		for _, assembly := range denseStationAssemblies(rows) {
-			if err := b.commitDenseStreetAccessories(assembly); err != nil {
+			if err := b.commitDenseStreetAccessories(&proof, assembly); err != nil {
 				return err
 			}
 		}
@@ -171,7 +177,7 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 		}
 		b.stationLinks = append(b.stationLinks, link)
 		for _, point := range append(path, points...) {
-			blockDenseBeltNode(env.blocked, point)
+			env.blockDenseBeltNode(point)
 			env.beltCorridors[beltColumn(point)] = true
 		}
 		if env.densePorts != nil {
@@ -189,7 +195,7 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 		actualTowers[i] = tower.tower
 		reserved[i] = tower.reserved
 	}
-	return b.prepareStationLeftovers(ctx, config.EnableLeftovers, 0, 0, actualTowers, reserved)
+	return b.prepareStationLeftovers(ctx, config.EnableLeftovers, 0, linkBegin, actualTowers, reserved)
 }
 
 // denseStationLeftoverTargets 职责：按与本组原料锚点的距离列举若干独立地面交付点；使用：共享塔回收带；边界：最终接通与避碰交由实体寻路及完整核验。
@@ -228,8 +234,6 @@ func (b *builder) denseStationLeftoverTargets(raw *placed, low, high vector) []v
 		a, c := targets[i], targets[j]
 		return math.Abs(a.x-raw.a.x)+math.Abs(a.y-raw.a.y) < math.Abs(c.x-raw.a.x)+math.Abs(c.y-raw.a.y)
 	})
-	if !standard && len(targets) > 1 {
-		return targets[:1]
-	}
+	// 最近的出口可能被占用。保留距离顺序，由 stationLeftoverPath 统一限制实际寻路次数。
 	return targets
 }

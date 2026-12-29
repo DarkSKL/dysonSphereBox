@@ -15,8 +15,8 @@ func freezeFinalGeometry(ctx context.Context, draft *geometryDraftData, document
 	assembly := draft.assembly.data
 	c := newFinalizationCloner()
 	data := &finalizedGeometry{
-		proofIdentity: new(ruleProofIdentity),
-		document:      document, request: assembly.request, rules: assembly.context.Rules, dataset: assembly.catalog.dataset,
+		proofIdentity: new(ruleProofIdentity), refinement: draft.refinement, geometryContext: assembly.context, controls: assembly.controls,
+		document: document, request: assembly.request, rules: assembly.context.Rules, dataset: assembly.catalog.dataset,
 		evidence: assembly.evidence, bindings: draft.bindings, shared: draft.shared, zones: draft.zones, warnings: assembly.warnings,
 	}
 	if draft.surface != nil {

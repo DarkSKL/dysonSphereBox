@@ -22,11 +22,13 @@ type storedEvent struct {
 type record struct {
 	id, fingerprint, state, code, message string
 	trackingCode, trackingMessage         string
-	graph                                 []byte
-	events                                []storedEvent
-	started, finished                     time.Time
-	last, dropped, lost, engineLost       uint64
-	bytes                                 int
+	// source 职责：辨认已编码的编译实例。使用：命中同源任务时免重复展开。边界：仅保留弱身份，普通描述为零值。
+	source                          workflow.DescriptionKey
+	graph                           []byte
+	events                          []storedEvent
+	started, finished               time.Time
+	last, dropped, lost, engineLost uint64
+	bytes                           int
 }
 
 // tombstone 职责：保留短期过期语义；使用：区分未知和曾存在任务；边界：最多两倍 MaxTasks，超出后按 not_found 处理。
@@ -101,7 +103,7 @@ func (s *Store) start(taskID string, graph workflow.PlanDescription, state, code
 		return nil, fault("invalid_argument", "任务身份或冻结图指纹无效")
 	}
 	taskID = strings.Clone(taskID)
-	raw, err := json.Marshal(graph)
+	raw, err := marshalGraph(graph)
 	if err != nil {
 		return nil, fault("invalid_argument", "冻结图无法序列化")
 	}
@@ -134,14 +136,11 @@ func (s *Store) start(taskID string, graph workflow.PlanDescription, state, code
 			return nil, fault("capacity", "活动任务数量已达上限")
 		}
 	}
-	graphBytes := len(raw)
-	for _, entry := range s.entries {
-		graphBytes += len(entry.graph)
-	}
+	raw, added, graphBytes := s.admitGraph(raw)
 	if graphBytes > s.limits.MaxTotalBytes {
 		return nil, fault("capacity", "冻结图总容量已达上限")
 	}
-	for s.bytes+len(raw) > s.limits.MaxTotalBytes {
+	for s.bytes+added > s.limits.MaxTotalBytes {
 		if !s.dropOldestEvent() {
 			return nil, fault("capacity", "日志总容量已达上限")
 		}
@@ -160,7 +159,7 @@ func (s *Store) start(taskID string, graph workflow.PlanDescription, state, code
 	}
 	s.entries[taskID] = entry
 	s.order = append(s.order, taskID)
-	s.bytes += len(raw)
+	s.bytes += added
 	return &Writer{store: s, entry: entry}, nil
 }
 
@@ -307,7 +306,7 @@ func (s *Store) remove(id string) {
 	if entry == nil {
 		return
 	}
-	s.bytes -= entry.bytes
+	s.bytes -= s.releaseCost(entry)
 	delete(s.entries, id)
 	entry.graph = nil
 	entry.events = nil

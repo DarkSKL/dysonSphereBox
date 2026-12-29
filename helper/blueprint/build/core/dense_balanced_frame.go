@@ -62,6 +62,7 @@ func (b *builder) reserveDenseUnitPower(ctx context.Context, units []denseSpatia
 	}
 	reportProgress(ctx, "dense-unit-power", "正在预置球面单元供电", 0, len(units))
 	localContext := context.WithValue(ctx, denseUnitPowerReserveKey{}, true)
+	var storage unitPowerStorage
 	total := 0
 	for i := range units {
 		if err := ctx.Err(); err != nil {
@@ -69,7 +70,10 @@ func (b *builder) reserveDenseUnitPower(ctx context.Context, units []denseSpatia
 		}
 		needed := false
 		for _, p := range units[i].entities {
-			needed = needed || finalPowerConsumer(p.record)
+			if finalPowerConsumer(p.record) {
+				needed = true
+				break
+			}
 		}
 		if !needed {
 			reportProgress(ctx, "dense-unit-power", "正在预置球面单元供电", i+1, len(units))
@@ -85,7 +89,7 @@ func (b *builder) reserveDenseUnitPower(ctx context.Context, units []denseSpatia
 		local.generationCtx, local.preview = localContext, nil
 		local.all = append([]*placed(nil), units[i].entities...)
 		begin := len(local.all)
-		if err := local.completeConnectedPower(localContext); err != nil {
+		if err := local.completePowerBatch(localContext, nil, &storage); err != nil {
 			return fmt.Errorf("球面单元%d预置供电失败：%w", i, err)
 		}
 		poles := local.all[begin:]
@@ -96,7 +100,8 @@ func (b *builder) reserveDenseUnitPower(ctx context.Context, units []denseSpatia
 			}
 		}
 		b.all = append(b.all, poles...)
-		units[i].entities = append(append([]*placed(nil), units[i].entities...), poles...)
+		// 局部装配已独占原实体列表副本及其末尾新增的塔，直接移交本单元。
+		units[i].entities = local.all
 		total += len(poles)
 		// 计数表示已检查并完成预置的单元；局部求解或原型核验失败不推进。
 		reportProgress(ctx, "dense-unit-power", "正在预置球面单元供电", i+1, len(units))

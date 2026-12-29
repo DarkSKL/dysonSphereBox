@@ -1,6 +1,6 @@
 package build
 
-// 文件职责：用路径局部空间桶检查带链自身节点的真实净距。
+// 文件职责：用路径局部空间桶检查带链自身节点的真实净距，独立核对入口区折角外侧的带段。
 // 使用：完整密铺带链提交前的独立复核；边界：只缩小相邻候选，不替代静态盒、端口或既有带节点检查。
 
 import "DysonSphereBox/helper/blueprint/build/placement"
@@ -50,5 +50,34 @@ func (index *denseRouteSelfIndex) addClear(point placement.Vector) bool {
 		index.cells[cell] = append(index.cells[cell], len(index.points))
 	}
 	index.points = append(index.points, point)
+	return true
+}
+
+// boundaryLegClear 职责：在候选还可以换路时执行入口区独立带段间的净距规则。
+// 使用：记录这条新路径进入厂界的各条边的末点编号，复用刚换算的球面坐标。
+// 边界：跳过相邻共端，不豁免短折两侧的实物带段。既有路线由空间索引检查，提交后仍独立重建复核。
+func (index *denseRouteSelfIndex) boundaryLegClear(previous []int) bool {
+	i := len(index.points) - 1
+	if i < 3 || len(previous) == 0 {
+		return true
+	}
+	p, q := index.points[i-1], index.points[i]
+	leg := surfaceBeltSpan{ends: [2]placement.Vector{p, q}}
+	for j := len(previous) - 1; j >= 0; j-- {
+		k := previous[j]
+		if k == i-1 {
+			continue
+		}
+		r, s := index.points[k-1], index.points[k]
+		// 两段都已通过长度上限，若末点相距超过两段全长及净距，则必然分离。
+		const span = 2*denseRouteMaximumSpan + .46
+		d := q.Sub(s)
+		if d.Dot(d) > span*span {
+			continue
+		}
+		if surfaceSpanDistanceSquared(leg, surfaceBeltSpan{ends: [2]placement.Vector{r, s}}) < .46*.46-1e-6 {
+			return false
+		}
+	}
 	return true
 }

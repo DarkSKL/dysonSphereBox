@@ -44,7 +44,7 @@ func fault(code, message string) error { return &Error{Code: code, Message: mess
 // normalized 职责：补齐并校验预算；使用：New 及零值初始化；边界：拒绝负数和扩大默认限制。
 func normalized(l Limits) (Limits, error) {
 	values := []*int{&l.MaxTasks, &l.MaxEventsPerTask, &l.MaxTaskBytes, &l.MaxTotalBytes, &l.MaxGraphBytes, &l.MaxEventBytes, &l.MaxPageSize}
-	defaults := []int{8, 4096, 8 << 20, 32 << 20, 4 << 20, 64 << 10, 128}
+	defaults := []int{8, 4096, 8 << 20, 32 << 20, directGraphLimit, 64 << 10, 128}
 	for index, value := range values {
 		if *value < 0 || *value > defaults[index] {
 			return l, fmt.Errorf("日志预算超出允许范围")

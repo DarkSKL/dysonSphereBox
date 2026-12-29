@@ -99,7 +99,7 @@ func (b *builder) checkPeriodicStationMaterial(productions []productionLine) err
 			}
 			if node.Kind != "production" || row.owner != node.ProductionIndex || row.owner < 0 || row.owner >= len(productions) ||
 				row.count != 1 || row.line == nil || !row.line.machineDirect || len(row.line.machines) != 1 ||
-				arm == nil || !alive[arm] || arm.record.ItemID != int16(2010+b.setting.InserterLv) || arm.record.FilterID != int16(item) {
+				arm == nil || !alive[arm] || !arm.matchesTransport(2010+b.setting.InserterLv) || arm.record.FilterID != int16(item) {
 				return fail("实际机器归属、臂级或物品过滤不符")
 			}
 			machine := row.line.machines[0]
@@ -163,7 +163,7 @@ func (b *builder) checkPeriodicStationMaterial(productions []productionLine) err
 		seen := map[*placed]bool{}
 		for _, parts := range [][]*placed{route.path, route.sharedPath} {
 			for _, belt := range parts {
-				if !alive[belt] || seen[belt] || belt.record.ItemID != int16(2000+b.setting.BeltLv) || belts[belt] != 0 && belts[belt] != item {
+				if !alive[belt] || seen[belt] || !belt.matchesTransport(2000+b.setting.BeltLv) || belts[belt] != 0 && belts[belt] != item {
 					return fail("带路重复、混料或引用不存在的带")
 				}
 				seen[belt], belts[belt] = true, item

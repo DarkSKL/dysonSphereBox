@@ -16,6 +16,12 @@
 
 `Graph.fingerprint` 是引擎的全依赖指纹，包含实际冻结配置和工具契约/实现；配置变更只影响新装载计划。`DescribeWorkflow()` 不能替代历史任务图查询。
 
+## 图的传输和读取
+
+小于等于 4 MiB 的完整 JSON 沿用原结构。大图按调用位置保留所有 `nodes`，每个实例都有独立的 `path`、`parentPath`、`id` 和有序 `children`。`templateIndices[i]` 是从 0 开始的下标，指向 `templates` 中该实例的静态字段。名称、来源、工具、参数、控制条件或关系不同的定义不会共用模板。两种表示都受单图及任务容量限制。编码仍超过上限时整个图不可用。
+
+前端可从 `src/pages/services/dysonSphere/factory-workflow.ts` 导入 `getFactoryWorkflowTask` 或 `describeFactoryWorkflow`。两者会把大图还原为完整节点，并拒绝越界或缺失的引用。直接调用生成的 Wails 接口时，请先用同文件的 `expandFactoryWorkflowGraph` 还原事件对应的图。
+
 ## 图与事件关联
 
 - `Graph.nodes[].path` 是稳定的短定义 ID，`parentPath` 和 `children` 引用同一命名空间。`id` 是原方案局部 ID，`type/relation/call/source` 描述层级、分支、候选、区域及调用来源。
@@ -26,15 +32,17 @@
 
 ## 生命周期与降级
 
-服务在输入校验前 `Reserve(taskID)` 原子占用身份。实际引擎装载计划后，`WithWorkflowStart` 回调调用 `Writer.BindPlan`；事件直接调用 `Writer.Append`。引擎收尾钩子提供 `RunResult.ExecutionEventsLost`，服务按最终返回结果调用 `FinishWithLost`，因此核心成功后发生的产物存储失败也不会记录成任务成功。
+服务在输入校验前 `Reserve(taskID)` 原子占用身份。实际引擎装载计划后，`WithWorkflowSource` 回调调用 `Writer.BindSource`；事件直接调用 `Writer.Append`。引擎收尾钩子提供 `RunResult.ExecutionEventsLost`，服务按最终返回结果调用 `FinishWithLost`，因此核心成功后发生的产物存储失败也不会记录成任务成功。
 
 任务状态为 `running/succeeded/failed/canceled/failed-before-start`。输入校验、等待取消或配置装载失败时，`FinishBeforeStart` 保存 `failed-before-start`，无图、无实体、无伪造引擎事件。预留阶段查询到 `running` 且 `trackingErrorCode=pending`，表示尚未装载实际计划。
 
-`BindPlan` 图容量不足时保留实际指纹，`trackingAvailable=false` 和 `trackingErrorCode/Message` 明确说明不可用；业务生成继续，最终业务状态仍可查询。`Read` 返回 `tracking_unavailable`，不宣称过程完整。`StartUnavailable` 为其它调用方提供相同降级登记能力。
+`BindSource` 和 `BindPlan` 在图容量不足时保留实际指纹，`trackingAvailable=false` 和 `trackingErrorCode/Message` 明确说明不可用；业务生成继续，最终业务状态仍可查询。`Read` 返回 `tracking_unavailable`，不宣称过程完整。`StartUnavailable` 为其它调用方提供相同降级登记能力。
 
 全部活动任务数量满员或 Store 已关闭时，服务允许原生成继续，跟踪查询分别返回 `not_found` 或 `closed`。有界存储无法保证在资源完全耗尽时为无限新任务继续登记元数据。此时没有伪造的完整跟踪承诺。
 
-底层也支持独立 `Start(taskID, graph) -> *Writer`，方便内部生成调用及集成测试；与 `Reserve/BindPlan` 两种准入方式不能混用在同一 ID。Writer 是单次任务能力，完成、淘汰、关闭后不能写入；即使短期过期标记清理后 ID 被重新使用，旧 Writer 也无法污染新任务。
+底层也支持独立 `Start(taskID, graph) -> *Writer`，方便内部生成调用及集成测试；与预留后绑定的方式不能混用在同一 ID。Writer 是单次任务能力，完成、淘汰、关闭后不能写入；即使短期过期标记清理后 ID 被重新使用，旧 Writer 也无法污染新任务。
+
+同一编译实例在同一日志中仍有已绑定的图时，按只读身份和完整依赖指纹共同确认来源，省去重复展开和编码。身份为弱引用，不延长旧计划的存活时间。未命中时在锁外按当前任务实际装载的计划生成描述，提交前再次检查任务、过期与容量。传入普通描述的 `BindPlan` 不使用身份复用，仍校验完整字节。
 
 ## 默认保留上限
 
@@ -54,7 +62,7 @@
 | 结束后 TTL | 10 分钟；公开操作时惰性清理，读取不延期；活动任务由数量和字节预算约束 |
 | 过期标记 | 最多 16 项，移除后再保留最多一个 TTL；超过数量或时间后回退 `not_found` |
 
-字节预算统计保留的图和事件 JSON；固定元数据、最终有界错误及过期标记另由任务数、事件数、字段长度限制。输出在锁内反序列化深复制，不共享持久引用。淘汰和关闭会清空 Writer 可能仍持有的旧记录载荷。没有磁盘日志、清理协程或无界队列；`Close()` 幂等且永久关闭当前实例。
+每个任务的 8 MiB 预算都包含完整的图。完全一致的图字节在全部任务的 32 MiB 预算中只计一次，由最后一个保留该图的任务释放。事件各自计费。固定元数据、最终有界错误及过期标记另由任务数、事件数和字段长度限制。查询时在锁内读取任务状态与不可变图字节，锁外解码图，调用方修改结果不会污染记录。淘汰和关闭会清空 Writer 可能仍持有的旧记录载荷。没有磁盘日志、清理协程或无界队列；`Close()` 幂等且永久关闭当前实例。
 
 `droppedEvents` 是成功接收后因容量淘汰的条数，`lostEvents` 是 journal 拒绝/无法保存的条数，`engineEventsLost` 是引擎最终观察错误或 panic 数（含最终回调自身失败兜底）。后两者可能重叠，不能直接相加。`complete` 只表示任务结束且该页读至末尾，不代表任务成功或轨迹完整。
 
@@ -69,7 +77,7 @@
 以下方法已经生成Wails绑定，可直接调用，不需要新增页面。参数与Schema字段使用JSON对象类型，时间为RFC3339Nano字符串，未完成时间为空；不会把RawMessage误生成为number[]：
 
 ```ts
-const snapshot = await GetWorkflowTask(taskId)
+const snapshot = await getFactoryWorkflowTask(taskId)
 if (snapshot.code !== 'ok') throw new Error(snapshot.message)
 
 const graph = snapshot.graph // 该任务的图；failed-before-start/不可用时为空
@@ -84,4 +92,4 @@ if (page.code === 'ok' || page.code === 'cursor_gap') {
 // page.complete 时停止该轮询；业务成败读取 snapshot.state，完整性另检查 dropped/lost。
 ```
 
-验收时有界日志的契约测试与真实生成/服务集成分别执行，均保存了结果。按用户要求，测试源在最终验收后清理；记录见工作区方案目录。
+在模块根目录运行 `go test -race ./helper/factory/workflowjournal` 可以复核真实图还原、容量边界、同源复用、并发绑定和过期清理。

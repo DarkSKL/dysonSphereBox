@@ -19,6 +19,10 @@ type PlanDescription struct {
 	Fingerprint string `json:"fingerprint"`
 	// Nodes 职责：稳定展开节点列表；使用：父子及控制边重建；边界：工具及 call 均显式保留。
 	Nodes []NodeDescription `json:"nodes"`
+	// Templates 职责：为超限展开图保存不含路径的静态定义。使用：按 TemplateIndices 还原各节点。边界：小图无此字段，实例编号、局部 ID、父子关系仍逐项保留在 Nodes。
+	Templates []NodeDescription `json:"templates,omitempty"`
+	// TemplateIndices 职责：按 Nodes 原顺序关联共享定义。使用：从零开始索引 Templates。边界：非空时必须与 Nodes 等长，不能省略重复调用。
+	TemplateIndices []int `json:"templateIndices,omitempty"`
 }
 
 // ToolDescription 职责：描述静态工具的可公开契约；使用：图中SchemaID查询；边界：仅输出TraceFields允许字段，不暴露接收器或领域数据。
@@ -38,7 +42,7 @@ type ToolDescription struct {
 // NodeDescription 职责：描述编译节点及结构关系；使用：工作流可视化；边界：参数只输出显式允许的字段，所有值均独立序列化。
 type NodeDescription struct {
 	// Source 职责：保留可读文档或子流程归属；使用：短定义ID定位；边界：不重复整个展开调用栈。
-	Source string `json:"source"`
+	Source string `json:"source,omitempty"`
 	// SchemaID 职责：引用共享工具规范ID；使用：PlanDescription.Tools；边界：非工具节点为空。
 	SchemaID string `json:"schemaID,omitempty"`
 	// Control 职责：描述显式候选预算/选择或区域reset；使用：解释控制结构；边界：不包含候选参数列表或动态状态值。
@@ -50,9 +54,9 @@ type NodeDescription struct {
 	// ID 职责：方案原始节点ID；使用：展示；边界：仅列表内唯一。
 	ID string `json:"id"`
 	// Type 职责：动作类别；使用：控制形状；边界：不猜测工具内部业务。
-	Type string `json:"type"`
+	Type string `json:"type,omitempty"`
 	// Relation 职责：sequence/call/candidate/region/case/otherwise/fallback关系；使用：重建控制边；边界：分支标签保持明确。
-	Relation string `json:"relation"`
+	Relation string `json:"relation,omitempty"`
 	// Tool 职责：稳定工具ID；使用：工具节点；边界：不暴露接收器。
 	Tool string `json:"tool,omitempty"`
 	// Call 职责：明确子流程引用；使用：call节点；边界：展开体另列节点。

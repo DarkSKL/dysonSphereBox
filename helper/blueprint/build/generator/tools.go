@@ -184,6 +184,7 @@ func (t *toolset) AssembleConnected(ctx context.Context, s *workflow.StepContext
 		return err
 	}
 	ctx = core.WithSmallConnectedComparisonScope(ctx, connectedPhysicalComparisonGroup(s.Node()))
+	ctx = core.WithConnectedLayoutLimit(ctx, currentLayoutCeiling(ctx), 0)
 	geometry, err := core.AssembleConnectedCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
@@ -193,7 +194,7 @@ func (t *toolset) AssembleConnected(ctx context.Context, s *workflow.StepContext
 			return err
 		}
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "connected", Connected: spec}); err != nil {
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "connected", Connected: spec, OriginalPosition: args.Index + 1}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)
@@ -237,6 +238,7 @@ func (t *toolset) AssembleStation(ctx context.Context, s *workflow.StepContext, 
 	if err = recordSpecification(s, "station", spec); err != nil {
 		return err
 	}
+	ctx = core.WithSealedConveyorLimit(ctx, currentLayoutCeiling(ctx))
 	geometry, err := core.AssembleStationCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
@@ -288,6 +290,9 @@ func (t *toolset) AssembleDistributor(ctx context.Context, s *workflow.StepConte
 	}
 	if err = recordSpecification(s, "distributor", spec); err != nil {
 		return err
+	}
+	if !spec.Recovery {
+		ctx = core.WithSealedConveyorLimit(ctx, currentLayoutCeiling(ctx))
 	}
 	geometry, err := core.AssembleDistributorCandidate(ctx, input, spec)
 	if err != nil {

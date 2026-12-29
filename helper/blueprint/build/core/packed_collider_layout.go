@@ -275,7 +275,7 @@ func (b *builder) buildPackedColliderHead(y float64, compact bool) ([2]*placed, 
 }
 
 func (b *builder) joinPackedColliderBelts(start, end *placed, bends ...vector) {
-	points := append(append([]vector{start.a}, bends...), end.a)
+	points := b.conveyorTemplateWay(append(append([]vector{start.a}, bends...), end.a))
 	previous := start
 	for i := 1; i < len(points); i++ {
 		if points[i] == points[i-1] {

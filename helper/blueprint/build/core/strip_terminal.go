@@ -92,21 +92,26 @@ func (b *builder) buildStripTerminal(ctx context.Context, input *PreparedInput, 
 		}
 	}()
 	const (
-		pitch      = 3.07
-		start      = 2.20
-		offset     = .80
-		upper      = 5.56
-		crystalRow = 9.76
-		coaterX    = .55
-		leadX      = -.90
-		lowH2Y     = 1.85
-		crystalY   = 2.47
-		grapheneY  = 3.09
-		highH2Y    = 3.71
-		productY   = 7.38
-		localOutY  = 7.93
-		titaniumY  = 11.59
+		pitch  = 3.07
+		start  = 2.20
+		offset = .80
+		upper  = 5.56
+
+		coaterX = .55
+		leadX   = -.90
+		// 两侧装配机与喷涂机的横向半宽合计 2.26 米，相邻喷涂机合计 0.70 米。
+		// 按工艺板转向后较窄的横向格距，分别保留 1.87 格和 0.59 格。外沿与供剂入口不移动。
+		coatGap   = 1.87
+		lowH2Y    = coatGap
+		crystalY  = 2.47
+		grapheneY = 3.09
+		highH2Y   = upper - coatGap
+		productY  = 7.38
+		localOutY = 7.93
+
 		organicY   = 12.16
+		titaniumY  = organicY - .59
+		crystalRow = titaniumY - coatGap
 		returnX    = -.98
 	)
 	last := start + 7*pitch
@@ -123,8 +128,14 @@ func (b *builder) buildStripTerminal(ctx context.Context, input *PreparedInput, 
 	organic := b.stripTerminalLine(organicY, 0, leadX, coaterX, last+1.03)
 	crystalOut := b.stripTerminalLine(localOutY, 0, last+.35, .15)
 	crystalDose := b.stripTerminalDose(coaterX, titaniumY-.88, []float64{titaniumY, organicY})
-	b.joinCompactColliderBelts(crystalOut[len(crystalOut)-1], crystalIn[0],
-		vector{returnX, localOutY, 1.85}, vector{returnX, crystalY + 1.09, 1.85})
+	if b.setting.DisableVerticalBelts {
+		// 回供斜坡先从石墨烯带头外侧绕过，最后沿进料方向下降。回供和取放锚点保持不变。
+		outer := returnX - 1.1
+		b.joinCompactColliderBelts(crystalOut[len(crystalOut)-1], crystalIn[0], vector{outer, localOutY, 1.85}, vector{outer, crystalY, 1.85})
+	} else {
+		b.joinCompactColliderBelts(crystalOut[len(crystalOut)-1], crystalIn[0],
+			vector{returnX, localOutY, 1.85}, vector{returnX, crystalY + 1.09, 1.85})
+	}
 	model := models[0]
 	for col := range 8 {
 		if err := ctx.Err(); err != nil {

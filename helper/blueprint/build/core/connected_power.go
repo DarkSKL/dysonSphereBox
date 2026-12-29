@@ -21,11 +21,13 @@ const connectedPowerObstacleCellSize = 2.
 
 // connectedPowerObstacle 职责：缓存单个实体的精确静态盒或带/分拣器线段；使用：候选塔窄相位；边界：电力节点另按原版三维间距检查。
 type connectedPowerObstacle struct {
-	entity *placed
-	boxes  []placement.Box
-	first  placement.Vector
-	second placement.Vector
-	radius float64
+	// low、high 职责：记录世界空间保守外包；使用：按各轴排除不可能接触的实体；边界：塔距单独核对，节点球不替代胶囊精检。
+	low, high placement.Vector
+	entity    *placed
+	boxes     []placement.Box
+	first     placement.Vector
+	second    placement.Vector
+	radius    float64
 	// nodeProbe 职责：保存正式节点球与缩短胶囊；使用：均衡候选供电净空；边界：不影响既有粗筛候选。
 	nodeProbe *surfaceBeltNodeProbe
 }
@@ -37,6 +39,10 @@ type connectedPowerBounds struct {
 
 // connectedPowerIndex 职责：索引已固定的全局占位及已登记电塔；使用：避免每个消费者扫描全部实体；边界：新增电塔必须同步登记，线段覆盖其经过的全部平面桶。
 type connectedPowerIndex struct {
+	// units 职责：仅在单候选的串行预置循环内借用数组容量；边界：普通求解与正式球面补电不设此值。
+	units *unitPowerStorage
+	// projection 职责：复用固定供电候选的区域换算；使用：只读局部塔位转换；边界：索引生命周期限于当前编码。
+	projection  *pasteProjection
 	builder     *builder
 	ctx         context.Context
 	catalog     *placement.Catalog
@@ -72,7 +78,14 @@ func (b *builder) completeConnectedPower(ctx context.Context) error {
 	return b.completeConnectedPowerWithin(ctx, nil)
 }
 
-func (b *builder) completeConnectedPowerWithin(ctx context.Context, bounds *connectedPowerBounds) (err error) {
+// completeConnectedPowerWithin 职责：在指定范围内独立补电。使用：普通全局或有界候选；边界：每次独立分配求解状态。
+func (b *builder) completeConnectedPowerWithin(ctx context.Context, bounds *connectedPowerBounds) error {
+	return b.completePowerBatch(ctx, bounds, nil)
+}
+
+// completePowerBatch 职责：在本次固定几何下枚举、搜索并复核电塔。
+// 使用：普通独立调用或串行预置单元。边界：批间仅借用数组和相同半径的采样表，所有实体及覆盖关系都重新检查。
+func (b *builder) completePowerBatch(ctx context.Context, bounds *connectedPowerBounds, units *unitPowerStorage) (err error) {
 	if b.setting.NeedPower != nil && !*b.setting.NeedPower {
 		return nil
 	}
@@ -101,12 +114,9 @@ func (b *builder) completeConnectedPowerWithin(ctx context.Context, bounds *conn
 	if err != nil {
 		return err
 	}
-	index.bounds = bounds
-	offsets := connectedPowerCandidateOffsets(index.coverRadius)
-	present := make(map[*placed]bool, begin)
-	for _, entity := range b.all[:begin] {
-		present[entity] = true
-	}
+	index.bounds, index.units = bounds, units
+	offsets := units.offsetsFor(index.coverRadius)
+	var present map[*placed]bool
 	consumers := make([]connectedPowerConsumer, 0, begin/4)
 	for number, entity := range b.all[:begin] {
 		if err = b.checkGeneration("直连真实消费者供电"); err != nil {
@@ -114,6 +124,13 @@ func (b *builder) completeConnectedPowerWithin(ctx context.Context, bounds *conn
 		}
 		if !finalPowerConsumer(entity.record) {
 			continue
+		}
+		// 只有堆叠研究站沿链回到底座时才查询本次实体集合。
+		if present == nil && entity.input != nil && powerResearchLab(entity.record) {
+			present = make(map[*placed]bool, begin)
+			for _, member := range b.all[:begin] {
+				present[member] = true
+			}
 		}
 		center, centerErr := connectedPowerConsumerCenter(entity, present)
 		if centerErr != nil {
@@ -189,15 +206,16 @@ func connectedPowerCandidateOffsets(radius float64) []vector {
 	limit := int(math.Ceil(radius / planarGridLength * 2))
 	for ring := 0; ring <= limit; ring++ {
 		for x := -ring; x <= ring; x++ {
-			for y := -ring; y <= ring; y++ {
-				if absInt(x) != ring && absInt(y) != ring {
-					continue
-				}
+			// 每个格点只属于一个方环。内列只有上下端点，查重表只需保留原有优先点。
+			step := 1
+			if x != -ring && x != ring {
+				step = 2 * ring
+			}
+			for y := -ring; y <= ring; y += step {
 				offset := vector{float64(x) / 2, float64(y) / 2, 0}
 				if seen[offset] || math.Hypot(offset.x, offset.y)*planarGridLength > radius-1e-4 {
 					continue
 				}
-				seen[offset] = true
 				offsets = append(offsets, offset)
 			}
 		}
@@ -247,7 +265,7 @@ func newConnectedPowerIndexForEncoding(ctx context.Context, b *builder, encoding
 	if encoding == nil {
 		encoding = newPlanarRuleEncoding()
 	}
-	index := &connectedPowerIndex{builder: b, ctx: ctx, catalog: catalog, encoding: encoding, positions: map[vector]placement.Vector{}, cells: map[[2]int][]int{}, poles: map[[2]int][]*placed{}, poleWorlds: map[*placed]placement.Vector{}, rejected: map[vector]bool{}, poleShapes: shapes, coverRadius: radius}
+	index := &connectedPowerIndex{builder: b, ctx: ctx, catalog: catalog, encoding: encoding, positions: make(map[vector]placement.Vector, len(b.all)), obstacles: make([]connectedPowerObstacle, 0, len(b.all)+len(b.all)/16+4), cells: map[[2]int][]int{}, poles: map[[2]int][]*placed{}, poleWorlds: map[*placed]placement.Vector{}, rejected: map[vector]bool{}, poleShapes: shapes, coverRadius: radius}
 	if reserve, _ := ctx.Value(denseUnitPowerReserveKey{}).(bool); reserve {
 		index.coverRadius *= .9
 	}
@@ -292,13 +310,18 @@ func (index *connectedPowerIndex) world(point vector) (placement.Vector, error) 
 	if world, exists := index.positions[point]; exists {
 		return world, nil
 	}
+	world, err := index.projectPowerPoint(point)
+	if err != nil {
+		return placement.Vector{}, err
+	}
+	index.positions[point] = world
+	return world, nil
+}
+
+// projectPowerPoint 职责：在固定编码中计算单点的真实米制坐标；使用：实体位置缓存和一次性试探的塔位共用；边界：不把大量拒绝点写入实体坐标缓存，不改区域选择或精度。
+func (index *connectedPowerIndex) projectPowerPoint(point vector) (placement.Vector, error) {
 	if index.encoding == nil || index.encoding.planar {
-		world, err := connectedPowerWorld(point)
-		if err != nil {
-			return placement.Vector{}, err
-		}
-		index.positions[point] = world
-		return world, nil
+		return connectedPowerWorld(point)
 	}
 	area, exists := index.areaAt(point)
 	if !exists {
@@ -310,12 +333,11 @@ func (index *connectedPowerIndex) world(point vector) (placement.Vector, error) 
 	}
 	localY := point.y - float64(index.encoding.latitudeOffsets[area])
 	record := blueprint.Building{AreaIndex: int8(area), LocalOffset: blueprint.Point{X: float32(localX), Y: float32(localY), Z: float32(point.z)}}
-	positions, err := index.encoding.surfaceWorldPositions([]blueprint.Building{record})
+	pos, err := fixedPastePoint(&index.projection, index.encoding, record.AreaIndex, record.LocalOffset)
 	if err != nil {
 		return placement.Vector{}, err
 	}
-	world := placement.Vector{positions[0].x, positions[0].y, positions[0].z}
-	index.positions[point] = world
+	world := placement.Vector{pos.x, pos.y, pos.z}
 	return world, nil
 }
 
@@ -455,6 +477,7 @@ func (index *connectedPowerIndex) add(entity *placed) error {
 			return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: "全局供电索引包含非有限建筑或线段坐标"}
 		}
 	}
+	obstacle.low, obstacle.high = low, high
 	entry := len(index.obstacles)
 	index.obstacles = append(index.obstacles, obstacle)
 	minimum, maximum := connectedPowerObstacleCell(low[0], low[2]), connectedPowerObstacleCell(high[0], high[2])
@@ -489,12 +512,6 @@ func (index *connectedPowerIndex) add(entity *placed) error {
 	return nil
 }
 
-// covered 职责：仅查询耗电中心覆盖半径内的已登记电塔；使用：全局共享覆盖及末次复核；边界：保留三维距离和 1e-4 米余量，高层设施不能借用平面半径。
-func (index *connectedPowerIndex) covered(center vector) bool {
-	world, err := index.world(center)
-	return err == nil && index.coveredWorld(world)
-}
-
 // coveredWorld 职责：查询真实球面耗电中心附近的已登记感应塔；使用：候选求解和末次覆盖复核；边界：桶只作宽相位，命中必须满足三维米制供电半径。
 func (index *connectedPowerIndex) coveredWorld(world placement.Vector) bool {
 	minimum := connectedPowerCell(world[0]-index.coverRadius, world[2]-index.coverRadius)
@@ -513,36 +530,40 @@ func (index *connectedPowerIndex) coveredWorld(world placement.Vector) bool {
 	return false
 }
 
-// poleGeometry 职责：按感应塔最终球面姿态建立建造盒；使用：候选静态碰撞与塔间距检查；边界：只扩展预排净空，不代替最终球面终检。
-func (index *connectedPowerIndex) poleGeometry(point vector) (placement.Vector, []placement.Box, error) {
-	world, err := index.world(point)
-	if err != nil {
-		return placement.Vector{}, nil, err
-	}
-	boxes := make([]placement.Box, 0, len(index.poleShapes))
+// poleBoxes 职责：按感应塔最终球面姿态建立建造盒；使用：候选静态碰撞与塔间距检查；边界：只扩展预排净空，不代替最终球面终检。
+func (index *connectedPowerIndex) poleBoxes(world placement.Vector, boxes []placement.Box) ([]placement.Box, error) {
 	for _, shape := range index.poleShapes {
 		box, boxErr := index.encoding.colliderBox(vector{world[0], world[1], world[2]}, 90, shape)
 		if boxErr != nil {
-			return placement.Vector{}, nil, &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: boxErr.Error()}
+			return nil, &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: boxErr.Error()}
 		}
 		box.HalfSize[0] += index.clearance
 		box.HalfSize[2] += index.clearance
 		boxes = append(boxes, box)
 	}
-	return world, boxes, nil
+	return boxes, nil
 }
 
 // available 职责：按设施间距、静态盒和当前候选的带臂规则检查塔位；使用：局部空间桶窄相位；边界：既有候选保留粗筛，均衡候选使用正式节点形状和同批分拣器互免，不省略静态盒或真实供电终检。
 func (index *connectedPowerIndex) available(point vector) (bool, error) {
-	return index.availableWithShape(point, nil)
-}
-
-// availableWithShape 职责：复用刚完成净空判定的塔位姿态；使用：构造联合供电的固定合法域；边界：只有通过当前占位索引才写入塔位，提交仍重查动态占位。
-func (index *connectedPowerIndex) availableWithShape(point vector, accepted *connectedPowerChoice) (bool, error) {
 	if index.rejected[point] || !index.insideArea(point) {
 		return false, nil
 	}
-	world, boxes, err := index.poleGeometry(point)
+	world, err := index.world(point)
+	if err != nil {
+		return false, err
+	}
+	available, err := index.checkPoleShape(point, world, nil)
+	if err == nil && !available {
+		index.rejected[point] = true
+	}
+	return available, err
+}
+
+// checkPoleShape 职责：使用本域刚核对的世界坐标检查净空；使用：同一固定候选内由覆盖测试或普通检查入口传入；边界：只为合法且需保留的塔位复制碰撞盒，新增电塔后仍重新核验。
+func (index *connectedPowerIndex) checkPoleShape(point vector, world placement.Vector, accepted *connectedPowerChoice) (bool, error) {
+	var buf [2]placement.Box
+	boxes, err := index.poleBoxes(world, buf[:0])
 	if err != nil {
 		return false, err
 	}
@@ -576,22 +597,22 @@ func (index *connectedPowerIndex) availableWithShape(point vector, accepted *con
 					delta := world.Sub(other)
 					minimum := math.Sqrt(float64(surfacePowerDistanceLimit(2201, obstacle.entity.record.ItemID))) + 1e-4
 					if delta.Dot(delta) < minimum*minimum {
-						index.rejected[point] = true
 						return false, nil
 					}
 				}
+				// 全局外包已含半径、预排余量和有效节点球。保留接触容差送入原窄相位。
+				if powerBoundsSeparated(low, high, obstacle.low, obstacle.high) {
+					continue
+				}
 				for _, box := range boxes {
 					if obstacle.nodeProbe != nil && obstacle.nodeProbe.overlapsBox(box) {
-						index.rejected[point] = true
 						return false, nil
 					}
 					if obstacle.radius > 0 && collisionSegmentWithinRadius(box, obstacle.first, obstacle.second, obstacle.radius*obstacle.radius) {
-						index.rejected[point] = true
 						return false, nil
 					}
 					for _, other := range obstacle.boxes {
 						if box.Overlaps(other) {
-							index.rejected[point] = true
 							return false, nil
 						}
 					}
@@ -600,7 +621,27 @@ func (index *connectedPowerIndex) availableWithShape(point vector, accepted *con
 		}
 	}
 	if accepted != nil {
-		*accepted = connectedPowerChoice{point: point, world: world, boxes: boxes, low: boxLow, high: boxHigh}
+		var stored []placement.Box
+		if u := index.units; u != nil {
+			// 精确碰撞通过后按序存放本单元的塔盒，各候选仅持有自己的等长区间。
+			start := len(u.boxes)
+			u.boxes = append(u.boxes, boxes...)
+			stored = u.boxes[start:len(u.boxes):len(u.boxes)]
+		} else {
+			stored = append([]placement.Box(nil), boxes...)
+		}
+		*accepted = connectedPowerChoice{point: point, world: world, boxes: stored, low: boxLow, high: boxHigh}
 	}
 	return true, nil
+}
+
+// powerBoundsSeparated 职责：判定两个世界外包在某个轴上严格分离；使用：塔位与占位宽相位；边界：紧邻、接触和数值不确定时均交给原碰撞检查。
+func powerBoundsSeparated(low, high, otherLow, otherHigh placement.Vector) bool {
+	const tolerance = 1e-6
+	for i := range low {
+		if high[i]+tolerance < otherLow[i] || otherHigh[i]+tolerance < low[i] {
+			return true
+		}
+	}
+	return false
 }

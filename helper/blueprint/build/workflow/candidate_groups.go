@@ -307,6 +307,14 @@ func (e *executor) candidateGroups(ctx context.Context, n *compiledNode, parent 
 			states[group.ID] = record
 			continue
 		}
+		// 只有本节点此前已经通过全部叶检查并保留的解，才能省掉显式标记的救援组。
+		if group.OnlyIfUnsolved && best != nil {
+			record.Status = "skipped"
+			record.Reason = "earlier-solution"
+			e.recordGroup(n, parent, record, time.Time{})
+			states[group.ID] = record
+			continue
+		}
 		enabled := len(group.AfterNoSuccess) == 0
 		for _, dependency := range group.AfterNoSuccess {
 			previous := states[dependency]

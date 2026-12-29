@@ -16,7 +16,8 @@ const productionStationsKind = "production-stations"
 // 各单元之间只通过同一星球的实际供需塔交换物料，完整流图在编码前重新核对。
 func (b *builder) assembleProductionStations(ctx context.Context, input *PreparedInput, config contract.StationConfig, spec StationCandidateSpec) error {
 	req := input.request
-	if b.setting.EnableIntermediateBuffer || len(req.Plan.Leftovers) > 0 || len(req.productions) < 2 ||
+	recovery := len(req.Plan.Leftovers) > 0
+	if b.setting.EnableIntermediateBuffer || recovery && spec.Kind != recoveryStationsKind || len(req.productions) < 2 ||
 		req.SurfaceLayout != nil && req.SurfaceLayout.polarRoot || needsByproductPriority(req.Plan, b.flowGraph, input.dataset) {
 		return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "独立工序塔需要可独立落位的生产模块"}
 	}
@@ -33,6 +34,12 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 	}
 	if stackFieldsEnabled(ctx) && !prepareStackFieldRows(ctx, &prepared, req.productions, req.Setting) {
 		return stackFieldError("在成品单层带限制下没有可压缩的进料分行")
+	}
+	if recovery {
+		ctx, err = b.configureRecoveryStations(ctx, req, &prepared)
+		if err != nil {
+			return err
+		}
 	}
 	plan, err := stationlayout.PlanField(ctx, prepared, config)
 	if err != nil {
@@ -77,10 +84,16 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 			return err
 		}
 		last := begin + 1
-		ports := len(rows[begin].routes)
+		ports := recoveryStationPorts(rows[begin], routes)
 		owner := rows[begin].line.machines[0].owner
-		for last < len(rows) && rows[last].line.machines[0].owner == owner && ports+len(rows[last].routes) <= 12 {
-			ports += len(rows[last].routes)
+		limit := 12
+		returning := recovery && len(b.stationLeftoverKinds(owner)) > 0
+		if recovery && !returning && b.policy.density == densityDense && b.setting.DisableVerticalBelts {
+			// 无独立回收引线时，限坡需为跨面的长坡保留每面一个转向口。
+			limit -= 4
+		}
+		for last < len(rows) && rows[last].line.machines[0].owner == owner && ports+recoveryStationPorts(rows[last], routes) <= limit {
+			ports += recoveryStationPorts(rows[last], routes)
 			last++
 		}
 		key := moduleKey{owner: owner}
@@ -88,7 +101,8 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 			key.counts[i] = len(row.line.machines)
 		}
 		var module *builder
-		if lastModule != nil && key == lastKey {
+		// 同样的机器行可能恰好跨过余料区间末端，带有回收边的工序不能按机器数复用端点。
+		if !returning && lastModule != nil && key == lastKey {
 			// 同一配方、容量组及策略下的局部端口和带路相同。每个实例重新绑定整张实体关系图。
 			module = lastModule.validationView(newFinalizationCloner())
 		} else {
@@ -96,8 +110,10 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 			if err != nil {
 				return err
 			}
-			lastKey = key
-			lastModule = captureFinalizationEvidence(&builder{all: module.all, machineLines: module.machineLines, stationLinks: module.stationLinks, stationLeftovers: module.stationLeftovers}, newFinalizationCloner())
+			if !returning {
+				lastKey = key
+				lastModule = captureFinalizationEvidence(&builder{all: module.all, machineLines: module.machineLines, stationLinks: module.stationLinks, stationLeftovers: module.stationLeftovers}, newFinalizationCloner())
+			}
 		}
 		b.machineLines = append(b.machineLines, module.machineLines...)
 		b.stationLinks = append(b.stationLinks, module.stationLinks...)
@@ -127,6 +143,9 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 	if stackFieldColumns(ctx) || colliderBankSide(ctx) || colliderCorridorStyle(ctx) == 3 {
 		// 同侧纵列使用现有纬带允许的更多高度，减少把相同宽模块铺成长条。
 		height = math.Max(height, math.Ceil(math.Sqrt(area)*1.55))
+	}
+	if recovery {
+		height = b.recoveryStationHeight(area, short)
 	}
 	if err := b.packProductionStations(ctx, units, height); err != nil {
 		return err
@@ -184,9 +203,16 @@ func (b *builder) buildProductionStationBlock(ctx context.Context, group []*dens
 			tower.tower.record.Parameters[328] = 1 // 本候选显式锁定单件，科技进度也不增加包内数量。
 		}
 	}
+	if recoveryStationField(ctx) && len(b.stationLeftoverKinds(group[0].line.machines[0].owner)) > 0 {
+		// 已建塔的链接只作为累计份额前缀，局部装配追加到独立切片，禁止改写既有记录。
+		n := len(b.stationLinks)
+		local.stationLinks = b.stationLinks[:n:n]
+	}
+	linkBegin := len(local.stationLinks)
 	if err := local.connectDenseStationField(ctx, rows, routes, towers, config); err != nil {
 		return nil, err
 	}
+	local.stationLinks = local.stationLinks[linkBegin:]
 	return local, nil
 }
 
@@ -198,11 +224,17 @@ func (b *builder) placeProductionStationRows(ctx context.Context, rows []*denseS
 		height float64
 		side   int
 	}
+	recovery := recoveryStationField(ctx)
+	gap := 2.
+	if recovery {
+		gap = 1
+	}
 	frames := make([]bankRow, len(rows))
 	heights := [2]float64{}
 	for i, row := range rows {
 		side := 0
-		if !stackFieldColumns(ctx) && !colliderBankSide(ctx) && heights[1] < heights[0] {
+		// 奇数排集中在同一面，避免缺少配对的末排在另一面留下整段空地。
+		if !(recovery && len(rows)%2 == 1) && !stackFieldColumns(ctx) && !colliderBankSide(ctx) && heights[1] < heights[0] {
 			side = 1
 		}
 		if side == 1 {
@@ -212,7 +244,7 @@ func (b *builder) placeProductionStationRows(ctx context.Context, rows []*denseS
 		lo, hi := bounds(row.entities)
 		h := math.Ceil(hi.y) - math.Floor(lo.y) + 1
 		frames[i] = bankRow{lo, hi, h, side}
-		heights[side] += h + 2
+		heights[side] += h + gap
 	}
 	b.owner = -1
 	tower := b.createStation(vector{}, towers[0].items, config)
@@ -226,7 +258,7 @@ func (b *builder) placeProductionStationRows(ctx context.Context, rows []*denseS
 		return err
 	}
 	packing.register(guard, 0, 0)
-	next := [2]float64{-math.Floor((heights[0] - 2) / 2), -math.Floor((heights[1] - 2) / 2)}
+	next := [2]float64{-math.Floor((heights[0] - gap) / 2), -math.Floor((heights[1] - gap) / 2)}
 	for i, row := range rows {
 		f := frames[i]
 		contour, err := b.denseSpatialContour(ctx, denseSpatialUnit{entities: row.entities}, row.turns)
@@ -234,9 +266,12 @@ func (b *builder) placeProductionStationRows(ctx context.Context, rows []*denseS
 			return err
 		}
 		y := next[f.side] - math.Floor(f.lo.y)
-		next[f.side] += f.height + 2
+		next[f.side] += f.height + gap
 		placedRow := false
 		minimumSetback := 6.
+		if recovery && b.policy.density == densityStandard {
+			minimumSetback = 5
+		}
 		if stackFieldColumns(ctx) {
 			minimumSetback = 4
 		}

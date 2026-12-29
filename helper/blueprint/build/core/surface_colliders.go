@@ -15,6 +15,7 @@ import (
 
 // validateStaticColliders 职责：把实际原型盒放到球面世界坐标并查询冲突；使用：球面编码出口；边界：动态对象单独留待适配，未知静态模型不放行。
 func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, records []blueprint.Building) error {
+	done := ctx.Done()
 	catalog, err := placement.LoadCatalog()
 	if err != nil {
 		return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
@@ -23,15 +24,26 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 	if err != nil {
 		return err
 	}
-	boxes := []placement.OwnedBox{}
-	for i, record := range records {
-		if err := ctx.Err(); err != nil {
+	templates := encoding.templatesFor(records)
+	var boxes []placement.OwnedBox
+	snapshot := encoding.positionSnapshot
+	ordered := snapshot.matches(records)
+	if ordered {
+		snapshot.staticBoxes = nil
+		if snapshot.buffers != nil {
+			boxes = snapshot.buffers.staticBoxes[:0]
+		}
+	}
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "静态建筑碰撞检查已取消或超时"}
 		}
 		if surfaceIsBelt(record.ItemID) || record.ItemID >= 2011 && record.ItemID <= 2014 {
 			continue
 		}
-		shapes, err := catalog.Shapes(record.ItemID, record.ModelIndex)
+		ordered = ordered && int(record.Index) == i
+		shapes, err := templates.get(catalog, record.ItemID, record.ModelIndex)
 		if err != nil {
 			return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 		}
@@ -46,13 +58,20 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 	left, right, statistics, err := placement.FirstConflictWithStatistics(ctx, boxes)
 	recordPerformanceCollision(ctx, "staticBuildColliders", statistics.CandidatePairs, statistics.NarrowPhaseChecks)
 	if err != nil {
-		if ctx.Err() != nil {
+		if generationCancelled(done) {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "静态建筑碰撞检查已取消或超时"}
 		}
 		return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 	}
 	if left >= 0 {
 		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("静态建筑三维建造盒冲突：建筑 %d（%s）与建筑 %d（%s）（原型规则 %s；检查覆盖原版静态建造盒，不含传送带/分拣器动态扫掠）", left, describeStaticCollider(records, left), right, describeStaticCollider(records, right), catalog.Version())}
+	}
+	// 带占用以记录下标访问实体。只有实际静态实体编号逐项对应时才可共享同一批几何。
+	if ordered {
+		snapshot.staticBoxes = boxes
+		if snapshot.buffers != nil {
+			snapshot.buffers.staticBoxes = boxes
+		}
 	}
 	encoding.plan.StaticCollidersChecked = true
 	encoding.plan.ColliderGameVersion = catalog.Version()

@@ -19,8 +19,14 @@ type workflowFinishKey struct{}
 
 // HasWorkflowStart 职责：判断是否需要构造任务图副本；使用：主生成入口装载后；边界：未订阅时避免额外 Describe 成本，不影响执行观察器。
 func HasWorkflowStart(ctx context.Context) bool {
-	start, _ := ctx.Value(workflowStartKey{}).(func(workflow.PlanDescription) error)
-	return start != nil
+	switch start := ctx.Value(workflowStartKey{}).(type) {
+	case func(workflow.PlanDescription) error:
+		return start != nil
+	case func(workflow.DescriptionSource) error:
+		return start != nil
+	default:
+		return false
+	}
 }
 
 // WithWorkflowFinish 职责：登记真实生成收尾回调；使用：服务保存最终状态和观察丢失数；边界：回调应快速返回，trace 可为空，不可修改结果。
@@ -52,7 +58,27 @@ func WithWorkflowStart(ctx context.Context, start func(workflow.PlanDescription)
 	return context.WithValue(ctx, workflowStartKey{}, start)
 }
 
-// StartWorkflowTracking 职责：把实际装载计划交给服务登记；使用：主生成入口在 loadRuntime 后、首次执行前调用；边界：未注册安全空转，错误交给生命周期所有者决定。
+// WithWorkflowSource 职责：为日志登记只读的真实计划来源。使用：同步绑定任务。边界：与 WithWorkflowStart 使用同一键，后注册者生效，不能把当前配置当成历史图。
+func WithWorkflowSource(ctx context.Context, start func(workflow.DescriptionSource) error) context.Context {
+	return context.WithValue(ctx, workflowStartKey{}, start)
+}
+
+// startLoadedWorkflow 职责：按订阅方式提交本次实际装载的计划。使用：首次执行前调用。边界：旧回调每次接收独立描述，未订阅不展开。
+func startLoadedWorkflow(ctx context.Context, plan *workflow.Plan) error {
+	switch start := ctx.Value(workflowStartKey{}).(type) {
+	case func(workflow.DescriptionSource) error:
+		if start != nil {
+			return start(plan.DescriptionSource())
+		}
+	case func(workflow.PlanDescription) error:
+		if start != nil {
+			return start(plan.Describe())
+		}
+	}
+	return nil
+}
+
+// StartWorkflowTracking 职责：把已展开的图交给完整描述回调。使用：兼容 WithWorkflowStart。边界：不能从外部传入的描述构造可信计划来源。
 func StartWorkflowTracking(ctx context.Context, graph workflow.PlanDescription) error {
 	start, _ := ctx.Value(workflowStartKey{}).(func(workflow.PlanDescription) error)
 	if start == nil {

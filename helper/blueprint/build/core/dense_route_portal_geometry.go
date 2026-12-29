@@ -33,13 +33,28 @@ func (env *transportEnvironment) denseLateralPortals(endpoint, source, target *p
 				for dx := -1.; dx <= 1; dx++ {
 					for dy := -1.; dy <= 1; dy++ {
 						point := vector{math.Round(stem.x) + dx, math.Round(stem.y) + dy, z}
-						if !clear(base, point) {
-							continue
+						offer := func(path []vector) {
+							if !clear(path, point) {
+								return
+							}
+							cost := denseRouteLength(path) + denseRouteLength([]vector{path[len(path)-1], point})
+							if old, ok := byExit[point]; ok && old.cost <= cost+1e-9 {
+								return
+							}
+							points := make([]vector, len(path)+1)
+							copy(points, path)
+							points[len(path)] = point
+							byExit[point] = denseRoutePortal{points: points, height: max(endpoint.a.z, z), cost: cost}
 						}
-						candidate := denseRoutePortal{points: []vector{endpoint.a, stem, point}, height: max(endpoint.a.z, z)}
-						candidate.cost = denseRouteLength(candidate.points)
-						if old, ok := byExit[point]; !ok || candidate.cost < old.cost-1e-9 {
-							byExit[point] = candidate
+						if stem.x != point.x && stem.y != point.y {
+							for _, elbow := range [...]vector{{stem.x, point.y, stem.z}, {point.x, stem.y, stem.z}} {
+								if transportShortcutForward(endpoint.a, stem, elbow) && clear(base, elbow) {
+									offer(append(base, elbow))
+								}
+							}
+						}
+						if stem.x == point.x || stem.y == point.y {
+							offer(base)
 						}
 					}
 				}
@@ -58,7 +73,7 @@ func (env *transportEnvironment) denseLateralPortals(endpoint, source, target *p
 		if math.Abs(a.cost-b.cost) > 1e-9 {
 			return a.cost < b.cost
 		}
-		x, y := a.points[2], b.points[2]
+		x, y := a.points[len(a.points)-1], b.points[len(b.points)-1]
 		if x.x != y.x {
 			return x.x < y.x
 		}
@@ -97,7 +112,7 @@ func (env *transportEnvironment) densePortalNodeClear(point vector, source, targ
 
 // densePortalEdgeClear 职责：检查有限接驳边的连续预留和物理净空；使用：两点已在接驳范围时；边界：仅按当前方向及端口跳数授权。
 func (env *transportEnvironment) densePortalEdgeClear(first, second vector, source, target *placed, permissions map[*placed][2]bool) bool {
-	return env.reservedSpanClear(first, second, source, target) && env.densePorts.spanClearWithLinks(first, second, permissions)
+	return env.gradeOK(first, second) && env.reservedSpanClear(first, second, source, target) && env.densePorts.spanClearWithLinks(first, second, permissions)
 }
 
 // densePortalSelfClear 职责：检查新节点与同一前缀已有各点的净距；使用：路径扩展；边界：总是按当前前缀逐点核对，不在不同前缀间复用结果。

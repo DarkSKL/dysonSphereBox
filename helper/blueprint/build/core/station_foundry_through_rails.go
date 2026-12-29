@@ -220,7 +220,11 @@ func (env *transportEnvironment) tryFoundryThroughOre(route *transportRoute, pre
 			for _, turn := range []vector{{x: o.x, y: i.y}, {x: i.x, y: o.y}} {
 				test([]vector{a.a, o, turn, i, c.a})
 			}
-			if first == 1.3 && last == 1.3 {
+			ramp := 1.3
+			if env.disableVerticalBelts {
+				ramp = 2.15
+			}
+			if first == ramp && last == ramp {
 				o.z, i.z = 1, 1
 				if math.Hypot(o.x-i.x, o.y-i.y) > .8 {
 					test([]vector{a.a, o, i, c.a})

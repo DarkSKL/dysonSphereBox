@@ -84,3 +84,53 @@ func (cache *denseIntegerEdgeCache) store(slot int, shift uint, clear bool) {
 	}
 	cache.states[slot] = cache.states[slot]&^(byte(3)<<shift) | state<<shift
 }
+
+// denseFractionalEdges 职责：缓存普通整数邻边表之外的静态净空；使用：半格端口及分数接驳；边界：原生端口权限和动态占位均不可复用。
+type denseFractionalEdges struct {
+	// half 存储能够逐轴无损表示的半格端点对。
+	half map[uint64]bool
+	// other 为半格之外的坐标保留原始双精度键。
+	other map[[2]vector]bool
+}
+
+// denseHalfGridPoint 职责：将半格坐标无损压入一个 32 位字；使用：低层接驳静态缓存；边界：水平各 12 位，高度 8 位，非精确半格直接回退。
+func denseHalfGridPoint(p vector) (uint32, bool) {
+	x, y, z := int32(p.x*2), int32(p.y*2), int32(p.z*2)
+	if float64(x) != p.x*2 || float64(y) != p.y*2 || float64(z) != p.z*2 ||
+		x < -2048 || x >= 2048 || y < -2048 || y >= 2048 || z < -128 || z >= 128 {
+		return 0, false
+	}
+	return uint32(x+2048)<<20 | uint32(y+2048)<<8 | uint32(z+128), true
+}
+
+// lookup 职责：以规范端点顺序查询静态边并返回回写键；使用：两端相同精度且已排序；边界：出界或带尾数的坐标不会舍入到相邻半格。
+func (edges *denseFractionalEdges) lookup(points [2]vector) (packed uint64, halfGrid, clear, known bool) {
+	a, okA := denseHalfGridPoint(points[0])
+	b, okB := denseHalfGridPoint(points[1])
+	if okA && okB {
+		key := uint64(a)<<32 | uint64(b)
+		clear, known = edges.half[key]
+		return key, true, clear, known
+	}
+	clear, known = edges.other[points]
+	return 0, false, clear, known
+}
+
+// store 职责：保存已完成的静态检查；使用：只写无权限的边；边界：两表共用原有的总容量上限。
+func (edges *denseFractionalEdges) store(points [2]vector, key uint64, half, clear bool) {
+	if len(edges.half)+len(edges.other) >= 131072 {
+		return
+	}
+	if half {
+		if edges.half == nil {
+			// 仅在确有半格接驳时预留首批边，避免多数门户逐级增长；稀疏分数坐标仍按需分配。
+			edges.half = make(map[uint64]bool, 256)
+		}
+		edges.half[key] = clear
+		return
+	}
+	if edges.other == nil {
+		edges.other = make(map[[2]vector]bool)
+	}
+	edges.other[points] = clear
+}

@@ -1,7 +1,7 @@
 package build
 
-// 文件职责：把小范围、普通规则下的只读轮廓桶转换为平铺表。
-// 使用：整块姿态反复检测；边界：不移动实体、不重排桶编号，稀疏或密铺分类索引继续走哈希。
+// 文件职责：把小范围内的只读轮廓桶转换为平铺表。
+// 使用：整块姿态反复检测；边界：不移动实体、不重排桶编号，保留密铺分类过滤，稀疏索引继续走哈希。
 
 // packingCompactCells 按登记范围索引原桶中的同序形状编号；仅由有界查询访问。
 type packingCompactCells struct {
@@ -16,10 +16,10 @@ func (table *packingCompactCells) indices(x, y, z int) []int {
 	return table.buckets[index]
 }
 
-// compactOrdinaryCells 用紧凑只读表消除普通轮廓反复查桶的哈希开销。
+// compactRegisteredCells 用紧凑只读表消除单元轮廓反复查桶的哈希开销。
 // 使用：整个单元已经登记后；边界：大小或稀疏度不合适时保留原有索引。
-func (packing *packingIndex) compactOrdinaryCells() {
-	if packing.dense || len(packing.cells) == 0 {
+func (packing *packingIndex) compactRegisteredCells() {
+	if len(packing.cells) == 0 {
 		return
 	}
 	const maxBuckets = 4096

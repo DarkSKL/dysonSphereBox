@@ -11,6 +11,26 @@ import (
 // findTransportMergePath 职责：同时从全部合法下游锚点搜索新供给端，避免孤立锚点耗尽预算。
 // 使用：已接好消费者的下一条供应路线；边界：返回源到锚点的真实逐格路径及原尾链索引，失败返回空路径/-1，所有候选合计至多一次固定展开预算。
 func (env *transportEnvironment) findTransportMergePath(ctx context.Context, start vector, tail []*placed, source, target *placed, incoming map[*placed]int) ([]vector, int, int) {
+	if conveyorPlanning(ctx) {
+		if ctx.Err() != nil || env.blocked[beltCell(start)] || env.blockedLevel(start) || env.reservedByOther(start, source, target) {
+			return nil, -1, 0
+		}
+		intent := env.planConveyorStart(ctx, source, target, start)
+		intent.tail, intent.marginal = tail, true
+		goals := make([]transportDestination, 0, len(tail))
+		for i, node := range tail {
+			if node == nil || incoming[node] >= 3 || env.densePorts != nil && !env.routeGridPoint(node.a) {
+				continue
+			}
+			goals = append(goals, transportDestination{point: node.a, reused: node})
+			intent.indices = append(intent.indices, i)
+		}
+		path, selected, steps := env.findTransportDestinationPathWithSuffix(ctx, start, goals, source, target, intent)
+		if selected < 0 {
+			return nil, -1, steps
+		}
+		return path, intent.indices[selected], steps
+	}
 	env.searchCalls++
 	steps := 0
 	defer func() {
@@ -18,7 +38,7 @@ func (env *transportEnvironment) findTransportMergePath(ctx context.Context, sta
 		env.maxExpanded = max(env.maxExpanded, steps)
 		recordPerformanceSearch(ctx, steps, false)
 	}()
-	if ctx.Err() != nil || env.blocked[beltCell(start)] || env.reservedByOther(start, source, target) {
+	if ctx.Err() != nil || env.blocked[beltCell(start)] || env.blockedLevel(start) || env.reservedByOther(start, source, target) {
 		return nil, -1, 0
 	}
 	inside := func(v vector) bool {
@@ -34,8 +54,8 @@ func (env *transportEnvironment) findTransportMergePath(ctx context.Context, sta
 	serial := 0
 	for i, candidate := range tail {
 		v := candidate.a
-		if env.densePorts != nil && !denseIntegerNode(v) {
-			// 分数节点不能作为整数A*根，但原尾链与原索引必须完整保留。
+		if env.densePorts != nil && !env.routeGridPoint(v) {
+			// 超出当前格网精度的端头不能作为反向根，但原尾链与原索引必须完整保留。
 			continue
 		}
 		if !inside(v) || incoming[candidate] >= 3 || env.reservedByOther(v, source, target) || seen[v] != nil {
@@ -62,9 +82,12 @@ func (env *transportEnvironment) findTransportMergePath(ctx context.Context, sta
 			}
 			return path, roots[root], steps
 		}
-		for _, delta := range []vector{{-1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+		for _, delta := range env.conveyorRouteSteps() {
 			v := vector{current.point.x + delta.x, current.point.y + delta.y, current.point.z + delta.z}
-			if !inside(v) || env.blocked[beltCell(v)] || env.reservedByOther(v, source, target) || !env.denseTransportStepClear(current.point, v) {
+			if env.disableVerticalBelts && current.parent != nil && v.x == current.parent.point.x && v.y == current.parent.point.y {
+				continue
+			}
+			if !inside(v) || env.blocked[beltCell(v)] || env.blockedLevel(v) || env.reservedByOther(v, source, target) || !env.denseTransportStepClear(current.point, v) {
 				continue
 			}
 			distance := current.distance + env.transportStepCost(current.point, v)

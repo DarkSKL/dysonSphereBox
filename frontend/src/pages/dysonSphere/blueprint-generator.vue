@@ -4,6 +4,7 @@ import {Calculator, Copy, Download, FileImage, FileInput, FolderOpen, Layers, Pa
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import AlgorithmHeatmap from '../../components/dysonSphere/factory/algorithm-heatmap.vue'
+import GenerationSummary from '../../components/dysonSphere/factory/generation-summary.vue'
 import GenerationError from '../../components/dysonSphere/factory/generation-error.vue'
 import FlowCanvas from '../../components/dysonSphere/factory/flow-canvas.vue'
 import InspectorPanel from '../../components/dysonSphere/factory/inspector-panel.vue'
@@ -271,6 +272,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
         <n-input v-if="previewTab === 'preview'" v-model:value="w.customName" size="tiny" class="name-input" :placeholder="w.autoName" maxlength="60" clearable aria-label="蓝图名称（留空自动命名）" :title="w.nameIsAuto ? `自动命名：${w.autoName}` : '手动名称，清空恢复自动命名'" />
         <div v-if="previewTab === 'preview'" class="preview-actions">
           <n-button v-if="!w.autoRun" size="tiny" type="primary" :loading="w.generating" :disabled="!canGeneratePreview" @click="w.generate"><template #icon><Sparkles :size="13" /></template>生成</n-button>
+          <GenerationSummary v-if="w.generated && w.code && !w.replay" :w="w" @focus="index => { w.onBuildingSelect({index}); viewer?.focusBuilding(index) }" />
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" aria-label="复制蓝图" @click="w.copy"><template #icon><Copy :size="14" /></template></n-button></template>复制蓝图编码</n-tooltip>
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" aria-label="导出文本" @click="w.download"><template #icon><Download :size="14" /></template></n-button></template>导出文本</n-tooltip>
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" :loading="w.saving" aria-label="存入蓝图库" @click="w.save"><template #icon><Save :size="14" /></template></n-button></template>存入蓝图库</n-tooltip>

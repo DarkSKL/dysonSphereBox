@@ -286,7 +286,7 @@ func (b *builder) validateSplitterGateAssembly(module *splitterGateAssembly, ali
 			want.x = gate.a.x + want.x*scale
 			want.y += gate.a.y
 			want.z += gate.a.z
-			if !alive[node] || !owned[node] || node.splitterPortLink != link || int(node.record.ItemID) != 2000+b.setting.BeltLv || node.record.ModelIndex != node.record.ItemID-1966 || math.IsNaN(node.a.x+node.a.y+node.a.z) || math.IsInf(node.a.x+node.a.y+node.a.z, 0) || math.Abs(node.a.x-want.x) > 1e-5 || math.Abs(node.a.y-want.y) > 1e-5 || math.Abs(node.a.z-want.z) > 1e-5 {
+			if !alive[node] || !owned[node] || node.splitterPortLink != link || !node.matchesTransport(2000+b.setting.BeltLv) || node.record.ModelIndex != node.record.ItemID-1966 || math.IsNaN(node.a.x+node.a.y+node.a.z) || math.IsInf(node.a.x+node.a.y+node.a.z, 0) || math.Abs(node.a.x-want.x) > 1e-5 || math.Abs(node.a.y-want.y) > 1e-5 || math.Abs(node.a.z-want.z) > 1e-5 {
 				return fail(fmt.Sprintf("槽%d的真实点/过渡/带头位置、高度或等级改变", slot))
 			}
 			if i+1 < len(link.nodes) && (node.output != link.nodes[i+1] || node.record.OutputToSlot != 1) {

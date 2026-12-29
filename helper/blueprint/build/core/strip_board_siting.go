@@ -52,6 +52,11 @@ func placeClosedStripBoard(board stripClosedBoard, towers []stripTower, weave bo
 		chemX -= aisle / 2
 		chemY += 2 * aisle
 		westTowerX += aisle / 2
+	} else {
+		// 普通闭合板借用炉前通廊的四分之一格，将炉排的高位出带与西塔分开。
+		// 塔槽横向错开同样的距离，给钛石进料端留出独立的转向空间。
+		smelterY += aisle / 4
+		westTowerX += aisle / 4
 	}
 	shift(board.smelter.entities, smelterX, smelterY, 0)
 	if weave {

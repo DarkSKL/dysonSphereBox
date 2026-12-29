@@ -33,6 +33,11 @@ func planStandardSharedTrackGeometry(p productionLine, recipe quant.Recipe, sett
 }
 
 func planStandardSharedInputs(p productionLine, recipe quant.Recipe, setting Setting, permitSpray, permitTwoCoaters bool) (standardTrackPlan, bool) {
+	return planStandardRowTracks(p, recipe, setting, permitSpray, permitTwoCoaters, nil)
+}
+
+// planStandardRowTracks 职责：将轨道核验与实际装配按同一策略选择；使用：传入本次装配约束；边界：仅普通直连启用可选的取放余量。
+func planStandardRowTracks(p productionLine, recipe quant.Recipe, setting Setting, permitSpray, permitTwoCoaters bool, policy *assemblyPolicy) (standardTrackPlan, bool) {
 	plan := standardTrackPlan{}
 	if p.IncreasePoints > 0 {
 		if !permitSpray || len(recipe.Items) != 1 && (!permitTwoCoaters || len(recipe.Items) != 2) || p.ProductionMode < 0 {
@@ -57,7 +62,36 @@ func planStandardSharedInputs(p productionLine, recipe quant.Recipe, setting Set
 		return plan, false
 	}
 	plan.ports = ports
-	for rail, rate := range append(inputs, outputs...) {
+	rates := append(inputs, outputs...)
+	if preferDirectHeadroom(policy, setting, p) {
+		tight := false
+		for j, rate := range rates {
+			if armReserveTight(p, rate, setting.InserterLv, max(j+1, len(ports)-j)) {
+				tight = true
+				break
+			}
+		}
+		if tight {
+			if len(ports) == 2 && !armReserveTight(p, rates[0], setting.InserterLv, 1) && !armReserveTight(p, rates[1], setting.InserterLv, 1) {
+				plan.outerFeed = true
+			}
+			if len(ports) == 3 {
+				normal := planDirectMachineInserters(p, recipe, setting, 1, policy)
+				ok := normal.capacityError == nil
+				for j, rate := range rates {
+					a := machinePortAt(&normal, j)
+					if len(a.slots) != 1 || armReserveTight(p, rate, setting.InserterLv, a.reach) {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					return standardTrackPlan{}, false
+				}
+			}
+		}
+	}
+	for rail, rate := range rates {
 		reach := max(rail+1, len(ports)-rail)
 		if exact.Cmp(rate, inserterCapacityPerMinute(setting.InserterLv, reach)) > 0 {
 			if len(ports) != 2 || exact.Cmp(exact.Max(inputs[0], outputs[0]), inserterCapacityPerMinute(setting.InserterLv, 1)) > 0 {
@@ -131,11 +165,10 @@ func (b *builder) buildStandardSharedTracks(p productionLine, recipe quant.Recip
 			}
 		}
 		machine := b.make(p.MachineID, math.Floor(conf.Left+conf.Start)+float64(plan.sprayPrefix)+float64(index/2)*pitch+float64(shiftX), y, 0)
-		if b.policy.density == densityDense {
-			machine.densityPattern = "single-row"
-			if index < count/2*2 {
-				machine.densityPattern = "paired-rows"
-			}
+		// 密铺周期组也会借用普通排布，布局来源按真实配对关系登记。
+		machine.densityPattern = "single-row"
+		if index < count/2*2 {
+			machine.densityPattern = "paired-rows"
 		}
 		machine.record.RecipeID, machine.record.Yaw, machine.record.Yaw2 = int16(p.RecipeID), conf.Yaw, conf.Yaw
 		machine.record.InputToSlot = 0

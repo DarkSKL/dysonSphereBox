@@ -61,7 +61,7 @@ func PlanMinimumInputTransport(ctx context.Context, production *ProductionInputF
 			break
 		}
 		belt, _ := transportUpgradeNeeds(err)
-		if !belt || setting.BeltLv >= 3 {
+		if setting.LockTransportLevels || !belt || setting.BeltLv >= 3 {
 			return nil, inputStageCause(ctx, err)
 		}
 		setting.BeltLv++

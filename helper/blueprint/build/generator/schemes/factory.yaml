@@ -128,6 +128,50 @@ flow:
           - id: compare
             call: compare-short-belts
       otherwise: []
+  # 只在最终胜者上分析带爪余量。按真实跨度和单层带核算，允许同类设备升一级，最高三级。
+  # utilizationPercent 为目标负荷上限，maxExtraPercent 为带爪权重增幅上限。
+  # 带按 1/2/4、爪按 1/2/3/6 计价。只计算局部升档的额外权重，不提前抵扣省料或合并。
+  # 上限为 0 或锁定带爪时，不换档也不合并并联爪。带间距修正和成品均分说明独立。
+  # 仅在请求勾选省料时尝试降低非共享线路的档位，按整机满载上界和计划流量分别核验。
+  # combineTaps 在同一原料支路上用一台二级或三级爪等效替换 2 到 4 台并联爪，按新实体重新求流。
+  # adjustDenseBelts 只尝试错开密铺时局部过近的带段。移动后复测纬度，再次执行全套规则与选区检查。
+  # 带权重 1/2/4，分拣器权重 1/2/3/6。budgetMs 限制运力求解时间，后面的重验单独计时。
+  - id: prepare-transport-reserve
+    tool: transport.prepare-reserve@1
+    with: {utilizationPercent: 95, maxExtraPercent: 30, budgetMs: 400, adjustDenseBelts: true, combineTaps: true}
+  - id: refine-transport
+    switch:
+      value: {$state: transport.reserve-available}
+      cases:
+        "true":
+          - id: compare-reserve
+            candidates:
+              items: {$state: transport.reserve-candidates}
+              inputs:
+                index: {type: integer, required: true}
+              comparator: transport-reserve
+              stopWhen: reserve-achieved
+              includeCurrent: true
+              parallel: 1
+              timeoutMs: 2500
+              reserveMs: 1500
+              flow:
+                - id: replace-devices
+                  tool: transport.apply-reserve@1
+                  with: {index: {$input: index}}
+                - id: remeasure
+                  tool: geometry.measure-range@1
+                - id: refreeze
+                  tool: transport.freeze-reserve@1
+                - id: validate
+                  call: rules/validate
+                - id: check-shape
+                  tool: factory.check-candidate-shape@1
+                - id: select-final
+                  tool: factory.select@1
+                - id: validate-selected-regions
+                  call: common/selected-regions
+      otherwise: []
   - id: encode-winner
     tool: blueprint.encode@1
   - id: compose-result

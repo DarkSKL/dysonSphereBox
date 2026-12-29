@@ -55,7 +55,8 @@ func (b *builder) appendDenseInputStem(route *transportRoute) {
 	}
 	previous := route.start
 	handoff := b.denseBoundary.handoffX
-	if b.denseBoundary.staggerInputs {
+	// 同轴分栏的原料口共用二层，不需按高度再错开。由原交接列开始铺坡，省去两格固定接头，给两档都留足缓坡空间。
+	if b.denseBoundary.staggerInputs && !b.denseBoundary.parallelRails {
 		// 多层入口错开交接列，让寻路器从各自槽高选择平走、升高或下降。
 		handoff += float64(denseBoundaryLevels) - math.Round(previous.a.z/2)
 	}
@@ -94,8 +95,9 @@ func (env *transportEnvironment) reserveDenseBoundaryEscapes(routes []*transport
 	}
 }
 
-// orderDenseBoundaryRoutes 保留机器间受限接点的优先权，叠放入口再从低到高接原料，最后接地面交付口。
-func (b *builder) orderDenseBoundaryRoutes(routes []*transportRoute) {
+// orderDenseBoundaryRoutes 职责：安排交接区内的机器接点、分层来料和地面交付的接线顺序。
+// 使用：受限大厂让外部原料优先取得缓坡出口。边界：其它工厂仍先接机器之间的受限点，同级等高时保留原次序。
+func (b *builder) orderDenseBoundaryRoutes(routes []*transportRoute, supplyFirst bool) {
 	if b.denseBoundary == nil {
 		return
 	}
@@ -109,6 +111,13 @@ func (b *builder) orderDenseBoundaryRoutes(routes []*transportRoute) {
 		return 0
 	}
 	sort.SliceStable(routes, func(i, j int) bool {
+		if supplyFirst {
+			left := routes[i].from == nil && routes[i].to != nil
+			right := routes[j].from == nil && routes[j].to != nil
+			if left != right {
+				return left
+			}
+		}
 		left, right := priority(routes[i]), priority(routes[j])
 		if left != right {
 			return left < right
@@ -123,7 +132,7 @@ func (b *builder) validateDenseBoundaryRoutes(ctx context.Context) error {
 	if b.denseBoundary == nil {
 		return nil
 	}
-	index := &denseRoutePortIndex{polarFrame: b.polarFrame, boundary: b.denseBoundary, nodes: make(map[[3]int][]*placed), beltCells: make(map[[3]int][]int), beltEdges: make(map[[2]*placed]bool)}
+	index := &denseRoutePortIndex{disableVerticalBelts: b.setting.DisableVerticalBelts, polarFrame: b.polarFrame, boundary: b.denseBoundary, nodes: make(map[[3]int][]*placed), beltCells: make(map[[3]int][]int), beltEdges: make(map[[2]*placed]bool)}
 	seen := make(map[*placed]bool)
 	for _, entity := range b.all {
 		if ctx.Err() != nil {

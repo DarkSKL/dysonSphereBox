@@ -37,7 +37,11 @@ type stripClosedBoard struct {
 // planStripBoardFactory 保留旧工艺规划的真实毛流条件，并独立核对该板的物理排长。
 func planStripBoardFactory(input *PreparedInput) (stripCasimirPlan, int, bool) {
 	plan, rows, ok := planStripFactory(input)
-	if !ok || !stripDenseCenter(input.request.SurfaceLayout) {
+	layout := input.request.SurfaceLayout
+	// 限坡普通布局也可按自动纬带试排。板内按普通净空装配，最终仍校验原请求的所有实际落点。
+	auto := input.request.Setting.DisableVerticalBelts && input.request.Density == densityStandard &&
+		layout != nil && layout.Mode == "autoTropic" && layout.GridSegment == defaultSurfaceGridSegment && layout.LatitudeZone == "" && !layout.polarRoot
+	if !ok || !stripDenseCenter(layout) && !auto {
 		return plan, 0, false
 	}
 	ps, setting := input.request.productions, input.request.Setting
@@ -188,10 +192,10 @@ func (b *builder) closeStripBoard(ctx context.Context, board stripClosedBoard, c
 	if weave {
 		lo, hi := bounds(b.all)
 		const portApproach = 1.6
-		const turnMargin = .15
+		const turnMargin = 0
 		pitch := math.Ceil(hi.y-lo.y) + 1
 		ctx = context.WithValue(ctx, stripFieldWindowKey{}, stripFieldWindow{
-			Period: pitch, MinX: lo.x - portApproach, MaxX: math.Ceil(hi.x*2)/2 + 2,
+			Period: pitch, MinX: lo.x - portApproach, MaxX: math.Ceil(hi.x*2)/2 + 1,
 			MinY: lo.y - turnMargin, MaxY: lo.y + pitch,
 		})
 		b.generationCtx = ctx

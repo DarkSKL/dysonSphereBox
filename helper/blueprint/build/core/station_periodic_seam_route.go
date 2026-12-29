@@ -42,6 +42,9 @@ func simplifyPeriodicSeamPath(ctx context.Context, env *transportEnvironment, pa
 	for first := guard; first+2+guard < len(path); first++ {
 		for last := min(first+window, len(path)-1-guard); last >= first+2; last-- {
 			a, c := path[first], path[last]
+			if conveyorSkew(a, c) > 0 {
+				continue
+			}
 			count := max(1, int(math.Ceil(estimate(a, c)/maxSpan)))
 			if count >= last-first {
 				continue
@@ -52,7 +55,11 @@ func simplifyPeriodicSeamPath(ctx context.Context, env *transportEnvironment, pa
 				replacement = append(replacement, vector{a.x + f*(c.x-a.x), a.y + f*(c.y-a.y), a.z + f*(c.z-a.z)})
 			}
 			replacement = append(replacement, path[last:]...)
-			if env.densePathClear(replacement, from, to) {
+			// 压缩允许替换局部升降，不能仅凭两端同层就将跨桥改成穿过已占用带的直线。
+			if env.densePorts.crossings.periodicIntersects(replacement[first : first+count+1]) {
+				continue
+			}
+			if !env.gradeDockReturns(replacement, from, to) && env.densePathClear(replacement, from, to) {
 				path = replacement
 				break
 			}

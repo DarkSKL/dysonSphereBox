@@ -250,16 +250,14 @@ func ParseRational(e *Rational) (*big.Rat, error) {
 	if !isASCIIDigits(numBody) || !isASCIIDigits(denText) {
 		return nil, fmt.Errorf("精确分数的分子或正分母格式无效")
 	}
-	num, ok1 := new(big.Int).SetString(numText, 10)
-	den, ok2 := new(big.Int).SetString(denText, 10)
-	if !ok1 || !ok2 || den.Sign() <= 0 {
+	r := storedRat(numText, denText)
+	if r == nil {
 		return nil, fmt.Errorf("精确分数的分子或正分母格式无效")
 	}
-	r := new(big.Rat).SetFrac(num, den)
 	if !BitLenOK(r) {
 		return nil, fmt.Errorf("精确分数位宽超出限制")
 	}
-	if r.Num().String() != numText || r.Denom().String() != denText {
+	if integerText(r.Num()) != numText || integerText(r.Denom()) != denText {
 		return nil, fmt.Errorf("精确分数必须为规范约分形式")
 	}
 	if dec := strings.TrimSpace(e.Decimal); dec != "" && dec != FormatDecimal(r, DecimalDisplayScale) {
@@ -290,17 +288,23 @@ func ParseRationalInput(e *Rational, fallback float64) (*big.Rat, error) {
 
 // FromRat 职责：将 *big.Rat 封装为规范约分的 Rational；使用：各层 DTO 输出构造；边界：nil 视为 0/1，不修改入参。
 func FromRat(r *big.Rat) *Rational {
-	v := Clone(r)
+	if r == nil || r.Sign() == 0 {
+		return &Rational{Numerator: "0", Denominator: "1", Decimal: "0"}
+	}
+	n := integerText(r.Num())
+	if r.IsInt() {
+		return &Rational{Numerator: n, Denominator: "1", Decimal: n}
+	}
 	return &Rational{
-		Numerator:   v.Num().String(),
-		Denominator: v.Denom().String(),
-		Decimal:     FormatDecimal(v, DecimalDisplayScale),
+		Numerator:   n,
+		Denominator: integerText(r.Denom()),
+		Decimal:     FormatDecimal(r, DecimalDisplayScale),
 	}
 }
 
 // FromRatChecked 职责：校验有理数位宽与有限浮点投影后再封装为 Rational 与兼容 float64；使用：对外 DTO 统一投影入口；边界：位宽越界或投影溢出为 Inf/NaN 时返回错误。
 func FromRatChecked(r *big.Rat) (*Rational, float64, error) {
-	v := Clone(r)
+	v := operand(r)
 	if err := CheckBitLen(v); err != nil {
 		return nil, 0, err
 	}
@@ -333,7 +337,7 @@ func CanonicalKey(r *big.Rat) string {
 	if r == nil || r.Sign() == 0 {
 		return "0/1"
 	}
-	return r.Num().String() + "/" + r.Denom().String()
+	return integerText(r.Num()) + "/" + integerText(r.Denom())
 }
 
 // FormatDecimal 职责：把有理数格式化为无损有限十进制或 Half-Up 高精度十进制文本；使用：Rational.Decimal 与精确诊断消息；边界：分母仅含因子 2 和 5 且小数位不超过 MaxTerminatingDecimalScale 时无损展开，其余四舍五入至 maxScale 位并去尾零。
@@ -341,74 +345,27 @@ func FormatDecimal(r *big.Rat, maxScale int) string {
 	if r == nil || r.Sign() == 0 {
 		return "0"
 	}
-	neg := r.Sign() < 0
-	abs := Abs(r)
-	num := new(big.Int).Set(abs.Num())
-	den := new(big.Int).Set(abs.Denom())
-	if den.Cmp(big.NewInt(1)) == 0 {
-		if neg {
-			return "-" + num.String()
-		}
-		return num.String()
+	if r.IsInt() {
+		return integerText(r.Num())
 	}
-	// 判断是否为有限十进制小数：分母约去全部因子 2 和 5 后若为 1，则可有限展开。
-	rem := new(big.Int).Set(den)
-	two, five, zero, mod := big.NewInt(2), big.NewInt(5), big.NewInt(0), new(big.Int)
-	twos, fives := 0, 0
-	for {
-		q, m := new(big.Int).QuoRem(rem, two, mod)
-		if m.Cmp(zero) != 0 {
-			break
-		}
-		rem = q
-		twos++
+	if text, ok := shortDecimal(r, maxScale); ok {
+		return text
 	}
-	for {
-		q, m := new(big.Int).QuoRem(rem, five, mod)
-		if m.Cmp(zero) != 0 {
-			break
-		}
-		rem = q
-		fives++
-	}
-	scale := maxScale
-	if rem.Cmp(big.NewInt(1)) == 0 {
-		exactScale := twos
-		if fives > exactScale {
-			exactScale = fives
-		}
-		if exactScale <= MaxTerminatingDecimalScale {
-			scale = exactScale
+	// 最简分数若能在有限展开上限内精确表示，分母必定整除该次幂。一次求余即可排除很大的二次幂分母，避免逐因子试除。
+	scale := max(maxScale, 0)
+	if r.Denom().BitLen() <= 4*MaxTerminatingDecimalScale {
+		unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(MaxTerminatingDecimalScale), nil)
+		if unit.Mod(unit, r.Denom()).Sign() == 0 {
+			scale = MaxTerminatingDecimalScale
 		}
 	}
-	if scale < 0 {
-		scale = 0
+	// FloatString 保持有理数舍入（半数远离零），不经过二进制浮点数。
+	text := r.FloatString(scale)
+	if scale > 0 {
+		text = strings.TrimSuffix(strings.TrimRight(text, "0"), ".")
 	}
-	pow10 := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)
-	scaled := new(big.Int).Mul(num, pow10)
-	q, rRem := new(big.Int).QuoRem(scaled, den, new(big.Int))
-	// 金融常用四舍五入（Half Up）：2 * rem >= den 时进一。
-	if new(big.Int).Lsh(rRem, 1).Cmp(den) >= 0 {
-		q.Add(q, big.NewInt(1))
+	if text == "-0" {
+		return "0"
 	}
-	digits := q.String()
-	var out string
-	if scale == 0 {
-		out = digits
-	} else {
-		if len(digits) <= scale {
-			digits = strings.Repeat("0", scale-len(digits)+1) + digits
-		}
-		intPart := digits[:len(digits)-scale]
-		fracPart := strings.TrimRight(digits[len(digits)-scale:], "0")
-		if fracPart == "" {
-			out = intPart
-		} else {
-			out = intPart + "." + fracPart
-		}
-	}
-	if neg && out != "0" {
-		return "-" + out
-	}
-	return out
+	return text
 }

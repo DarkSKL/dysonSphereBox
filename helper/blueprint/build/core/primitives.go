@@ -29,6 +29,14 @@ type placed struct {
 	densityCargo denseCargoTarget
 	// nativeInserterSpan 职责：保存当前原生端点实测跨度；使用：已通过完整几何的本地能力复核；边界：仅高纬适配事务写入。
 	nativeInserterSpan int32
+	// transportBase、transportModel 职责：绑定单件换档前的设备和获准的新模型。使用：独立定稿视图。边界：普通装配必须完全匹配原档位。
+	transportBase, transportModel int16
+	// transferCount 职责：标识同一支路已合并的分拣器台数。使用：只由成品取料精修设置。边界：零为普通实体，不能用于机器臂或仓臂。
+	transferCount uint8
+	// stripBlock 职责：标记已经闭合并按组复制的工艺段。使用：球面迁移时查找本组经线。边界：零表示不属于重复段，不进入游戏记录。
+	stripBlock uint8
+	// transportReduced 职责：标识按满载上界通过省料试算的记录。使用：只用于精修副本。边界：不能用于并联合并、转接爪及未知模型。
+	transportReduced bool
 	// nativeUnitScale 职责：保存原生局部单元的经向格距补偿；使用：箱体槽位证明；边界：不代表碰撞已通过。
 	nativeUnitScale float64
 	// nativeAlignedDoseHost 职责：保留投影或原生校正前指定的供剂带身份；使用：比较终检中实际匹配的宿主；边界：不能自证通道或流量。
@@ -159,6 +167,8 @@ type builder struct {
 	mode1Deliveries *mode1DeliveryPlan
 	// denseBoundary 职责：保存普通和密铺直连原料及交付端的联合位置；使用：边界创建和局部严格避碰；边界：不跨候选复用。
 	denseBoundary *denseBoundaryLayout
+	// standardPairColumns 职责：标记本候选已完成的独立双面机排分栏。使用：厂界接线选择同向走廊。边界：只随本次实际落位生效。
+	standardPairColumns bool
 	// denseProducerSplits 职责：保存单产物出货树及规范份额身份；使用：独立密铺候选；边界：不跨候选共享，不替代机器取放臂或原回流结构。
 	denseProducerSplits *denseProducerSplitPlan
 	// denseStationOutputs 职责：保存独立候选的共享输出塔口及规范成员；使用：构造和终检；边界：不跨builder共享。
@@ -206,6 +216,8 @@ type builder struct {
 	densePairedOutputs bool
 	// denseCapacityFill 职责：为mode1密铺独立候选优先填满单带能力组；使用：本候选原料规划及真实几何；边界：默认均衡，不继承到其它模式或修改请求带臂/研究站层数。
 	denseCapacityFill bool
+	// alignedCoProductRows 职责：标记限坡候选已按同一消费工序的两行内需重新切分联产机排。使用：为限坡的独立塔装箱预留球面余量。边界：只标记通过整分复核的行，不改变最终碰撞判据。
+	alignedCoProductRows bool
 	// directBoundaryUnits 职责：为内部直连的黑盒候选提供真实边界设施；使用：机器端口建成后、全场占位前；边界：普通模式为空，回调必须给每条外部边分配真实端点。
 	directBoundaryUnits func(context.Context, []*transportRow) ([]denseSpatialUnit, error)
 	// directBoundaryCommit 职责：在内部共享网络恢复规范路线后提交独立边界网络；使用：真实全图路由完成且未裁尾/补电前；边界：只能改其拥有的规范份额，不覆盖其它网络恢复结果。
@@ -458,58 +470,79 @@ func (p *placed) geometryRecord(index int32) blueprint.Building {
 	return r
 }
 
-// records 职责：统一编号和转换；使用：编码前；边界：bindings 使用数组下标，连接使用独立记录索引。
-func (b *builder) records() ([]blueprint.Building, []ProductionBinding, []int, error) {
-	out := make([]blueprint.Building, len(b.all))
-	indices := map[*placed]int{}
-	bindings := map[int][]int{}
-	machines := map[int][]int{}
-	shared := []int{}
+// numberedRecords 职责：在同一轮装配中生成有向连接记录和指针索引；使用：局部几何试探及最终编号；边界：不提前构造未使用的生产归属列表，索引只与当前 b.all 同寿命。
+func (b *builder) numberedRecords() ([]blueprint.Building, map[*placed]int, error) {
+	return b.numberedRecordsInto(make([]blueprint.Building, len(b.all)), make(map[*placed]int, len(b.all)))
+}
+
+// numberedRecordsInto 职责：在独占记录区内执行完整编号和端点检查。使用：局部装箱可复用缓冲，正式成品使用独立容器。
+// 边界：调用方只能传入等长输出及新建或已清空的索引，错误时不得发布部分记录。
+func (b *builder) numberedRecordsInto(out []blueprint.Building, indices map[*placed]int) ([]blueprint.Building, map[*placed]int, error) {
+	if len(out) != len(b.all) || indices == nil || len(indices) != 0 {
+		return nil, nil, ruleProofError("局部编号缓冲长度或初始状态无效")
+	}
 	for i, p := range b.all {
+		if p == nil {
+			return nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "建筑指针为空"}
+		}
 		if _, ok := indices[p]; ok {
-			return nil, nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "建筑指针重复"}
+			return nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "建筑指针重复"}
 		}
 		indices[p] = i
 	}
 	for i, p := range b.all {
 		r := p.geometryRecord(int32(i))
 		if (surfaceIsBelt(r.ItemID) && len(r.Parameters) >= 2 && r.Parameters[1] < 0) || (r.ItemID == 2030 && len(r.Parameters) > 2 && r.Parameters[2] < 0) {
-			return nil, nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "流量标记超过 int32 协议范围"}
+			return nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "流量标记超过 int32 协议范围"}
 		}
 		if r.ModelIndex == 0 {
-			return nil, nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知建筑模型: " + strconv.Itoa(int(r.ItemID))}
+			return nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知建筑模型: " + strconv.Itoa(int(r.ItemID))}
 		}
 		if p.input != nil {
 			index, ok := indices[p.input]
 			if !ok {
-				return nil, nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "输入连接指向蓝图外部"}
+				return nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "输入连接指向蓝图外部"}
 			}
 			r.InputObjIdx = int32(index)
 		}
 		if p.output != nil {
 			index, ok := indices[p.output]
 			if !ok {
-				return nil, nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "输出连接指向蓝图外部"}
+				return nil, nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "输出连接指向蓝图外部"}
 			}
 			r.OutputObjIdx = int32(index)
 		}
 		out[i] = r
+	}
+	if err := b.alignFlowMonitorDirections(context.Background(), nil, out, true); err != nil {
+		return nil, nil, err
+	}
+	if err := assignBeltInputSlots(out); err != nil {
+		return nil, nil, err
+	}
+	return out, indices, nil
+}
+
+// records 职责：统一编号和转换；使用：编码前；边界：bindings 使用数组下标，连接使用独立记录索引。
+func (b *builder) records() ([]blueprint.Building, []ProductionBinding, []int, error) {
+	out, _, err := b.numberedRecords()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	bindings := map[int][]int{}
+	machines := map[int][]int{}
+	shared := []int{}
+	for i, p := range b.all {
 		if p.owner < 0 {
 			shared = append(shared, i)
 		} else {
 			bindings[p.owner] = append(bindings[p.owner], i)
-			if r.RecipeID > 0 {
+			if out[i].RecipeID > 0 {
 				machines[p.owner] = append(machines[p.owner], i)
 			}
 		}
 	}
-	if err := b.alignFlowMonitorDirections(context.Background(), nil, out, true); err != nil {
-		return nil, nil, nil, err
-	}
-	if err := assignBeltInputSlots(out); err != nil {
-		return nil, nil, nil, err
-	}
-	result := []ProductionBinding{}
+	result := make([]ProductionBinding, 0, len(bindings))
 	for owner := 0; owner < len(b.all); owner++ {
 		if indices, ok := bindings[owner]; ok {
 			result = append(result, ProductionBinding{ProductionIndex: owner, BuildingIndices: indices, MachineIndices: machines[owner]})

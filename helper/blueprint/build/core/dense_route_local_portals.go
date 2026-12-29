@@ -42,9 +42,13 @@ type denseLocalPortalCell struct{ x, y, z int }
 
 // denseLocalPortalState 职责：持有一条经过完整逐段守卫的路径；使用：分层有界搜索；边界：同一cell允许多个不同key。
 type denseLocalPortalState struct {
-	key  denseLocalPortalKey
+	key denseLocalPortalKey
+	// 本次搜索从同一根开始。其余点按精确坐标分配非零编号，末尾空槽保留 0，完整编号列同时区分次序和长度。
+	ids  [denseLocalPortalNodes]uint32
 	cell denseLocalPortalCell
 	cost float64
+	// progress 仅在纳入候选时写入，保存到端口的世界距离平方。
+	progress float64
 }
 
 // denseLocalPortalStats 职责：区分有限探索结果和真正主路展开；使用：测试与独立报告；边界：不计入或修改主路A*额度。
@@ -80,14 +84,9 @@ func denseLocalPortalOffsets() []denseLocalPortalCell {
 	for step := 1; step <= 8; step++ {
 		out = append(out, denseLocalPortalCell{0, 0, step}, denseLocalPortalCell{0, -step, 0}, denseLocalPortalCell{0, step, 0}, denseLocalPortalCell{-step, 0, 0}, denseLocalPortalCell{step, 0, 0}, denseLocalPortalCell{0, 0, -step})
 	}
-	for z := 1; z >= -1; z-- {
-		for x := -1; x <= 1; x++ {
-			for y := -1; y <= 1; y++ {
-				if absInt(x)+absInt(y)+absInt(z) > 1 {
-					out = append(out, denseLocalPortalCell{x, y, z})
-				}
-			}
-		}
+	// 局部图只允许一个平面轴，可以同时升降。分数格与整数格的最后一次对齐单独处理。
+	for _, z := range [...]int{1, -1} {
+		out = append(out, denseLocalPortalCell{-1, 0, z}, denseLocalPortalCell{0, -1, z}, denseLocalPortalCell{0, 1, z}, denseLocalPortalCell{1, 0, z})
 	}
 	return out
 }
@@ -95,8 +94,9 @@ func denseLocalPortalOffsets() []denseLocalPortalCell {
 // denseLocalPortals 职责：搜索半格真实短链并保留不同屏蔽身份的有限出口。
 // 使用：sourceSide决定原生端口许可方向，fixedGroundStem只沿用旧目标候选；边界：XY仅各两格、向下至多一层/向上四层（并仍受全局32层约束），完整链至多八点；前沿或候选裁减只表示未知。
 func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint, source, target *placed, preferred vector, sourceSide, fixedGroundStem bool) ([]denseRoutePortal, denseLocalPortalStats) {
+	done := ctx.Done()
 	stats := denseLocalPortalStats{}
-	if ctx.Err() != nil {
+	if generationCancelled(done) {
 		stats.Canceled = true
 		return nil, stats
 	}
@@ -110,18 +110,17 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 	base.key.points[0] = endpoint.a
 	origin := base.key.points[base.key.count-1]
 	offsets := denseLocalPortalOffsets()
-	frontier := []denseLocalPortalState{base}
-	expanded := map[denseLocalPortalKey]bool{}
+	frontier := make([]denseLocalPortalState, 1, denseLocalPortalFrontier)
+	frontier[0] = base
+	expanded := map[[denseLocalPortalNodes]uint32]bool{}
 	visits := map[denseLocalPortalCell]int{}
 	buckets := [4][]denseLocalPortalState{}
-	selected := map[denseLocalPortalKey]bool{}
-	progress := func(s denseLocalPortalState) float64 {
-		p := s.key.points[s.key.count-1]
-		d := idx.world(p).Sub(idx.world(endpoint.a))
-		return d.Dot(d)
-	}
-	better := func(a, b denseLocalPortalState) bool {
-		pa, pb := progress(a), progress(b)
+	selected := map[[denseLocalPortalNodes]uint32]bool{}
+	// 同一端口占位固定，入选和淘汰时增量维护各高度内的出口重数。
+	var multiplicity [4]map[uint32]int
+	originWorld := idx.world(endpoint.a)
+	better := func(a, b *denseLocalPortalState) bool {
+		pa, pb := a.progress, b.progress
 		if math.Abs(pa-pb) > 1e-9 {
 			return pa > pb
 		}
@@ -131,7 +130,7 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 		return denseLocalPortalKeyLess(a.key, b.key)
 	}
 	keep := func(s denseLocalPortalState) {
-		if selected[s.key] {
+		if selected[s.ids] {
 			return
 		}
 		h := endpoint.a.z
@@ -139,86 +138,105 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 			h = max(h, p.z)
 		}
 		bucket := min(3, max(0, int(math.Ceil(h-endpoint.a.z))))
+		newPoint := s.ids[s.key.count-1]
+		delta := idx.world(s.key.points[s.key.count-1]).Sub(originWorld)
+		s.progress = delta.Dot(delta)
+		if multiplicity[bucket] == nil {
+			multiplicity[bucket] = make(map[uint32]int, denseLocalPortalPerHeight)
+		}
+		counts := multiplicity[bucket]
 		values := buckets[bucket]
 		if len(values) < denseLocalPortalPerHeight {
+			counts[newPoint]++
 			buckets[bucket] = append(values, s)
-			selected[s.key] = true
+			selected[s.ids] = true
 			return
-		}
-		counts := map[vector]int{}
-		for _, v := range values {
-			counts[v.key.points[v.key.count-1]]++
 		}
 		worst := 0
 		for i := 1; i < len(values); i++ {
-			a, b := values[i], values[worst]
-			ca, cb := counts[a.key.points[a.key.count-1]], counts[b.key.points[b.key.count-1]]
+			a, b := &values[i], &values[worst]
+			ca, cb := counts[a.ids[a.key.count-1]], counts[b.ids[b.key.count-1]]
 			if ca > cb || ca == cb && better(b, a) {
 				worst = i
 			}
 		}
 		old := values[worst]
-		oldPoint, newPoint := old.key.points[old.key.count-1], s.key.points[s.key.count-1]
-		if counts[newPoint] < counts[oldPoint] || counts[newPoint] == counts[oldPoint] && better(s, old) {
-			delete(selected, old.key)
+		oldPoint := old.ids[old.key.count-1]
+		if counts[newPoint] < counts[oldPoint] || counts[newPoint] == counts[oldPoint] && better(&s, &old) {
+			counts[oldPoint]--
+			if counts[oldPoint] == 0 {
+				delete(counts, oldPoint)
+			}
+			counts[newPoint]++
+			delete(selected, old.ids)
 			values[worst] = s
-			selected[s.key] = true
+			selected[s.ids] = true
 			buckets[bucket] = values
 		}
 		stats.CandidatePruned++
 		stats.BudgetHit = true
 	}
 	// 一个端口的局部搜索期间占位保持固定。相同节点及有向边可跨前缀复用，但自距始终按完整前缀核对。
-	pointClear := make(map[vector]bool)
-	var edgeClear [4]map[[2]vector]bool
+	// 根节点只作首点，取 0；遇到新坐标且通过原节点守卫时按插入次序给正编号。拒绝项存 0。
+	// 每次搜索仅数百个状态，各自只检查固定邻接和相邻整数点，编号上界远小于 uint32。
+	pointIDs := make(map[vector]uint32)
+	var edgeClear [4]map[[2]uint32]bool
 	var permissions [4]map[*placed][2]bool
 	for depth := 0; depth < len(permissions)-1; depth++ {
 		permissions[depth] = densePortalLinkPermissions(linked, depth, depth+1)
 	}
-	clear := func(s denseLocalPortalState, p vector) bool {
+	clear := func(s *denseLocalPortalState, p vector) uint32 {
 		stats.Checked++
 		if s.key.count == base.key.count && !fixedGroundStem && (p.x-origin.x)*outward.x+(p.y-origin.y)*outward.y < -1e-6 {
-			return false
+			return 0
 		}
 		path := s.key.points[:s.key.count]
 		last := path[len(path)-1]
-		if last == p {
-			return false
+		if last == p || conveyorSkew(last, p) > 0 {
+			return 0
 		}
-		ok, known := pointClear[p]
+		id, known := pointIDs[p]
 		if !known {
-			ok = env.densePortalNodeClear(p, source, target)
-			pointClear[p] = ok
+			if env.densePortalNodeClear(p, source, target) {
+				id = uint32(len(pointIDs) + 1)
+			}
+			pointIDs[p] = id
 		}
-		if !ok {
-			return false
+		if id == 0 {
+			return 0
 		}
 		depth := min(len(path)-1, len(permissions)-1)
 		if permissions[depth] == nil {
 			depth = len(permissions) - 1
 		}
-		edge := [2]vector{last, p}
-		ok, known = edgeClear[depth][edge]
+		edge := [2]uint32{s.ids[len(path)-1], id}
+		ok, known := edgeClear[depth][edge]
 		if !known {
 			ok = env.densePortalEdgeClear(last, p, source, target, permissions[depth])
 			if edgeClear[depth] == nil {
-				edgeClear[depth] = make(map[[2]vector]bool)
+				edgeClear[depth] = make(map[[2]uint32]bool)
 			}
 			edgeClear[depth][edge] = ok
 		}
-		return ok && idx.densePortalSelfClear(path, p)
+		if !ok || !idx.densePortalSelfClear(path, p) {
+			return 0
+		}
+		return id
 	}
-	extend := func(s denseLocalPortalState, p vector) denseLocalPortalState {
+	extend := func(s denseLocalPortalState, p vector, id uint32) denseLocalPortalState {
 		d := idx.world(p).Sub(idx.world(s.key.points[s.key.count-1]))
 		s.cost += math.Sqrt(d.Dot(d))
 		s.key.points[s.key.count] = p
+		s.ids[s.key.count] = id
 		s.key.count++
 		return s
 	}
+	// 前沿最多 64 项，排序缓冲区最多 512 项。仅复制保留项，各层复用同一块待排序内存。
+	next := make([]denseLocalPortalState, 0, denseLocalPortalPending)
 	for len(frontier) > 0 && stats.Expanded < denseLocalPortalStates {
-		next := []denseLocalPortalState{}
+		next = next[:0]
 		for _, s := range frontier {
-			if ctx.Err() != nil {
+			if generationCancelled(done) {
 				stats.Canceled = true
 				return nil, stats
 			}
@@ -226,10 +244,10 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 				stats.BudgetHit = true
 				break
 			}
-			if expanded[s.key] {
+			if expanded[s.ids] {
 				continue
 			}
-			expanded[s.key] = true
+			expanded[s.ids] = true
 			stats.Expanded++
 			visits[s.cell]++
 			last := s.key.points[s.key.count-1]
@@ -240,13 +258,13 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 				for z := math.Floor(last.z); z <= min(float64(transportMaxHeight), math.Ceil(last.z)+1); z++ {
 					for dx := -1.; dx <= 1; dx++ {
 						for dy := -1.; dy <= 1; dy++ {
-							if ctx.Err() != nil {
+							if generationCancelled(done) {
 								stats.Canceled = true
 								return nil, stats
 							}
 							p := vector{math.Round(last.x) + dx, math.Round(last.y) + dy, z}
-							if clear(s, p) {
-								keep(extend(s, p))
+							if id := clear(&s, p); id != 0 {
+								keep(extend(s, p, id))
 							}
 						}
 					}
@@ -255,7 +273,7 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 		}
 		for _, d := range offsets {
 			for _, s := range frontier {
-				if ctx.Err() != nil {
+				if generationCancelled(done) {
 					stats.Canceled = true
 					return nil, stats
 				}
@@ -267,10 +285,11 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 					continue
 				}
 				p := vector{origin.x + float64(c.x)*.5, origin.y + float64(c.y)*.5, origin.z + float64(c.z)*.5}
-				if !clear(s, p) {
+				id := clear(&s, p)
+				if id == 0 {
 					continue
 				}
-				v := extend(s, p)
+				v := extend(s, p, id)
 				v.cell = c
 				if len(next) < denseLocalPortalPending {
 					next = append(next, v)
@@ -281,7 +300,7 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 			}
 		}
 		sort.SliceStable(next, func(i, j int) bool {
-			a, b := next[i], next[j]
+			a, b := &next[i], &next[j]
 			if visits[a.cell] != visits[b.cell] {
 				return visits[a.cell] < visits[b.cell]
 			}
@@ -299,13 +318,13 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 			stats.BudgetHit = true
 			next = next[:denseLocalPortalFrontier]
 		}
-		frontier = next
+		frontier = append(frontier[:0], next...)
 	}
 	if len(frontier) > 0 {
 		stats.BudgetHit = true
 	}
 	for i := range buckets {
-		sort.SliceStable(buckets[i], func(a, b int) bool { return better(buckets[i][a], buckets[i][b]) })
+		sort.SliceStable(buckets[i], func(a, b int) bool { return better(&buckets[i][a], &buckets[i][b]) })
 	}
 	portals := []denseRoutePortal{}
 	for n := 0; n < denseLocalPortalPerHeight; n++ {
@@ -322,7 +341,7 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 			portals = append(portals, denseRoutePortal{points: points, height: height, cost: s.cost})
 		}
 	}
-	if ctx.Err() != nil {
+	if generationCancelled(done) {
 		stats.Canceled = true
 		return nil, stats
 	}

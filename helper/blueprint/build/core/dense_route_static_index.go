@@ -22,6 +22,8 @@ type denseRouteStaticPreparation struct {
 
 // denseRouteStaticIndex 职责：保存按原建筑次序构造的静态盒和空间桶；使用：整段净空查询；边界：盒原点、身份和桶共用同一下标，构造完毕后只读。
 type denseRouteStaticIndex struct {
+	// compact 职责：保存有界区域的只读桶编号；使用：固定几何的跨度和短路检测；边界：稀疏区域仍访问 cells。
+	compact *denseStaticBuckets
 	boxes   []packingShape
 	origins []placement.Vector
 	owners  []*placed

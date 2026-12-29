@@ -208,6 +208,14 @@ func (env *transportEnvironment) trySprayStreetOuter(source, target *placed, low
 			path = append(path, c)
 		}
 		path = append(path, target.a)
+		if env.disableVerticalBelts && a.z != c.z {
+			// 保留两侧真实引线，按沿途可用水平行程分配供剂升降。
+			inner := conveyorGradeBends(path[1:len(path)-1], env.densePorts.polarFrame)
+			if len(inner) < 2 {
+				continue
+			}
+			path = append(append(path[:1], inner...), target.a)
+		}
 		if len(path) > int(math.Abs(source.a.x-target.a.x)+math.Abs(source.a.y-target.a.y))+11 || len(best) > 0 && len(best) <= len(path) {
 			continue
 		}

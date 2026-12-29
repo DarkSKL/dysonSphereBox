@@ -2,7 +2,8 @@ package build
 
 import "DysonSphereBox/utils/exact"
 
-// 文件职责：验证普通产线同物料多去向时的主带出口。前置侧取保留独立运力，末路直接由主带送达。
+// 文件职责：规划和验证同物料多去向时的主带出口。使用：按实际取料能力决定末路是否直通。
+// 边界：前置侧取保留独立运力，末路存在份额竞争时保留独立分拣。
 
 // canContinueOutputTrunk 限定逐一侧取的独立净出货轨。回流优先口、自产供剂和混带各有专用拓扑。
 func (b *builder) canContinueOutputTrunk(row *transportRow, item int) bool {
@@ -52,8 +53,8 @@ func (b *builder) validateOutputTrunkContinuation(route *transportRoute) error {
 	if len(belts) == 0 || len(route.path) == 0 || route.path[0] != route.start || len(route.filters) != 0 {
 		return fail("缺少独立出货带或实际起点")
 	}
-	beltID := int16(2000 + b.setting.BeltLv)
-	isTrunkBelt := func(node *placed) bool { return node != nil && node.record.ItemID == beltID }
+	beltID := 2000 + b.setting.BeltLv
+	isTrunkBelt := func(node *placed) bool { return node.matchesTransport(beltID) }
 	if !isTrunkBelt(route.start) {
 		return fail("出口不是指定等级的传送带")
 	}
@@ -222,4 +223,26 @@ func (b *builder) validateOutputTrunkContinuation(route *transportRoute) error {
 		return fail("没有对应的侧取及末路份额")
 	}
 	return nil
+}
+
+// separateOutputShares 职责：识别末路直通会挤占侧路原料的分流。
+// 使用：密铺配送的同料两路分别供应机排，末路机排满速时会超出计划的原料份额。
+// 边界：只采用恰好能界定计划份额的独立单臂，不变更已指定的出口拓扑。
+func (b *builder) separateOutputShares(row *transportRow, routes []*transportRoute) bool {
+	// 直连保留联产行的配额分配，塔供给按塔口的收发规则验算，均不套用配送规则。
+	if b.policy == nil || b.policy.mode != 2 || b.policy.density != densityDense || row.terminalTrunk != nil || len(routes) != 2 {
+		return false
+	}
+	side, tail := routes[0], routes[1]
+	dst := tail.to
+	if side.to == nil || dst == nil || dst == side.to || tail.inputRole != recipeInputRole || dst.info.facts == nil || dst.count <= 0 || dst.info.MachineCount <= 0 ||
+		!exact.Equal(tail.rate, inserterCapacityPerMinute(b.setting.InserterLv, 1)) {
+		return false
+	}
+	item := tail.edge.ItemID
+	if !exact.Equal(dst.info.rowNetRate(item, dst.count, true), tail.rate) {
+		return false
+	}
+	full := dst.info.facts.ConfiguredRecipeInputs[item]
+	return exact.Cmp(exact.Mul(full, exact.Int(int64(dst.count))), exact.Mul(tail.rate, exact.Int(int64(dst.info.MachineCount)))) > 0
 }

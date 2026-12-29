@@ -54,7 +54,7 @@ func upgradeProductionTransport(ctx context.Context, lines []productionLine, dat
 			if needsInserter && allowParallelPorts && setting.InserterLv == 1 && mallStarterSlotBound(production, recipe, setting.InserterLv) {
 				break
 			}
-			if !needsInserter || setting.InserterLv >= 4 {
+			if setting.LockTransportLevels || !needsInserter || setting.InserterLv >= 4 {
 				return setting, err
 			}
 			setting.InserterLv++
@@ -65,7 +65,7 @@ func upgradeProductionTransport(ctx context.Context, lines []productionLine, dat
 			if err == nil {
 				break
 			}
-			if !needsBelt || setting.BeltLv >= 3 {
+			if setting.LockTransportLevels || !needsBelt || setting.BeltLv >= 3 {
 				return setting, err
 			}
 			setting.BeltLv++
@@ -74,7 +74,7 @@ func upgradeProductionTransport(ctx context.Context, lines []productionLine, dat
 	return normalizeSetting(setting)
 }
 
-// transportUpgradeMessage 职责：说明本次蓝图实际运输档位；使用：进度、结果提示与诊断；边界：只描述有变化的设备，不承诺最高档之外的能力。
+// transportUpgradeMessage 职责：说明整体布线的起始档位与自动升档；使用：进度、结果提示与诊断；边界：只描述有变化的设备，不承诺最高档之外的能力。
 func transportUpgradeMessage(original, actual Setting) string {
 	changes := ""
 	if actual.BeltLv != original.BeltLv {
@@ -86,5 +86,5 @@ func transportUpgradeMessage(original, actual Setting) string {
 		}
 		changes += fmt.Sprintf("分拣器 Mk.%d → Mk.%d", original.InserterLv, actual.InserterLv)
 	}
-	return "本次蓝图实际使用的运输设备已自动升档：" + changes
+	return "本次整体布线已自动升档，" + changes
 }

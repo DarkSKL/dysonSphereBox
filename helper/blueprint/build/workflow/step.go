@@ -341,6 +341,12 @@ func (s *StepContext) commit(ctx context.Context, inherited map[slotID]slot, che
 		}
 		serial++
 		deps := copyDeps(s.reads)
+		if s.spec.ReplacesConsumed {
+			deps, e = s.replacementDependencies(id, inherited)
+			if e != nil {
+				return e
+			}
+		}
 		// 同键变换仍依赖旧值的来源；不能因去掉自身依赖而把派生值变成无来源常量。
 		if _, read := s.reads[id]; read {
 			for dependency, version := range i.slots[id].deps {

@@ -9,12 +9,34 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 )
+
+// nativeInserterTrial 职责：仅保存一根臂试算时会变化的端点，以及排序使用的位移平方。
+// 使用：原生槽位校正完成后枚举。边界：连接、槽号、俯仰和参数始终来自本臂同一份原始记录。
+type nativeInserterTrial struct {
+	nativeInserterEndpoints
+	distance float64
+}
+
+// rankNativeInserterTrials 职责：按候选带端相对初始位置的位移做一次稳定排序。
+// 使用：每个候选只计算一次原距离表达式。边界：先做单精度坐标相减，等距候选保持枚举次序。
+func rankNativeInserterTrials(trials []nativeInserterTrial, base nativeInserterTrial, output bool) {
+	for i := range trials {
+		p, q := trials[i].first, base.first
+		if output {
+			p, q = trials[i].second, base.second
+		}
+		trials[i].distance = math.Pow(float64(p.X-q.X), 2) + math.Pow(float64(p.Y-q.Y), 2) + math.Pow(float64(p.Z-q.Z), 2)
+	}
+	sort.SliceStable(trials, func(i, j int) bool { return trials[i].distance < trials[j].distance })
+}
 
 // fitNativeInserterEndpoints 职责：为每根参考臂选择最小可建端点修正；使用：原生候选；边界：不扩大碰撞容差、不提升设备能力，整厂校验失败由调用方回滚。
 func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building) (int, error) {
 	ctx = withNativeInserterSurfaceCache(ctx, encoding)
+	cache := nativeInserterCacheFromContext(ctx, encoding)
 	totalArms := 0
 	for _, arm := range b.all {
 		if arm.record.ItemID >= 2011 && arm.record.ItemID <= 2014 {
@@ -30,13 +52,18 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 	if err != nil {
 		return 0, err
 	}
-	indices := map[int32]int{}
+	indices := make(map[int32]int, len(records))
 	for i, r := range records {
 		indices[r.Index] = i
 	}
-	domains := []nativeInserterDomain{}
+	domains := make([]nativeInserterDomain, 0, totalArms)
 	maxX, maxY := encoding.entityBounds()
-	var candidates []blueprint.Building
+	var candidates []nativeInserterTrial
+	var choices []nativeInserterChoice
+	heights := []float32{0, -.01, .01, -.02, .02, -.04, .04, -.08, .08, -.12, .12, -.16, .16, -.24, .24, -.32, .32}
+	if !encoding.rootCoordinates {
+		heights = heights[:9]
+	}
 	seen := make(map[nativeInserterEndpoints]bool)
 	spans := make(map[int32]int32, 1)
 	memo := nativeDomainMemoFrom(ctx, encoding)
@@ -88,45 +115,33 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 					slot = int(r.OutputToSlot)
 					point = &r.LocalOffset2
 				}
-				geometry, err := catalog.Geometry(records[host].ItemID, records[host].ModelIndex)
+				slotPose, valid, err := catalog.InserterSlot(records[host].ItemID, records[host].ModelIndex, slot)
 				if err != nil {
 					return 0, err
 				}
-				if slot < 0 || slot >= len(geometry.SlotPoses) {
+				if !valid {
 					return 0, fmt.Errorf("分拣器%d缺少原生机器槽位", r.Index)
 				}
 				base, err := encoding.recordPose(world[host], records[host].Yaw, 0, 0)
 				if err != nil {
 					return 0, err
 				}
-				port := surfaceSlotPose(base, geometry.SlotPoses[slot], end == 1)
+				port := surfaceSlotPose(base, slotPose, end == 1)
 				local := nativeSingleAreaPoint(encoding, port.position, float64(point.X))
 				*point = blueprint.Point{X: float32(local.x), Y: float32(local.y), Z: float32((math.Sqrt(port.position.Dot(port.position)) - 200.2) / 1.3333333)}
 			}
 		}
-		candidates = append(candidates[:0], r)
-		if encoding.rootCoordinates && surfaceIsBelt(records[input].ItemID) && surfaceIsBelt(records[output].ItemID) {
-			secondRecord := r
-			secondRecord.LocalOffset = r.LocalOffset2
-			second, err := encoding.surfaceWorldPositions([]blueprint.Building{secondRecord})
+		seed := nativeInserterTrial{nativeInserterEndpoints: nativeInserterEndpoints{r.LocalOffset, r.LocalOffset2, r.Yaw, r.Yaw2}}
+		candidates = append(candidates[:0], seed)
+		inputBelt, outputBelt := surfaceIsBelt(records[input].ItemID), surfaceIsBelt(records[output].ItemID)
+		if encoding.rootCoordinates && inputBelt && outputBelt {
+			candidate, err := cache.nativeBeltEndHeading(r, true, true)
 			if err != nil {
 				return 0, err
 			}
-			direction := placement.Vector{second[0].x - world[i].x, second[0].y - world[i].y, second[0].z - world[i].z}
-			candidate := r
-			for end, point := range []vector{world[i], second[0]} {
-				frame, err := encoding.recordPose(point, 0, 0, 0)
-				if err != nil {
-					return 0, err
-				}
-				yaw := float32(math.Mod(math.Atan2(direction.Dot(frame.axes[0]), direction.Dot(frame.axes[2]))*180/math.Pi+360, 360))
-				if end == 0 {
-					candidate.Yaw = yaw
-				} else {
-					candidate.Yaw2 = yaw
-				}
-			}
-			candidates = append(candidates, candidate)
+			aligned := seed
+			aligned.yaw, aligned.yaw2 = candidate.Yaw, candidate.Yaw2
+			candidates = append(candidates, aligned)
 		}
 		// 普通机器长臂保留实际带节点及货物offset，只调整动画带端在本格内的纵向落点。
 		// 端口校正、跨度和真实货物链随后完整复验，不能把改变span当作增加能力。
@@ -140,10 +155,10 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 			length := math.Hypot(dx, dy)
 			if length > 0 {
 				for _, step := range []float64{.025, -.025, .05, -.05, .1, -.1, .2, -.2, .3, -.3, .4, -.4, .5, -.5} {
-					candidate := r
-					endpoint := &candidate.LocalOffset
+					candidate := seed
+					endpoint := &candidate.first
 					if isOutput {
-						endpoint = &candidate.LocalOffset2
+						endpoint = &candidate.second
 					}
 					endpoint.X += float32(dx / length * step)
 					endpoint.Y += float32(dy / length * step)
@@ -151,24 +166,24 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 				}
 			}
 		}
-		if arm.densityCargo.enabled || encoding.rootCoordinates && surfaceIsBelt(records[input].ItemID) != surfaceIsBelt(records[output].ItemID) {
+		if arm.densityCargo.enabled || encoding.rootCoordinates && inputBelt != outputBelt {
 			outputToBelt := surfaceIsBelt(records[output].ItemID)
 			host, slot, endpoint := output, int(r.OutputToSlot), r.LocalOffset
 			if outputToBelt {
 				host, slot, endpoint = input, int(r.InputFromSlot), r.LocalOffset2
 			}
-			geometry, err := catalog.Geometry(records[host].ItemID, records[host].ModelIndex)
+			slotPose, valid, err := catalog.InserterSlot(records[host].ItemID, records[host].ModelIndex, slot)
 			if err != nil {
 				return 0, err
 			}
-			if slot < 0 || slot >= len(geometry.SlotPoses) {
+			if !valid {
 				return 0, fmt.Errorf("分拣器%d槽位无效", r.Index)
 			}
 			base, err := encoding.recordPose(world[host], records[host].Yaw, 0, 0)
 			if err != nil {
 				return 0, err
 			}
-			port := surfaceSlotPose(base, geometry.SlotPoses[slot], !outputToBelt)
+			port := surfaceSlotPose(base, slotPose, !outputToBelt)
 			north, err := encoding.recordPose(world[host], 0, 0, 0)
 			if err != nil {
 				return 0, err
@@ -186,15 +201,11 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 				fractions = fractions[:1]
 			}
 			for _, fraction := range fractions {
-				heights := []float32{0, -.01, .01, -.02, .02, -.04, .04, -.08, .08}
-				if encoding.rootCoordinates {
-					heights = append(heights, -.12, .12, -.16, .16, -.24, .24, -.32, .32)
-				}
 				for _, dz := range heights {
-					candidate := r
-					p := &candidate.LocalOffset
+					candidate := seed
+					p := &candidate.first
 					if outputToBelt {
-						p = &candidate.LocalOffset2
+						p = &candidate.second
 					}
 					p.X += delta.X * fraction
 					p.Y += delta.Y * fraction
@@ -208,18 +219,13 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 					candidates = append(candidates, candidate)
 				}
 			}
-			distance := func(c blueprint.Building) float64 {
-				p, q := c.LocalOffset, r.LocalOffset
-				if outputToBelt {
-					p, q = c.LocalOffset2, r.LocalOffset2
-				}
-				return math.Pow(float64(p.X-q.X), 2) + math.Pow(float64(p.Y-q.Y), 2) + math.Pow(float64(p.Z-q.Z), 2)
-			}
-			sort.SliceStable(candidates, func(i, j int) bool { return distance(candidates[i]) < distance(candidates[j]) })
+			rankNativeInserterTrials(candidates, seed, outputToBelt)
 		}
 		var last error
-		domain := nativeInserterDomain{index: i}
+		// 临时选择表由同一轮枚举串行复用，结束时只复制实际有效的候选，排序仍由各臂独占。
+		choices = choices[:0]
 		clear(seen)
+		local := [3]blueprint.Building{r, records[input], records[output]}
 		inspect := func(candidate blueprint.Building) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -241,7 +247,8 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 				return nil
 			}
 			delete(spans, candidate.Index)
-			boxes, err := encoding.surfaceInserterBoxesMeasured(ctx, []blueprint.Building{candidate, records[input], records[output]}, spans)
+			local[0] = candidate
+			boxes, err := encoding.surfaceInserterBoxesMeasured(ctx, local[:], spans)
 			if err != nil {
 				last = err
 				return nil
@@ -250,16 +257,19 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 				last = fmt.Errorf("分拣器%d缺少跨度参数", candidate.Index)
 				return nil
 			}
-			domain.choices = append(domain.choices, nativeInserterChoice{endpoints: key, span: spans[candidate.Index], boxes: boxes})
+			choices = append(choices, nativeInserterChoice{endpoints: key, span: spans[candidate.Index], boxes: boxes})
 			seen[key] = true
 			return nil
 		}
-		inspectVariants := func(candidate blueprint.Building) error {
+		inspectVariants := func(trial nativeInserterTrial) error {
+			candidate := r
+			candidate.LocalOffset, candidate.LocalOffset2 = trial.first, trial.second
+			candidate.Yaw, candidate.Yaw2 = trial.yaw, trial.yaw2
 			if err := inspect(candidate); err != nil {
 				return err
 			}
-			if encoding.rootCoordinates && surfaceIsBelt(records[input].ItemID) != surfaceIsBelt(records[output].ItemID) {
-				aligned, err := nativeBeltEndHeading(encoding, candidate, surfaceIsBelt(records[output].ItemID))
+			if encoding.rootCoordinates && inputBelt != outputBelt {
+				aligned, err := cache.nativeBeltEndHeading(candidate, inputBelt, outputBelt)
 				if err != nil {
 					return err
 				}
@@ -272,7 +282,7 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 				return 0, err
 			}
 		}
-		if len(domain.choices) == 0 && encoding.rootCoordinates && (surfaceIsBelt(records[input].ItemID) != surfaceIsBelt(records[output].ItemID)) {
+		if len(choices) == 0 && encoding.rootCoordinates && (inputBelt != outputBelt) {
 			second := surfaceIsBelt(records[output].ItemID)
 			yaw := r.Yaw
 			if second {
@@ -281,9 +291,9 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 			angle := float64(yaw) * math.Pi / 180
 			for _, step := range []float64{.05, -.05, .1, -.1, .2, -.2, .35, -.35, .5, -.5} {
 				for _, candidate := range candidates {
-					p := &candidate.LocalOffset
+					p := &candidate.first
 					if second {
-						p = &candidate.LocalOffset2
+						p = &candidate.second
 					}
 					p.X += float32(math.Sin(angle) * step)
 					p.Y += float32(math.Cos(angle) * step)
@@ -291,18 +301,18 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 						return 0, err
 					}
 				}
-				if len(domain.choices) > 0 {
+				if len(choices) > 0 {
 					break
 				}
 			}
 		}
-		if len(domain.choices) == 0 {
+		if len(choices) == 0 {
 			return 0, fmt.Errorf("原生端口 %d（宿主 %d→%d，端点 %v→%v，格距 %.3f）：%w", r.Index, records[input].ItemID, records[output].ItemID, r.LocalOffset, r.LocalOffset2, arm.nativeUnitScale, last)
 		}
 		if cacheable && ctx.Err() == nil {
-			memo.store(memoKey, domain.choices, memoBounds)
+			memo.store(memoKey, choices, memoBounds)
 		}
-		domains = append(domains, domain)
+		domains = append(domains, nativeInserterDomain{index: i, choices: slices.Clone(choices)})
 	}
 	progress.report(totalArms, true)
 	return b.chooseNativeInserterEndpoints(ctx, records, domains)

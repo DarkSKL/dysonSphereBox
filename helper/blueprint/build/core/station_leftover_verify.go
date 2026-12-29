@@ -79,7 +79,7 @@ func (b *builder) validateStationLeftovers(ctx context.Context, indices map[*pla
 		pathSeen := map[*placed]bool{}
 		for index, belt := range route.path {
 			record, exists := membership(belt)
-			if !exists || pathSeen[belt] || belt.owner != sourceOwner || record.ItemID != int16(2000+b.setting.BeltLv) {
+			if !exists || pathSeen[belt] || belt.owner != sourceOwner || record.ItemID != belt.record.ItemID || !belt.matchesTransport(2000+b.setting.BeltLv) {
 				return stationLeftoverFailure(route, "回收带包含幽灵、重复实体、跨产线或错误等级")
 			}
 			pathSeen[belt] = true

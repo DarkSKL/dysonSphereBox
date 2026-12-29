@@ -8,6 +8,9 @@ import (
 // packStripGroups 把已经闭合并真正连到两座物流塔的工艺组按实际轮廓交错排列。
 // 每组单件塔口收发独立。刚体复制保留相同的生产比例、真实端点、带向和喷涂宿主。
 func (b *builder) packStripGroups(ctx context.Context, template *builder, count int) error {
+	if count <= 0 || count > stripMaxPairs {
+		return stripFactoryError("重复工艺组数不在验证范围")
+	}
 	lo, hi := bounds(template.all)
 	horizontal := hi.x-lo.x >= hi.y-lo.y
 	shift(template.all, -lo.x, -lo.y, 0)
@@ -79,6 +82,9 @@ func (b *builder) packStripGroups(ctx context.Context, template *builder, count 
 		c := newFinalizationCloner()
 		body := clonePlacedSlice(c, template.all)
 		shift(body, dx, dy, 0)
+		for _, record := range body {
+			record.stripBlock = uint8(group + 1)
+		}
 		b.all = append(b.all, body...)
 		for _, l := range template.machineLines {
 			b.machineLines = append(b.machineLines, copyFinalizationPointer(c, l, c.buildLine))

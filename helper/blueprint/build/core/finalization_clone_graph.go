@@ -4,8 +4,8 @@ package build
 // 使用：定稿冻结和每次终检建立独占临时图；边界：不用反射，不复制任务回调，保留循环引用及图内指针身份。
 
 import (
-	"maps"
 	"slices"
+	"unsafe"
 
 	blueprint "DysonSphereBox/helper/blueprint"
 	candidates "DysonSphereBox/helper/blueprint/build/candidates"
@@ -65,6 +65,8 @@ type finalizationEvidence struct {
 	stationLeftovers []stationLeftoverReturn
 	// flyEndpoints 职责：保存终检所需的独立关系；使用：重建临时视图；边界：不对外提供可变引用。
 	flyEndpoints []*flyTransportEndpoint
+	// flyLayoutBlocks 职责：保存配送闭合块对应的实体区间。使用：让回收箱终检与机器侧装配使用相同的分组。边界：区间只引用同一证据中的 all，不按旋转后的坐标猜测所属分组。
+	flyLayoutBlocks []surfaceBlockRange
 	// busLinks 职责：保存终检所需的独立关系；使用：重建临时视图；边界：不对外提供可变引用。
 	busLinks []busTransportLink
 	// busLayers 职责：保存终检所需的独立关系；使用：重建临时视图；边界：不对外提供可变引用。
@@ -118,6 +120,7 @@ func captureFinalizationEvidence(source *builder, c *finalizationCloner) *finali
 		logistics:        copyFinalizationPointer(c, source.logistics, func(v LogisticsSummary) LogisticsSummary { return c.buildLogisticsSummary(v) }),
 		stationLinks:     copyFinalizationSlice(c, source.stationLinks, func(v stationTransportLink) stationTransportLink { return c.buildStationTransportLink(v) }),
 		stationLeftovers: copyFinalizationSlice(c, source.stationLeftovers, func(v stationLeftoverReturn) stationLeftoverReturn { return c.buildStationLeftoverReturn(v) }),
+		flyLayoutBlocks:  copyFinalizationSlice(c, source.flyLayoutBlocks, func(v surfaceBlockRange) surfaceBlockRange { return v }),
 		flyEndpoints: copyFinalizationSlice(c, source.flyEndpoints, func(v *flyTransportEndpoint) *flyTransportEndpoint {
 			return copyFinalizationPointer(c, v, func(v flyTransportEndpoint) flyTransportEndpoint { return c.buildFlyTransportEndpoint(v) })
 		}),
@@ -139,62 +142,8 @@ func captureFinalizationEvidence(source *builder, c *finalizationCloner) *finali
 
 // validationView 职责：重建单项规则的独占临时对象；使用：独立规则入口；边界：所有报告写入及派生缓存仅影响临时图。
 func (source *finalizationEvidence) validationView(c *finalizationCloner) *builder {
-	c.seedPlacedGraph(source.all)
-	result := &builder{
-		productionBuffers: copyFinalizationSlice(c, source.productionBuffers, func(v *productionBuffer) *productionBuffer {
-			return copyFinalizationPointer(c, v, func(v productionBuffer) productionBuffer { return c.buildProductionBuffer(v) })
-		}),
-		byproductInputs: copyFinalizationSlice(c, source.byproductInputs, func(v *byproductPriorityInput) *byproductPriorityInput {
-			return copyFinalizationPointer(c, v, func(v byproductPriorityInput) byproductPriorityInput { return c.buildByproductPriorityInput(v) })
-		}),
-		mode1Deliveries:          copyFinalizationPointer(c, source.mode1Deliveries, func(v mode1DeliveryPlan) mode1DeliveryPlan { return c.buildMode1DeliveryPlan(v) }),
-		denseBoundary:            copyFinalizationPointer(c, source.denseBoundary, func(v denseBoundaryLayout) denseBoundaryLayout { return c.buildDenseBoundaryLayout(v) }),
-		denseProducerSplits:      copyFinalizationPointer(c, source.denseProducerSplits, func(v denseProducerSplitPlan) denseProducerSplitPlan { return c.buildDenseProducerSplitPlan(v) }),
-		denseStationOutputs:      copyFinalizationPointer(c, source.denseStationOutputs, func(v denseStationOutputPlan) denseStationOutputPlan { return c.buildDenseStationOutputPlan(v) }),
-		denseSpatial:             source.denseSpatial,
-		nativeLatitudeScaled:     source.nativeLatitudeScaled,
-		nativeLongitudeScale:     source.nativeLongitudeScale,
-		polarFrame:               copyFinalizationPointer(c, source.polarFrame, func(v densePolarFrame) densePolarFrame { return c.buildDensePolarFrame(v) }),
-		denseStationSprayNetwork: copyFinalizationPointer(c, source.denseStationSprayNetwork, func(v denseStationSprayPlan) denseStationSprayPlan { return c.buildDenseStationSprayPlan(v) }),
-		denseMaterialNetworks:    copyFinalizationPointer(c, source.denseMaterialNetworks, func(v denseMaterialNetworkPlan) denseMaterialNetworkPlan { return c.buildDenseMaterialNetworkPlan(v) }),
-		denseFlyBlackbox:         copyFinalizationPointer(c, source.denseFlyBlackbox, func(v denseFlyBlackboxState) denseFlyBlackboxState { return c.buildDenseFlyBlackboxState(v) }),
-		denseConnectedStreets: copyFinalizationSlice(c, source.denseConnectedStreets, func(v *denseConnectedStreetWork) *denseConnectedStreetWork {
-			return copyFinalizationPointer(c, v, func(v denseConnectedStreetWork) denseConnectedStreetWork { return c.buildDenseConnectedStreetWork(v) })
-		}),
-		all: copyFinalizationSlice(c, source.all, func(v *placed) *placed {
-			return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
-		}),
-		machineLines: copyFinalizationSlice(c, source.machineLines, func(v *line) *line { return copyFinalizationPointer(c, v, func(v line) line { return c.buildLine(v) }) }),
-		setting:      c.buildSetting(source.setting),
-		flowGraph:    copyFinalizationPointer(c, source.flowGraph, func(v quant.FlowGraph) quant.FlowGraph { return c.quantFlowGraph(v) }),
-		transportRoutes: copyFinalizationSlice(c, source.transportRoutes, func(v *transportRoute) *transportRoute {
-			return copyFinalizationPointer(c, v, func(v transportRoute) transportRoute { return c.buildTransportRoute(v) })
-		}),
-		machineRecycles: copyFinalizationSlice(c, source.machineRecycles, func(v *machineRecycle) *machineRecycle {
-			return copyFinalizationPointer(c, v, func(v machineRecycle) machineRecycle { return c.buildMachineRecycle(v) })
-		}),
-		logistics:        copyFinalizationPointer(c, source.logistics, func(v LogisticsSummary) LogisticsSummary { return c.buildLogisticsSummary(v) }),
-		stationLinks:     copyFinalizationSlice(c, source.stationLinks, func(v stationTransportLink) stationTransportLink { return c.buildStationTransportLink(v) }),
-		stationLeftovers: copyFinalizationSlice(c, source.stationLeftovers, func(v stationLeftoverReturn) stationLeftoverReturn { return c.buildStationLeftoverReturn(v) }),
-		flyEndpoints: copyFinalizationSlice(c, source.flyEndpoints, func(v *flyTransportEndpoint) *flyTransportEndpoint {
-			return copyFinalizationPointer(c, v, func(v flyTransportEndpoint) flyTransportEndpoint { return c.buildFlyTransportEndpoint(v) })
-		}),
-		busLinks:  copyFinalizationSlice(c, source.busLinks, func(v busTransportLink) busTransportLink { return c.buildBusTransportLink(v) }),
-		busLayers: copyFinalizationMap(c, source.busLayers, func(v int) int { return v }, func(v int) int { return v }),
-		busLayerBelts: copyFinalizationMap(c, source.busLayerBelts, func(v int) int { return v }, func(v []*placed) []*placed {
-			return copyFinalizationSlice(c, v, func(v *placed) *placed {
-				return copyFinalizationPointer(c, v, func(v placed) placed { return c.buildPlaced(v) })
-			})
-		}),
-		busFabric: copyFinalizationSlice(c, source.busFabric, func(v *busFabricRoute) *busFabricRoute {
-			return copyFinalizationPointer(c, v, func(v busFabricRoute) busFabricRoute { return c.buildBusFabricRoute(v) })
-		}),
-	}
-	result.policy = cloneAssemblyPolicy(source.policy)
-	if source.directBoundary {
-		result.directBoundaryUnits = finalizationBoundaryMarker
-	}
-	return result
+	// 与冻结入口共用唯一的证据字段集合。两侧浅视图仅作类型转换，中间复制仍隔离全部可变引用。
+	return captureFinalizationEvidence(source.cloneSource(), c).cloneSource()
 }
 
 // quantItemRate 职责：复制ItemRate的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
@@ -1355,6 +1304,11 @@ func (c *finalizationCloner) buildSearchCandidateDiagnostic(v SearchCandidateDia
 // buildLogisticsSummary 职责：复制LogisticsSummary的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) buildLogisticsSummary(v LogisticsSummary) LogisticsSummary {
 	out := v
+	out.InputShares = copyFinalizationSlice(c, v.InputShares, func(a InputShare) InputShare {
+		n := a.RatePerMinuteExact
+		c.bytes += int64(len(n.Numerator) + len(n.Denominator) + len(n.Decimal))
+		return a
+	})
 	out.FlowGraphDigest = c.copyString(v.FlowGraphDigest)
 	out.PacketBelts = copyFinalizationSlice(c, v.PacketBelts, c.buildPacketBeltLoad)
 	out.Lanes = copyFinalizationSlice(c, v.Lanes, func(v TransportLane) TransportLane { return c.buildTransportLane(v) })
@@ -1894,44 +1848,6 @@ func (c *finalizationCloner) blueprintDocument(v blueprint.Document) blueprint.D
 	return out
 }
 
-// quantDatasetInfo 职责：复制DatasetInfo的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
-func (c *finalizationCloner) quantDatasetInfo(v quant.DatasetInfo) quant.DatasetInfo {
-	out := v
-	out.Key = c.copyString(v.Key)
-	out.Name = c.copyString(v.Name)
-	out.GameVersion = c.copyString(v.GameVersion)
-	out.DataVersion = c.copyString(v.DataVersion)
-	return out
-}
-
-// quantItem 职责：复制Item的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
-func (c *finalizationCloner) quantItem(v quant.Item) quant.Item {
-	out := v
-	out.Name = c.copyString(v.Name)
-	return out
-}
-
-// quantDataset 职责：复制Dataset的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
-func (c *finalizationCloner) quantDataset(v quant.Dataset) quant.Dataset {
-	out := v
-	out.Info = c.quantDatasetInfo(v.Info)
-	out.ExactItems = maps.Clone(v.ExactItems)
-	out.ExactRecipes = copyFinalizationMap(c, v.ExactRecipes, func(i int) int { return i }, func(v quant.ExactRecipeNumbers) quant.ExactRecipeNumbers {
-		v.ItemCounts = slices.Clone(v.ItemCounts)
-		v.ResultCounts = slices.Clone(v.ResultCounts)
-		return v
-	})
-	out.Items = copyFinalizationSlice(c, v.Items, func(v quant.Item) quant.Item { return c.quantItem(v) })
-	out.Recipes = copyFinalizationSlice(c, v.Recipes, func(v quant.Recipe) quant.Recipe { return c.quantRecipe(v) })
-	out.ByID = copyFinalizationMap(c, v.ByID, func(v int) int { return v }, func(v quant.Item) quant.Item { return c.quantItem(v) })
-	out.ByName = copyFinalizationMap(c, v.ByName, func(v string) string { return c.copyString(v) }, func(v quant.Item) quant.Item { return c.quantItem(v) })
-	out.RecipeByID = copyFinalizationMap(c, v.RecipeByID, func(v int) int { return v }, func(v int) int { return v })
-	out.Choices = copyFinalizationMap(c, v.Choices, func(v string) string { return c.copyString(v) }, func(v []int) []int { return copyFinalizationSlice(c, v, func(v int) int { return v }) })
-	out.ExternalOnly = copyFinalizationMap(c, v.ExternalOnly, func(v string) string { return c.copyString(v) }, func(v bool) bool { return v })
-	out.Order = copyFinalizationSlice(c, v.Order, func(v string) string { return c.copyString(v) })
-	return out
-}
-
 // previewBuilding 职责：复制Building的可变字段；使用：冻结及临时校验视图；边界：保留图内身份，不与源共享参数或集合。
 func (c *finalizationCloner) previewBuilding(v preview.Building) preview.Building {
 	out := v
@@ -2032,21 +1948,33 @@ func (c *finalizationCloner) cloneRate(r materialRate) materialRate {
 	if r == nil {
 		return nil
 	}
-	if old, ok := c.pointers[r]; ok {
-		return old.(materialRate)
+	if old := c.rates[r]; old != nil {
+		return old
+	}
+	if c.rates == nil {
+		c.rates = make(map[materialRate]materialRate)
 	}
 	dst := exact.Clone(r)
-	c.pointers[r] = dst
+	c.rates[r] = dst
 	c.bytes += int64(96 + (r.Num().BitLen()+7)/8 + (r.Denom().BitLen()+7)/8)
 	return dst
 }
 
 // quantExactNumber 职责：隔离量化无损 DTO。使用：实体证明与报告冻结。边界：三段字符串仅共享不可变内容，纳入保留量。
 func (c *finalizationCloner) quantExactNumber(n *quant.ExactNumber) *quant.ExactNumber {
-	return copyFinalizationPointer(c, n, func(v quant.ExactNumber) quant.ExactNumber {
-		c.bytes += int64(len(v.Numerator) + len(v.Denominator) + len(v.Decimal))
-		return v
-	})
+	if n == nil {
+		return nil
+	}
+	if old := c.numbers[n]; old != nil {
+		return old
+	}
+	if c.numbers == nil {
+		c.numbers = make(map[*quant.ExactNumber]*quant.ExactNumber)
+	}
+	dst := *n
+	c.numbers[n] = &dst
+	c.bytes += int64(unsafe.Sizeof(dst)) + 64 + int64(len(n.Numerator)+len(n.Denominator)+len(n.Decimal))
+	return &dst
 }
 
 // statisticsNumber 职责：复制共享统计 DTO 的精确指针。使用：量化与蓝图增补后的报表。边界：未知值保持 nil。

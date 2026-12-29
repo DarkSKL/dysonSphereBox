@@ -34,7 +34,8 @@ func (b *builder) appendReferenceThirdPort(l *line, anchors []float64, bandY, le
 	if !input {
 		portY = l.outputs[0][0].a.y + 3
 	}
-	points, err := b.referenceThirdTrack(l, referenceTrackPoints(anchors, bandY, height, portY, left, right))
+	// 半格错开外沿转入列，避免第三物料从地面穿过另外两轨的真实接头。
+	points, err := b.referenceThirdTrack(l, referenceTrackPoints(anchors, bandY, height, portY, left, right, .5, false))
 	if err != nil {
 		return err
 	}
@@ -160,7 +161,8 @@ func (b *builder) appendReferenceThirdPort(l *line, anchors []float64, bandY, le
 	return nil
 }
 
-// referenceThirdTrack 职责：给第三轨节点寻找不会被原版位置桶合并的相位；使用：独立多物料低层带；边界：只在有限横向窗口调整节点，保留首尾整数端口与每段连接距离。
+// referenceThirdTrack 职责：在原有两轨之间为第三轨寻找独立节点位置。
+// 使用：沿机排微调采样间隔。边界：换轨列、转角和首尾接头固定，不能通过删掉转角或斜接规避带距校验。
 func (b *builder) referenceThirdTrack(l *line, source []vector) ([]vector, error) {
 	foreign := append(append([]*placed(nil), l.inputs[0]...), l.outputs[0]...)
 	sort.Slice(foreign, func(i, j int) bool { return foreign[i].a.x < foreign[j].a.x })
@@ -180,22 +182,27 @@ func (b *builder) referenceThirdTrack(l *line, source []vector) ([]vector, error
 		if err := b.checkGeneration("密铺第三轨节点相位"); err != nil {
 			return nil, err
 		}
+		// 只有相邻两边都沿机排的节点可平移，换轨列的首末点也需要固定。
+		fixed := index == 0 || index == len(source)-1 || source[index-1].y != point.y || source[index+1].y != point.y
 		found := false
 		for step := 0; step <= 320; step++ {
 			candidate := point
-			if index != 0 && index != len(source)-1 {
+			if step > 0 {
+				if fixed {
+					break
+				}
 				sign := 1.
 				if step%2 == 1 {
 					sign = -1
 				}
 				candidate.x += sign * float64((step+1)/2) * .005
-			} else if step > 0 {
-				break
 			}
 			if len(points) > 0 {
 				previous := points[len(points)-1]
 				distance := math.Sqrt(math.Pow((candidate.x-previous.x)*planarGridLength, 2) + math.Pow((candidate.y-previous.y)*planarGridLength, 2) + math.Pow((candidate.z-previous.z)*1.3333333, 2))
-				if candidate.x <= previous.x+.01 || distance < .35 || distance > 2.15 {
+				along := candidate.y == previous.y && candidate.x > previous.x+.01
+				across := candidate.x == previous.x && candidate.y != previous.y
+				if !along && !across || distance < .35 || distance > 2.15 {
 					continue
 				}
 			}
@@ -205,7 +212,7 @@ func (b *builder) referenceThirdTrack(l *line, source []vector) ([]vector, error
 				break
 			}
 		}
-		if !found && (index == 0 || index == len(source)-1) {
+		if !found && fixed {
 			return nil, &blueprint.Error{Code: "GEN_E_DENSITY_PORT", Message: "第三物料轨道无法保持独立节点与安全接线距离"}
 		}
 	}

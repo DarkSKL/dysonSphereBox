@@ -924,7 +924,65 @@ export namespace build {
 		    return a;
 		}
 	}
+	export class InputShare {
+	    itemId: number;
+	    portCount: number;
+	    ratePerMinute: number;
+	    ratePerMinuteExact: quant.ExactNumber;
+	
+	    static createFrom(source: any = {}) {
+	        return new InputShare(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.itemId = source["itemId"];
+	        this.portCount = source["portCount"];
+	        this.ratePerMinute = source["ratePerMinute"];
+	        this.ratePerMinuteExact = this.convertValues(source["ratePerMinuteExact"], quant.ExactNumber);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class LayoutMetrics {
+	    beltGeometryMeasured?: boolean;
+	    beltAxisMeasured?: boolean;
+	    beltDiagonalEdges?: number;
+	    beltDiagonalGrid?: number;
+	    beltDiagonalRuns?: number;
+	    beltDiagonalLongest?: number;
+	    beltDiagonalIndex?: number;
+	    beltNarrowReturns?: number;
+	    beltReturnIndex?: number;
+	    beltReversalIndex?: number;
+	    beltContactIndex?: number;
+	    beltContactPeer?: number;
+	    beltAccessTurns?: number;
+	    beltAccessDetourGrid?: number;
+	    beltCrossings?: number;
+	    beltVerticalContacts?: number;
+	    beltOverlapGrid?: number;
+	    beltTurns?: number;
+	    beltTightTurns?: number;
+	    beltReversals?: number;
+	    beltLifts?: number;
+	    beltLiftReversals?: number;
 	    beltCount: number;
 	    totalBeltLengthMeters: number;
 	    envelopeArea: number;
@@ -948,6 +1006,28 @@ export namespace build {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.beltGeometryMeasured = source["beltGeometryMeasured"];
+	        this.beltAxisMeasured = source["beltAxisMeasured"];
+	        this.beltDiagonalEdges = source["beltDiagonalEdges"];
+	        this.beltDiagonalGrid = source["beltDiagonalGrid"];
+	        this.beltDiagonalRuns = source["beltDiagonalRuns"];
+	        this.beltDiagonalLongest = source["beltDiagonalLongest"];
+	        this.beltDiagonalIndex = source["beltDiagonalIndex"];
+	        this.beltNarrowReturns = source["beltNarrowReturns"];
+	        this.beltReturnIndex = source["beltReturnIndex"];
+	        this.beltReversalIndex = source["beltReversalIndex"];
+	        this.beltContactIndex = source["beltContactIndex"];
+	        this.beltContactPeer = source["beltContactPeer"];
+	        this.beltAccessTurns = source["beltAccessTurns"];
+	        this.beltAccessDetourGrid = source["beltAccessDetourGrid"];
+	        this.beltCrossings = source["beltCrossings"];
+	        this.beltVerticalContacts = source["beltVerticalContacts"];
+	        this.beltOverlapGrid = source["beltOverlapGrid"];
+	        this.beltTurns = source["beltTurns"];
+	        this.beltTightTurns = source["beltTightTurns"];
+	        this.beltReversals = source["beltReversals"];
+	        this.beltLifts = source["beltLifts"];
+	        this.beltLiftReversals = source["beltLiftReversals"];
 	        this.beltCount = source["beltCount"];
 	        this.totalBeltLengthMeters = source["totalBeltLengthMeters"];
 	        this.envelopeArea = source["envelopeArea"];
@@ -1161,6 +1241,7 @@ export namespace build {
 		}
 	}
 	export class LogisticsSummary {
+	    inputShares?: InputShare[];
 	    packetBelts?: PacketBeltLoad[];
 	    flowGraphDigest: string;
 	    beltLevel: number;
@@ -1179,6 +1260,7 @@ export namespace build {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.inputShares = this.convertValues(source["inputShares"], InputShare);
 	        this.packetBelts = this.convertValues(source["packetBelts"], PacketBeltLoad);
 	        this.flowGraphDigest = source["flowGraphDigest"];
 	        this.beltLevel = source["beltLevel"];
@@ -1338,6 +1420,9 @@ export namespace build {
 	    maxMachineInALine: number;
 	    beltLv: number;
 	    inserterLv: number;
+	    disableVerticalBelts?: boolean;
+	    lockTransportLevels?: boolean;
+	    economizeTransport?: boolean;
 	    maxLays: number;
 	    needPower?: boolean;
 	    enableFlowMonitor: boolean;
@@ -1373,6 +1458,9 @@ export namespace build {
 	        this.maxMachineInALine = source["maxMachineInALine"];
 	        this.beltLv = source["beltLv"];
 	        this.inserterLv = source["inserterLv"];
+	        this.disableVerticalBelts = source["disableVerticalBelts"];
+	        this.lockTransportLevels = source["lockTransportLevels"];
+	        this.economizeTransport = source["economizeTransport"];
 	        this.maxLays = source["maxLays"];
 	        this.needPower = source["needPower"];
 	        this.enableFlowMonitor = source["enableFlowMonitor"];
@@ -15514,14 +15602,14 @@ export namespace updates {
 export namespace workflowjournal {
 	
 	export class NodeDescription {
-	    source: string;
+	    source?: string;
 	    schemaID?: string;
 	    control?: Record<string, any>;
 	    path: string;
 	    parentPath?: string;
 	    id: string;
-	    type: string;
-	    relation: string;
+	    type?: string;
+	    relation?: string;
 	    tool?: string;
 	    call?: string;
 	    children?: string[];
@@ -15578,6 +15666,8 @@ export namespace workflowjournal {
 	    id: string;
 	    fingerprint: string;
 	    nodes: NodeDescription[];
+	    templates?: NodeDescription[];
+	    templateIndices?: number[];
 	
 	    static createFrom(source: any = {}) {
 	        return new PlanDescription(source);
@@ -15589,6 +15679,8 @@ export namespace workflowjournal {
 	        this.id = source["id"];
 	        this.fingerprint = source["fingerprint"];
 	        this.nodes = this.convertValues(source["nodes"], NodeDescription);
+	        this.templates = this.convertValues(source["templates"], NodeDescription);
+	        this.templateIndices = source["templateIndices"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

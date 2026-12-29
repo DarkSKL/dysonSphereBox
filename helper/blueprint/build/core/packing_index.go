@@ -69,9 +69,14 @@ type packingIndex struct {
 
 // fits 职责：查询一条轮廓是否可平移到指定位置；使用：有界候选选择；边界：不把失败候选写入占位索引。
 func (packing *packingIndex) fits(ctx context.Context, contour packingContour, dx, dy float64) bool {
+	return packing.fitsUntilDone(ctx.Done(), contour, dx, dy)
+}
+
+// fitsUntilDone 职责：复用同一轮装箱的取消信号。使用：调用方在各候选位置外提取当前 ctx.Done()。边界：原逐形状取消检查、桶顺序和精确窄相位均保留。
+func (packing *packingIndex) fitsUntilDone(done <-chan struct{}, contour packingContour, dx, dy float64) bool {
 	delta := placement.Vector{dx * planarGridLength, 0, dy * planarGridLength}
 	for i := range contour.shapes {
-		if ctx.Err() != nil {
+		if generationCancelled(done) {
 			return false
 		}
 		source := &contour.shapes[i]
@@ -96,6 +101,9 @@ func (packing *packingIndex) fits(ctx context.Context, contour packingContour, d
 		var denseMask denseShapeClass
 		if packing.dense {
 			denseMask = denseShapeQueryMask(denseShapeKind(source.kind))
+			if source.reserveTrack {
+				denseMask |= denseShapeBelt
+			}
 		}
 		// 每个空间桶只查一次；有潜在冲突类别命中时才构造完整窄相位用形状。
 		for x := cells.low[0]; x <= cells.high[0]; x++ {

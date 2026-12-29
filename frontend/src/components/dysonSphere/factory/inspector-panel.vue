@@ -88,6 +88,13 @@ const merges = [{label: '纵向单列', value: 1, icon: ''}, {label: '按宽度�
 
 // 说明：仅行星内/星际物流塔模式生效；默认 1 层（未升级、无角标），每次点击依次切至 2 → 3 → 4 → 1 层。
 const stationPilerDisabled = computed(() => props.w.mode !== 3 && props.w.mode !== 4)
+// 仅单层、无中转缓存的配置支持满载降档。切换设置只暂停省料，保留原先选择。
+const economyBlocked = computed(() => {
+  if (props.w.layout.lockTransportLevels) return '请先解除锁定'
+  if (props.w.layout.enableIntermediateBuffer) return '中转缓存已启用'
+  if (!stationPilerDisabled.value && props.w.layout.stationInputPilerLevel > 1) return '仅支持单层运输'
+  return ''
+})
 const stationPilerLevel = computed(() => {
   const raw = Math.trunc(props.w.layout.stationInputPilerLevel || 1)
   return raw >= 2 && raw <= 4 ? raw : 1
@@ -1150,6 +1157,31 @@ const importedRows = computed(() => {
                 </button>
               </div>
             </div>
+          </div>
+
+          <div v-if="w.blueprintEnabled" class="switch-row" title="锁定后，传送带和分拣器都不会超过所选等级。运力不足时可能无法生成蓝图。">
+            <span>锁定档位<small>{{ w.layout.lockTransportLevels ? '不允许升档' : '允许按需升档' }}</small></span>
+            <n-switch v-model:value="w.layout.lockTransportLevels" size="small" aria-label="锁定传送带和分拣器档位" />
+          </div>
+          <div v-if="w.blueprintEnabled" class="switch-row" title="按机器满载需求和计划外部接口复核。允许部分带和分拣器低于所选档位，瓶颈处仍可能升档。">
+            <span>节省用料<small>{{ economyBlocked || '按满载需求尝试降档' }}</small></span>
+            <n-switch
+              :value="!economyBlocked && w.layout.economizeTransport"
+              :disabled="Boolean(economyBlocked)"
+              size="small"
+              aria-label="允许传送带和分拣器降档省料"
+              @update:value="value => w.layout.economizeTransport = value"
+            />
+          </div>
+
+          <!-- ~ 传送带坡度限制 -->
+          <!-- * 说明：为尚未解锁超级磁场发生器的玩家保留可建的坡度。 -->
+          <!-- * 交互：切换后按新限制重新生成，悬停可查看空间代价。 -->
+          <!-- * 依赖：工作台布局设置与方案码共用 disableVerticalBelts。 -->
+          <!-- * 边界：仅在蓝图模式显示，独立于档位、供料方式和布局密度。 -->
+          <div v-if="w.blueprintEnabled" class="switch-row" title="未解锁超级磁场发生器（超级磁场环）时开启。禁用垂直带和过陡坡道，可能需要更多空间。">
+            <span>限制传送带坡度<small>{{ w.layout.disableVerticalBelts ? '禁用垂直带和陡坡' : '允许垂直带' }}</small></span>
+            <n-switch v-model:value="w.layout.disableVerticalBelts" size="small" aria-label="限制传送带坡度" aria-description="未解锁超级磁场发生器时开启。禁用垂直带和过陡坡道，可能需要更多空间。" />
           </div>
 
           <!-- 全局增产剂 -->

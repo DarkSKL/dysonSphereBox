@@ -28,7 +28,6 @@ type assemblySnapshotData struct {
 	zones                  []Zone
 	zoneRanges             []zoneRange
 	surfaceBlocks          []surfaceBlockRange
-	flyLayoutBlocks        []surfaceBlockRange
 	denseStreetRoutes      []*transportRoute
 	surfaceBusEncoding     *surfaceEncoding
 	connectedPowerEncoding *surfaceEncoding
@@ -49,6 +48,8 @@ type GeometryDraft struct{ data *geometryDraftData }
 
 // geometryDraftData 职责：持有单一版本的几何内容；使用：下一步独占恢复；边界：records与实体指针关系使用同一克隆器保持内部身份。
 type geometryDraftData struct {
+	// refinement 职责：绑定已定稿图局部精修的来源。使用：测量范围后重新冻结。边界：普通装配始终为空。
+	refinement   TransportRefinement
 	assembly     AssemblySnapshot
 	phase        geometryPhase
 	surface      *surfaceEncoding
@@ -139,7 +140,7 @@ func captureAssemblyData(b *builder, req Request, catalog geometryCatalog, value
 		models: b.models, warnings: copyFinalizationSlice(c, b.warnings, c.copyString),
 		coaterLinks: copyFinalizationMap(c, b.coaterLinks, func(v int) int { return v }, func(values []*placed) []*placed { return clonePlacedSlice(c, values) }),
 		zones:       copyFinalizationSlice(c, b.zones, c.buildZone), zoneRanges: copyFinalizationSlice(c, b.zoneRanges, func(v zoneRange) zoneRange { return v }),
-		surfaceBlocks: copyFinalizationSlice(c, b.surfaceBlocks, func(v surfaceBlockRange) surfaceBlockRange { return v }), flyLayoutBlocks: copyFinalizationSlice(c, b.flyLayoutBlocks, func(v surfaceBlockRange) surfaceBlockRange { return v }),
+		surfaceBlocks:      copyFinalizationSlice(c, b.surfaceBlocks, func(v surfaceBlockRange) surfaceBlockRange { return v }),
 		denseStreetRoutes:  copyFinalizationSlice(c, b.denseStreetRoutes, func(v *transportRoute) *transportRoute { return copyFinalizationPointer(c, v, c.buildTransportRoute) }),
 		surfaceBusEncoding: copyFinalizationPointer(c, b.surfaceBusEncoding, c.buildSurfaceEncoding), connectedPowerEncoding: copyFinalizationPointer(c, b.connectedPowerEncoding, c.buildSurfaceEncoding),
 		connectedBestObjective: copyFinalizationPointer(c, b.connectedBestObjective, c.buildLayoutMetrics), preview: b.preview,
@@ -177,7 +178,6 @@ func (data *assemblySnapshotData) restoreAssembly(ctx context.Context, c *finali
 	b.zones = copyFinalizationSlice(c, data.zones, c.buildZone)
 	b.zoneRanges = copyFinalizationSlice(c, data.zoneRanges, func(v zoneRange) zoneRange { return v })
 	b.surfaceBlocks = copyFinalizationSlice(c, data.surfaceBlocks, func(v surfaceBlockRange) surfaceBlockRange { return v })
-	b.flyLayoutBlocks = copyFinalizationSlice(c, data.flyLayoutBlocks, func(v surfaceBlockRange) surfaceBlockRange { return v })
 	b.denseStreetRoutes = copyFinalizationSlice(c, data.denseStreetRoutes, func(v *transportRoute) *transportRoute { return copyFinalizationPointer(c, v, c.buildTransportRoute) })
 	b.surfaceBusEncoding = copyFinalizationPointer(c, data.surfaceBusEncoding, c.buildSurfaceEncoding)
 	b.connectedPowerEncoding = copyFinalizationPointer(c, data.connectedPowerEncoding, c.buildSurfaceEncoding)

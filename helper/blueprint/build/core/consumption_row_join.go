@@ -232,7 +232,7 @@ func (b *builder) tryConsumptionJoinWithPhase(ctx context.Context, a, c denseSpa
 			points[k] = vector{join.start.a.x + float64(k)*dir.x, join.start.a.y + float64(k)*dir.y, join.start.a.z}
 		}
 		points[steps] = join.end.a
-		env := transportEnvironment{densePorts: index}
+		env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 		if !env.densePathClear(points, join.start, join.end) {
 			current.restore(local)
 			continue

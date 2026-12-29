@@ -149,7 +149,7 @@ func (b *builder) routeDenseStationAccessories(ctx context.Context, env *transpo
 			link.path = path
 			for _, node := range middle {
 				env.densePorts.addNode(node)
-				blockDenseBeltNode(env.blocked, node.a)
+				env.blockDenseBeltNode(node.a)
 				env.beltCorridors[beltColumn(node.a)] = true
 			}
 			env.version++

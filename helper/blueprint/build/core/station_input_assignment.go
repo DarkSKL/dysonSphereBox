@@ -94,7 +94,7 @@ func (b *builder) assignStationInputPorts(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		physical = &transportEnvironment{densePorts: index}
+		physical = &transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 	}
 	for _, tower := range towers {
 		if err := ctx.Err(); err != nil {

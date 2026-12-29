@@ -205,7 +205,7 @@ func (t *toolset) PreparePacking(ctx context.Context, step *workflow.StepContext
 					short.ProductionPacking = core.ProductionPackingOptions{CompactFlyCells: true, ShortBelts: !variant.Street}
 					variants = append(variants, short)
 				}
-				if !variant.Street {
+				if !variant.Street && !variant.ProductionPacking.LocalSupplyCells {
 					cell := variant
 					cell.ProductionPacking.LocalSupplyCells = true
 					variants = append(variants, cell)
@@ -309,7 +309,7 @@ func packingSpecProvider[T any](a artifacts, name string, bind func(packingSpec,
 				if seed.Station != nil {
 					options = seed.Station.ProductionPacking
 				}
-				if options.MatchInputs && !options.PairedRows && !options.LocalSupplyCells && !options.GroupConnectedUnits && !base.Verified.HasInterchangeableFeeds() {
+				if options.MatchInputs && !options.PairedRows && !options.LocalSupplyCells && (!options.GroupConnectedUnits || options.ConveyorPlan != 0) && !base.Verified.HasInterchangeableFeeds() {
 					continue
 				}
 				if seed.Options.GroupConnectedUnits {
@@ -372,6 +372,7 @@ func (t *toolset) AssemblePacking(ctx context.Context, step *workflow.StepContex
 		choice.Connected = seed
 		choice.Connected.ProductionPacking = spec.Options
 		if err = recordSpecification(step, choice.Family, choice.Connected); err == nil {
+			ctx = core.WithConnectedLayoutLimit(ctx, currentLayoutCeiling(ctx), args.MaximumEnvelopeArea)
 			assembly, err = core.AssembleConnectedCandidate(ctx, input, choice.Connected)
 		}
 	case "distributor":

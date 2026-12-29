@@ -1,79 +1,49 @@
 package build
 
-// 文件职责：从实际带间连接度量跨机排的连续斜带；使用：超密度物流塔候选择优；边界：不改变路由，不跨区域拼接局部坐标。
+// 文件职责：在最终有向带链上一次统计偏轴边和延伸段。
+// 使用：与来向、取放口、合流共用实体索引，不按工艺线重复扫描。边界：每条厂区内的物理边只处理一次，纯升降、分拣器和跨区接线不参与。
 
-import (
-	"math"
+import "math"
 
-	"DysonSphereBox/helper/blueprint"
-)
-
-// stationDiagonalRuns 职责：统计与两个网格轴偏差均至少十度、连续长度达到八格的斜向主线；使用：终检后比较塔布局；边界：短口、汇流和超过五度的转向分开计量，跨层采用平面投影。
-func stationDiagonalRuns(records []blueprint.Building) int {
-	// 正数是唯一入带的数组下标加一，负数表示汇流。一条物理带不因多条规范物料路径而重复计算。
-	previous := make([]int32, len(records))
-	for i := range records {
-		r := &records[i]
-		j := int(r.OutputObjIdx)
-		if !surfaceIsBelt(r.ItemID) || j < 0 || j >= len(records) || !surfaceIsBelt(records[j].ItemID) || r.AreaIndex != records[j].AreaIndex {
-			continue
-		}
-		if previous[j] == 0 {
-			previous[j] = int32(i + 1)
-		} else {
-			previous[j] = -1
-		}
-	}
-	count := 0
-	for i := range records {
-		d, diagonal := stationDiagonalEdge(records, i)
-		if !diagonal {
-			continue
-		}
-		if from := previous[i]; from > 0 {
-			if prior, ok := stationDiagonalEdge(records, int(from)-1); ok && stationBeltContinues(prior, d) {
-				continue
-			}
-		}
-		length := math.Hypot(d.x, d.y)
-		at := i
-		for length < 8 {
-			next := int(records[at].OutputObjIdx)
-			if previous[next] != int32(at+1) {
-				break
-			}
-			v, ok := stationDiagonalEdge(records, next)
-			if !ok || !stationBeltContinues(d, v) {
-				break
-			}
-			length += math.Hypot(v.x, v.y)
-			at, d = next, v
-		}
-		if length >= 8 {
-			count++
-		}
-	}
-	return count
+// diagonalRun 职责：保持同向偏轴段的起始方向和累计投影长度。使用：仅在一条物理链内复用。边界：合流处由调用方切断，避免逐段偏转累计成弧后仍记作直线。
+type diagonalRun struct {
+	first  vector
+	index  int
+	length float64
 }
 
-// stationDiagonalEdge 职责：读取同一区域内一条实际斜带的平面位移；使用：识别长直段；边界：不计建筑端口、纯升降和沿轴接驳。
-func stationDiagonalEdge(records []blueprint.Building, i int) (vector, bool) {
-	r := &records[i]
-	j := int(r.OutputObjIdx)
-	if !surfaceIsBelt(r.ItemID) || j < 0 || j >= len(records) {
-		return vector{}, false
-	}
-	to := &records[j]
-	if !surfaceIsBelt(to.ItemID) || r.AreaIndex != to.AreaIndex {
-		return vector{}, false
-	}
-	d := vector{x: float64(to.LocalOffset.X) - float64(r.LocalOffset.X), y: float64(to.LocalOffset.Y) - float64(r.LocalOffset.Y)}
-	ax, ay := math.Abs(d.x), math.Abs(d.y)
-	return d, min(ax, ay) > 0 && min(ax, ay) >= max(ax, ay)*math.Tan(10*math.Pi/180)
+// continues 职责：以首边为基准判断方向差是否在五度以内。使用：有向水平投影。边界：反向不合并，无需开方和反三角函数。
+func (r *diagonalRun) continues(step vector) bool {
+	a := r.first
+	dot := a.x*step.x + a.y*step.y
+	return dot > 0 && math.Abs(a.x*step.y-a.y*step.x) <= dot*math.Tan(5*math.Pi/180)
 }
 
-// stationBeltContinues 职责：判定两条实际出带是否沿同一方向延伸；使用：识别连续斜段；边界：允许五度内的落点误差，折返和直角均切断当前段。
-func stationBeltContinues(a, b vector) bool {
-	dot := a.x*b.x + a.y*b.y
-	return dot > 0 && math.Abs(a.x*b.y-a.y*b.x) <= dot*math.Tan(5*math.Pi/180)
+// measure 职责：统计轴线偏移、最长起点和至少两格的同向斜段数量。使用：带链复核与走线成本。边界：跨过阈值只计一次，等长保留遍历中先出现的起点，浮点误差容许万分之一格。
+func (r *diagonalRun) measure(a, b vector, index int, m *LayoutMetrics) {
+	bias := conveyorSkew(a, b)
+	if bias == 0 {
+		r.length = 0
+		return
+	}
+	d := vector{x: b.x - a.x, y: b.y - a.y}
+	span := math.Hypot(d.x, d.y)
+	if span <= 1e-4 {
+		r.length = 0
+		return
+	}
+	if r.length == 0 || !r.continues(d) {
+		r.first, r.index, r.length = d, index, 0
+	}
+	const corridor = 2 - 1e-4
+	if r.length < corridor && r.length+span >= corridor {
+		m.BeltDiagonalRuns++
+	}
+	r.length += span
+	if r.length > m.BeltDiagonalLongest {
+		m.BeltDiagonalIndex, m.BeltDiagonalLongest = r.index, r.length
+	}
+	m.BeltDiagonalEdges++
+	m.BeltDiagonalGrid += span
+	m.conveyorEffort += 2 * bias
 }

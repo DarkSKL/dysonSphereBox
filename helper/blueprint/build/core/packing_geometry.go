@@ -10,6 +10,8 @@ import (
 
 // packingShape 职责：保存候选机器行的真实静态盒、修正分拣器盒、带段和端口通道；使用：轮廓靠拢宽窄相位；边界：不裁小游戏碰撞体，不把包围盒重叠直接当作实体冲突。
 type packingShape struct {
+	// reserveTrack 表示本候选需保留既有带段的连续通道，不能只避让两端节点。
+	reserveTrack bool
 	// gridPort 职责：把连续位姿下的路由出口柱对齐到真正整数接驳点；使用：密铺微调；边界：不移动实际端口或偷改机器坐标。
 	gridPort bool
 	// denseClass 职责：缓存登记形状分类；使用：密铺空间桶过滤；边界：普通索引不依赖此位。

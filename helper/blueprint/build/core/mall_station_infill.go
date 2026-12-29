@@ -177,6 +177,8 @@ func (b *builder) connectInfillMallTower(ctx context.Context, config contract.St
 	}
 	var best *builder
 	bestScore := math.Inf(1)
+	var spans mallStationSpans
+	defer spans.edges.release()
 	for _, position := range positions[:min(32, len(positions))] {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -194,7 +196,7 @@ func (b *builder) connectInfillMallTower(ctx context.Context, config contract.St
 				if err := work.preparePeriodicStationPortsWithAssignment(ctx, config, position.point, networks, order, position.mask, assigned); err != nil {
 					continue
 				}
-				if err := work.routePeriodicNetworks(routeCtx, networks, order); err != nil {
+				if err := work.routePeriodicNetworksWithSpans(routeCtx, networks, order, &spans); err != nil {
 					continue
 				}
 				work.compactPeriodicTracks(ctx)
@@ -215,4 +217,41 @@ func (b *builder) connectInfillMallTower(ctx context.Context, config contract.St
 	}
 	*b = *best
 	return nil
+}
+
+// mallStationSpans 职责：保留同一物流塔试探的无权限静态边结果。使用：只在一组固定实体的候选之间串行移交；边界：不持有机器、端口、预留、分数接驳权限或动态带段。
+type mallStationSpans struct {
+	fixed []denseRouteStaticEntity
+	edges denseFractionalEdges
+}
+
+// lend 职责：核对实际静态模型序列后移交无权限边表。使用：候选为独立克隆，比较逐位坐标、朝向、型号和原型；边界：仅限同一平面密铺规则，身份相关的接驳权限不会写入该表。
+func (s *mallStationSpans) lend(b *builder, index *denseRoutePortIndex) bool {
+	if index.polarFrame != nil || index.strictBelts || index.boundary != nil || b.policy == nil || b.policy.density != densityDense || index.edges.half != nil || index.edges.other != nil {
+		return false
+	}
+	changed := false
+	n := 0
+	for _, p := range b.all {
+		if !denseRouteStaticObstacle(p) {
+			continue
+		}
+		item := denseRouteStaticSignature(p)
+		item.entity = nil
+		if n == len(s.fixed) {
+			s.fixed = append(s.fixed, item)
+			changed = true
+		} else if item != s.fixed[n] {
+			s.fixed[n] = item
+			changed = true
+		}
+		n++
+	}
+	if changed || n != len(s.fixed) {
+		s.fixed = s.fixed[:n]
+		clear(s.edges.half)
+		clear(s.edges.other)
+	}
+	index.edges = s.edges
+	return true
 }

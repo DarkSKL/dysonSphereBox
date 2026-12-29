@@ -25,7 +25,10 @@ func largeDistributorAssembly(ctx context.Context) (DistributorCandidateSpec, bo
 // largeDistributorField 职责：识别适用优先组的大型配送厂；使用：枚举及装配资格检查；边界：不插入极区或高纬小厂候选。
 func largeDistributorField(input *PreparedInput) bool {
 	req := input.request
-	if req.Mode != 2 || req.Plan.MachineCount < req.search.LargeLayoutThreshold || req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
+	if req.Mode != 2 || req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
+		return false
+	}
+	if req.Plan.MachineCount < req.search.LargeLayoutThreshold && !input.preferDistributorSupplyCells() {
 		return false
 	}
 	if req.Density == densityStandard {
@@ -99,6 +102,27 @@ func distributorRecoverySpecs(input *PreparedInput, options DistributorSearchOpt
 	return []DistributorCandidateSpec{spec}, nil
 }
 
+// distributorSupplyGroup 职责：标识追加的局部供给试装组。
+// 使用：保留旧主组的工序网派生资格。边界：只描述调度依赖，不决定几何或规则验收。
+const distributorSupplyGroup = "large-distributor-supply"
+
+// afterDistributorLead 职责：建立首项无解后的回退条件。
+// 使用：已有组紧跟新增的局部供给组时允许其任意真实失败触发。边界：旧组间的设施排除规则保持不变。
+func afterDistributorLead(group string) DistributorFallback {
+	fallback := distributorFallback([]string{group})
+	if group == distributorSupplyGroup || group == distributorDeliveryGroup {
+		fallback.ExcludedFailureCode = ""
+	}
+	return fallback
+}
+
+// originalDistributorPrimary 职责：识别新增供给首项前已有的主组。
+// 使用：仅为原主组派生完整工序网。边界：不提升原本就有依赖的街道或地面备用组。
+func originalDistributorPrimary(spec DistributorCandidateSpec) bool {
+	after := spec.Fallback.AfterGroups
+	return len(after) == 0 || len(after) == 1 && after[0] == distributorSupplyGroup
+}
+
 // prioritizeLargeDistributor 职责：先试有限的大厂独立机排，失败时恢复原组；使用：候选规格验证前；边界：仅启用现有密度的黑盒，不覆盖显式禁用的拓扑。
 func prioritizeLargeDistributor(input *PreparedInput, specs []DistributorCandidateSpec) []DistributorCandidateSpec {
 	if !largeDistributorField(input) {
@@ -113,18 +137,82 @@ func prioritizeLargeDistributor(input *PreparedInput, specs []DistributorCandida
 		if !lead.Ground {
 			lead.LatitudeFactor = .74
 		}
+		front := largeDistributorLeadingSpecs(input, lead, specs)
 		for i := range specs {
 			if len(specs[i].Fallback.AfterGroups) == 0 {
-				specs[i].Fallback = distributorFallback([]string{lead.GroupID})
+				specs[i].Fallback = afterDistributorLead(front[len(front)-1].GroupID)
 			}
 		}
-		return append(largeDistributorLeadingSpecs(input, lead, specs), specs...)
+		return append(front, specs...)
 	}
 	return specs
 }
 
-// largeDistributorLeadingSpecs 职责：优先试装监测产线已有的消费端排序；使用：大型普通配送；边界：只派生一项紧凑规格，失败后用带投影余量的地面方案。
+// preferDistributorSupplyCells 职责：识别需要多带并行供料的单工序密铺大厂。
+// 使用：原生窗口顺序和地面机排首项共享条件。边界：只使用允许扩带的赤道中心，不改变配方、带宽或选区。
+func (input *PreparedInput) preferDistributorSupplyCells() bool {
+	req := input.request
+	if req.Mode != 2 || req.Density != densityDense || req.SurfaceLayout == nil || !req.SurfaceLayout.ExpandAdjacent ||
+		req.SurfaceLayout.Mode == "planar" || req.search == nil || len(req.productions) != 1 ||
+		len(req.search.NativeWindowRows) == 0 || denseAdjacentIdealRows(input.nativeWorkload) < req.search.NativeWindowRows[0] {
+		return false
+	}
+	selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
+	// 每股并行原料至少多出一个带入口。按最大单物料的最少入口数估算装配负担，
+	// 不改变真实机器数，不用几何估值证明容量或淘汰其它候选。
+	missing := req.search.LargeLayoutThreshold - req.Plan.MachineCount
+	return ok && selection.tier == 1 && selection.position == "center" && parallelFactoryImportsAtLeast(req, missing)
+}
+
+// distributorDeliveryGroup 职责：单独调度出货箱随供给机排落位的策略。
+// 使用：与独立出货箱分组区分。边界：保留原有供给单元及全局接线作为后续回退。
+const distributorDeliveryGroup = "large-distributor-delivery"
+
+// preferDeliveryDocks 职责：估算同一目标持续占用的满带出口是否挤占首个纬向窗口。
+// 使用：单工序地面供给候选，每个入口与出口各按一格通行宽度估算。
+// 边界：只影响策略顺序，不跨物料合并，不读取尚未落位的机排几何。
+func (input *PreparedInput) preferDeliveryDocks() bool {
+	if input.graph == nil || input.request.search == nil || len(input.request.search.NativeWindowRows) == 0 {
+		return false
+	}
+	belt, err := transport.BeltCapacityRat(input.request.Setting.BeltLv)
+	if err != nil {
+		return false
+	}
+	lanes := (input.request.search.NativeWindowRows[0] + 1) / 2
+	limit := exact.Mul(belt, exact.Int(int64(lanes-1)))
+	for _, edge := range input.graph.Edges {
+		if edge.FlowKind != "target-output" {
+			continue
+		}
+		rate, err := quant.FlowEdgeExactRate(edge)
+		if err == nil && exact.Cmp(rate, limit) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// largeDistributorLeadingSpecs 职责：为并行供料的密铺大厂派生局部单元，为普通监测产线派生消费端排序。
+// 使用：只在旧大厂优先组之前试装。边界：先过装配、全规则和形状校验，未通过仍使用原地面机排及其完整回退链。
 func largeDistributorLeadingSpecs(input *PreparedInput, lead DistributorCandidateSpec, specs []DistributorCandidateSpec) []DistributorCandidateSpec {
+	if lead.Topology == DistributorDenseBlackbox && input.preferDistributorSupplyCells() {
+		local := lead
+		local.GroupID = distributorSupplyGroup
+		local.ProductionPacking.LocalSupplyCells = true
+		if input.request.Plan.MachineCount < input.request.search.LargeLayoutThreshold {
+			// 仅因多带入口达到门槛时，首项失败直接恢复原主组。
+			return []DistributorCandidateSpec{local}
+		}
+		lead.Fallback = afterDistributorLead(local.GroupID)
+		if input.preferDeliveryDocks() {
+			dock := local
+			dock.GroupID = distributorDeliveryGroup
+			local.Fallback = afterDistributorLead(dock.GroupID)
+			return []DistributorCandidateSpec{dock, local, lead}
+		}
+		return []DistributorCandidateSpec{local, lead}
+	}
 	if lead.Topology == DistributorStandardField && input.request.Setting.EnableFlowMonitor {
 		for _, spec := range specs {
 			if spec.Topology == DistributorStandardField && spec.ConsumerFirst && !spec.RowPacking {

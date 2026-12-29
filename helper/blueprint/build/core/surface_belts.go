@@ -117,22 +117,22 @@ func (encoding *surfaceEncoding) validateBeltCrossings(ctx context.Context, reco
 
 // validateBeltCrossingsAtWorld 职责：共用已定位普通带段的精确交叉规则；使用：完整终检与原生单元落位预检；边界：调用方提供同序真实世界坐标，不能用端点距离代替段距离。
 func (encoding *surfaceEncoding) validateBeltCrossingsAtWorld(ctx context.Context, records []blueprint.Building, positions []vector) error {
+	done := ctx.Done()
 	var candidates, narrow uint64
 	defer func() { recordPerformanceCollision(ctx, "beltCrossings", candidates, narrow) }()
-	byIndex := make(map[int32]int, len(records))
-	for i, record := range records {
-		byIndex[record.Index] = i
-	}
-	index := ordinaryBeltSpanIndex{spans: make([]ordinaryBeltBounds, 0, len(records))}
-	for i, record := range records {
-		if ctx.Err() != nil {
+	links := encoding.recordLinks(records)
+	index := newOrdinaryCrossingIndex(positions, links.belts)
+	defer releaseOrdinaryCrossingIndex(index)
+	for i := range records {
+		record := &records[i]
+		if generationCancelled(done) {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "传送带交叉检查已取消或超时"}
 		}
 		if !surfaceIsBelt(record.ItemID) {
 			continue
 		}
 		j := i
-		if output, exists := byIndex[record.OutputObjIdx]; exists && surfaceIsBelt(records[output].ItemID) {
+		if output, exists := links.Lookup(record.OutputObjIdx); exists && surfaceIsBelt(records[output].ItemID) {
 			j = output
 		}
 		span := surfaceBeltSpan{indices: [2]int32{record.Index, records[j].Index}}

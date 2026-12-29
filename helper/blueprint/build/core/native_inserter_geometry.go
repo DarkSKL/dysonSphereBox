@@ -18,10 +18,11 @@ type nativeInserterGeometryStep struct {
 }
 
 // nativeInserterGeometries 职责：为逐值相同的有序盒序列分配同一编号；使用：构图前；边界：保留空盒、多个盒及每个原候选的位置，NaN 自然无法命中缓存。
-func nativeInserterGeometries(domain nativeInserterDomain) nativeInserterGeometrySet {
+// 只复用当前构图内的临时编号表，每个新域从空表开始，结果不持有表内键值。
+func nativeInserterGeometries(domain nativeInserterDomain, steps map[nativeInserterGeometryStep]int, groups map[int]int) nativeInserterGeometrySet {
 	result := nativeInserterGeometrySet{choices: make([]int, len(domain.choices))}
-	steps := make(map[nativeInserterGeometryStep]int)
-	groups := make(map[int]int)
+	clear(steps)
+	clear(groups)
 	for i := range domain.choices {
 		prefix := 0
 		for _, box := range domain.choices[i].boxes {

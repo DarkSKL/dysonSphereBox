@@ -10,8 +10,10 @@ var unavailableTransportPoint transportPathNode
 
 // transportSearchIndex 职责：保存当前搜索唯一的节点记录；使用：整数网格避免三浮点键的哈希和比较；边界：分数坐标或越界搜索整体回退，不能截断坐标合并节点。
 type transportSearchIndex struct {
-	integer map[uint64]*transportPathNode
-	general map[vector]*transportPathNode
+	// halfLevels 表示每层对应两个独立页槽，禁止高低相邻节点在取整时合并。
+	halfLevels bool
+	integer    map[uint64]*transportPathNode
+	general    map[vector]*transportPathNode
 	// pages 职责：按需分配有界整数网格页；使用：避免热点坐标哈希；边界：超大或分数网格仍用原索引。
 	pages []*[256]*transportPathNode
 	// pageGeneration,generation 职责：隔离连续搜索的已访问槽；使用：按需清页而非反复分配；边界：旧页在本轮首次写入前不可见。
@@ -23,16 +25,29 @@ type transportSearchIndex struct {
 
 // newTransportSearchIndex 职责：在起点和整个搜索域均可精确编码时选择整数键；使用：搜索开始前；边界：后续节点只由起点加减整数单位生成，非有限或过大边界使用原浮点键。
 func newTransportSearchIndex(start, low, high vector) transportSearchIndex {
+	return newTransportSearchGrid(start, low, high, false)
+}
+
+// newTransportSearchGrid 职责：按当前技术条件建立整层或半层页表。使用：为有界格网预留页目录。
+// 边界：超出页表容量时半层路径保留完整浮点键，六位高度仅用于常规格网。
+func newTransportSearchGrid(start, low, high vector, half bool) transportSearchIndex {
+	heightSteps := transportMaxHeight
+	if half {
+		start.z *= 2
+		heightSteps *= 2
+	}
 	within := func(v float64) bool { return !math.IsNaN(v) && v > -(1<<20) && v < (1<<20)-1 }
-	if denseIntegerNode(start) && within(start.x) && within(start.y) && start.z >= 0 && start.z <= transportMaxHeight && within(low.x) && within(high.x) && within(low.y) && within(high.y) {
+	if denseIntegerNode(start) && within(start.x) && within(start.y) && start.z >= 0 && start.z <= float64(heightSteps) && within(low.x) && within(high.x) && within(low.y) && within(high.y) {
 		minX, minY := int(math.Floor(low.x)), int(math.Floor(low.y))
 		width, height := int(math.Ceil(high.x))-minX+1, int(math.Ceil(high.y))-minY+1
-		if width > 0 && height > 0 && width <= (1<<22)/height/(transportMaxHeight+1) {
-			size := width * height * (transportMaxHeight + 1)
+		if width > 0 && height > 0 && width <= (1<<22)/height/(heightSteps+1) {
+			size := width * height * (heightSteps + 1)
 			count := (size + 255) / 256
-			return transportSearchIndex{pages: make([]*[256]*transportPathNode, count), pageGeneration: make([]uint32, count), generation: 1, minX: minX, minY: minY, width: width, height: height}
+			return transportSearchIndex{halfLevels: half, pages: make([]*[256]*transportPathNode, count), pageGeneration: make([]uint32, count), generation: 1, minX: minX, minY: minY, width: width, height: height}
 		}
-		return transportSearchIndex{integer: make(map[uint64]*transportPathNode)}
+		if !half {
+			return transportSearchIndex{integer: make(map[uint64]*transportPathNode)}
+		}
 	}
 	return transportSearchIndex{general: make(map[vector]*transportPathNode)}
 }
@@ -45,8 +60,16 @@ func transportSearchKey(point vector) uint64 {
 // lookup 查询节点及其全局页槽号，同一次探测的写入复用此槽号。通用映射和页外位置返回 -1。
 func (index *transportSearchIndex) lookup(point vector) (*transportPathNode, int) {
 	if index.pages != nil {
-		x, y, z := int(point.x)-index.minX, int(point.y)-index.minY, int(point.z)
-		if x < 0 || x >= index.width || y < 0 || y >= index.height || z < 0 || z > transportMaxHeight {
+		x, y := int(point.x)-index.minX, int(point.y)-index.minY
+		z, maxZ := int(point.z), transportMaxHeight
+		if index.halfLevels {
+			z = int(point.z * 2)
+			maxZ *= 2
+			if float64(z) != point.z*2 {
+				return nil, -1
+			}
+		}
+		if x < 0 || x >= index.width || y < 0 || y >= index.height || z < 0 || z > maxZ {
 			return nil, -1
 		}
 		slot := (z*index.height+y)*index.width + x
@@ -104,7 +127,18 @@ func (arena *transportNodeArena) add(value transportPathNode) *transportPathNode
 
 // reset 职责：为下一次同域整数搜索开启独立代次；使用：候选私有寻路工作区；边界：分数坐标或边界变化重新选择索引，不能复用旧关闭状态。
 func (index *transportSearchIndex) reset(start, low, high vector) {
-	if index.pages != nil && denseIntegerNode(start) && start.z >= 0 && start.z <= transportMaxHeight && int(math.Floor(low.x)) == index.minX && int(math.Floor(low.y)) == index.minY && int(math.Ceil(high.x))-index.minX+1 == index.width && int(math.Ceil(high.y))-index.minY+1 == index.height {
+	index.resetGrid(start, low, high, false)
+}
+
+// resetGrid 职责：在相同的网格精度和尺寸下开启新一代搜索。使用：串行复用独立页表。
+// 边界：整层和半层绝不共用存活状态，浮点端点不会混入定长整数键。
+func (index *transportSearchIndex) resetGrid(start, low, high vector, half bool) {
+	grid := start
+	if half {
+		grid.z *= 2
+	}
+
+	if index.pages != nil && index.halfLevels == half && denseIntegerNode(grid) && start.z >= 0 && start.z <= transportMaxHeight && int(math.Floor(low.x)) == index.minX && int(math.Floor(low.y)) == index.minY && int(math.Ceil(high.x))-index.minX+1 == index.width && int(math.Ceil(high.y))-index.minY+1 == index.height {
 		index.generation++
 		if index.generation == 0 {
 			clear(index.pageGeneration)
@@ -112,5 +146,5 @@ func (index *transportSearchIndex) reset(start, low, high vector) {
 		}
 		return
 	}
-	*index = newTransportSearchIndex(start, low, high)
+	*index = newTransportSearchGrid(start, low, high, half)
 }

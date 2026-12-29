@@ -232,12 +232,22 @@ func Solve(parent context.Context, req Request) (Result, error) {
 func validateResultDTO(res Result) error {
 	check := func(v float64) bool { return isFiniteFloat(v) }
 	checkPtr := func(p *float64) bool { return p == nil || isFiniteFloat(*p) }
+	// 职责：复用同一结果中完全一致的精确字段校验。使用：按三个原始字符串共同索引已通过的值。边界：仅在本次终检内生效，任一字段不同、超过缓存上限或读取失败时仍走完整验证。
+	passed := make(map[ExactNumber]struct{})
 	checkExact := func(e *ExactNumber) bool {
 		if e == nil {
 			return true
 		}
-		_, err := ratFromExact(e)
-		return err == nil
+		if _, ok := passed[*e]; ok {
+			return true
+		}
+		if _, err := ratFromExact(e); err != nil {
+			return false
+		}
+		if len(passed) < 256 {
+			passed[*e] = struct{}{}
+		}
+		return true
 	}
 	if !check(res.LPCost) || !check(res.PowerMW) || !checkExact(res.LPCostExact) || !checkExact(res.PowerMWExact) {
 		return qerror("Q_E_BAD_REQUEST", "计算结果的成本或功耗超出兼容数值表示范围，请调小目标产量或权重")

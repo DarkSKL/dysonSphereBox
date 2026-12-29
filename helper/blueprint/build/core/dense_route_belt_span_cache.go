@@ -17,7 +17,7 @@ type denseBeltSpanCacheEntry struct {
 
 // 带段缓存分配只跟实际访问的格点增长；超过16MiB时后续页走原直映表。
 const (
-	denseBeltSpanPageBits  = 7
+	denseBeltSpanPageBits  = 3
 	denseBeltSpanPageCells = 1 << denseBeltSpanPageBits
 	denseBeltSpanMaxPages  = (16 << 20) / (denseBeltSpanPageCells * 6 * 16)
 )
@@ -30,7 +30,7 @@ type denseBeltSpanCache struct {
 	grid      *denseIntegerEdgeCache
 	pages     []*denseBeltSpanPage
 	allocated int
-	recent    [1 << denseBeltSpanCacheBits]denseBeltSpanCacheEntry
+	recent    *[1 << denseBeltSpanCacheBits]denseBeltSpanCacheEntry
 }
 
 // beltSpanEntry 职责：按整数格编号和方向返回精确缓存槽；使用：重复整段净空核验；边界：分页与后备槽复用相同索引版本规则。
@@ -44,6 +44,10 @@ func (cache *denseBeltSpanCache) beltSpanEntry(slot int, direction, key uint32) 
 	}
 	if page != nil {
 		return &page[slot&(denseBeltSpanPageCells-1)][direction]
+	}
+	// 只有分页已满才可能使用直映表，短路由不必分配这 256 KiB。
+	if cache.recent == nil {
+		cache.recent = new([1 << denseBeltSpanCacheBits]denseBeltSpanCacheEntry)
 	}
 	return &cache.recent[key*0x9e3779b1>>(32-denseBeltSpanCacheBits)]
 }

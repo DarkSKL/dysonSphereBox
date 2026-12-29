@@ -220,7 +220,7 @@ func (b *builder) tryCompactProcessFold(ctx context.Context, a, c denseSpatialUn
 		if err != nil {
 			return fail(err)
 		}
-		env := transportEnvironment{densePorts: index}
+		env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index}
 		dest := route.end.a
 		farthest := max((dest.x-start.x)*dir.x+(dest.y-start.y)*dir.y, 0)
 		for _, reach := range []float64{1, 1.5, 2, 3} {

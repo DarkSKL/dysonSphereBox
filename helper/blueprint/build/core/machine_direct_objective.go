@@ -47,8 +47,10 @@ func (snapshot VerifiedSnapshot) RememberSmallConnectedObjective(ctx context.Con
 	}
 	objectives.mu.Lock()
 	defer objectives.mu.Unlock()
-	if old := objectives.areaUpper[scope]; old <= 0 || metrics.EnvelopeArea < old {
-		objectives.areaUpper[scope] = metrics.EnvelopeArea
+	// 仅以完整排序代价作上界，保留稍大但未触发密铺近邻提示的可能胜者。
+	upper := candidateEnvelopeCost(metrics)
+	if old := objectives.areaUpper[scope]; old <= 0 || upper < old {
+		objectives.areaUpper[scope] = upper
 	}
 }
 

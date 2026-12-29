@@ -149,7 +149,7 @@ func documentSchema(r *Registry) map[string]any {
 		}
 	}
 	stringList := map[string]any{"type": "array", "items": str}
-	groupSchema := obj(map[string]any{"id": str, "items": map[string]any{"type": "array", "items": with}, "afterNoSuccess": stringList, "excludeFailureCodes": stringList}, "id", "items")
+	groupSchema := obj(map[string]any{"id": str, "items": map[string]any{"type": "array", "items": with}, "afterNoSuccess": stringList, "onlyIfUnsolved": map[string]any{"type": "boolean"}, "excludeFailureCodes": stringList}, "id", "items")
 	reserveSchema := typeSchema(reflect.TypeFor[int]())
 	reserveSchema["minimum"] = 0
 	candidateSchema := obj(map[string]any{

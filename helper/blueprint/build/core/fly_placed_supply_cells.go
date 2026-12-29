@@ -49,7 +49,7 @@ func (b *builder) shortenPlacedFlyFeeds(ctx context.Context) error {
 	}
 	low, high := bounds(b.all)
 	low.z, high.z = 0, transportMaxHeight
-	env := transportEnvironment{densePorts: index, minimum: low, maximum: high}
+	env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index, minimum: low, maximum: high}
 	env.reserveDenseBoundaryEscapes(routes)
 	var runs []hubFreeRun
 	compact := productionPackingOptions(ctx).CompactFlyCells
@@ -167,7 +167,7 @@ func (b *builder) connectPlacedFlySupplyCells(ctx context.Context) error {
 	}
 	low, high := bounds(b.all)
 	low.z, high.z = 0, 7
-	env := transportEnvironment{densePorts: index, minimum: low, maximum: high}
+	env := transportEnvironment{disableVerticalBelts: b.setting.DisableVerticalBelts, densePorts: index, minimum: low, maximum: high}
 	env.reserveDenseBoundaryEscapes(routes)
 	owner := b.owner
 	b.owner = -1
@@ -181,7 +181,7 @@ func (b *builder) connectPlacedFlySupplyCells(ctx context.Context) error {
 		if incoming[r.end] > 0 {
 			continue
 		}
-		points := tryPlacedFlySupplyRail(&env, r)
+		points := env.tryConveyorAisle(r)
 		if len(points) == 0 || len(b.all)+len(points)-1 > generationBuildingBudget(ctx) {
 			continue
 		}
@@ -264,64 +264,4 @@ func matchPlacedFlySupplyTangents(ctx context.Context, routes []*transportRoute,
 		}
 	}
 	return nil
-}
-
-// tryPlacedFlySupplyRail 职责：以箱端、收料端真实切线试装低架斜直线；使用：在已紧排的包络内跨越相邻生产轨。
-// 边界：全部带段按原生球面净空和实际跨度复核，无法由低架快速接通时交回原路由。
-func tryPlacedFlySupplyRail(env *transportEnvironment, r *transportRoute) []vector {
-	best := env.tryHubStreetRail(r, false)
-	length := math.Inf(1)
-	if len(best) > 0 {
-		length = terminalFeedLength(env.densePorts, r.start.a, best)
-	}
-	source, target := r.start, r.end
-	start, end := source.a, target.a
-	from := env.densePorts.outward(source, denseExternalStep(r), true)
-	into := env.densePorts.outward(target, denseRotateVector(vector{x: -1}, r.to.quarterTurns), false)
-	for _, stem := range []float64{1, 2, 3} {
-		a := vector{start.x + from.x*stem, start.y + from.y*stem, start.z}
-		c := vector{end.x + into.x*stem, end.y + into.y*stem, end.z}
-		dx, dy := c.x-a.x, c.y-a.y
-		span := math.Hypot(dx, dy)
-		if span < 3 {
-			continue
-		}
-		for _, deck := range []float64{0, 2, 3.5, 5, 7} {
-			height := math.Max(deck, max(a.z, c.z))
-			rise, fall := 1.65*(height-a.z)/span, 1.65*(height-c.z)/span
-			if rise+fall > .88 {
-				continue
-			}
-			shape := []vector{start, a, {a.x + dx*rise, a.y + dy*rise, height},
-				{c.x - dx*fall, c.y - dy*fall, height}, c, end}
-			path, distance := samplePlacedFlySupplyRail(env, shape)
-			if len(path) != 0 && distance < length-.05 && env.denseLongBeltCandidateClear(path, source, target) {
-				best, length = path[1:], distance
-			}
-		}
-	}
-	return best
-}
-
-// samplePlacedFlySupplyRail 职责：保留直线转折并按世界米制等分；使用：低架箱侧试装；边界：不越出当前厂区的平面包络。
-func samplePlacedFlySupplyRail(env *transportEnvironment, shape []vector) ([]vector, float64) {
-	path := []vector{shape[0]}
-	distance := 0.
-	for _, point := range shape[1:] {
-		prev := path[len(path)-1]
-		if prev == point {
-			continue
-		}
-		if point.x < env.minimum.x || point.x > env.maximum.x || point.y < env.minimum.y ||
-			point.y > env.maximum.y || point.z > env.maximum.z {
-			return nil, 0
-		}
-		span := terminalFeedLength(env.densePorts, prev, []vector{point})
-		path = neighborhoodSubdivide(path, prev, point, max(1, int(math.Ceil(span/1.68))))
-		distance += span
-	}
-	if !hubStreetRailTurns(path) {
-		return nil, 0
-	}
-	return path, distance
 }
