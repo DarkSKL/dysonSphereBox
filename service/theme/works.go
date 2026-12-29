@@ -85,16 +85,7 @@ func (s *ThemeService) Manage(session, action, id, name string, revision int64) 
 			return library.ErrConflict
 		}
 		if action == "delete" {
-			if e = tx.Where("owner = ? AND work_id = ?", g.Owner, id).Delete(&model.ThemeRevision{}).Error; e != nil {
-				return e
-			}
-			if e = tx.Where("owner = ? AND work_id = ?", g.Owner, id).Delete(&model.ThemeSelection{}).Error; e != nil {
-				return e
-			}
-			if e = tx.Where("owner = ? AND id = ?", g.Owner, id).Delete(&model.ThemeDraft{}).Error; e != nil {
-				return e
-			}
-			return tx.Where("owner = ? AND id = ?", g.Owner, id).Delete(&model.ThemeWork{}).Error
+			return library.DeleteRecords(tx, g.Owner, []string{id})
 		}
 		doc, e := spec.Parse(w.Document)
 		if e != nil {
@@ -124,6 +115,31 @@ func (s *ThemeService) Manage(session, action, id, name string, revision int64) 
 	}
 	library.Record(action, titles[action], saved, revision)
 	return saved, nil
+}
+
+// DeleteWorks 职责：按确认清单删除一套或多套主题；使用：盒子主题库确认弹窗；边界：在线复核一次，整批成功才提交，设计器不能删除正式作品。
+func (s *ThemeService) DeleteWorks(session string, targets []library.DeleteTarget) error {
+	if s.designer {
+		return errors.New("请回到盒子中的「我的主题」管理已保存作品")
+	}
+	if _, err := s.recheck(session, 1); err != nil {
+		return err
+	}
+	err := core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
+		g, err := s.check(tx, session, 1)
+		if err != nil {
+			return err
+		}
+		return library.DeleteChecked(tx, g.Owner, targets)
+	})
+	if errors.Is(err, library.ErrConflict) {
+		return errors.New("所选主题、草稿或使用状态已变化，本次没有删除任何主题。请核对列表后重新选择")
+	}
+	if err != nil {
+		return err
+	}
+	library.RecordDeletion(targets)
+	return nil
 }
 
 // SaveDraft 职责：将设计现场暂存到原登录的草稿；使用：编辑、关窗、掉线及退出时；边界：只信任本进程在线核验过的固定归属，绝不转存给新账号或改变正式版本。

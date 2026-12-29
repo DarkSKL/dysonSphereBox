@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import {computed} from 'vue'
-import {ChevronLeft, Columns2, Copy, Crop, House, Rows2, Trash2} from '@lucide/vue'
+import {ChevronLeft, Columns2, Copy, Crop, House, RotateCcw, Rows2, Trash2} from '@lucide/vue'
 import {useStudio} from './store'
 import {byType} from '../services/theme/catalog'
 import type {Appearance, Layer, Surface} from '../services/theme/types'
+import {initialSphereX, sphereFrame} from '../services/theme/sphere-frame'
 import {homeScene, innerLevel} from '../services/theme/background'
 import QuickBackground from './QuickBackground.vue'
 import QuickNavigation from './QuickNavigation.vue'
@@ -39,6 +40,22 @@ function set<K extends keyof Appearance>(object: Surface, key: K, value: Appeara
 async function changeImage(node: Layer) {
   const asset = await session.pick()
   if (asset && node === selected.value) (node.props ??= {}).source = asset
+}
+function placeSphere(x?: number) {
+  const node = selected.value
+  if (node?.type !== 'game.home.scene' || node.locked) return
+  // 选靠左、居中或靠右只调整水平方向。还原时才重置大小和纵向位置。
+  const row = model.lookup.get(node.id)
+  const parent = row && commands.plane(row.parent)
+  let frame = sphereFrame(x ?? initialSphereX(page.value?.children))
+  if (x != null && row && parent?.clientWidth && parent.clientHeight && quick.freelyMovable(node)) {
+    const box = commands.measure(row)
+    const w = box.width / parent.clientWidth, h = box.height / parent.clientHeight
+    if (w > 0 && w <= 1 && h > 0 && h <= 1) {
+      frame = sphereFrame(x, (box.y + box.height / 2) / parent.clientHeight, w, h)
+    }
+  }
+  model.transaction(() => { node.frame = frame })
 }
 function showDetails() {
   quick.changeMode(false)
@@ -117,6 +134,19 @@ function showDetails() {
           </template>
         </section>
         <template v-if="!selected?.locked && !selected?.hidden">
+          <section v-if="selected?.type === 'game.home.scene'" class="studio-group studio-stack">
+            <div class="studio-row">
+              <strong>球体位置</strong><span class="studio-grow" />
+              <button class="studio-btn small" aria-label="还原球体大小和位置" title="还原球体大小和位置" @click="placeSphere()">
+                <RotateCcw :size="13" />还原
+              </button>
+            </div>
+            <div class="studio-row">
+              <button v-for="(name, i) of ['靠左', '居中', '靠右']" :key="name" class="studio-btn line studio-grow"
+                @click="placeSphere([.23, .5, .77][i])">{{ name }}</button>
+            </div>
+            <p class="studio-muted">拖动球体调整位置，拖动边框调整大小。选好位置后，窗口缩放也能保持相对位置。</p>
+          </section>
           <section v-if="quick.canArrange && (!selected || quick.modules.includes(selected))" class="studio-group studio-stack">
             <strong>模块怎么排？</strong>
             <div class="studio-fields">

@@ -303,7 +303,10 @@
     "frame": {
       "type": "object",
       "additionalProperties": false,
+      "if": { "required": ["unit"] },
+      "then": { "required": ["position"], "properties": { "position": { "const": "absolute" } } },
       "properties": {
+        "unit": { "const": "%" },
         "x": {
           "type": "number",
           "minimum": -16384,

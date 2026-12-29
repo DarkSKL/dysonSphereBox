@@ -39,6 +39,7 @@ export function authoringSchema() {
   Object.assign(fields.passThrough, {description: '让鼠标穿过装饰，操作下方图层。'})
   Object.assign(fields.locked, {description: '设计器中锁定位置，正式使用时仍然可以交互。'})
   Object.assign(fields.page, {description: '跳到自建页。page、route、action 只选一项。'})
+  Object.assign(doc.$defs.frame.properties.unit, {description: '自由定位时可填 %，横向相对父层宽度，纵向相对父层高度。省略则使用像素。'})
   Object.assign(page.properties.adapt, {description: 'reflow 重新排列，scale 保持整个设计画布的长宽比。'})
   Object.assign(background.properties.source, {description: '相对 theme.json 的本地图片、动图或 MP4，例如 assets/星空.mp4。'})
   Object.assign(list.properties.parts, {description: '条目模板。请按控件目录选择该类列表支持的部位。'})

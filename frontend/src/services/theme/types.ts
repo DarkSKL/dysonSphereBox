@@ -34,6 +34,7 @@ export interface Backdrop {
 }
 
 export interface Frame {
+  unit?: '%'
   x?: number
   y?: number
   width?: number

@@ -2,7 +2,7 @@
 import {computed} from 'vue'
 import {ArrowLeft, ChevronRight, Ellipsis, MessageSquare, RefreshCw, Search, Settings, Sparkles, SquarePen} from '@lucide/vue'
 import Composer from '../dysonSphere/control/composer.vue'
-import {examples} from '../dysonSphere/control/examples'
+import ControlDialogueSample from './ControlDialogueSample.vue'
 import {useSurface} from '../../services/theme/surface'
 import type {Layer} from '../../services/theme/types'
 
@@ -21,7 +21,6 @@ const settings = computed(() => (props.module === 'game.settings' ? [
   {key:'update',title:'应用更新',value:'戴森球盒子',actions:['检查','更新'],detail:'查看新版本和更新内容。'},
 ]).filter(v => own(v.key)))
 const resources = ['iron-ore','copper-ore','magnet','iron-plate','copper-plate','magnetism-wire','electric-motor','e-matrix']
-const prompts = [examples.catalog, examples.recipe]
 const example = () => {
   if (surface.mode === 'preview') surface.notice('这里仅预览布局。应用到盒子后可以使用实际功能。')
 }
@@ -29,16 +28,8 @@ const example = () => {
 <template>
   <!-- ~ 所有交互止于当前预览 -->
   <div class="workspace-sample" :inert="surface.mode==='design'" @click="example">
-    <div v-if="module==='game.control'" class="assistant-demo" @click.stop>
-      <h2 v-if="own('title')">你好，<span>工程师</span><Sparkles :size="32" /></h2>
-      <p v-if="own('intro')">今天想一起探索什么？</p>
-      <Composer v-if="own('composer')" :busy="false" initial @send="example" />
-      <div v-if="own('suggestions')" class="line suggestions">
-        <button v-for="item in prompts" :key="item.label" type="button" @click="example">
-          <component :is="item.icon" :size="15" />{{ item.question }}
-        </button>
-      </div>
-    </div>
+    <ControlDialogueSample v-if="module==='game.control'" :title-visible="own('title')" :intro="own('intro')"
+      :composer="own('composer')" :suggestions="own('suggestions')" @example="example" />
     <!-- ~ 只复用输入组件，不挂载会话记录、路由或对话服务 -->
     <div v-else-if="module==='game.chat'" class="chat-demo">
       <header class="line"><span class="line"><ArrowLeft :size="15" />主控</span><strong>新对话</strong><Ellipsis :size="15" /><Settings :size="16" /></header>
@@ -111,19 +102,8 @@ const example = () => {
 .workspace-sample { width: 100%; height: 100%; container-type: inline-size; overflow: auto; color: var(--ds-text-primary); }
 .line { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .fill { flex: 1; }
-.assistant-demo, .chat-demo { --control-highlight:var(--ds-info); }
-:root[data-theme='dark'] :is(.assistant-demo,.chat-demo) { --control-highlight:color-mix(in srgb,var(--ds-brand-hover),var(--ds-text-primary) 38%); }
-.assistant-demo {
-  width:min(49%,736px); min-height:100%; margin-left:6.5%; display:flex; flex-direction:column; justify-content:center;
-  h2 { display:flex; align-items:center; font-size:38px; line-height:1.35; font-weight:700; margin:0 0 0 4px; }
-  h2 span, h2 svg, .suggestions svg { color:var(--control-highlight); }
-  h2 svg { margin-left:12px; }
-  p { font-size:22px; margin:7px 0 32px 4px; color:var(--ds-text-secondary); }
-}
-.suggestions { margin-top:18px; gap:10px;
-  button { display:flex; align-items:center; gap:7px; border:1px solid var(--ds-border-subtle); padding:5px 13px; font-size:13px; border-radius:36px;
-    color:var(--ds-text-secondary); background:color-mix(in srgb,var(--ds-bg-panel-elevated) 48%,transparent); cursor:pointer; }
-}
+.chat-demo { --control-highlight:var(--ds-info); }
+:root[data-theme='dark'] .chat-demo { --control-highlight:color-mix(in srgb,var(--ds-brand-hover),var(--ds-text-primary) 38%); }
 .chat-demo {
   display:flex; flex-direction:column; height:100%; gap:12px;
   header { border:0; }
@@ -138,7 +118,6 @@ const example = () => {
   input { display:block; width:100%; padding:10px; border-radius:4px; border:1px solid var(--ds-border-default); background:var(--ds-bg-panel); margin-top:8px; }
 }
 @container (max-width:879px) { .chat-demo aside { display:none; } }
-@container (max-width:850px) { .assistant-demo { width:51%; margin-left:4.5%; h2 { font-size:34px; } p { font-size:19px; margin-bottom:24px; } } }
 .bench-demo { display: flex; flex-direction: column; height: 100%; }
 header { padding: 14px 16px; font-size: 13px; border-bottom: 1px solid var(--ds-border-default); strong { font-size: 16px; } }
 .workspace-body { flex: 1; display: flex; min-height: 0; }
@@ -168,6 +147,6 @@ img { width: 32px; height: 32px; object-fit: contain; }
 .timeline { margin-top: 20px; min-height: 60px; border-top: 1px solid var(--ds-border-strong); background: repeating-linear-gradient(90deg,var(--ds-border-default),var(--ds-border-default) 1px,transparent 1px,transparent 20px); }
 .stars-demo { position: relative; width: 100%; height: 100%; padding: 20px;
   i { position: absolute; aspect-ratio: 1; border-radius: 50%; background: var(--ds-brand); box-shadow: 0 0 14px var(--ds-brand); } }
-@container (max-width:690px) { .target { display: none; } .assistant-demo { width: 90%; margin: auto; h2 { font-size: 24px; } } }
+@container (max-width:690px) { .target { display: none; } }
 @container (max-width:460px) { aside { display: none; } }
 </style>

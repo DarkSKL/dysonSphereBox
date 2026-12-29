@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
 import {useDialog} from 'naive-ui'
-import {Blocks, ChevronDown, ChevronLeft, Ellipsis, Eye, EyeOff, Files, House, Image, MousePointer2,
+import {Blocks, ChevronDown, ChevronLeft, Ellipsis, Eye, EyeOff, Files, House, Image, MousePointer2, Orbit,
   PanelLeft, Plus, Search, SquareDashed, Star, Type} from '@lucide/vue'
 import {glyph, layerIcons} from '../services/theme/icons'
 import {moduleGroups, moduleIcon} from '../services/theme/starter'
@@ -21,8 +21,10 @@ const contentList = ref<HTMLElement>()
 const basics = [
   {key:'text', name:'文字', icon:Type}, {key:'image', name:'图片', icon:Image},
   {key:'button', name:'快捷按钮', icon:MousePointer2}, {key:'icon', name:'图标', icon:Star},
+  {key:'game.home.scene', name:'戴森球', icon:Orbit},
 ]
 const matches = (v: string) => v.toLowerCase().includes(query.value.trim().toLowerCase())
+const tools = computed(() => basics.filter(i => matches(i.name) || (i.key === 'game.home.scene' && matches('球体'))))
 const groups = computed(() => moduleGroups.map(group => ({
   label: group.label, items: group.items.filter(m => matches(m.label + m.id)),
 })).filter(group => group.items.length))
@@ -132,8 +134,8 @@ function select(id: string) { model.editArea('page'); model.select(id) }
         <template #prefix><Search :size="14" /></template>
       </n-input>
       <button v-if="adding && matches('空白页')" class="list-item blank" @click="quick.addPage()"><SquareDashed :size="16" />空白页</button>
-      <div v-if="!adding" class="add-tools">
-        <button v-for="item in basics.filter(i=>matches(i.name))" :key="item.key" class="studio-btn line"
+      <div v-if="!adding && tools.length" class="add-tools">
+        <button v-for="item in tools" :key="item.key" class="studio-btn line"
           draggable="true" @dragstart="drag($event,item.key)" @dragend="controls.source=''" @click="insert(item.key)">
           <component :is="item.icon" :size="15" />{{ item.name }}
         </button>
@@ -148,7 +150,7 @@ function select(id: string) { model.editArea('page'); model.select(id) }
           <small v-if="!adding && available.has(m.id)">再加一份</small><Plus :size="14" />
         </button>
       </section>
-      <p v-if="!groups.length && !(adding ? matches('空白页') : basics.some(i=>matches(i.name)))" class="studio-empty">没有匹配项，换个词试试</p>
+      <p v-if="!groups.length && !(adding ? matches('空白页') : tools.length)" class="studio-empty">没有匹配项，换个词试试</p>
     </div>
   </aside>
 </template>
@@ -186,5 +188,7 @@ function select(id: string) { model.editArea('page'); model.select(id) }
   .blank { margin-top: 10px; }
 }
 .add-tools { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); margin-top: 12px; gap: 6px;
-  button { min-height: 36px; padding-inline: 2px; } }
+  button { min-height: 36px; padding-inline: 2px; }
+  button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
 </style>

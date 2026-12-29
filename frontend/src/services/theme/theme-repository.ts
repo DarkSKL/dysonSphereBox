@@ -3,6 +3,7 @@ import type {library} from '../../../wailsjs/go/models'
 import * as bridge from '../../../wailsjs/go/theme/ThemeService'
 import {scopedQueries} from '../query'
 import type {Theme} from './types'
+import {recoverSphereFrames} from './sphere-frame'
 
 // =============== 主题服务边界 ===============
 // 由 Go 根据当前进程、服务端档位和本机登录决定允许的操作。窗口只持有不可推导账号的主题会话标识。
@@ -38,6 +39,7 @@ export async function readWork(session: string, id: string, draft = false): Prom
 
 export const themeRepository = {
   startDesigner: bridge.OpenDesigner,
+  deleteWorks: bridge.DeleteWorks,
   history: bridge.ListHistory, revision: bridge.PreviewRevision,
   inspect: bridge.PreviewImport, changeBackground: bridge.PreviewBackground, relink: bridge.Relink,
   applyReview: bridge.ConfirmImport, discardReview: bridge.CancelImport,
@@ -49,6 +51,7 @@ export const themeRepository = {
 export function asTheme(file: Pick<SavedWork, 'content'>): Theme {
   const item = JSON.parse(file.content) as Theme
   if (item?.version !== 1) throw new Error('主题版本不受支持，请升级盒子或检查文件')
+  recoverSphereFrames(item)
   return item
 }
 

@@ -1,6 +1,7 @@
 import {computed, ref, shallowRef} from 'vue'
 import {byType, clone, containers, defaultBox, descendants, keyOf, makeLayer} from '../services/theme/catalog'
 import {absolute, effectiveLayout} from '../services/theme/layout'
+import {initialSphereX, sphereFrame} from '../services/theme/sphere-frame'
 import type {Layer, Surface} from '../services/theme/types'
 import {clearUnused, duplicateTree, type Located, type StudioDocument} from './document'
 import {asLayer, clamp, inPlane, nodeBox, samePlane, setBox, shiftBox, union, type Bounds, type Point} from './geometry'
@@ -58,7 +59,13 @@ export function createCommands(model: StudioDocument, warn: (message: string) =>
       const layout = effectiveLayout(parent)
       const items = parent.children ??= []
       const frame = node.frame!
-      if (layout.type === 'free' || floating) {
+      if (type === 'game.home.scene' && parent === model.page && (model.page.adapt !== 'scale' || floating)) {
+        // 页面级独立球体不挤压主控或列表。拖入时以落点为球心，点击添加时避开左侧输入区。
+        const host = plane(parent)
+        node.frame = point && host?.clientWidth && host.clientHeight
+          ? sphereFrame(point.x / host.clientWidth, point.y / host.clientHeight)
+          : sphereFrame(initialSphereX(items))
+      } else if (layout.type === 'free' || floating) {
         const host = plane(parent)
         const x = (host?.clientWidth || model.page?.width || 1280)
         const y = (host?.clientHeight || model.page?.height || 760)
@@ -100,8 +107,9 @@ export function createCommands(model: StudioDocument, warn: (message: string) =>
         node.locked = false
         if (effectiveLayout(parent).type === 'free' || node.frame?.position === 'absolute') {
           const frame = node.frame ??= {}
-          frame.x = Math.min(16384, (frame.x ?? 0) + 16)
-          frame.y = Math.min(16384, (frame.y ?? 0) + 16)
+          const step = frame.unit ? 1.5 : 16
+          frame.x = Math.min(16384, (frame.x ?? 0) + step)
+          frame.y = Math.min(16384, (frame.y ?? 0) + step)
         }
         children.push(node)
       }
@@ -277,10 +285,10 @@ export function createCommands(model: StudioDocument, warn: (message: string) =>
     }
     model.transaction(() => measured.forEach(({node, rect}) => setBox(node, rect, planeElement ?? undefined)))
   }
-  function nudge(x: number, y: number) {
+  function nudge(x: number, y: number, simple = false) {
     const rows = rootsOnly().map(row => ({row, box: measure(row)}))
     model.transaction(() => rows.forEach(({row, box}) => {
-      shiftBox(row, box, x, y, plane(row.parent) ?? undefined)
+      shiftBox(row, box, x, y, plane(row.parent) ?? undefined, undefined, simple)
     }))
   }
   function toggle(property: 'hidden' | 'locked', item?: Layer) {

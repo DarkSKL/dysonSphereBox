@@ -99,6 +99,8 @@ export interface DysonQualityPreset {
 
 /** createDysonSphere 的配置 */
 export interface DysonSphereOptions {
+  /** 单独作为可拖动的球体时以控件中心为球心，首页横幅仍给左侧标题留白。 */
+  centered?: boolean;
   /** 允许以透明画布将球体合成到外部壁纸上，默认保留原有不透明画布。 */
   transparent?: boolean;
   /** 初始参数，未指定的项使用 DEFAULT_PARAMS */

@@ -1,4 +1,4 @@
-import {effectiveLayout, absolute} from '../services/theme/layout'
+import {effectiveLayout, absolute, frameUnits} from '../services/theme/layout'
 import type {Frame, Layer, Surface} from '../services/theme/types'
 import type {Located} from './document'
 
@@ -39,8 +39,11 @@ export function nodeBox(row: Located, el?: HTMLElement): Bounds {
   const parent = el.offsetParent as HTMLElement
   const w = el.offsetWidth, h = el.offsetHeight
   if (absolute(row.node, effectiveLayout(row.parent))) {
-    return {x: (parent.clientWidth - w) * fraction(f.anchorX) + (f.x ?? 0),
-      y: (parent.clientHeight - h) * fraction(f.anchorY) + (f.y ?? 0), width: w, height: h}
+    const unit = frameUnits(f, parent.clientWidth, parent.clientHeight)
+    const width = f.unit && f.width != null ? f.width * unit.x : w
+    const height = f.unit && f.height != null ? f.height * unit.y : h
+    return {x: (parent.clientWidth - width) * fraction(f.anchorX) + (f.x ?? 0) * unit.x,
+      y: (parent.clientHeight - height) * fraction(f.anchorY) + (f.y ?? 0) * unit.y, width, height}
   }
   return {x: el.offsetLeft + (f.x ?? 0), y: el.offsetTop + (f.y ?? 0), width: w, height: h}
 }
@@ -50,21 +53,32 @@ export function setBox(node: Layer, b: Bounds, parent?: HTMLElement) {
   const left = parent ? (parent.clientWidth - b.width) * fraction(frame.anchorX) : 0
   const top = parent ? (parent.clientHeight - b.height) * fraction(frame.anchorY) : 0
   frame.position = 'absolute'
-  frame.x = clamp(round(b.x - left), -16384, 16384)
-  frame.y = clamp(round(b.y - top), -16384, 16384)
-  frame.width = clamp(round(b.width), 1, 16384)
-  frame.height = clamp(round(b.height), 1, 16384)
+  // 跨层分组时传入的是新父层的像素坐标。原地拖动和缩放则保留百分比，不随窗口累积偏差。
+  if (!parent?.clientWidth || !parent.clientHeight) delete frame.unit
+  const unit = frameUnits(frame, parent?.clientWidth ?? 0, parent?.clientHeight ?? 0)
+  frame.x = clamp(round((b.x - left) / unit.x), -16384, 16384)
+  frame.y = clamp(round((b.y - top) / unit.y), -16384, 16384)
+  frame.width = clamp(round(b.width / unit.x), frame.unit ? .01 : 1, 16384)
+  frame.height = clamp(round(b.height / unit.y), frame.unit ? .01 : 1, 16384)
   if (!parent) { delete frame.anchorX; delete frame.anchorY }
 }
 export const asLayer = (surface: Surface) => 'type' in surface ? surface as Layer : undefined
 export const asPoint = (event: MouseEvent): Point => ({x: event.clientX, y: event.clientY})
 export const samePlane = (items: Located[]) => items.length > 0 && items.every(item => item.parent === items[0].parent)
 
+// 简易模式的拖动与方向键微调共用边界。进阶模式仍可有意排到父层之外。
+export const constrainSphere = (node: Layer) => node.type === 'game.home.scene' && node.frame?.unit === '%' && !node.rotation
+
 // 拖动自动排列的元素时保留原位置，避免第一下移动就导致相邻工具栏和整列作品重新排版。
-export function shiftBox(row: Located, origin: Bounds, x: number, y: number, parent?: HTMLElement, offset?: Point) {
+export function shiftBox(row: Located, origin: Bounds, x: number, y: number, parent?: HTMLElement, offset?: Point, simple = false) {
   const frame = row.node.frame ??= {}
   if (absolute(row.node, effectiveLayout(row.parent))) {
-    setBox(row.node, {...origin, x: origin.x + x, y: origin.y + y}, parent)
+    const next = {...origin, x: origin.x + x, y: origin.y + y}
+    if (simple && parent && constrainSphere(row.node)) {
+      next.x = clamp(next.x, 0, Math.max(0, parent.clientWidth - origin.width))
+      next.y = clamp(next.y, 0, Math.max(0, parent.clientHeight - origin.height))
+    }
+    setBox(row.node, next, parent)
     return
   }
   frame.x = clamp(round((offset?.x ?? frame.x ?? 0) + x), -16384, 16384)

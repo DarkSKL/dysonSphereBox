@@ -283,8 +283,8 @@ export const DYSON_SPHERE_CSS = `
   justify-content: flex-end;
   padding: 14px 18px;
   background:
-    radial-gradient(ellipse 22% 55% at 64% 50%, rgba(255, 196, 107, 0.9), rgba(255, 150, 60, 0.25) 35%, transparent 70%),
-    radial-gradient(ellipse 45% 90% at 64% 50%, rgba(80, 150, 255, 0.18), transparent 70%),
+    radial-gradient(ellipse 22% 55% at var(--dyson-focus-x, 64%) 50%, rgba(255, 196, 107, 0.9), rgba(255, 150, 60, 0.25) 35%, transparent 70%),
+    radial-gradient(ellipse 45% 90% at var(--dyson-focus-x, 64%) 50%, rgba(80, 150, 255, 0.18), transparent 70%),
     var(--dyson-fallback-sky, linear-gradient(120deg, #050a16, #0d1a33 55%, #1b1030));
   color: #8ea4bf;
   font-size: 12px;
@@ -292,7 +292,7 @@ export const DYSON_SPHERE_CSS = `
 
 .dyson-root[data-theme='light'] .dyson-fallback {
   background:
-    radial-gradient(ellipse 22% 55% at 64% 50%, rgba(255, 190, 90, 0.85), rgba(255, 170, 80, 0.2) 35%, transparent 70%),
+    radial-gradient(ellipse 22% 55% at var(--dyson-focus-x, 64%) 50%, rgba(255, 190, 90, 0.85), rgba(255, 170, 80, 0.2) 35%, transparent 70%),
     var(--dyson-fallback-sky, linear-gradient(120deg, #f2f2f2, #e4e4e4 55%, #ececec));
   color: #707072;
 }

@@ -71,8 +71,8 @@ function createStudio() {
       a: () => { model.selection = model.tree.filter(row => !row.locked && !row.depth && !row.hidden).map(row => row.node.id) },
     } : {
       delete: commands.remove, backspace: commands.remove, escape: () => model.select(),
-      arrowleft: () => commands.nudge(-delta,0), arrowright: () => commands.nudge(delta,0),
-      arrowup: () => commands.nudge(0,-delta), arrowdown: () => commands.nudge(0,delta),
+      arrowleft: () => commands.nudge(-delta,0,quick.simple), arrowright: () => commands.nudge(delta,0,quick.simple),
+      arrowup: () => commands.nudge(0,-delta,quick.simple), arrowdown: () => commands.nudge(0,delta,quick.simple),
       v: () => { pan.value = false }, h: () => { pan.value = true },
     }
     if (Object.hasOwn(actions, key)) { e.preventDefault(); actions[key]() }

@@ -8,6 +8,7 @@ import {examples, type ExampleKey} from '../../../components/dysonSphere/control
 import {chatScope, sessions, startChat} from '../../../composables/useControlChat'
 import Flow from '../../../components/dysonSphere/control/flow.vue'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
+import {useInTheme} from '../../../services/theme/port'
 import {petState} from '../../../services/box-pet'
 
 definePage({meta: {layout: 'main', title: '主控', fullBleed: true, pageTransition: 'fade'}})
@@ -16,7 +17,9 @@ definePage({meta: {layout: 'main', title: '主控', fullBleed: true, pageTransit
 // 说明：提供宠物落点，进入、离开缓存页时由外壳原地收放，表情和动作不重置。
 const {petDock, settled, appearance} = usePagePetDock()
 const router = useRouter()
-const {wake, listen} = useControlPet(true)
+// 组合页面只有业务控件，没有原版快捷栏提供的宠物宿主。不能在空落点显示提示或启动休眠计时。
+const embedded = useInTheme()
+const pet = embedded ? undefined : useControlPet(true)
 const suggestions = {catalog: examples.catalog, recipe: examples.recipe}
 const entry = ref<HTMLElement>()
 const opening = ref(false)
@@ -41,7 +44,7 @@ async function send(question: string, tool?: ExampleKey): Promise<void> {
   <!-- * 依赖：usePagePetDock 关联外壳中的唯一宠物实例 -->
   <!-- * 边界：全幅页面不滚动，缩放时由容器尺寸确定球体大小 -->
   <section class="control-scene" aria-label="主控">
-    <Flow :signal="Number(opening)" :anchor="settled ? petDock : null" :appearance="appearance" />
+    <Flow v-if="!embedded" :signal="Number(opening)" :anchor="settled ? petDock : null" :appearance="appearance" />
     <div class="dialogue">
       <div class="welcome">
         <h1>你好，<span>工程师</span>
@@ -52,7 +55,7 @@ async function send(question: string, tool?: ExampleKey): Promise<void> {
         </h1>
         <p>今天想一起探索什么？</p>
       </div>
-      <div ref="entry"><Composer :key="chatScope" :busy="opening" initial @focus="wake" @typing="listen" @send="send" /></div>
+      <div ref="entry"><Composer :key="chatScope" :busy="opening" initial @focus="pet?.wake()" @typing="pet?.listen()" @send="send" /></div>
       <div class="suggestions">
         <button v-for="(example, key) in suggestions" :key="key" type="button" @click="send(example.question, key)">
           <component :is="example.icon" :size="15" />{{ example.question }}
@@ -62,28 +65,14 @@ async function send(question: string, tool?: ExampleKey): Promise<void> {
     <button v-if="sessions.length" class="resume" type="button" @click="router.push('/dysonSphere/control/chat')">
       <History :size="15" />继续上次对话
     </button>
-    <div ref="petDock" class="control-pet-dock">
+    <div v-if="!embedded" ref="petDock" class="control-pet-dock">
       <span v-if="settled && petState === 'sleeping'" class="pet-hint">双击唤醒</span>
     </div>
   </section>
 </template>
 
+<style scoped lang="scss" src="../../../components/dysonSphere/control/control-visual.scss"></style>
 <style scoped lang="scss">
-.control-scene {
-  --control-highlight: var(--ds-info);
-  position: absolute;
-  inset: 0;
-  // 聚焦多行输入框时 WebKit 会尝试滚动祖先容器，装饰光影超出画面也不能形成滚动范围。
-  overflow: clip;
-  container-type: size;
-  isolation: isolate;
-  background: color-mix(in srgb, var(--ds-bg-shell) 36%, transparent);
-}
-
-:root[data-theme='dark'] .control-scene {
-  --control-highlight: color-mix(in srgb, var(--ds-brand-hover), var(--ds-text-primary) 38%);
-}
-
 .control-pet-dock {
   --pet-size: min(24cqw, 39cqh, 360px);
   position: absolute;
@@ -124,72 +113,5 @@ async function send(question: string, tool?: ExampleKey): Promise<void> {
   .control-pet-dock { left: 82%; }
 }
 .resume { position: absolute; right: 20px; top: 16px; border-color: transparent; background: transparent; }
-
-.dialogue {
-  position: absolute;
-  top: 50%;
-  left: 31%;
-  width: min(49%, 736px);
-  transform: translate(-50%, -50%);
-  color: var(--ds-text-primary);
-}
-.welcome { margin: 0 0 32px 4px; }
-h1, button, .suggestions { display: flex; align-items: center; }
-h1 { font-size: 44px; font-weight: 700; line-height: 1.35; margin: 0; }
-h1 span {
-  background: linear-gradient(110deg, var(--control-highlight), var(--ds-brand));
-  background-clip: text;
-  color: transparent;
-}
-.spark { width: .98em; margin: -.15em 0 0 .28em; color: var(--control-highlight); }
-.spark path + path { color: var(--ds-brand); transform-origin: 39px 10px; animation: twinkle 4s ease-in-out infinite; }
-.welcome p { margin-top: 7px; font-size: 24px; line-height: 1.55; color: var(--ds-text-secondary); }
-button {
-  gap: 7px;
-  min-height: 34px;
-  padding: 5px 13px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 36px;
-  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 48%, transparent);
-  color: var(--ds-text-secondary);
-  font-size: 13px;
-  transition: background-color .2s, border-color .2s, color .2s;
-}
-button:hover { color: var(--ds-text-primary); border-color: var(--ds-border-strong); background: var(--ds-active-bg); }
-.suggestions { flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-.suggestions svg { color: var(--control-highlight); }
-.suggestions button:nth-child(2) svg { color: var(--ds-brand); }
-@keyframes twinkle { 50% { transform: scale(.5) rotate(45deg); opacity: .65; } }
-@container (max-width: 1100px) {
-  h1 { font-size: 38px; }
-  .welcome p { font-size: 22px; }
-}
-@container (max-width: 850px) {
-  .dialogue { left: 30%; width: 51%; }
-  h1 { font-size: 34px; }
-  .welcome { margin-bottom: 24px; }
-  .welcome p { font-size: 19px; }
-  .suggestions { gap: 6px; margin-top: 14px; }
-  .suggestions button { padding-inline: 9px; font-size: 12px; }
-}
-@container (max-width: 620px) {
-  .dialogue { width: 53%; left: 30%; }
-  h1 { font-size: 28px; }
-  .welcome p { font-size: 16px; }
-  .suggestions { gap: 4px; }
-  .suggestions button { padding-inline: 5px; }
-}
-@container (max-width: 460px) {
-  .dialogue { width: 58%; left: 33%; }
-  h1 { font-size: min(26px, 7cqw); }
-  .welcome p { font-size: 14px; }
-}
-@container (max-height: 540px) {
-  .welcome { margin-bottom: 18px; }
-}
-:global(.ds-page-animations-off .dialogue *) { animation: none !important; transition: none !important; }
-@media (prefers-reduced-motion: reduce) {
-  .dialogue * { animation: none !important; transition: none !important; }
-}
 </style>
 

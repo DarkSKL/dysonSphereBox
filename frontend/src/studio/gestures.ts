@@ -4,7 +4,7 @@ import {itemTypes} from '../services/theme/items'
 import type {StudioCommands} from './commands'
 import type {Area, StudioDocument} from './document'
 import type {createQuick} from './quick'
-import {asPoint, clamp, inPlane, round, samePlane, setBox, shiftBox, spin, union, type Bounds} from './geometry'
+import {asPoint, clamp, constrainSphere, inPlane, round, samePlane, setBox, shiftBox, spin, union, type Bounds} from './geometry'
 
 // =============== 选择、吸附与变换 ===============
 // 说明：每个手势以起始快照计算，避免连续舍入误差。参考线来自父级边界和同级图层。
@@ -126,6 +126,7 @@ export function createGestures(model: StudioDocument, ui: StudioCommands, quick:
     const center = {x: initial.x + initial.width / 2, y: initial.y + initial.height / 2}
     const start = inPlane(parent, asPoint(event))
     const angle = node.rotation ?? 0
+    const keepSphere = quick.simple && constrainSphere(node)
     const angleStart = Math.atan2(start.y - center.y, start.x - center.x)
     const xs = edges(0, parent.clientWidth), ys = edges(0, parent.clientHeight)
     for (const row of model.tree) {
@@ -163,7 +164,7 @@ export function createGestures(model: StudioDocument, ui: StudioCommands, quick:
         const y = nearby(edges(initial.y + dy, initial.height), ys, tolerance)
         guides.value = {x: x?.at, y: y?.at}
         for (const item of rows) {
-          shiftBox(item.row, item.box, dx + (x?.offset ?? 0), dy + (y?.offset ?? 0), parent, item.offset)
+          shiftBox(item.row, item.box, dx + (x?.offset ?? 0), dy + (y?.offset ?? 0), parent, item.offset, quick.simple)
         }
         return
       }
@@ -180,6 +181,15 @@ export function createGestures(model: StudioDocument, ui: StudioCommands, quick:
       if (e.shiftKey && initial.width && initial.height) {
         if (xDir) height = width * initial.height / initial.width
         else width = height * initial.width / initial.height
+      }
+      if (keepSphere) {
+        const room = (dir: number, middle: number, span: number, size: number) => dir === 0
+          ? 2 * Math.min(middle, span - middle) : (dir < 0 ? middle : span - middle) + size / 2
+        const w = room(xDir, center.x, parent.clientWidth, initial.width)
+        const h = room(yDir, center.y, parent.clientHeight, initial.height)
+        const factor = Math.min(1, w / width, h / height)
+        width = e.shiftKey ? width * factor : Math.min(width, w)
+        height = e.shiftKey ? height * factor : Math.min(height, h)
       }
       const d = spin(xDir * (width - initial.width) / 2, yDir * (height - initial.height) / 2, angle)
       setBox(node, {x: center.x + d.x - width / 2, y: center.y + d.y - height / 2, width, height}, parent)

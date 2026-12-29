@@ -24,6 +24,11 @@ function change(event: Event) {
   } else if (layout.value.type === 'free') {
     for (const node of props.surface.children ?? []) {
       if (!node.frame) continue
+      if (node.frame.unit) {
+        const el = document.querySelector<HTMLElement>('[data-design-plane] [data-layer="' + CSS.escape(node.id) + '"]')
+        if (el) { node.frame.width = el.offsetWidth; node.frame.height = el.offsetHeight }
+        delete node.frame.unit
+      }
       node.frame.position = 'flow'
       delete node.frame.x
       delete node.frame.y

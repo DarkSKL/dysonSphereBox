@@ -37,7 +37,7 @@ const nav = computed(() => model.doc.navigation)
 // 自动重排页面优先在盒子常用的内容区尺寸上编辑，避免小窗口把菜单缩成无法点选的小字。
 // 绝对定位和指定稿宽的作品始终保留作者坐标，观察尺寸不回写文件。
 const standard = computed(() => quick.simple && model.page?.adapt !== 'scale' && model.page?.layout?.type !== 'free'
-  && !model.page?.children?.some(n => n.frame?.position === 'absolute' && !n.frame.anchorX)
+  && !model.page?.children?.some(n => n.frame?.position === 'absolute' && !n.frame.unit && !n.frame.anchorX)
   && (!model.page?.width || model.page.width === 1280) && (!model.page?.height || model.page.height === 760))
 const width = computed(() => standard.value ? 1024 : (model.page?.width ?? 1280) + (nav.value
   ? ['left','right'].includes(nav.value.dock ?? 'left') ? nav.value.width ?? 180 : 0
@@ -178,8 +178,8 @@ onBeforeUnmount(() => { observer?.disconnect(); stopPan?.() })
         </div>
       </div>
       <Teleport v-if="gestures.host" :to="gestures.host">
-        <div v-if="gestures.guides.x != null" class="guide-line vertical" :style="{left:gestures.guides.x + 'px'}" />
-        <div v-if="gestures.guides.y != null" class="guide-line horizontal" :style="{top:gestures.guides.y + 'px'}" />
+        <div v-if="gestures.guides.x != null" class="guide-line vertical" :style="{'--guide-at': gestures.guides.x + 'px'}" />
+        <div v-if="gestures.guides.y != null" class="guide-line horizontal" :style="{'--guide-at': gestures.guides.y + 'px'}" />
         <div v-if="gestures.marquee" class="rubberband" :style="{left:gestures.marquee.x + 'px',top:gestures.marquee.y + 'px',
           width: gestures.marquee.width + 'px',height: gestures.marquee.height + 'px'}" />
       </Teleport>
@@ -229,8 +229,12 @@ onBeforeUnmount(() => { observer?.disconnect(); stopPan?.() })
 .quick-view :deep(.is-pickable[style*="position: relative"]) { cursor: pointer; }
 footer { min-height: 34px; padding: 0 14px; border-top: 1px solid var(--studio-faint); }
 .guide-line, .rubberband { position: absolute; z-index: 100000; pointer-events: none; }
-.guide-line { background: var(--studio-guide); &.vertical { top: 0; bottom: 0; width: calc(var(--studio-inverse, 1) * 1px); }
-  &.horizontal { left: 0; right: 0; height: calc(var(--studio-inverse, 1) * 1px); } }
+.guide-line {
+  background: var(--studio-guide); --line-size: calc(var(--studio-inverse, 1) * 1px);
+  --line-at: clamp(0px, var(--guide-at), 100% - var(--line-size));
+  &.vertical { top: 0; bottom: 0; left: var(--line-at); width: var(--line-size); }
+  &.horizontal { left: 0; right: 0; top: var(--line-at); height: var(--line-size); }
+}
 .rubberband { border: calc(var(--studio-inverse, 1) * 1px) solid var(--studio-guide); background: var(--studio-active); }
 @media (max-width: 1120px) {
   .canvas-tools { gap: 1px; padding-inline: 5px; }

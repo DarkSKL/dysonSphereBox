@@ -9863,6 +9863,24 @@ export namespace forward {
 
 export namespace library {
 	
+	export class DeleteTarget {
+	    id: string;
+	    revision: number;
+	    draftUpdated: number;
+	    current: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DeleteTarget(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.revision = source["revision"];
+	        this.draftUpdated = source["draftUpdated"];
+	        this.current = source["current"];
+	    }
+	}
 	export class File {
 	    id: string;
 	    revision: number;

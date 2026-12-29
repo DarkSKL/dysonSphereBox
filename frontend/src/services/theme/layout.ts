@@ -69,13 +69,20 @@ export function layoutStyles(layout: Layout): CSSProperties {
 export function anchored(box: Frame, width?: number, height?: number): CSSProperties {
   const x = box.anchorX === 'center' ? 50 : box.anchorX === 'end' ? 100 : 0
   const y = box.anchorY === 'center' ? 50 : box.anchorY === 'end' ? 100 : 0
+  const unit = box.unit ?? 'px'
   return {
     position: 'absolute',
-    left: `calc(${x}% + ${box.x ?? 0}px)`,
-    top: `calc(${y}% + ${box.y ?? 0}px)`,
+    left: `calc(${x}% + ${box.x ?? 0}${unit})`,
+    top: `calc(${y}% + ${box.y ?? 0}${unit})`,
     translate: `${-x}% ${-y}%`,
-    width: (box.width ?? width ?? 0) + 'px', height: (box.height ?? height ?? 0) + 'px',
+    width: box.width == null ? (width ?? 0) + 'px' : box.width + unit,
+    height: box.height == null ? (height ?? 0) + 'px' : box.height + unit,
   }
+}
+
+// 与 CSS 百分比定位、设计器的反向换算共用。没有显式尺寸时仍沿用控件的像素默认值。
+export function frameUnits(box: Frame, width: number, height: number) {
+  return box.unit === '%' ? {x: width / 100, y: height / 100} : {x: 1, y: 1}
 }
 
 export const absolute = (node: Layer, layout: Layout) => layout.type === 'free' || node.frame?.position === 'absolute'
@@ -113,10 +120,12 @@ export function navTrack(nav: Navigation, vertical: boolean, width: number, heig
     if (node.hidden || node.passThrough || !absolute(node, layout)) continue
     const frame = node.frame ?? {}
     const [w, h] = defaultBox(node.type)
-    const boxWidth = frame.width ?? w, boxHeight = frame.height ?? h
+    const unit = frameUnits(frame, width, height)
+    const boxWidth = frame.width == null ? w : frame.width * unit.x
+    const boxHeight = frame.height == null ? h : frame.height * unit.y
     const anchor = (value?: Frame['anchorX']) => value === 'end' ? 1 : value === 'center' ? .5 : 0
-    const x = (width - boxWidth) * anchor(frame.anchorX) + (frame.x ?? 0) + boxWidth / 2
-    const y = (height - boxHeight) * anchor(frame.anchorY) + (frame.y ?? 0) + boxHeight / 2
+    const x = (width - boxWidth) * anchor(frame.anchorX) + (frame.x ?? 0) * unit.x + boxWidth / 2
+    const y = (height - boxHeight) * anchor(frame.anchorY) + (frame.y ?? 0) * unit.y + boxHeight / 2
     const angle = (node.rotation ?? 0) * Math.PI / 180
     const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle))
     const rx = (boxWidth * cos + boxHeight * sin) / 2

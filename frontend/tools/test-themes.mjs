@@ -267,6 +267,96 @@ try {
   quick.changeMode(true)
   assert.equal(model.doc.navigation,undefined)
   console.log('简易调整、原版布局、首页背景、完整模块与模式切换回归通过')
+  // 旧版主控中向上叠放的巨型球体不再占用第二行。小窗、大窗和设计器读取相同百分比。
+  const {recoverSphereFrames, sphereFrame} = await vite.ssrLoadModule('/src/services/theme/sphere-frame.ts')
+  const {nodeBox, setBox, shiftBox} = await vite.ssrLoadModule('/src/studio/geometry.ts')
+  const overlap = {version:1,name:'主控和球体',instances:{main:'game.control',star:'game.home'},pages:[
+    {id:'desk',title:'主控',width:1280,height:760,adapt:'reflow',layout:{type:'column',gap:12},children:[
+      {id:'main',type:'game.control.results',instance:'main',frame:{grow:1,x:-51.71,y:172.8}},
+      {id:'star',type:'game.home.scene',instance:'star',frame:{position:'flow',width:1306,height:799,x:142.6,y:-289.9}},
+    ]},
+  ]}
+  for (const patch of [{adapt:'scale'},{layout:{type:'row'}},{width:1600,height:900}]) {
+    const untouched = structuredClone(overlap)
+    Object.assign(untouched.pages[0],patch)
+    const before = JSON.stringify(untouched)
+    recoverSphereFrames(untouched)
+    assert.equal(JSON.stringify(untouched),before)
+  }
+  recoverSphereFrames(overlap)
+  const page = overlap.pages[0], [panel, star] = page.children
+  assert.equal(panel.frame.unit,'%')
+  assert.ok(Math.abs((panel.frame.y + panel.frame.height/2)/100 - 332.8/760)<.001)
+  assert.equal(star.frame.position,'absolute')
+  assert.equal(star.frame.unit,'%')
+  assert.equal(frameStyle(star,page.layout).width,star.frame.width+'%')
+  const beforeReopen = JSON.stringify(overlap)
+  recoverSphereFrames(overlap)
+  assert.equal(JSON.stringify(overlap),beforeReopen)
+  keep('主控叠放独立球体',overlap)
+  for (const [clientWidth, clientHeight] of [[1024,646],[2048,992],[1280,760]]) {
+    const parent = {clientWidth,clientHeight}
+    const el = {offsetParent:parent,offsetWidth:10,offsetHeight:10}
+    const row = {parent:page,node:structuredClone(star)}
+    const b = nodeBox(row,el)
+    assert.ok(Math.abs((b.x + b.width/2)/clientWidth - .764) < .001)
+    assert.ok(b.x > clientWidth*.5 && b.x + b.width <= clientWidth+.1 && b.y + b.height <= clientHeight+.1)
+    shiftBox(row,b,-22,-7,parent)
+    const moved = nodeBox(row,el)
+    assert.ok(Math.abs(b.x - moved.x - 22)<.15 && Math.abs(b.y - moved.y - 7)<.15)
+    shiftBox(row,moved,clientWidth,clientHeight,parent,undefined,true)
+    const edge = nodeBox(row,el)
+    assert.ok(Math.abs(edge.x + edge.width - clientWidth)<.15 && Math.abs(edge.y + edge.height - clientHeight)<.15)
+    shiftBox(row,edge,10,10,parent)
+    assert.ok(nodeBox(row,el).x + edge.width > clientWidth + 9)
+    const anchored = {frame:{...sphereFrame(.75),anchorX:'end',anchorY:'center'}}
+    setBox(anchored,b,parent)
+    for (const [k,v] of Object.entries(nodeBox({parent:page,node:anchored},el))) assert.ok(Math.abs(b[k]-v)<.2)
+  }
+  model.reset(c.blankTheme())
+  quick.addModule('game.control')
+  commands.add('game.home.scene')
+  assert.deepEqual({...model.primary.frame},sphereFrame(.77))
+  assert.equal(quick.freelyMovable(model.primary),true)
+  keep('主控新加独立球体',model.doc)
+  console.log('球体定位、窗口适配、旧版主控和选框拖动检查通过')
+  // 搜索切换、切号和离线都不能保留不可见勾选。确认弹窗只接受当时的版本和草稿快照。
+  {
+    const {useThemeSelection} = await vite.ssrLoadModule('/src/composables/theme/useThemeSelection.ts')
+    const {shallowRef,nextTick,effectScope} = await import('vue')
+    const works = [{id:'one',name:'同名',revision:1},{id:'two',name:'同名',revision:3},{id:'other',name:'保留',revision:1}]
+    const state = shallowRef({works, session:'a', online:true, applied:{id:'two'}, drafts:[{id:'two',updated:17}]})
+    const scope = effectScope()
+    const selection = scope.run(() => useThemeSelection(() => state.value))
+    selection.managing.value = true
+    selection.query.value = '同名'
+    selection.toggleAll()
+    assert.equal(selection.checked.value.length,2)
+    const prompt = selection.deletion(selection.checked.value)
+    assert.deepEqual(prompt.entries.map(e => [e.work.id,e.current,e.draftUpdated]),[['one',false,0],['two',true,17]])
+    selection.query.value = '保留'
+    assert.equal(selection.checked.value.length,0)
+    selection.query.value = ''
+    selection.toggleAll()
+    state.value = {...state.value,works:[works[0],{...works[1],revision:4}]}
+    await nextTick()
+    assert.deepEqual(selection.checked.value.map(w=>w.id),['one'])
+    assert.equal(prompt.entries[1].work.revision,3)
+    state.value = {...state.value,online:false}
+    await nextTick()
+    assert.equal(selection.managing.value,false)
+    assert.equal(selection.checked.value.length,0)
+    selection.query.value = '同名'
+    selection.toggle(works[0])
+    state.value = {...state.value,session:'b',works:[]}
+    await nextTick()
+    assert.equal(selection.query.value,'')
+    assert.equal(selection.checked.value.length,0)
+    scope.stop()
+    console.log('主题库同名作品、搜索全选、版本变化和切换账号回归通过')
+  }
+
+
   keep('空白', c.blankTheme())
   keep('星空对照', c.comparisonTheme())
   const station = JSON.parse(read('guide/themes/示例/星空/环星观测站.json'))

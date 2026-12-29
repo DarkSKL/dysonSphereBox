@@ -10,6 +10,10 @@ export function ConfirmImport(arg1, arg2) {
   return window['go']['theme']['ThemeService']['ConfirmImport'](arg1, arg2);
 }
 
+export function DeleteWorks(arg1, arg2) {
+  return window['go']['theme']['ThemeService']['DeleteWorks'](arg1, arg2);
+}
+
 export function GetState(arg1) {
   return window['go']['theme']['ThemeService']['GetState'](arg1);
 }

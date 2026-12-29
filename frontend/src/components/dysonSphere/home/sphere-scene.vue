@@ -20,6 +20,8 @@ interface SphereSceneProps {
   readonly appearance: BlueprintAppearance
   /** 由主题提供壁纸时只绘制前景球体，取消壁纸可原地恢复星空。 */
   readonly overWallpaper?: boolean
+  /** 独立放置的戴森球不需要为首页文字预留横幅空间。 */
+  readonly centered?: boolean
 }
 
 const props = defineProps<SphereSceneProps>()
@@ -47,6 +49,7 @@ onMounted(async () => {
   }
   controller = createDysonSphere(containerRef.value, {
     transparent: true,
+    centered: props.centered,
     theme: sceneTheme.value,
     params: props.params,
     interaction: props.interaction,

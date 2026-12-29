@@ -278,6 +278,9 @@ func TestThemeWorkflow(t *testing.T) {
 	if offline.Online || offline.Session != session || offline.Applied == nil || offline.Applied.ID != id {
 		t.Fatal("离线重启未恢复原作品")
 	}
+	if err = restart.DeleteWorks(session, []library.DeleteTarget{{ID: other, Revision: 1}}); err == nil {
+		t.Fatal("离线允许删除主题")
+	}
 	if _, err = restart.Manage(session, "apply", other, "", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -312,6 +315,9 @@ func TestThemeWorkflow(t *testing.T) {
 	must(err)
 	if !studio.Designer || !studio.Online || studio.Level != 2 {
 		t.Fatal("独立窗口没能核验第二档")
+	}
+	if e := companion.DeleteWorks(session, []library.DeleteTarget{{ID: other, Revision: 1}}); e == nil {
+		t.Fatal("设计器允许直接删除正式作品")
 	}
 	const previousDraft = `{"version":1,"name":"已有草稿"}`
 	must(companion.SaveDraft(session, id, 1, previousDraft))
@@ -513,6 +519,70 @@ func TestThemeWorkflow(t *testing.T) {
 	}
 	if _, err = main.Manage(another.Session, "create", "", "星空", 0); err != nil {
 		t.Fatal(err)
+	}
+	// 同名主题按编号处理。检查另一个账号的编号、过期版本、未提示的草稿和使用状态都能挡住整批操作。
+	a, e := main.Manage(another.Session, "create", "", "星空", 0)
+	must(e)
+	b, e := main.Manage(another.Session, "copy", a, "星空", 1)
+	must(e)
+	_, e = main.Manage(another.Session, "rename", b, "星空", 1)
+	must(e)
+	_, e = main.Manage(another.Session, "apply", b, "", 2)
+	must(e)
+	draft := model.ThemeDraft{ID: b, Owner: access.Owner(client.BaseURL(), "28"), Name: "星空", Revision: 2, Document: previousDraft}
+	must(db.Create(&draft).Error)
+	one := library.DeleteTarget{ID: a, Revision: 1}
+	two := library.DeleteTarget{ID: b, Revision: 2, Current: true, DraftUpdated: draft.UpdatedAt}
+	for _, invalid := range [][]library.DeleteTarget{
+		nil, {one, one}, {one, {ID: id, Revision: 2}}, {one, {ID: "bad", Revision: 1}},
+		{one, {ID: b, Revision: 1, Current: true, DraftUpdated: draft.UpdatedAt}},
+		{one, {ID: b, Revision: 2, Current: true}}, {one, {ID: b, Revision: 2, DraftUpdated: draft.UpdatedAt}},
+	} {
+		if e = main.DeleteWorks(another.Session, invalid); e == nil {
+			t.Fatalf("错误的删除请求通过了核验：%+v", invalid)
+		}
+	}
+	if st := snapshot(false); len(st.Works) != 3 || st.Applied == nil || st.Applied.ID != b || len(st.Drafts) != 1 {
+		t.Fatal("无效请求部分删除了主题")
+	}
+	// 模拟第二项的写入失败。第一项、使用状态、草稿和旧版本均应回滚。
+	must(db.Exec("CREATE TRIGGER theme_delete_failure BEFORE DELETE ON theme_works WHEN OLD.id = '" + b + "' BEGIN SELECT RAISE(ABORT,'test'); END;").Error)
+	if e = main.DeleteWorks(another.Session, []library.DeleteTarget{one, two}); e == nil {
+		t.Fatal("写入失败却返回成功")
+	}
+	must(db.Exec("DROP TRIGGER theme_delete_failure").Error)
+	if st := snapshot(false); len(st.Works) != 3 || st.Applied == nil || len(st.Drafts) != 1 {
+		t.Fatal("删除失败未完整回滚")
+	}
+	if versions, e := main.ListHistory(another.Session, b); e != nil || len(versions) != 1 {
+		t.Fatal("删除失败丢失了历史版本")
+	}
+	must(main.DeleteWorks(another.Session, []library.DeleteTarget{one, two}))
+	if st := snapshot(false); len(st.Works) != 1 || st.Works[0].ID == a || st.Works[0].ID == b || st.Applied != nil || len(st.Drafts) != 0 {
+		t.Fatal("批量删除未正确处理同名作品、草稿或当前应用快照")
+	}
+	if versions, e := main.ListHistory(another.Session, b); e != nil || len(versions) != 0 {
+		t.Fatal("删除后仍有历史版本")
+	}
+	// 大集合拆成多段 SQL。后段修订不匹配时，前段仍须原样保留。
+	{
+		batch := make([]model.ThemeWork, 263)
+		targets := make([]library.DeleteTarget, len(batch))
+		for i := range batch {
+			key := fmt.Sprintf("%032x", i+1)
+			batch[i] = model.ThemeWork{ID: key, Owner: draft.Owner, Name: "批量测试", Revision: 1, Document: previousDraft}
+			targets[i] = library.DeleteTarget{ID: key, Revision: 1}
+		}
+		must(db.CreateInBatches(batch, 80).Error)
+		targets[len(targets)-1].Revision = 2
+		if err = main.DeleteWorks(another.Session, targets); err == nil || len(snapshot(false).Works) != len(batch)+1 {
+			t.Fatal("跨段版本冲突没有保留整批作品")
+		}
+		targets[len(targets)-1].Revision = 1
+		must(main.DeleteWorks(another.Session, targets))
+		if len(snapshot(false).Works) != 1 {
+			t.Fatal("跨段删除影响了未勾选作品，或有选中作品残留")
+		}
 	}
 	switchUser(17)
 	back := snapshot(true)

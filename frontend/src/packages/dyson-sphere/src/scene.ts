@@ -447,6 +447,7 @@ export class DysonSphereScene implements DysonSphereController {
   private showFallback(): void {
     const div = document.createElement('div');
     div.className = 'dyson-fallback';
+    if (this.options.centered) div.style.setProperty('--dyson-focus-x', '50%');
     div.setAttribute('role', 'img');
     div.setAttribute('aria-label', FALLBACK_LABEL);
     div.textContent = '当前环境不支持 WebGL，已显示静态画面';
@@ -756,11 +757,12 @@ export class DysonSphereScene implements DysonSphereController {
 
     const aspect = w / h;
     this.camera.aspect = aspect;
-    // 把画面中心平移到恒星右侧，使恒星落在 FOCUS_X 处
-    this.camera.setViewOffset(w, h, -(FOCUS_X - 0.5) * w, 0, w, h);
+    // 独立球体的中心、裁剪空间与背景粒子使用同一个焦点，整页首页保持原构图。
+    const focusX = this.options.centered ? 0.5 : FOCUS_X;
+    this.camera.setViewOffset(w, h, -(focusX - 0.5) * w, 0, w, h);
     // 纵向保证壳层与轨道完整；横幅过窄时拉远相机，保证右侧成就轨道不被裁掉
     const tanHalf = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
-    this.distance = Math.max(BASE_MIN_DISTANCE, FRAME_HALF_WIDTH / (tanHalf * aspect * (1 - FOCUS_X) * 2));
+    this.distance = Math.max(BASE_MIN_DISTANCE, FRAME_HALF_WIDTH / (tanHalf * aspect * (1 - focusX) * 2));
     this.camera.updateProjectionMatrix();
 
     // 世界尺寸点精灵的像素换算系数（drawing buffer 像素）
@@ -772,7 +774,7 @@ export class DysonSphereScene implements DysonSphereController {
     this.shell?.setViewport(pointScale);
     this.swarm?.setViewport(pointScale, pixelWorld);
     this.achievements.setViewport(pointScale);
-    this.background.setViewport(w, h, dpr, FOCUS_X);
+    this.background.setViewport(w, h, dpr, focusX);
   }
 
   private updateCamera(dt: number, motion: number): void {

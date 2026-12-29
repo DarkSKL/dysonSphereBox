@@ -6,6 +6,8 @@ export function CancelImport(arg1:string,arg2:string):Promise<void>;
 
 export function ConfirmImport(arg1:string,arg2:string):Promise<string>;
 
+export function DeleteWorks(arg1:string,arg2:Array<library.DeleteTarget>):Promise<void>;
+
 export function GetState(arg1:boolean):Promise<library.State>;
 
 export function ListHistory(arg1:string,arg2:string):Promise<Array<library.Summary>>;

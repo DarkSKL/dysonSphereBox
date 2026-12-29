@@ -119,7 +119,7 @@ onBeforeUnmount(() => {
       <template v-if="!frozen && surface.selected.length === 1">
         <i v-for="direction in ['nw','n','ne','e','se','s','sw','w']" :key="direction"
           :class="'grip ' + direction" :data-handle="direction" @pointerdown="pointer($event, direction)" />
-        <i class="grip rotate" data-handle="rotate" @pointerdown="pointer($event, 'rotate')"><RotateCw :size="12" /></i>
+        <i class="grip rotate" data-handle="rotate" title="旋转" @pointerdown="pointer($event, 'rotate')"><RotateCw :size="12" /></i>
       </template>
     </div>
   </div>
@@ -178,6 +178,10 @@ onBeforeUnmount(() => {
   > :deep(.n-input), > :deep(.title-lockup), > :deep(.av-tools) { width: 100%; min-width: 0; }
   > :deep(.mod-language-toggle) { min-width: 0; }
 }
+// 独立球体在深色壁纸上会有泛光，向选框边缘淡出，避免出现一块矩形亮斑。交互标记不受遮罩影响。
+.theme-layer[data-control="game.home.scene"] :deep(.dyson-transparent canvas) {
+  mask-image: radial-gradient(ellipse closest-side, black 67%, transparent 100%);
+}
 .theme-layer[data-control="system.about.authors"] {
   > .layer-body, .theme-port { overflow: visible; }
   .theme-port { justify-content: flex-end; }
@@ -193,17 +197,22 @@ onBeforeUnmount(() => {
 .selection-frame {
   position: absolute; z-index: 1; inset: 0; outline: calc(1.5px * var(--studio-inverse, 1)) solid var(--studio-guide, #398aff);
   pointer-events: none; --handle: calc(8px * var(--studio-inverse, 1));
+  container: selection / size; font-size: var(--handle);
 }
 .grip {
   position: absolute; box-sizing: border-box; background: #fff; width: var(--handle); height: var(--handle);
   border: calc(1px * var(--studio-inverse, 1)) solid var(--studio-guide, #398aff); pointer-events: auto;
-  border-radius: 1px; transform: translate(-50%,-50%);
-  &.nw { left: 0; top: 0; cursor: nw-resize; } &.ne { left: 100%; top: 0; cursor: ne-resize; }
-  &.sw { left: 0; top: 100%; cursor: sw-resize; } &.se { left: 100%; top: 100%; cursor: se-resize; }
-  &.w { left: 0; top: 50%; cursor: w-resize; } &.e { left: 100%; top: 50%; cursor: e-resize; }
-  &.n { left: 50%; top: 0; cursor: n-resize; } &.s { left: 50%; top: 100%; cursor: s-resize; }
+  // 缩放点落在选框内部，贴边选中时不能撑出滚动条，改变画布的可用尺寸。
+  border-radius: 1px; --midpoint: calc(50% - var(--handle) / 2);
+  &.nw { left: 0; top: 0; cursor: nw-resize; } &.ne { right: 0; top: 0; cursor: ne-resize; }
+  &.sw { left: 0; bottom: 0; cursor: sw-resize; } &.se { right: 0; bottom: 0; cursor: se-resize; }
+  &.w { left: 0; top: var(--midpoint); cursor: w-resize; } &.e { right: 0; top: var(--midpoint); cursor: e-resize; }
+  &.n { left: var(--midpoint); top: 0; cursor: n-resize; } &.s { left: var(--midpoint); bottom: 0; cursor: s-resize; }
   &.rotate {
+    transform: translate(-50%,-50%);
     top: calc(var(--handle) * -3); left: 50%; width: calc(var(--handle) * 2.5); height: calc(var(--handle) * 2.5);
+    // 大图层的旋转把手放在框内，贴近页顶时仍能操作。尺寸随画布缩放，细线等小图层保留框外位置。
+    @container selection (min-width: 6em) and (min-height: 9em) { top: calc(var(--handle) * 2.75); }
     border-radius: 50%; cursor: crosshair; display: grid; place-items: center; color: var(--studio-guide, #398aff);
   }
 }
