@@ -13,7 +13,7 @@ import {
   type AgentSettings,
   type AgentStatus,
 } from '../../services/agent'
-import {customProviderId, normalizeProviderId} from '../../services/agent-providers'
+import {accountProviderId, customProviderId, normalizeProviderId} from '../../services/agent-providers'
 
 export interface ModelCatalogEntry {
   models: string[]
@@ -25,6 +25,7 @@ interface ActiveModelConnection {
   provider: string
   baseUrl: string
   model: string
+  accountEffort: string
   configured: boolean
   loaded: boolean
 }
@@ -34,6 +35,7 @@ const active = reactive<ActiveModelConnection>({
   provider: customProviderId,
   baseUrl: '',
   model: '',
+  accountEffort: '',
   configured: false,
   loaded: false,
 })
@@ -105,7 +107,10 @@ export function syncActiveSettings(settings: AgentSettings): void {
   active.provider = normalizeProviderId(settings.provider)
   active.baseUrl = normalizeBaseUrl(settings.baseUrl)
   active.model = settings.model.trim()
-  active.configured = Boolean(active.baseUrl && active.model)
+  active.accountEffort = settings.accountEffort?.trim() ?? ''
+  active.configured = active.provider === accountProviderId
+    ? Boolean(active.model)
+    : Boolean(active.baseUrl && active.model)
   active.loaded = true
   ensureCatalog(active.provider, active.baseUrl)
 }

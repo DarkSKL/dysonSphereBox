@@ -48,6 +48,7 @@ export interface AgentSettings {
   provider: string
   baseUrl: string
   model: string
+  accountEffort?: string
   hasApiKey: boolean
   profiles: AgentProviderProfile[]
   allowModWrite: boolean
@@ -101,6 +102,7 @@ export interface AgentChatMessage {
   id: string
   role: 'user' | 'assistant' | 'tool' | 'notification'
   content: string
+  reasoningContent?: string
   toolCalls?: AgentToolCallInfo[]
   toolName?: string
   toolCallId?: string
@@ -179,6 +181,114 @@ export interface AgentSeedTask {
   finishedAt?: number
 }
 
+// =============== 账号 AI 多模型、额度与站内信礼包契约 ===============
+// 说明：字段与 Go 端 AgentService 冻结契约保持逐字一致，严禁透传密钥或会话令牌。
+export interface AccountAIModelItem {
+  code: string
+  name: string
+  description: string
+  badge: string
+  isDefault: boolean
+  supportsThinking: boolean
+  thinkingProtocol: 'auto' | 'none' | 'deepseek' | 'reasoning_effort' | string
+  allowedEfforts: Record<string, string>
+  inputMultiplier: number
+  outputMultiplier: number
+  maxOutputTokens: number
+}
+
+export interface AccountAIModelsResponse {
+  enabled: boolean
+  defaultModel: string
+  models: AccountAIModelItem[]
+}
+
+export interface AccountAIRateLimit {
+  rpm: number
+  rpd: number
+  usedToday: number
+  maxConcurrency?: number
+}
+
+export type AgentAccountAIRateLimit = AccountAIRateLimit
+
+export interface AccountAIAPIKeyItem {
+  id: number | string
+  name: string
+  keyPrefix: string
+  status: 'active' | 'revoked' | string
+  expiresAt: string | null
+  lastUsedAt: string | null
+  createdAt: string
+}
+
+export interface AccountAIAPIKeysResponse {
+  apiKeysEnabled: boolean
+  maxKeysPerUser: number
+  baseUrl: string
+  list: AccountAIAPIKeyItem[]
+}
+
+export interface CreateAccountAIAPIKeyResponse {
+  key: AccountAIAPIKeyItem
+  secretKey: string
+}
+
+export interface AccountAITokenGrant {
+  id: number
+  sourceType: 'starter' | 'sponsor_level' | 'ops_gift' | 'admin_adjust' | string
+  title: string
+  totalTokens: number
+  remainingTokens: number
+  expiresAt: string | null
+  status: 'active' | 'exhausted' | 'expired' | 'revoked' | string
+}
+
+export interface AccountAIQuotaResponse {
+  enabled: boolean
+  availableTokens: number
+  reservedTokens: number
+  expiringSoonTokens: number
+  nextExpireAt: string | null
+  rateLimit: AccountAIRateLimit
+  grants: AccountAITokenGrant[]
+}
+
+export interface AccountAILedgerItem {
+  id: number
+  grantId: number
+  changeType: 'grant' | 'consume' | 'revoke' | 'admin_adjust' | string
+  deltaTokens: number
+  balanceAfter: number
+  refType: string
+  refId: string
+  modelCode: string
+  promptTokens: number
+  completionTokens: number
+  remark: string
+  createdAt: string
+}
+
+export interface AccountAILedgersResponse {
+  page: number
+  pageSize: number
+  total: number
+  list: AccountAILedgerItem[]
+}
+
+export interface OpsGiftDetail {
+  recipientId: string | number
+  campaignTitle: string
+  giftMode: 'claim' | 'auto' | string
+  giftStatus: 'none' | 'pending' | 'claimed' | 'expired' | 'auto_granted' | string
+  giftTokens: number
+  giftValidDays: number
+  claimExpireAt: string | null
+  claimedAt: string | null
+  grantId: number
+  availableTokens: number
+}
+
 interface AgentSessionUpdatedPayload {
   sessionId?: string
 }
@@ -206,6 +316,14 @@ interface AgentServiceBridge {
   ListBlueprintTasks: () => Promise<AgentBlueprintTask[]>
   GetSeedTask: (taskId: string) => Promise<AgentSeedTask>
   ListSeedTasks: () => Promise<AgentSeedTask[]>
+  GetAccountAIModels: () => Promise<AccountAIModelsResponse>
+  GetAccountAIQuota: () => Promise<AccountAIQuotaResponse>
+  GetAccountAILedgers: (page: number, pageSize: number) => Promise<AccountAILedgersResponse>
+  GetAccountAIAPIKeys: () => Promise<AccountAIAPIKeysResponse>
+  CreateAccountAIAPIKey: (name: string, validDays: number) => Promise<CreateAccountAIAPIKeyResponse>
+  RevokeAccountAIAPIKey: (keyId: string) => Promise<void>
+  GetOpsGiftDetail: (recipientId: string) => Promise<OpsGiftDetail>
+  ClaimOpsGift: (recipientId: string) => Promise<OpsGiftDetail>
 }
 
 interface AgentBridgeWindow extends Window {
@@ -276,6 +394,10 @@ export function parseAgentError(error: unknown): string {
       if (parsed && typeof parsed === 'object') {
         const payload = parsed as {error?: unknown; message?: unknown}
         if (typeof payload.error === 'string' && payload.error.trim()) return payload.error.trim()
+        if (payload.error && typeof payload.error === 'object' && 'message' in payload.error) {
+          const nested = (payload.error as {message?: unknown}).message
+          if (typeof nested === 'string' && nested.trim()) return nested.trim()
+        }
         if (typeof payload.message === 'string' && payload.message.trim()) return payload.message.trim()
       }
     } catch {
@@ -306,6 +428,23 @@ export const getAgentBlueprintTask = (taskId: string): Promise<AgentBlueprintTas
 export const listAgentBlueprintTasks = (): Promise<AgentBlueprintTask[]> => invoke('ListBlueprintTasks')
 export const getAgentSeedTask = (taskId: string): Promise<AgentSeedTask> => invoke('GetSeedTask', taskId)
 export const listAgentSeedTasks = (): Promise<AgentSeedTask[]> => invoke('ListSeedTasks')
+
+// =============== 账号 AI 开放模型、额度、流水与站内信礼包调用 ===============
+// 说明：均通过运行时 window.go.agent.AgentService 桥接调用，避免强依赖未重新生成的 wailsjs 声明。
+export const getAccountAIModels = (): Promise<AccountAIModelsResponse> => invoke('GetAccountAIModels')
+export const getAccountAIQuota = (): Promise<AccountAIQuotaResponse> => invoke('GetAccountAIQuota')
+export const getAccountAILedgers = (page = 1, pageSize = 20): Promise<AccountAILedgersResponse> =>
+  invoke('GetAccountAILedgers', page, pageSize)
+export const getAccountAIAPIKeys = (): Promise<AccountAIAPIKeysResponse> =>
+  invoke('GetAccountAIAPIKeys')
+export const createAccountAIAPIKey = (name: string, validDays: number): Promise<CreateAccountAIAPIKeyResponse> =>
+  invoke('CreateAccountAIAPIKey', name, validDays)
+export const revokeAccountAIAPIKey = (keyId: string): Promise<void> =>
+  invoke('RevokeAccountAIAPIKey', keyId)
+export const getOpsGiftDetail = (recipientId: string): Promise<OpsGiftDetail> =>
+  invoke('GetOpsGiftDetail', recipientId)
+export const claimOpsGift = (recipientId: string): Promise<OpsGiftDetail> =>
+  invoke('ClaimOpsGift', recipientId)
 
 // onAgentSessionUpdated 订阅会话更新事件，返回取消订阅函数。
 // 使用：聊天页挂载时注册；边界：载荷只包含 sessionId，收到后按需拉取快照。

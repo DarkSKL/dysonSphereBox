@@ -4,11 +4,25 @@ import {agent} from '../models';
 
 export function CancelSession(arg1:string):Promise<void>;
 
+export function ClaimOpsGift(arg1:string):Promise<agent.OpsGiftDTO>;
+
+export function CreateAccountAIAPIKey(arg1:string,arg2:number):Promise<agent.CreateAccountAIAPIKeyDTO>;
+
 export function CreateSession(arg1:string):Promise<agent.SessionDTO>;
 
 export function DeleteSession(arg1:string):Promise<void>;
 
+export function GetAccountAIAPIKeys():Promise<agent.AccountAIAPIKeysDTO>;
+
+export function GetAccountAILedgers(arg1:number,arg2:number):Promise<agent.AccountAILedgerPageDTO>;
+
+export function GetAccountAIModels():Promise<agent.AccountAIModelsDTO>;
+
+export function GetAccountAIQuota():Promise<agent.AccountAIQuotaDTO>;
+
 export function GetBlueprintTask(arg1:string):Promise<agent.BlueprintTaskDTO>;
+
+export function GetOpsGiftDetail(arg1:string):Promise<agent.OpsGiftDTO>;
 
 export function GetSeedTask(arg1:string):Promise<agent.SeedTaskDTO>;
 
@@ -35,6 +49,8 @@ export function LoadLocalModel(arg1:string):Promise<void>;
 export function LocalModelStatus():Promise<agent.LocalModelDTO>;
 
 export function ManageProvider(arg1:string,arg2:agent.ProviderProfileDTO,arg3:string):Promise<agent.SettingsDTO>;
+
+export function RevokeAccountAIAPIKey(arg1:string):Promise<void>;
 
 export function SaveSettings(arg1:agent.SaveSettingsRequest):Promise<agent.SettingsDTO>;
 

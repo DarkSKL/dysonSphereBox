@@ -6,6 +6,14 @@ export function CancelSession(arg1) {
   return window['go']['agent']['AgentService']['CancelSession'](arg1);
 }
 
+export function ClaimOpsGift(arg1) {
+  return window['go']['agent']['AgentService']['ClaimOpsGift'](arg1);
+}
+
+export function CreateAccountAIAPIKey(arg1, arg2) {
+  return window['go']['agent']['AgentService']['CreateAccountAIAPIKey'](arg1, arg2);
+}
+
 export function CreateSession(arg1) {
   return window['go']['agent']['AgentService']['CreateSession'](arg1);
 }
@@ -14,8 +22,28 @@ export function DeleteSession(arg1) {
   return window['go']['agent']['AgentService']['DeleteSession'](arg1);
 }
 
+export function GetAccountAIAPIKeys() {
+  return window['go']['agent']['AgentService']['GetAccountAIAPIKeys']();
+}
+
+export function GetAccountAILedgers(arg1, arg2) {
+  return window['go']['agent']['AgentService']['GetAccountAILedgers'](arg1, arg2);
+}
+
+export function GetAccountAIModels() {
+  return window['go']['agent']['AgentService']['GetAccountAIModels']();
+}
+
+export function GetAccountAIQuota() {
+  return window['go']['agent']['AgentService']['GetAccountAIQuota']();
+}
+
 export function GetBlueprintTask(arg1) {
   return window['go']['agent']['AgentService']['GetBlueprintTask'](arg1);
+}
+
+export function GetOpsGiftDetail(arg1) {
+  return window['go']['agent']['AgentService']['GetOpsGiftDetail'](arg1);
 }
 
 export function GetSeedTask(arg1) {
@@ -68,6 +96,10 @@ export function LocalModelStatus() {
 
 export function ManageProvider(arg1, arg2, arg3) {
   return window['go']['agent']['AgentService']['ManageProvider'](arg1, arg2, arg3);
+}
+
+export function RevokeAccountAIAPIKey(arg1) {
+  return window['go']['agent']['AgentService']['RevokeAccountAIAPIKey'](arg1);
 }
 
 export function SaveSettings(arg1) {

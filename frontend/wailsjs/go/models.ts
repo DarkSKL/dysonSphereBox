@@ -1,5 +1,177 @@
 export namespace agent {
 	
+	export class AccountAIAPIKeyDTO {
+	    id: string;
+	    name: string;
+	    keyPrefix: string;
+	    status: string;
+	    expiresAt?: string;
+	    lastUsedAt?: string;
+	    createdAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountAIAPIKeyDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.keyPrefix = source["keyPrefix"];
+	        this.status = source["status"];
+	        this.expiresAt = source["expiresAt"];
+	        this.lastUsedAt = source["lastUsedAt"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
+	export class AccountAIAPIKeysDTO {
+	    apiKeysEnabled: boolean;
+	    maxKeysPerUser: number;
+	    baseUrl: string;
+	    list: AccountAIAPIKeyDTO[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountAIAPIKeysDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.apiKeysEnabled = source["apiKeysEnabled"];
+	        this.maxKeysPerUser = source["maxKeysPerUser"];
+	        this.baseUrl = source["baseUrl"];
+	        this.list = this.convertValues(source["list"], AccountAIAPIKeyDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AccountAILedgerPageDTO {
+	    page: number;
+	    pageSize: number;
+	    total: number;
+	    list: agentai.Ledger[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountAILedgerPageDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.page = source["page"];
+	        this.pageSize = source["pageSize"];
+	        this.total = source["total"];
+	        this.list = this.convertValues(source["list"], agentai.Ledger);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AccountAIModelsDTO {
+	    enabled: boolean;
+	    defaultModel: string;
+	    models: agentai.PublicModel[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountAIModelsDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.defaultModel = source["defaultModel"];
+	        this.models = this.convertValues(source["models"], agentai.PublicModel);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AccountAIQuotaDTO {
+	    enabled: boolean;
+	    availableTokens: number;
+	    reservedTokens: number;
+	    expiringSoonTokens: number;
+	    nextExpireAt?: string;
+	    rateLimit: agentai.RateLimit;
+	    grants: agentai.Grant[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountAIQuotaDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.availableTokens = source["availableTokens"];
+	        this.reservedTokens = source["reservedTokens"];
+	        this.expiringSoonTokens = source["expiringSoonTokens"];
+	        this.nextExpireAt = source["nextExpireAt"];
+	        this.rateLimit = this.convertValues(source["rateLimit"], agentai.RateLimit);
+	        this.grants = this.convertValues(source["grants"], agentai.Grant);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class BlueprintTaskDTO {
 	    taskId: string;
 	    status: string;
@@ -70,6 +242,7 @@ export namespace agent {
 	    id: string;
 	    role: string;
 	    content: string;
+	    reasoningContent?: string;
 	    toolCalls?: ToolCallInfo[];
 	    toolName?: string;
 	    toolCallId?: string;
@@ -89,6 +262,7 @@ export namespace agent {
 	        this.id = source["id"];
 	        this.role = source["role"];
 	        this.content = source["content"];
+	        this.reasoningContent = source["reasoningContent"];
 	        this.toolCalls = this.convertValues(source["toolCalls"], ToolCallInfo);
 	        this.toolName = source["toolName"];
 	        this.toolCallId = source["toolCallId"];
@@ -98,6 +272,38 @@ export namespace agent {
 	        this.taskId = source["taskId"];
 	        this.status = source["status"];
 	        this.createdAt = source["createdAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CreateAccountAIAPIKeyDTO {
+	    key: AccountAIAPIKeyDTO;
+	    secretKey: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CreateAccountAIAPIKeyDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = this.convertValues(source["key"], AccountAIAPIKeyDTO);
+	        this.secretKey = source["secretKey"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -182,6 +388,36 @@ export namespace agent {
 	        this.models = source["models"];
 	    }
 	}
+	export class OpsGiftDTO {
+	    recipientId: string;
+	    campaignTitle: string;
+	    giftMode: string;
+	    giftStatus: string;
+	    giftTokens: number;
+	    giftValidDays: number;
+	    claimExpireAt?: string;
+	    claimedAt?: string;
+	    grantId: number;
+	    availableTokens: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new OpsGiftDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.recipientId = source["recipientId"];
+	        this.campaignTitle = source["campaignTitle"];
+	        this.giftMode = source["giftMode"];
+	        this.giftStatus = source["giftStatus"];
+	        this.giftTokens = source["giftTokens"];
+	        this.giftValidDays = source["giftValidDays"];
+	        this.claimExpireAt = source["claimExpireAt"];
+	        this.claimedAt = source["claimedAt"];
+	        this.grantId = source["grantId"];
+	        this.availableTokens = source["availableTokens"];
+	    }
+	}
 	export class ProviderProfileDTO {
 	    label: string;
 	    preset: string;
@@ -234,6 +470,7 @@ export namespace agent {
 	    provider: string;
 	    baseUrl: string;
 	    model: string;
+	    effort?: string;
 	    apiKey: string;
 	    allowModWrite: boolean;
 	    allowBlueprintWrite: boolean;
@@ -249,6 +486,7 @@ export namespace agent {
 	        this.provider = source["provider"];
 	        this.baseUrl = source["baseUrl"];
 	        this.model = source["model"];
+	        this.effort = source["effort"];
 	        this.apiKey = source["apiKey"];
 	        this.allowModWrite = source["allowModWrite"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
@@ -401,6 +639,7 @@ export namespace agent {
 	    provider: string;
 	    baseUrl: string;
 	    model: string;
+	    accountEffort?: string;
 	    hasApiKey: boolean;
 	    profiles: ProviderProfileDTO[];
 	    allowModWrite: boolean;
@@ -417,6 +656,7 @@ export namespace agent {
 	        this.provider = source["provider"];
 	        this.baseUrl = source["baseUrl"];
 	        this.model = source["model"];
+	        this.accountEffort = source["accountEffort"];
 	        this.hasApiKey = source["hasApiKey"];
 	        this.profiles = this.convertValues(source["profiles"], ProviderProfileDTO);
 	        this.allowModWrite = source["allowModWrite"];
@@ -508,6 +748,119 @@ export namespace agent {
 	        this.destructive = source["destructive"];
 	        this.enabled = source["enabled"];
 	        this.permissionKey = source["permissionKey"];
+	    }
+	}
+
+}
+
+export namespace agentai {
+	
+	export class Grant {
+	    id: number;
+	    sourceType: string;
+	    title: string;
+	    totalTokens: number;
+	    remainingTokens: number;
+	    expiresAt?: string;
+	    status: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Grant(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.sourceType = source["sourceType"];
+	        this.title = source["title"];
+	        this.totalTokens = source["totalTokens"];
+	        this.remainingTokens = source["remainingTokens"];
+	        this.expiresAt = source["expiresAt"];
+	        this.status = source["status"];
+	    }
+	}
+	export class Ledger {
+	    id: number;
+	    grantId: number;
+	    changeType: string;
+	    deltaTokens: number;
+	    balanceAfter: number;
+	    refType: string;
+	    refId: string;
+	    modelCode: string;
+	    promptTokens: number;
+	    completionTokens: number;
+	    remark: string;
+	    createdAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Ledger(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.grantId = source["grantId"];
+	        this.changeType = source["changeType"];
+	        this.deltaTokens = source["deltaTokens"];
+	        this.balanceAfter = source["balanceAfter"];
+	        this.refType = source["refType"];
+	        this.refId = source["refId"];
+	        this.modelCode = source["modelCode"];
+	        this.promptTokens = source["promptTokens"];
+	        this.completionTokens = source["completionTokens"];
+	        this.remark = source["remark"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
+	export class PublicModel {
+	    code: string;
+	    name: string;
+	    description: string;
+	    badge: string;
+	    isDefault: boolean;
+	    supportsThinking: boolean;
+	    thinkingProtocol: string;
+	    allowedEfforts: Record<string, string>;
+	    inputMultiplier: number;
+	    outputMultiplier: number;
+	    maxOutputTokens: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PublicModel(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.badge = source["badge"];
+	        this.isDefault = source["isDefault"];
+	        this.supportsThinking = source["supportsThinking"];
+	        this.thinkingProtocol = source["thinkingProtocol"];
+	        this.allowedEfforts = source["allowedEfforts"];
+	        this.inputMultiplier = source["inputMultiplier"];
+	        this.outputMultiplier = source["outputMultiplier"];
+	        this.maxOutputTokens = source["maxOutputTokens"];
+	    }
+	}
+	export class RateLimit {
+	    rpm: number;
+	    rpd: number;
+	    usedToday: number;
+	    maxConcurrency: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RateLimit(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.rpm = source["rpm"];
+	        this.rpd = source["rpd"];
+	        this.usedToday = source["usedToday"];
+	        this.maxConcurrency = source["maxConcurrency"];
 	    }
 	}
 

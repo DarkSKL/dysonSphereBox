@@ -10,6 +10,7 @@ import {taskInProgress} from './chat-message-model'
 import {accountProviderId} from '../../services/agent-providers'
 import {accountIsAuthenticated} from '../../services/system/account'
 import {syncActiveConnection, syncActiveSettings, useModelCatalog} from './useModelCatalog'
+import {refreshAccountQuota} from './useAccountAIQuota'
 import {
   cancelAgentSession,
   createAgentSession,
@@ -89,6 +90,12 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     activeSession.value?.running === true
     || (Boolean(activeSessionId.value) && status.value?.runningSessionId === activeSessionId.value)
   ))
+  // 账号 AI 对话一轮结束或取消后自动刷新剩余 Token 额度。
+  watch(activeRunning, (running, wasRunning) => {
+    if (wasRunning && !running && modelCatalog.active.provider === accountProviderId && accountIsAuthenticated.value) {
+      void refreshAccountQuota(true)
+    }
+  })
   const anyRunning = computed(() => (
     Boolean(status.value?.runningSessionId)
     || sessions.value.some((session) => session.running)

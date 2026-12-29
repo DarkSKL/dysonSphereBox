@@ -71,6 +71,8 @@ type SettingsDTO struct {
 	BaseURL string `json:"baseUrl"`
 	// Model 职责：模型名称；使用：设置面板编辑；边界：空表示未配置。
 	Model string `json:"model"`
+	// AccountEffort 职责：回显已保存的账号模型档位；使用：主控选择器；边界：空值代表默认。
+	AccountEffort string `json:"accountEffort,omitempty"`
 	// HasAPIKey 职责：当前厂商是否已保存密钥；使用：设置面板占位提示；边界：不返回密钥内容。
 	HasAPIKey bool `json:"hasApiKey"`
 	// Profiles 职责：各厂商已保存连接配置的脱敏摘要；使用：设置页切换厂商时恢复对应配置；边界：只含是否存在密钥，不含明文。
@@ -94,6 +96,8 @@ type SaveSettingsRequest struct {
 	BaseURL string `json:"baseUrl"`
 	// Model 职责：模型名称；使用：保存校验；边界：可为空。
 	Model string `json:"model"`
+	// Effort 职责：保存账号模型思考档位；使用：账号模型设置；边界：空值保留同一模型的既有设置，default 清除。
+	Effort string `json:"effort,omitempty"`
 	// APIKey 职责：新密钥；使用：为空保留旧值；边界：不会记录到日志。
 	APIKey string `json:"apiKey"`
 	// AllowModWrite 职责：Mod 写入权限；使用：保存开关；边界：默认 false。
@@ -145,6 +149,8 @@ type ChatMessage struct {
 	Role string `json:"role"`
 	// Content 职责：文本内容；使用：展示与模型上下文；边界：tool 结果可能已截断。
 	Content string `json:"content"`
+	// ReasoningContent 职责：提供本次回复的思考文本；使用：前端实时展示；边界：不写入持久化会话历史。
+	ReasoningContent string `json:"reasoningContent,omitempty"`
 	// ToolCalls 职责：助手发起的工具调用；使用：展示调用过程；边界：仅 assistant 消息可有。
 	ToolCalls []ToolCallInfo `json:"toolCalls,omitempty"`
 	// ToolName 职责：工具名称；使用：tool 消息展示；边界：仅 tool 消息填写。

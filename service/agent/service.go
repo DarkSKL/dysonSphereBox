@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	systemAPI "DysonSphereBox/apiDefinition/system"
 	agentConstant "DysonSphereBox/constant/agent"
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/agent/llm"
@@ -191,12 +190,14 @@ func (s *AgentService) llmConfig() llm.Config {
 	}
 	provider := s.activeProvider()
 	if provider == agentConstant.AccountProvider {
-		return llm.Config{BaseURL: systemAPI.AccountAIBaseURL, Model: agentConstant.AccountModel}
+		return s.accountLLMConfig(account.AccountAIBaseURL())
 	}
 	profile := s.providerProfiles()[provider]
 	if agentSettings.SameBaseURL(profile.BaseURL, cfg.BaseURL) {
 		cfg.Effort = profile.Efforts[cfg.Model]
-		cfg.DeepSeek = profile.Preset == "deepseek" || (profile.Preset == "" && provider == "deepseek")
+		if profile.Preset == "deepseek" || (profile.Preset == "" && provider == "deepseek") {
+			cfg.ThinkingProtocol = llm.ThinkingDeepSeek
+		}
 		cfg.TimeoutSeconds = profile.Timeout
 		for _, item := range profile.Models {
 			if item.ID == cfg.Model {
@@ -278,6 +279,7 @@ func (s *AgentService) settingsFromConfig(cfg llm.Config) SettingsDTO {
 		Provider:              provider,
 		BaseURL:               cfg.BaseURL,
 		Model:                 cfg.Model,
+		AccountEffort:         s.accountSelection(account.AccountAIBaseURL()).Effort,
 		HasAPIKey:             strings.TrimSpace(cfg.APIKey) != "",
 		Profiles:              s.profilesDTO(s.providerProfiles(), provider, cfg),
 		AllowModWrite:         s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite),
@@ -316,8 +318,11 @@ func (s *AgentService) SelectModel(provider, baseURL, model, effort string) (Set
 		if !account.SessionState().Authenticated {
 			return SettingsDTO{}, errors.New("请先登录 DysonSphereBox 账号")
 		}
-		baseURL, model, effort = systemAPI.AccountAIBaseURL, agentConstant.AccountModel, ""
-		settings.Profiles = append(settings.Profiles, ProviderProfileDTO{Provider: provider, BaseURL: baseURL})
+		return s.saveSettings(SaveSettingsRequest{
+			Provider: provider, Model: model,
+			AllowModWrite: settings.AllowModWrite, AllowCommunity: settings.AllowCommunity,
+			AllowBlueprintWrite: settings.AllowBlueprintWrite, AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
+		}, effort, nil)
 	}
 	if strings.TrimSpace(model) == "" || strings.TrimSpace(baseURL) == "" {
 		return SettingsDTO{}, errors.New("请先配置模型服务")
@@ -359,9 +364,12 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	if err != nil {
 		return SettingsDTO{}, err
 	}
-	baseURL, err := s.normalizeBaseURL(req.BaseURL, true)
-	if err != nil {
-		return SettingsDTO{}, err
+	baseURL := ""
+	if provider != agentConstant.AccountProvider {
+		baseURL, err = s.normalizeBaseURL(req.BaseURL, true)
+		if err != nil {
+			return SettingsDTO{}, err
+		}
 	}
 	modelName := strings.TrimSpace(req.Model)
 	if provider == agentConstant.LocalProvider {
@@ -377,8 +385,20 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	if len(modelName) > 200 {
 		return SettingsDTO{}, errors.New("模型名称过长")
 	}
+	var accountSelection string
 	if provider == agentConstant.AccountProvider {
-		baseURL, modelName, req.APIKey = systemAPI.AccountAIBaseURL, agentConstant.AccountModel, ""
+		if effort == "" {
+			effort = req.Effort
+		}
+		selection, err := s.resolveAccountSelection(modelName, effort)
+		if err != nil {
+			return SettingsDTO{}, err
+		}
+		encoded, err := json.Marshal(selection)
+		if err != nil {
+			return SettingsDTO{}, errors.New("保存账号模型选择失败")
+		}
+		accountSelection, modelName, req.APIKey = string(encoded), selection.Model, ""
 	}
 	apiKeyInput := strings.TrimSpace(req.APIKey)
 	if len(apiKeyInput) > 4096 {
@@ -406,8 +426,8 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 		profiles[provider] = *edited
 	}
 	apiKey := apiKeyInput
-	if apiKey == "" {
-		apiKey = ""
+	delete(profiles, agentConstant.AccountProvider)
+	if apiKey == "" && provider != agentConstant.AccountProvider {
 		if profile, ok := profiles[provider]; ok && agentSettings.SameBaseURL(profile.BaseURL, baseURL) {
 			apiKey = profile.APIKey
 		}
@@ -433,10 +453,11 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	if err != nil {
 		return SettingsDTO{}, fmt.Errorf("序列化模型服务配置失败：%w", err)
 	}
-	writes := []struct {
+	type configWrite struct {
 		key   string
 		value string
-	}{
+	}
+	writes := []configWrite{
 		{agentConstant.ConfigKeyProvider, provider},
 		{agentConstant.ConfigKeyProviderProfiles, profilesEncoded},
 		{agentConstant.ConfigKeyBaseURL, baseURL},
@@ -450,13 +471,17 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	rollback := []string{
 		oldProvider,
 		oldProfilesEncoded,
-		oldCfg.BaseURL,
-		oldCfg.Model,
-		oldCfg.APIKey,
+		s.readConfig(agentConstant.ConfigKeyBaseURL),
+		s.readConfig(agentConstant.ConfigKeyModel),
+		s.readConfig(agentConstant.ConfigKeyAPIKey),
 		fmt.Sprintf("%t", oldMod),
 		fmt.Sprintf("%t", oldBlueprint),
 		fmt.Sprintf("%t", oldMultiplayer),
 		fmt.Sprintf("%t", oldCommunity),
+	}
+	if accountSelection != "" {
+		writes = append(writes, configWrite{accountModelSelectionKey, accountSelection})
+		rollback = append(rollback, s.readConfig(accountModelSelectionKey))
 	}
 	written := 0
 	for _, item := range writes {

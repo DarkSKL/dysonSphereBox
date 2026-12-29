@@ -1,8 +1,8 @@
 package llm
 
-// 文件职责：实现 OpenAI 兼容 /chat/completions 非流式客户端，负责请求构造、响应解析与错误分类。
-// 使用：service/agent 的会话循环在每轮模型推理时调用 Complete。
-// 边界：不保存会话、不执行工具、不记录 API Key；只处理单次 HTTP 请求。
+// 文件职责：构建并执行 OpenAI 兼容聊天请求，分派 SSE 和 JSON 响应。
+// 使用：会话循环调用 CompleteStreaming，单次非流式调用仍可使用 Complete。
+// 边界：不重试推理、不记录请求正文和密钥，响应体大小和耗时均有限。
 
 import (
 	"bytes"
@@ -11,92 +11,152 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
 )
 
-// maxResponseBytes 职责：限制模型响应体读取大小；使用：Complete 读取响应时；边界：超出按错误处理，防止内存膨胀。
-const maxResponseBytes = 4 * 1024 * 1024
+// maxResponseBytes 职责：约束单次响应体；使用：JSON 与 SSE 解码；边界：超过 4 MiB 终止读取。
+const maxResponseBytes = 4 << 20
 
-// Client 封装一次模型连接配置。
-// 使用：由 AgentService 按当前配置构造并调用 Complete；边界：不缓存响应、不并发安全依赖内部状态。
+// Client 职责：执行兼容聊天协议；使用：按当前连接配置创建；边界：不保存上下文和响应。
 type Client struct {
-	// cfg 职责：保存连接配置；使用：构造请求；边界：构造后不变。
-	cfg Config
-	// httpClient 职责：执行 HTTP 请求；使用：Complete；边界：带整体超时。
+	cfg        Config
 	httpClient *http.Client
+	timeout    time.Duration
 }
 
-// NewClient 创建 OpenAI 兼容客户端。
-// 使用：AgentService 在发送消息前按当前配置创建；边界：配置校验由调用方完成，这里只补默认超时。
+// NewClient 职责：创建模型客户端；使用：每次会话运行；边界：默认请求时限为 120 秒。
 func NewClient(cfg Config) *Client {
 	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	return &Client{cfg: cfg, httpClient: &http.Client{Timeout: timeout}}
+	return &Client{cfg: cfg, httpClient: &http.Client{}, timeout: timeout}
 }
 
-// chatRequest 描述请求体。
-// 使用：Complete 序列化；边界：不包含流式参数。
+// chatRequest 职责：描述兼容请求正文；使用：单轮请求序列化；边界：不用请求正文传输凭据。
 type chatRequest struct {
-	// Effort 指定兼容接口推理强度，默认不发送。
+	// Effort 职责：指定推理强度；使用：支持档位的协议；边界：空值省略。
 	Effort string `json:"reasoning_effort,omitempty"`
-	// Thinking 仅在显式选择 DeepSeek 思考模式时发送。
+	// Thinking 职责：指定思考开关；使用：DeepSeek 协议；边界：未选择时省略。
 	Thinking map[string]string `json:"thinking,omitempty"`
-	// Model 职责：模型名；使用：服务端路由；边界：非空。
+	// Model 职责：模型编码；使用：兼容接口路由；边界：必填。
 	Model string `json:"model"`
-	// Messages 职责：对话历史；使用：模型上下文；边界：按顺序传递。
+	// Messages 职责：保留对话顺序；使用：推理上下文；边界：保持原始内容。
 	Messages []Message `json:"messages"`
-	// Tools 职责：可用工具；使用：function calling；边界：为空时省略。
+	// Tools 职责：定义可调用工具；使用：工具选择；边界：为空时省略。
 	Tools []ToolDefEnvelope `json:"tools,omitempty"`
-	// ToolChoice 职责：工具选择策略；使用：有工具时固定 auto；边界：无工具时省略。
+	// ToolChoice 职责：指定工具选择策略；使用：提供工具时固定 auto；边界：无工具时省略。
 	ToolChoice string `json:"tool_choice,omitempty"`
-	// Stream 职责：是否流式；使用：一期固定 false；边界：服务端不得返回 SSE。
+	// Stream 职责：请求流式回复；使用：会话逐步刷新；边界：同时接受完整 JSON 回执。
 	Stream bool `json:"stream"`
 }
 
-// chatResponse 描述非流式响应体。
-// 使用：Complete 解析；边界：只读取首个 choice。
+// chatResponse 职责：描述兼容响应；使用：完整响应和流式事件共用；边界：网关错误详情仅用于本地分类。
 type chatResponse struct {
-	// Choices 职责：候选回复；使用：取首条；边界：空数组视为响应非法。
-	Choices []struct {
-		// Message 职责：助手消息；使用：转换为 Message 返回；边界：可能含 tool_calls。
-		Message Message `json:"message"`
-		// FinishReason 职责：结束原因；使用：诊断；边界：不参与业务分支。
-		FinishReason string `json:"finish_reason"`
-	} `json:"choices"`
-	// Error 职责：服务端错误；使用：非 2xx 或业务错误提示；边界：可能为 nil。
-	Error *struct {
-		// Message 职责：错误说明；使用：返回给用户；边界：不透传请求头。
-		Message string `json:"message"`
-	} `json:"error,omitempty"`
+	// Choices 职责：承载模型候选；使用：提取首个选项；边界：流末 usage 事件可无选项。
+	Choices []chatChoice `json:"choices"`
+	// Error 职责：定位网关错误分类；使用：生成固定提示；边界：保留原始值以兼容不同供应商的错误格式。
+	Error json.RawMessage `json:"error"`
 }
 
-// Complete 调用模型并返回助手消息。
-// 使用：会话循环每轮调用；边界：超时/网络/非 2xx/响应非法返回中文错误，不泄露密钥与请求头。
+// chatChoice 职责：定义一个回复候选；使用：同一 JSON 解码器处理独立消息与增量；边界：仅选择首个候选。
+type chatChoice struct {
+	// Index 职责：定位候选；使用：流式关联；边界：旧实现省略时默认首项。
+	Index int `json:"index"`
+	// Message 职责：承载完整回复；使用：非流式响应；边界：流式帧可省略。
+	Message Message `json:"message"`
+	// Delta 职责：承载增量；使用：SSE；边界：可能仅包含角色或工具参数片段。
+	Delta streamDelta `json:"delta"`
+	// FinishReason 职责：判断已结束候选；使用：兼容 EOF 收束的流；边界：未结束为空。
+	FinishReason string `json:"finish_reason"`
+}
+
+// Complete 职责：发起非流式请求；使用：只需要最终消息的调用方；边界：无诊断回调。
 func (c *Client) Complete(ctx context.Context, messages []Message, tools []ToolDef) (Message, error) {
 	return c.CompleteTraced(ctx, messages, tools, nil)
 }
 
-// CompleteTraced 调用模型并在响应/错误阶段通过 observer 报告诊断摘要。
-// 使用：会话循环写入系统日志摘要；边界：observer 不接收 Authorization 头、请求体或响应体，调用失败仍保持原错误返回语义。
+// CompleteTraced 职责：发起非流式请求并报告诊断；使用：单次完整响应调用；边界：只回调一次脱敏诊断。
 func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools []ToolDef, observer TraceObserver) (Message, error) {
+	return c.complete(ctx, messages, tools, false, nil, observer)
+}
+
+// CompleteStreaming 职责：发起流式请求并持续报告可见文本快照；使用：交互会话；边界：错误时返回已收到的部分回复，工具仅在成功后执行。
+func (c *Client) CompleteStreaming(ctx context.Context, messages []Message, tools []ToolDef, update StreamObserver, trace TraceObserver) (Message, error) {
+	return c.complete(ctx, messages, tools, true, update, trace)
+}
+
+// complete 职责：执行共享请求与响应分派；使用：两种调用入口；边界：绝不因响应格式差异重发请求。
+func (c *Client) complete(ctx context.Context, messages []Message, tools []ToolDef, stream bool, update StreamObserver, observer TraceObserver) (reply Message, err error) {
 	if strings.TrimSpace(c.cfg.BaseURL) == "" || strings.TrimSpace(c.cfg.Model) == "" {
 		return Message{}, errors.New("模型连接未配置")
 	}
-	body := chatRequest{Model: c.cfg.Model, Messages: messages, Stream: false, Effort: c.cfg.Effort}
-	if c.cfg.AccountRequest != nil {
-		body.Model = "auto"
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	trace := TraceEvent{Phase: TracePhaseError, Model: c.cfg.Model}
+	started := time.Now()
+	if observer != nil {
+		defer func() {
+			trace.DurationMs = time.Since(started).Milliseconds()
+			if err != nil {
+				trace.Error = err.Error()
+			}
+			observer(trace)
+		}()
 	}
-	if c.cfg.DeepSeek && c.cfg.Effort != "" {
-		if c.cfg.Effort == "none" {
-			body.Effort = ""
-			body.Thinking = map[string]string{"type": "disabled"}
-		} else {
-			body.Thinking = map[string]string{"type": "enabled"}
+	payload, err := json.Marshal(c.requestBody(messages, tools, stream))
+	if err != nil {
+		return Message{}, errors.New("序列化模型请求失败")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")+"/chat/completions", bytes.NewReader(payload))
+	if err != nil {
+		return Message{}, errors.New("模型请求地址无效")
+	}
+	// 诊断只保留脱敏后的路径地址，URL 用户信息与查询参数不会进入日志。
+	trace.Endpoint = request.URL.Scheme + "://" + request.URL.Host + request.URL.EscapedPath()
+	request.Header.Set("Content-Type", "application/json")
+	if stream {
+		request.Header.Set("Accept", "text/event-stream, application/json")
+	}
+	if key := strings.TrimSpace(c.cfg.APIKey); key != "" {
+		request.Header.Set("Authorization", "Bearer "+key)
+	}
+	send := c.httpClient.Do
+	if c.cfg.Request != nil {
+		send = c.cfg.Request
+	}
+	response, err := send(request)
+	if err != nil {
+		return Message{}, ioFailure(ctx, err, "无法连接模型服务，请稍后重试")
+	}
+	defer response.Body.Close()
+	trace.Phase, trace.HTTPStatus = TracePhaseResponse, response.StatusCode
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return Message{}, responseFailure(response)
+	}
+	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if contentType == "text/event-stream" {
+		return readStream(ctx, response.Body, update)
+	}
+	return readJSONReply(ctx, response.Body)
+}
+
+// requestBody 职责：构造推理参数及工具；使用：模型请求编码；边界：由连接的协议决定思考参数。
+func (c *Client) requestBody(messages []Message, tools []ToolDef, stream bool) chatRequest {
+	body := chatRequest{Model: c.cfg.Model, Messages: messages, Stream: stream}
+	if c.cfg.ThinkingProtocol != ThinkingNone {
+		body.Effort = c.cfg.Effort
+	}
+	if c.cfg.ThinkingProtocol == ThinkingDeepSeek && body.Effort != "" {
+		mode := "enabled"
+		if c.cfg.DisableThinking || body.Effort == "none" {
+			mode, body.Effort = "disabled", ""
 		}
+		body.Thinking = map[string]string{"type": mode}
 	}
 	if len(tools) > 0 {
 		body.Tools = make([]ToolDefEnvelope, 0, len(tools))
@@ -105,98 +165,33 @@ func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools [
 		}
 		body.ToolChoice = "auto"
 	}
-	payload, err := json.Marshal(body)
+	return body
+}
+
+// readJSONReply 职责：解码完整兼容回复；使用：常规 JSON 与 SSE 请求的 JSON 回退；边界：响应超过上限或缺少候选返回错误。
+func readJSONReply(ctx context.Context, body io.Reader) (Message, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 	if err != nil {
-		msg := fmt.Sprintf("序列化模型请求失败：%v", err)
-		if observer != nil {
-			observer(TraceEvent{Phase: TracePhaseError, Model: c.cfg.Model, Error: msg})
-		}
-		return Message{}, fmt.Errorf("序列化模型请求失败：%w", err)
-	}
-	endpoint := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/") + "/chat/completions"
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		msg := fmt.Sprintf("构造模型请求失败：%v", err)
-		if observer != nil {
-			observer(TraceEvent{Phase: TracePhaseError, Model: c.cfg.Model, Endpoint: endpoint, Error: msg})
-		}
-		return Message{}, fmt.Errorf("构造模型请求失败：%w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if strings.TrimSpace(c.cfg.APIKey) != "" {
-		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.cfg.APIKey))
-	}
-	startedAt := time.Now()
-	send := c.httpClient.Do
-	if c.cfg.AccountRequest != nil {
-		send = c.cfg.AccountRequest
-	}
-	response, err := send(request)
-	if err != nil {
-		msg := fmt.Sprintf("模型请求失败：%v", err)
-		if ctx.Err() != nil {
-			msg = "模型请求已取消"
-		}
-		if observer != nil {
-			observer(TraceEvent{
-				Phase:      TracePhaseError,
-				Model:      c.cfg.Model,
-				Endpoint:   endpoint,
-				DurationMs: time.Since(startedAt).Milliseconds(),
-				Error:      msg,
-			})
-		}
-		if ctx.Err() != nil {
-			return Message{}, errors.New("模型请求已取消")
-		}
-		return Message{}, fmt.Errorf("模型请求失败：%w", err)
-	}
-	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
-	if err != nil {
-		msg := fmt.Sprintf("读取模型响应失败：%v", err)
-		if observer != nil {
-			observer(TraceEvent{
-				Phase:      TracePhaseResponse,
-				Model:      c.cfg.Model,
-				Endpoint:   endpoint,
-				HTTPStatus: response.StatusCode,
-				DurationMs: time.Since(startedAt).Milliseconds(),
-				Error:      msg,
-			})
-		}
-		return Message{}, fmt.Errorf("读取模型响应失败：%w", err)
-	}
-	if observer != nil {
-		observer(TraceEvent{
-			Phase:      TracePhaseResponse,
-			Model:      c.cfg.Model,
-			Endpoint:   endpoint,
-			HTTPStatus: response.StatusCode,
-			DurationMs: time.Since(startedAt).Milliseconds(),
-		})
+		return Message{}, ioFailure(ctx, err, "读取模型响应失败，请稍后重试")
 	}
 	if len(raw) > maxResponseBytes {
 		return Message{}, errors.New("模型响应超过大小上限")
 	}
 	var parsed chatResponse
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return Message{}, fmt.Errorf("模型服务返回 HTTP %d", response.StatusCode)
-		}
+	if json.Unmarshal(raw, &parsed) != nil {
 		return Message{}, errors.New("模型响应不是合法 JSON")
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		message := fmt.Sprintf("模型服务返回 HTTP %d", response.StatusCode)
-		if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-			message += "：" + strings.TrimSpace(parsed.Error.Message)
-		}
-		return Message{}, errors.New(message)
+	if hasProtocolError(parsed.Error) {
+		return Message{}, protocolFailure(0, parsed.Error, "")
 	}
 	if len(parsed.Choices) == 0 {
 		return Message{}, errors.New("模型响应缺少回复内容")
 	}
-	reply := parsed.Choices[0].Message
+	return assistantReply(parsed.Choices[0].Message), nil
+}
+
+// assistantReply 职责：补齐通用助手字段；使用：JSON 与 SSE 解码结果；边界：不修改工具参数。
+func assistantReply(reply Message) Message {
 	reply.Role = "assistant"
 	for index := range reply.ToolCalls {
 		if strings.TrimSpace(reply.ToolCalls[index].Type) == "" {
@@ -206,5 +201,5 @@ func (c *Client) CompleteTraced(ctx context.Context, messages []Message, tools [
 			reply.ToolCalls[index].ID = fmt.Sprintf("call_%d", index)
 		}
 	}
-	return reply, nil
+	return reply
 }

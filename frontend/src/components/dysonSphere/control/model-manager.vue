@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, ref} from 'vue'
+import {computed, onMounted, ref} from 'vue'
 import {useMessage} from 'naive-ui'
 import {ArrowLeft, Plus, Server} from '@lucide/vue'
 import icon from '../../../assets/images/appicon.png'
@@ -8,15 +8,27 @@ import {agentProviderPresets, findAgentProvider, accountProviderId} from '../../
 import {manageProvider, listAgentModels, parseAgentError, type AgentProviderProfile, type AgentModelOption} from '../../../services/agent'
 import {useControlChat} from '../../../composables/useControlChat'
 import {syncActiveSettings, useModelCatalog} from '../../../composables/agent/useModelCatalog'
+import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
 import {effortOptions} from '../../../composables/agent/model-effort'
 import ModelOption from './model-option.vue'
 import LocalModel from './local-model.vue'
+import AccountQuotaPopover from './account-quota-popover.vue'
 import {localProviderId} from '../../../services/local-model'
 
 // =============== 连接总览和编辑草稿 ===============
 // 说明：账号连接固定只读，第三方连接按唯一 ID 管理，编辑和获取模型均不切换主控。
 const {chat} = useControlChat()
 const {profiles, active, modelsFor} = useModelCatalog()
+const {accountModels, accountAIEnabled, ensureAccountAIReady} = useAccountAIQuota()
+const accountConnectionMeta = computed(() => {
+  if (!accountIsAuthenticated.value) return ''
+  if (accountModels.loaded && !accountAIEnabled.value) return ' · 暂未开放'
+  if (accountModels.loaded && accountModels.models.length > 0) return ` · ${accountModels.models.length} 个官方模型`
+  return ''
+})
+onMounted(() => {
+  if (accountIsAuthenticated.value) void ensureAccountAIReady(false)
+})
 const message = useMessage()
 const saving = chat.settingsSaving
 const editing = ref(false)
@@ -122,11 +134,19 @@ async function save(remove = false) {
   <div class="manager">
     <!-- ~ 提供商总览：登录状态由应用账号管理，账号连接无编辑和删除操作。 -->
     <template v-if="!editing">
-      <div class="connection">
+      <div class="connection is-account">
         <img :src="icon" width="26" height="26" alt="" />
-        <strong>DysonSphereBox 账号</strong>
-        <span class="status" :class="{ready:accountIsAuthenticated}">{{ accountIsAuthenticated ? '已登录' : '未登录' }}</span>
-        <small v-if="active.provider === accountProviderId" class="ml-auto">当前使用</small>
+        <div class="flex-1 min-w-0">
+          <strong>DysonSphereBox 账号</strong>
+          <small v-if="active.provider === accountProviderId" class="ml-2">当前使用</small>
+          <div>
+            <span class="status" :class="{ready: accountIsAuthenticated && accountAIEnabled}">
+              {{ accountIsAuthenticated ? '已登录' : '未登录' }}
+            </span>
+            <small v-if="accountConnectionMeta">{{ accountConnectionMeta }}</small>
+          </div>
+        </div>
+        <AccountQuotaPopover v-if="accountIsAuthenticated" placement="bottom-end" trigger="hover" />
       </div>
       <LocalModel />
       <div v-for="p in ordered" :key="p.provider" class="connection">
@@ -205,7 +225,8 @@ async function save(remove = false) {
 <style scoped>
 .manager { margin-top: 20px; font-size: 14px; }
 .connection, .line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.connection { border: 1px solid var(--ds-border-default); border-radius: 6px; padding: 14px; margin-bottom: 12px; }
+.connection { border: 1px solid var(--ds-border-default); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+.connection.is-account { background: color-mix(in srgb, var(--ds-bg-panel-elevated) 55%, transparent); }
 .connection strong { font-weight: 600; }
 .status, small, .empty { color: var(--ds-text-secondary); font-size: 12px; }
 .status::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 6px; }

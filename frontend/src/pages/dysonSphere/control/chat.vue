@@ -293,11 +293,21 @@ function send(question: string): void {
   void chat.sendPrompt(question)
 }
 
+// 标记当前生成轮是否已通过后端真实 SSE 流式输出正文，防止结束后再次触发本地模拟打字导致闪回抖动。
+let sawLiveStream = false
+
 watch(activeSessionId, () => {
+  sawLiveStream = false
   finish()
   returnTurnId.value = null
   selectedTurnId.value = ''
   scrollToReply()
+})
+
+watch(() => turns.value[turns.value.length - 1]?.finalMessage?.content?.length ?? 0, (len) => {
+  if (!waiting.value || len <= 0) return
+  sawLiveStream = true
+  if (!scrolledUp.value) scrollToReply(false)
 })
 
 watch(() => turns.value.length, (nextLen, prevLen) => {
@@ -315,17 +325,23 @@ watch(() => turns.value.length, (nextLen, prevLen) => {
 watch([waiting, visible, activeSessionId], ([running, active, id], previous) => {
   if (!active) return
   if (running) {
+    if (!previous[0] || previous[2] !== id) sawLiveStream = false
     const latest = turns.value[turns.value.length - 1]
-    if (latest) selectedTurnId.value = latest.id
+    if (latest) {
+      selectedTurnId.value = latest.id
+      if (latest.finalMessage?.content) sawLiveStream = true
+    }
     if (!scrolledUp.value) scrollToReply()
     return
   }
   if (!previous[0] || previous[2] !== id) return
+  const streamedLive = sawLiveStream
+  sawLiveStream = false
   const turn = turns.value[turns.value.length - 1]
   if (turn?.hasError || error.value) return show(null)
   const reply = turn?.finalMessage?.content
   if (!reply || turn.status === 'canceled') return show(null)
-  if (!pageAnimationsEnabled.value || reduced.matches || !preferences.value.stream) return complete()
+  if (streamedLive || !pageAnimationsEnabled.value || reduced.matches || !preferences.value.stream) return complete()
   let count = 0
   function stream(text: string): void {
     const el = messages.value

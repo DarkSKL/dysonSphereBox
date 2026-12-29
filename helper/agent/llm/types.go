@@ -10,15 +10,30 @@ import (
 	"strings"
 )
 
+// 职责：定义公开思考协议；使用：连接配置与请求构造；边界：空协议沿用普通 OpenAI 兼容档位。
+const (
+	// ThinkingNone 职责：关闭思考参数；使用：不支持思考的模型；边界：省略全部思考字段。
+	ThinkingNone = "none"
+	// ThinkingDeepSeek 职责：选择 DeepSeek 开关和档位；使用：兼容请求；边界：关闭时不发档位。
+	ThinkingDeepSeek = "deepseek"
+	// ThinkingReasoningEffort 职责：选择通用档位参数；使用：OpenAI 兼容请求；边界：不发 DeepSeek 开关。
+	ThinkingReasoningEffort = "reasoning_effort"
+)
+
+// StreamObserver 职责：接收累计可见回复；使用：交互会话节流更新；边界：同步执行且不包含未完成的工具调用。
+type StreamObserver func(Message)
+
 // Config 描述一次 OpenAI 兼容接口连接配置。
 // 使用：由 AgentService 从 Agent 分组配置构造客户端；边界：APIKey 只进入请求头，不序列化给前端。
 type Config struct {
-	// AccountRequest 仅在账号模式下由应用服务端接管鉴权，第三方连接保持为空。
-	AccountRequest func(*http.Request) (*http.Response, error)
+	// Request 职责：覆盖 HTTP 发送与认证策略；使用：受管连接；边界：默认使用标准客户端。
+	Request func(*http.Request) (*http.Response, error)
 	// Effort 控制本次推理强度，空值时请求省略该字段。
 	Effort string
-	// DeepSeek 指示使用该厂商的思考开关，仅适用于对应连接。
-	DeepSeek bool
+	// ThinkingProtocol 职责：选择思考参数格式；使用：构造请求；边界：空值按普通兼容档位发送。
+	ThinkingProtocol string
+	// DisableThinking 职责：标识映射为关闭的公开档位；使用：DeepSeek 参数转换；边界：不影响普通档位协议。
+	DisableThinking bool
 	// BaseURL 职责：接口前缀地址；使用：拼接 /chat/completions；边界：必须为 http/https 地址。
 	BaseURL string
 	// Model 职责：模型名称；使用：请求体 model 字段；边界：不能为空。

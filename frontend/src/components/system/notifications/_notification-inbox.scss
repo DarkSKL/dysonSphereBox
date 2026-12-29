@@ -238,6 +238,14 @@
   --inbox-row-wash: var(--ds-hover-bg);
 }
 
+// 官方 Token 礼包暖金色系：日间采用克制古铜金、夜间采用恒星暖金，与系统通知和审核态形成柔和区分。
+.inbox-item.is-tone-gift {
+  --inbox-accent: var(--ds-folder-accent);
+  --inbox-accent-border: var(--ds-warning-border);
+  --inbox-accent-bg: var(--ds-warning-bg);
+  --inbox-row-wash: color-mix(in srgb, var(--ds-warning-bg) 52%, transparent);
+}
+
 .inbox-panel .inbox-item .inbox-row-trigger {
   align-items: flex-start;
   padding-top: 11px;
@@ -533,7 +541,8 @@
   --orbit-node-y: 14px;
 }
 
-.inbox-orbit-node.is-review {
+.inbox-orbit-node.is-review,
+.inbox-orbit-node.is-gift {
   --orbit-node-y: 16px;
 }
 
@@ -643,7 +652,8 @@
   box-shadow: 0 0 0 3px var(--ds-bg-panel-elevated);
 }
 
-.inbox-orbit-node.is-review::before {
+.inbox-orbit-node.is-review::before,
+.inbox-orbit-node.is-gift::before {
   width: 6px;
   height: 6px;
   border: 1.5px solid var(--inbox-accent-border);

@@ -19,7 +19,6 @@ import (
 	agentMCP "DysonSphereBox/helper/agent/mcp"
 	agentStore "DysonSphereBox/helper/agent/store"
 	agentToolkit "DysonSphereBox/helper/agent/toolkit"
-	"DysonSphereBox/helper/system/account"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -42,6 +41,10 @@ type sessionState struct {
 	cancel context.CancelFunc
 	// messages 职责：消息历史；使用：展示与模型上下文；边界：最多 DefaultMaxMessages 条。
 	messages []ChatMessage
+	// stream 职责：保留当前推理轮次的流式预览；使用：GetSession 和终态持久化；边界：不写入模型历史。
+	stream *sessionStream
+	// model 职责：固定本次用户请求的连接；使用：后台任务自动恢复；边界：下次发送时替换。
+	model runModel
 	// pendingTaskNotices 职责：运行中收到、等待在下一轮模型推理前合并的任务通知；使用：避免插入到 tool_calls 与 tool 结果之间；边界：随轮次边界清空。
 	pendingTaskNotices []ChatMessage
 	// autoResumePaused 职责：用户停止后挂起自动恢复；使用：直到用户再次发送消息才解除。
@@ -65,8 +68,12 @@ type sessionState struct {
 // toDTO 将内存会话转换为前端 DTO。
 // 使用：CreateSession/GetSession 在持锁状态下调用；边界：复制消息切片，工具参数与结果按 UI 上限裁剪后返回，避免调用方并发修改。
 func (state *sessionState) toDTO() SessionDTO {
-	messages := make([]ChatMessage, len(state.messages))
-	for index, message := range state.messages {
+	history := state.messages
+	if state.stream != nil && state.stream.message.ID != "" && len(history) == agentConstant.DefaultMaxMessages {
+		history = history[1:]
+	}
+	messages := make([]ChatMessage, len(history))
+	for index, message := range history {
 		copied := message
 		copied.ToolCalls = nil
 		if len(message.ToolCalls) > 0 {
@@ -82,6 +89,9 @@ func (state *sessionState) toDTO() SessionDTO {
 			copied.Content, _ = agentToolkit.TruncateBytes(message.Content, agentConstant.MaxUISummaryBytes, "\n[已截断]")
 		}
 		messages[index] = copied
+	}
+	if state.stream != nil && state.stream.message.ID != "" {
+		messages = append(messages, state.stream.message)
 	}
 	return SessionDTO{
 		ID:        state.id,
@@ -138,6 +148,7 @@ func (s *AgentService) emitSessionUpdated(sessionID string) {
 type runLaunch struct {
 	state *sessionState
 	ctx   context.Context
+	model runModel
 }
 
 // flushPendingTaskNoticesLocked 将待处理任务通知合并进会话历史。
@@ -171,7 +182,7 @@ func (s *AgentService) launchEligibleAutoResumeLocked(now int64, enabled bool, l
 	}
 	for _, id := range s.order {
 		state, ok := s.sessions[id]
-		if !ok || state == nil || !state.autoResumePending || state.running {
+		if !ok || state == nil || !state.autoResumePending || state.running || state.model.config.Model == "" {
 			continue
 		}
 		if state.autoResumePaused || state.permissionAborted || state.autoResumeCount >= limit {
@@ -198,7 +209,7 @@ func (s *AgentService) launchEligibleAutoResumeLocked(now int64, enabled bool, l
 		state.autoResumePending = false
 		state.autoResumeQueuedAt = 0
 		s.runningID = id
-		return &runLaunch{state: state, ctx: ctx}
+		return &runLaunch{state: state, ctx: ctx, model: state.model}
 	}
 	return nil
 }
@@ -254,7 +265,7 @@ func (s *AgentService) enqueueTerminalTaskNotice(sessionID string, message ChatM
 	s.emitSessionUpdated(updatedID)
 	if launch != nil && launch.state != nil {
 		s.emitSessionUpdated(launch.state.id)
-		go s.runLoop(launch.ctx, launch.state)
+		go s.runLoop(launch.ctx, launch.state, launch.model)
 	}
 }
 
@@ -268,11 +279,9 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	if len([]rune(trimmed)) > 4000 {
 		return errors.New("消息内容过长，请控制在 4000 字以内")
 	}
-	if s.activeProvider() == agentConstant.AccountProvider && !account.SessionState().Authenticated {
-		return errors.New("请先登录 DysonSphereBox 账号")
-	}
-	if !s.configured() {
-		return errors.New("请先配置模型连接")
+	model, err := s.snapshotRunModel()
+	if err != nil {
+		return err
 	}
 	id := strings.TrimSpace(sessionID)
 	s.mu.Lock()
@@ -339,6 +348,7 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	state.running = true
 	state.status = agentConstant.StatusThinking
 	state.cancel = cancel
+	state.model = model
 	state.autoResumePaused = false
 	state.autoResumeCount = 0
 	state.autoResumePending = false
@@ -347,28 +357,23 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	s.runningID = id
 	s.mu.Unlock()
 	s.emitSessionUpdated(id)
-	audit.RecordUserInput(id, groupID, userMessage.ID, trimmed)
-	go s.runLoop(ctx, state)
+	if model.provider != agentConstant.AccountProvider {
+		audit.RecordUserInput(id, groupID, userMessage.ID, trimmed)
+	}
+	go s.runLoop(ctx, state, model)
 	return nil
 }
 
 // runLoop 执行模型推理与工具调用循环。
 // 使用：SendMessage 启动的后台 goroutine；边界：最多 MaxToolRounds 轮，取消或错误时结束；权限不足时程序化阻止重试与绕过，并保留独立已授权工具执行结果。
-func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
+func (s *AgentService) runLoop(ctx context.Context, state *sessionState, model runModel) {
 	defer s.finishRun(state)
 	if err := s.ensureHost(ctx); err != nil {
 		s.failRun(state, "初始化工具环境失败："+err.Error())
 		return
 	}
-	s.configMu.Lock()
-	llmCfg := s.llmConfig()
-	provider := s.activeProvider()
-	if provider == agentConstant.AccountProvider {
-		llmCfg.AccountRequest = account.AccountAITransport()
-	} else if provider != agentConstant.LocalProvider && llmCfg.APIKey == "" {
-		llmCfg.APIKey = s.resolvedAPIKey(provider, llmCfg.BaseURL, "")
-	}
-	s.configMu.Unlock()
+	llmCfg, provider := model.config, model.provider
+	accountMode := provider == agentConstant.AccountProvider
 	if provider == agentConstant.LocalProvider {
 		cfg, err := s.acquireLocal(ctx, llmCfg.Model)
 		if err != nil {
@@ -431,18 +436,20 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		}
 		catalog := toolCatalog{all: s.currentToolDefs()}
 		tools := catalog.visible(messages, groupID, s.runningGroups(state.id)...)
-		audit.RecordLLMRequest(state.id, groupID, round+1, llmCfg.Model, systemPrompt, history, tools)
+		if !accountMode {
+			audit.RecordLLMRequest(state.id, groupID, round+1, llmCfg.Model, systemPrompt, history, tools)
+		}
 		var apiTrace llm.TraceEvent
-		reply, err := client.CompleteTraced(ctx, history, tools, func(event llm.TraceEvent) {
-			if event.Phase == llm.TracePhaseResponse || event.Phase == llm.TracePhaseError {
-				apiTrace = event
-			}
-		})
+		update := s.streamObserver(state)
+		reply, err := client.CompleteStreaming(ctx, history, tools, update, func(event llm.TraceEvent) { apiTrace = event })
+		if accountMode {
+			apiTrace.Endpoint = ""
+		}
+		if ctx.Err() != nil {
+			s.cancelRun(state)
+			return
+		}
 		if err != nil {
-			if ctx.Err() != nil {
-				s.cancelRun(state)
-				return
-			}
 			audit.RecordAPIError(state.id, groupID, round+1, llmCfg.Model, apiTrace.Endpoint, apiTrace.HTTPStatus, apiTrace.DurationMs, err.Error())
 			s.failRun(state, err.Error())
 			return
@@ -450,7 +457,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 		if apiTrace.Phase == llm.TracePhaseResponse && apiTrace.Error == "" && apiTrace.HTTPStatus >= 200 && apiTrace.HTTPStatus < 300 {
 			audit.RecordAPIResponse(state.id, groupID, round+1, llmCfg.Model, apiTrace.Endpoint, apiTrace.HTTPStatus, apiTrace.DurationMs)
 		}
-		if reasoning := reply.ReasoningText(); reasoning != "" {
+		if reasoning := reply.ReasoningText(); reasoning != "" && !accountMode {
 			audit.RecordAssistantThinking(state.id, groupID, llmCfg.Model, reasoning, round+1)
 		}
 		if len(reply.ToolCalls) == 0 {
@@ -459,17 +466,17 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 				content = "（模型没有返回文本内容）"
 			}
 			s.mu.Lock()
-			assistantMessage, appendErr := s.appendMessageLocked(state, ChatMessage{
-				Role:    "assistant",
-				Content: content,
-				Kind:    "final",
-				Status:  "done",
+			assistantMessage, appendErr := s.appendStreamTerminalLocked(state, ChatMessage{
+				Role: "assistant", Content: content, ReasoningContent: reply.ReasoningText(),
+				Kind: "final", Status: "done",
 			})
 			if appendErr == nil {
 				state.status = agentConstant.StatusIdle
 			}
 			s.mu.Unlock()
-			audit.RecordAssistantResponse(state.id, groupID, assistantMessage.ID, llmCfg.Model, content, round+1)
+			if !accountMode && appendErr == nil {
+				audit.RecordAssistantResponse(state.id, groupID, assistantMessage.ID, llmCfg.Model, content, round+1)
+			}
 			if appendErr != nil {
 				s.failRun(state, "保存 AI 回复失败："+appendErr.Error())
 				return
@@ -477,7 +484,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			s.emitSessionUpdated(state.id)
 			return
 		}
-		if llmCfg.DeepSeek && llmCfg.Effort != "none" && reply.ReasoningContent != "" && reply.ToolCalls[0].ID != "" {
+		if llmCfg.ThinkingProtocol == llm.ThinkingDeepSeek && llmCfg.Effort != "none" && !llmCfg.DisableThinking && reply.ReasoningContent != "" && reply.ToolCalls[0].ID != "" {
 			reasoningByCall[reply.ToolCalls[0].ID] = reply.ReasoningContent
 		}
 		infos := make([]ToolCallInfo, 0, len(reply.ToolCalls))
@@ -489,22 +496,21 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			})
 		}
 		s.mu.Lock()
-		assistantMessage, appendErr := s.appendMessageLocked(state, ChatMessage{
-			Role:      "assistant",
-			Content:   reply.Content,
-			ToolCalls: infos,
-			Kind:      "intermediate",
-			Status:    "running",
+		assistantMessage, appendErr := s.appendStreamTerminalLocked(state, ChatMessage{
+			Role: "assistant", Content: reply.Content, ReasoningContent: reply.ReasoningText(),
+			ToolCalls: infos, Kind: "intermediate", Status: "running",
 		})
 		if appendErr == nil {
 			state.status = agentConstant.StatusCallingTool
 		}
 		s.mu.Unlock()
-		calls := make([]audit.ToolCallSummary, 0, len(infos))
-		for _, info := range infos {
-			calls = append(calls, audit.ToolCallSummary{ID: info.ID, Name: info.Name, Arguments: info.Arguments})
+		if !accountMode && appendErr == nil {
+			calls := make([]audit.ToolCallSummary, 0, len(infos))
+			for _, info := range infos {
+				calls = append(calls, audit.ToolCallSummary{ID: info.ID, Name: info.Name, Arguments: info.Arguments})
+			}
+			audit.RecordAssistantToolCalls(state.id, groupID, assistantMessage.ID, llmCfg.Model, reply.Content, round+1, calls)
 		}
-		audit.RecordAssistantToolCalls(state.id, groupID, assistantMessage.ID, llmCfg.Model, reply.Content, round+1, calls)
 		if appendErr != nil {
 			s.failRun(state, "保存 AI 工具调用请求失败："+appendErr.Error())
 			return
@@ -531,7 +537,9 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 			step := callIndex + 1
 			spec, hasSpec := findToolSpecIn(allSpecs, name)
 			auditCtx := buildToolAuditContext(userID, state.id, groupID, name, spec, hasSpec, roundSnapshot, snapshotErr)
-			audit.RecordToolCall(auditCtx, call.ID, string(arguments), round+1, step)
+			if !accountMode {
+				audit.RecordToolCall(auditCtx, call.ID, string(arguments), round+1, step)
+			}
 
 			blocked := blockedTools[name] || (hasSpec && blockedGroups[spec.Group])
 			var content string
@@ -622,7 +630,9 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState) {
 				}
 				completedTools = append(completedTools, label)
 			}
-			audit.RecordToolResult(auditCtx, call.ID, content, taskID, toolError, isError, toolDurationMs, round+1, step, permissionResult, denyReason)
+			if !accountMode {
+				audit.RecordToolResult(auditCtx, call.ID, content, taskID, toolError, isError, toolDurationMs, round+1, step, permissionResult, denyReason)
+			}
 			s.mu.Lock()
 			if _, err := s.appendMessageLocked(state, ChatMessage{
 				Role:       "tool",
@@ -817,7 +827,7 @@ func (s *AgentService) finishRun(state *sessionState) {
 	s.emitSessionUpdated(state.id)
 	if launch != nil && launch.state != nil {
 		s.emitSessionUpdated(launch.state.id)
-		go s.runLoop(launch.ctx, launch.state)
+		go s.runLoop(launch.ctx, launch.state, launch.model)
 	}
 }
 
@@ -831,7 +841,7 @@ func (s *AgentService) failRun(state *sessionState, message string) {
 		return
 	}
 	groupID := state.activeGroupID
-	_, appendErr := s.appendMessageLocked(state, ChatMessage{
+	_, appendErr := s.appendStreamTerminalLocked(state, ChatMessage{
 		Role:    "assistant",
 		Content: "执行失败：" + message,
 		IsError: true,
@@ -858,7 +868,7 @@ func (s *AgentService) cancelRun(state *sessionState) {
 		return
 	}
 	groupID := state.activeGroupID
-	if _, err := s.appendMessageLocked(state, ChatMessage{
+	if _, err := s.appendStreamTerminalLocked(state, ChatMessage{
 		Role:    "assistant",
 		Content: "已停止本次回复。",
 		Kind:    "final",

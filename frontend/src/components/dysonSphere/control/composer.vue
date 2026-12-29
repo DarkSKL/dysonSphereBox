@@ -2,25 +2,37 @@
 import {ArrowUp, Square, ChevronDown, Cpu, LoaderCircle} from '@lucide/vue'
 import type {InputInst} from 'naive-ui'
 import ModelPanel from './model-panel.vue'
+import AccountQuotaPopover from './account-quota-popover.vue'
+import {accountIsAuthenticated} from '../../../services/system/account'
 import {accountProviderId, findAgentProvider} from '../../../services/agent-providers'
 import {effortLabel} from '../../../composables/agent/model-effort'
-import {computed, onActivated, onDeactivated, onMounted, reactive, ref, toRefs} from 'vue'
+import {computed, onActivated, onDeactivated, onMounted, reactive, ref, toRefs, watch} from 'vue'
 import {preferences} from '../../../composables/useControlChat'
 import {modelCatalogKey, useModelCatalog} from '../../../composables/agent/useModelCatalog'
+import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
 
 // =============== 对话输入与模型选择 ===============
-// 说明：主控与对话页共用同一输入栏；左下角承载模型选择与思考等级面板，右下角承载三态形变发送/停止键。
+// 说明：主控与对话页共用同一输入栏；左下角承载模型选择、思考等级面板与账号 AI 额度弹层，右下角承载三态形变发送/停止键。
 const props = defineProps<{busy: boolean; running?: boolean; initial: boolean; buffer?: {draft: string}}>()
 const emit = defineEmits<{stop: []; focus: []; typing: []; send: [question: string]}>()
 const input = ref<InputInst>()
 const {draft} = toRefs(props.buffer ?? reactive({draft: ''}))
 const {active, profiles, switching, refreshActiveConnection} = useModelCatalog()
+const {accountModels, findAccountModel, ensureAccountAIReady} = useAccountAIQuota()
 const open = ref(false)
 const builtin = computed(() => active.provider === accountProviderId)
-const profile = computed(() => profiles.value.find(p => modelCatalogKey(p.provider, p.baseUrl) === modelCatalogKey(active.provider, active.baseUrl)))
+const profile = computed(() => profiles.value.find(p => modelCatalogKey(p.provider, p.baseUrl) === modelCatalogKey(active.provider, active.provider === accountProviderId ? '' : active.baseUrl)))
+const accountMeta = computed(() => builtin.value ? findAccountModel(active.model) : undefined)
 const providerLabel = computed(() => profile.value?.label || findAgentProvider(active.provider).label)
-const displayName = computed(() => profile.value?.models?.find(m => m.id === active.model)?.label || active.model)
-const level = computed(() => builtin.value ? 'Auto' : effortLabel(profile.value?.efforts?.[active.model]))
+const displayName = computed(() => accountMeta.value?.name || profile.value?.models?.find(m => m.id === active.model)?.label || active.model)
+const level = computed(() => {
+  if (builtin.value) {
+    if (accountMeta.value) return effortLabel(active.accountEffort || profile.value?.efforts?.[active.model])
+    if (active.accountEffort) return effortLabel(active.accountEffort)
+    return accountModels.loaded && accountModels.models.length > 0 ? '' : 'Auto'
+  }
+  return effortLabel(profile.value?.efforts?.[active.model])
+})
 const sendVisualState = computed<'running' | 'busy' | 'ready' | 'idle'>(() => {
   if (props.running) return 'running'
   if (props.busy) return 'busy'
@@ -41,8 +53,22 @@ function handleKey(event: KeyboardEvent): void {
   if (!event.repeat) submit()
 }
 
-onMounted(() => { void refreshActiveConnection() })
-onActivated(() => { void refreshActiveConnection() })
+function syncAccountQuotaIfNeeded(): void {
+  if (builtin.value && accountIsAuthenticated.value) {
+    void ensureAccountAIReady(false)
+  }
+}
+
+watch([builtin, accountIsAuthenticated], syncAccountQuotaIfNeeded)
+
+onMounted(() => {
+  void refreshActiveConnection()
+  syncAccountQuotaIfNeeded()
+})
+onActivated(() => {
+  void refreshActiveConnection()
+  syncAccountQuotaIfNeeded()
+})
 onDeactivated(() => { open.value = false })
 </script>
 
@@ -93,6 +119,9 @@ onDeactivated(() => { open.value = false })
         </template>
         <ModelPanel v-if="open" @close="open = false" />
       </n-popover>
+
+      <!-- ~ 账号 AI Token 额度环形指示器：仅在选中官方账号模型时展示，悬停展开额度与流水详情 -->
+      <AccountQuotaPopover v-if="builtin" compact trigger="hover" show-switch-action @switch-model="open = true" />
 
       <span class="assistant-label">{{ preferences.assistant.trim() || 'AI 助手' }}</span>
       <span class="key-hint">{{ preferences.ctrlEnter ? 'Ctrl + Enter 发送' : 'Enter 发送' }}</span>

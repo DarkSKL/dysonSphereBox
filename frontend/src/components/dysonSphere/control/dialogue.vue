@@ -253,6 +253,16 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
               @retry="emit('retry', $event)"
             />
           </div>
+          <details
+            v-if="turn.finalMessage?.reasoningContent?.trim()"
+            class="reasoning-block"
+            :open="turn.running && !turn.finalMessage?.content"
+          >
+            <summary class="reasoning-summary">
+              <span>{{ turn.running && !turn.finalMessage?.content ? '正在深度思考…' : '思考过程' }}</span>
+            </summary>
+            <p class="reasoning-body">{{ turn.finalMessage.reasoningContent }}</p>
+          </details>
           <MarkdownContent
             v-if="turn.finalMessage?.content"
             :class="{failed: turn.finalMessage.isError || turn.finalMessage.status === 'error'}"
@@ -573,6 +583,40 @@ p {
 .answer :deep(.markdown-body) {
   font-size: 15px;
   line-height: 1.8;
+}
+
+.reasoning-block {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-left: 2px solid var(--ds-border-strong);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  font-size: 12.5px;
+  color: var(--ds-text-secondary);
+}
+
+.reasoning-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+
+  &:hover {
+    color: var(--ds-text-primary);
+  }
+}
+
+.reasoning-body {
+  margin-top: 6px;
+  line-height: 1.65;
+  color: var(--ds-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .answer :deep(.markdown-body.failed),

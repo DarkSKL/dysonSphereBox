@@ -12,6 +12,7 @@ import {
   Eraser,
   FilePlus2,
   Flag,
+  Gift,
   Heart,
   ListChecks,
   Mail,
@@ -51,7 +52,9 @@ import {
   buildInboxOrbitView,
   formatInboxCompactTime as formatCompactTime,
   formatInboxFullTime as formatTime,
+  hasOpsGiftCard,
   isCoCreatorEntry,
+  isOpsGiftEntry,
   isSponsorWelcomeEntry,
   parseFeedbackBizTarget,
   resolveInboxCategoryLabel as bizLabel,
@@ -63,6 +66,7 @@ import {
 } from '../../../utils/system/notification-inbox'
 import OrbitalLoader from '../../common/orbital-loader.vue'
 import UserTitleBadge from '../../common/user-title-badge.vue'
+import InboxGiftCard from './inbox-gift-card.vue'
 import NotificationFeed from './notification-feed.vue'
 
 interface InlineReviewState {
@@ -340,6 +344,10 @@ const reviewIcon = (tone: InboxEntryTone, fallback: typeof Mail): typeof Mail =>
 const entryIcon = (entry: InboxEntry) => {
   if (entry.recalledAt) return MailX
   if (isSponsorWelcomeEntry(entry)) return Heart
+  if (isOpsGiftEntry(entry)) {
+    if (entry.detail?.action === 'revoke') return ShieldAlert
+    return entry.bizType === 'ops.gift' || entry.detail?.action === 'grant' ? Gift : Sparkles
+  }
   const tone = entryTone(entry)
   if (isCoCreatorEntry(entry)) {
     if (entry.detail?.action === 'update') return SlidersHorizontal
@@ -446,7 +454,8 @@ const hasOrbitTimeline = (entry: InboxEntry): boolean => {
     || orbitIssueTags(entry).length > 0
     || orbitSuggestions(entry).length > 0
     || orbit.hasSignoffNode
-    || canLoadReview(entry),
+    || canLoadReview(entry)
+    || hasOpsGiftCard(entry),
   )
 }
 
@@ -790,6 +799,13 @@ function openProfileAvatarEdit(): void {
   emit('navigate')
 }
 
+// 礼包领取成功后补齐该条站内信已读状态，确保收件箱未读徽标与最新额度自然衔接。
+function handleGiftClaimed(entry: InboxEntry): void {
+  if (isUnread(entry)) {
+    void markRead(entry)
+  }
+}
+
 // =============== 会话与列表同步 ===============
 // 说明：切换账号或服务器地址时清空展开态、选中态、右键菜单、审核缓存与头像失败态；
 //       列表变化或进入批量模式时同步收敛展开态与已选集合。
@@ -1100,6 +1116,16 @@ defineExpose({
                       :title="getOrbitView(entry).badge!.title"
                     >{{ getOrbitView(entry).badge!.label }}</span>
                   </div>
+                </div>
+
+                <div v-if="hasOpsGiftCard(entry)" class="inbox-orbit-node is-gift">
+                  <InboxGiftCard
+                    :recipient-id="entry.bizID"
+                    :gift-summary="entry.detail?.targetTitle"
+                    :expanded="isExpanded(entry)"
+                    :refresh-revision="listRevision"
+                    @claimed="handleGiftClaimed(entry)"
+                  />
                 </div>
 
                 <div v-if="canLoadReview(entry)" class="inbox-orbit-node is-review">
