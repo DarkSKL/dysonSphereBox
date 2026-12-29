@@ -118,26 +118,58 @@ export namespace agent {
 		    return a;
 		}
 	}
-	export class GameAssistantSnapshot {
+	export class GameActionView {
 	    id: string;
-	    running: boolean;
+	    name: string;
+	    role: string;
+	    sessionId: string;
 	    status: string;
-	    messages: ChatMessage[];
-	    configured: boolean;
-	    model: string;
+	    args: string;
+	    preview: string;
+	    receipt: string;
+	    message: string;
+	    canApprove: boolean;
+	    canRecover: boolean;
+	    canReview: boolean;
 	
 	    static createFrom(source: any = {}) {
-	        return new GameAssistantSnapshot(source);
+	        return new GameActionView(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
-	        this.running = source["running"];
+	        this.name = source["name"];
+	        this.role = source["role"];
+	        this.sessionId = source["sessionId"];
 	        this.status = source["status"];
-	        this.messages = this.convertValues(source["messages"], ChatMessage);
-	        this.configured = source["configured"];
-	        this.model = source["model"];
+	        this.args = source["args"];
+	        this.preview = source["preview"];
+	        this.receipt = source["receipt"];
+	        this.message = source["message"];
+	        this.canApprove = source["canApprove"];
+	        this.canRecover = source["canRecover"];
+	        this.canReview = source["canReview"];
+	    }
+	}
+	export class GameControlView {
+	    mode: string;
+	    message: string;
+	    busy: boolean;
+	    monitoring: boolean;
+	    actions: GameActionView[];
+	
+	    static createFrom(source: any = {}) {
+	        return new GameControlView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.message = source["message"];
+	        this.busy = source["busy"];
+	        this.monitoring = source["monitoring"];
+	        this.actions = this.convertValues(source["actions"], GameActionView);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -158,6 +190,174 @@ export namespace agent {
 		    return a;
 		}
 	}
+	export class GameWorldView {
+	    status: string;
+	    error: string;
+	    sessionId: string;
+	    saveRef: string;
+	    phase: string;
+	    mode: string;
+	    tick: string;
+	    planetId?: number;
+	    observedAt: number;
+	    needsReview: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new GameWorldView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.error = source["error"];
+	        this.sessionId = source["sessionId"];
+	        this.saveRef = source["saveRef"];
+	        this.phase = source["phase"];
+	        this.mode = source["mode"];
+	        this.tick = source["tick"];
+	        this.planetId = source["planetId"];
+	        this.observedAt = source["observedAt"];
+	        this.needsReview = source["needsReview"];
+	    }
+	}
+	export class GoalStage {
+	    id: string;
+	    title: string;
+	    objective: string;
+	    dependsOn: string[];
+	    criteria: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new GoalStage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.objective = source["objective"];
+	        this.dependsOn = source["dependsOn"];
+	        this.criteria = source["criteria"];
+	    }
+	}
+	export class GameGoalView {
+	    id: string;
+	    objective: string;
+	    planVersion: number;
+	    stages: GoalStage[];
+	    boundSessionId: string;
+	    boundSaveRef: string;
+	    needsReview: boolean;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GameGoalView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.objective = source["objective"];
+	        this.planVersion = source["planVersion"];
+	        this.stages = this.convertValues(source["stages"], GoalStage);
+	        this.boundSessionId = source["boundSessionId"];
+	        this.boundSaveRef = source["boundSaveRef"];
+	        this.needsReview = source["needsReview"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class GameAssistantSnapshot {
+	    id: string;
+	    running: boolean;
+	    status: string;
+	    messages: ChatMessage[];
+	    configured: boolean;
+	    model: string;
+	    goal: GameGoalView;
+	    world: GameWorldView;
+	    persistenceError: string;
+	    control: GameControlView;
+	
+	    static createFrom(source: any = {}) {
+	        return new GameAssistantSnapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.running = source["running"];
+	        this.status = source["status"];
+	        this.messages = this.convertValues(source["messages"], ChatMessage);
+	        this.configured = source["configured"];
+	        this.model = source["model"];
+	        this.goal = this.convertValues(source["goal"], GameGoalView);
+	        this.world = this.convertValues(source["world"], GameWorldView);
+	        this.persistenceError = source["persistenceError"];
+	        this.control = this.convertValues(source["control"], GameControlView);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class GameGoalSummary {
+	    id: string;
+	    objective: string;
+	    status: string;
+	    active: boolean;
+	    planVersion: number;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GameGoalSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.objective = source["objective"];
+	        this.status = source["status"];
+	        this.active = source["active"];
+	        this.planVersion = source["planVersion"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	
+	
+	
 	export class ListModelsRequest {
 	    preset: string;
 	    provider: string;

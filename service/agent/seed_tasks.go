@@ -506,7 +506,7 @@ func (s *AgentService) emitSeedTaskUpdated(taskID string) {
 		s.pushSeedTaskNotification(task)
 	}
 	s.processRetiredSeedTasks()
-	if core.GLOBAL.RuntimeContext != nil {
+	if !delegatedSessionID(s.taskSessionOwner(taskID)) && core.GLOBAL.RuntimeContext != nil {
 		runtime.EventsEmit(core.GLOBAL.RuntimeContext, agentConstant.EventSeedTaskUpdated, map[string]string{"taskId": taskID})
 	}
 }
@@ -534,7 +534,7 @@ func (s *AgentService) processRetiredSeedTasks() {
 		}
 		task.NotifiedTerminal = true
 		s.pushSeedTaskNotification(task)
-		if core.GLOBAL.RuntimeContext != nil {
+		if !delegatedSessionID(task.OwnerSessionID) && core.GLOBAL.RuntimeContext != nil {
 			runtime.EventsEmit(core.GLOBAL.RuntimeContext, agentConstant.EventSeedTaskUpdated, map[string]string{"taskId": task.ID})
 		}
 	}

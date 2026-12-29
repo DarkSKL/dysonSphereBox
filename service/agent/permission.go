@@ -256,11 +256,14 @@ func (s *AgentService) authorizeToolCall(ctx context.Context, name string, argum
 	if trimmedName == "" {
 		return toolAuthorizationDecision{Content: toolUnavailableJSON(), Code: agentConstant.ToolErrorCodeToolUnavailable, Reason: "empty_tool_name"}
 	}
-	if _, valid := gatewayUserID(); !valid {
+	_, valid := gatewayUserID()
+	if !valid {
 		return toolAuthorizationDecision{Content: permissionDeniedForUnknownJSON(), Code: agentConstant.ToolErrorCodePermissionDenied, Reason: "invalid_identity"}
 	}
 	sessionID := agentMCP.AgentSessionIDFromContext(ctx)
-	if !s.gatewaySessionValid(sessionID) {
+	owner, _ := gameOwnerIdentity()
+	delegated, allowed := s.delegatedPermission(ctx, owner, trimmedName, arguments)
+	if (delegated && !allowed) || (!delegated && !s.gatewaySessionValid(sessionID)) {
 		return toolAuthorizationDecision{Content: permissionDeniedForUnknownJSON(), Code: agentConstant.ToolErrorCodePermissionDenied, Reason: "invalid_session"}
 	}
 	spec, exists := s.findToolSpec(trimmedName)

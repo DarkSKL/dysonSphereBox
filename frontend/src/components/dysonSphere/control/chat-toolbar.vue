@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import {computed, onDeactivated} from 'vue'
-import {ArrowLeft, ChevronDown, ChevronUp, ListTree, PanelLeftClose, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
+import {ArrowLeft, Gamepad2, ChevronDown, ChevronUp, ListTree, PanelLeftClose, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
 import {useControlChat} from '../../../composables/useControlChat'
+import {useRouter} from 'vue-router'
+import {GAME_ASSISTANT_PATH} from '../../../services/control-navigation'
 import ChatSettings from './chat-settings.vue'
 import ChatActions from './chat-actions.vue'
 
 const {current, chat} = useControlChat()
+const router = useRouter()
 
 // =============== 单行动态会话工具栏 ===============
 // 说明：将原多层顶栏压平为唯一 46px 栏位；长对话向上溯源时，中央标题原地平滑切换为当前轮次摘要并附轻量上下跳轮按钮。
@@ -61,7 +64,10 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
       </button>
       <button type="button" class="back-btn" title="返回主控" aria-label="返回主控" @click="$emit('back')">
         <ArrowLeft :size="15" />
-        <span>主控</span>
+        <span>工具助手</span>
+      </button>
+      <button type="button" class="game-assistant-btn" title="游戏助手" aria-label="切换到游戏助手" @click="router.push(GAME_ASSISTANT_PATH)">
+        <Gamepad2 :size="16" />
       </button>
     </div>
 

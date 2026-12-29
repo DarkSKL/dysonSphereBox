@@ -31,7 +31,7 @@ func setupAgentSessionDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&systemModel.Config{}, &agentModel.Session{}, &agentModel.Message{}); err != nil {
+	if err := db.AutoMigrate(&systemModel.Config{}, &agentModel.Session{}, &agentModel.Message{}, &agentModel.GameGoal{}, &agentModel.GameAction{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, err := db.DB()

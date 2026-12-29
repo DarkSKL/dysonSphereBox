@@ -2,11 +2,13 @@ package agent
 
 // 文件职责：提供游戏助手独立规划对话的 Wails 入口与运行生命周期。
 // 使用：主控的游戏助手页面提交目标、读取快照、停止本次规划及创建新目标。
-// 边界：P1 仅进行文本规划，使用共享模型连接和独立对话上下文；后续由任务注册器接入授权工具和真实世界状态。
+// 边界：规划角色通过任务注册器获得独立会话，当前支持文本规划与受控的只读工具委派。
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,14 +17,14 @@ import (
 	"DysonSphereBox/core"
 	"DysonSphereBox/helper/agent/audit"
 	"DysonSphereBox/helper/agent/llm"
+	agentRegistry "DysonSphereBox/helper/agent/registry"
 	agentRuntime "DysonSphereBox/helper/agent/runtime"
+	"DysonSphereBox/helper/agent/store"
+	"DysonSphereBox/helper/gamebridge"
 	"DysonSphereBox/helper/system/account"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
-
-// gamePlanningPrompt 职责：限定游戏助手的初始规划职责；使用：每次模型请求的系统消息；边界：现场事实仅来自玩家陈述，不能声称已完成真实游戏动作。
-const gamePlanningPrompt = `你是戴森球计划的游戏助手，负责理解玩家的游戏目标，将目标拆为可验证的阶段、前置条件和任务，并说明下一步需要的现场事实。当前处于规划原型阶段，你只能进行文字分析，没有游戏状态读取、游戏操作和工具委派能力。请区分玩家已提供的事实与假设，不能声称已经连接存档、执行任务或建造完成。使用中文，优先给出具体的阶段目标、依赖及验收条件；对普通游戏问题直接回答。`
 
 // GameAssistantSnapshot 职责：描述当前游戏助手规划会话；使用：前端仓库回读状态和消息；边界：会话为进程内原型，模型信息不含密钥。
 type GameAssistantSnapshot struct {
@@ -38,19 +40,58 @@ type GameAssistantSnapshot struct {
 	Configured bool `json:"configured"`
 	// Model 职责：当前共享模型名；使用：页面展示；边界：模型配置改动在下一次运行生效。
 	Model string `json:"model"`
+	// Goal 职责：长期目标视图；使用：当前目标与阶段计划；边界：不同于工具助手聊天。
+	Goal GameGoalView `json:"goal"`
+	// World 职责：世界观测视图；使用：连接及进档核对；边界：过期观测不代表实时事实。
+	World GameWorldView `json:"world"`
+	// PersistenceError 职责：目标持久化错误；使用：页面反馈；边界：不泄露模型连接凭据。
+	PersistenceError string `json:"persistenceError"`
+	// Control 职责：显示写入控制权和持久化动作；使用：玩家确认与查回；边界：不授权模型自行提交。
+	Control GameControlView `json:"control"`
 }
 
 // GameAssistantService 职责：管理游戏助手自身的规划会话和取消上下文；使用：Agent 服务组与前端独立入口；边界：不占用 AgentService.runningID，不注册 MCP 权限身份。
 type GameAssistantService struct {
 	// shared 职责：引用工具助手共享模型基础设施；使用：运行时借用模型；边界：注册后保持同一实例。
-	shared   *AgentService
-	mu       sync.Mutex
-	id       string
-	status   string
+	shared *AgentService
+	// registry 职责：管理角色实例与任务会话；使用：每轮规划注册及结算；边界：不向前端开放注册权限。
+	registry agentRegistry.Registry
+	// owner 与 lastTask 职责：保存当前目标归属和最近任务；使用：同链增量注册；边界：新目标时重置。
+	owner, lastTask string
+	// goal 职责：保存当前长期目标及最后核对的世界；使用：规划与持久化；边界：由 mu 保护。
+	goal             GameGoalView
+	lastWorld        *gamebridge.WorldObservation
+	createdAt        int64
+	loaded           bool
+	persistenceError string
+	// world 职责：保存当前进程最近读取的世界；使用：只读刷新；边界：与历史目标绑定分开管理。
+	world                   gamebridge.WorldObservation
+	worldStatus, worldError string
+	refreshing              bool
+	worldCancel             context.CancelFunc
+	// observeWorld 职责：测试注入只读观测函数；使用：服务测试；边界：生产使用 gamebridge.ObserveWorld。
+	observeWorld func(context.Context) (gamebridge.WorldObservation, error)
+	// mu 职责：保护规划生命周期与消息；使用：所有快照和状态修改；边界：模型请求、日志和事件发送在锁外完成。
+	mu sync.Mutex
+	// id 职责：独立会话标识；使用：关联消息与审计；边界：新目标后重新生成。
+	id string
+	// status 职责：模型规划状态；使用：页面快照；边界：不表示真实游戏任务进度。
+	status string
+	// messages 职责：原型规划历史；使用：模型输入与页面回显；边界：只保存进程内的用户和助手文本。
 	messages []ChatMessage
-	cancel   context.CancelFunc
-	done     chan struct{}
-	closed   bool
+	// cancel 职责：当前运行取消函数；使用：停止和退出；边界：空闲时为 nil。
+	cancel context.CancelFunc
+	// done 职责：标记独立运行占用并通知退出；使用：单飞检查与应用关闭；边界：由当前运行唯一关闭。
+	done chan struct{}
+	// closed 职责：标记服务关闭；使用：拒绝退出后的发送和重置；边界：只在应用关闭时置为 true。
+	closed                      bool
+	controlID                   string
+	actionCancel                context.CancelFunc
+	actionDone                  chan struct{}
+	threat                      gamebridge.ThreatTracker
+	controlMode, controlMessage string
+	monitorCancel               context.CancelFunc
+	defenseCheckStarted         bool
 }
 
 // GetSnapshot 职责：返回游戏助手快照；使用：独立页面首次进入与更新事件；边界：复制消息，注册和读取不会启动模型或游戏桥。
@@ -65,6 +106,19 @@ func (g *GameAssistantService) GetSnapshot() GameAssistantSnapshot {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	owner, valid := gameOwnerIdentity()
+	if !valid {
+		return result
+	}
+	if err := g.ensureGoalLoadedLocked(owner); err != nil {
+		result.PersistenceError = err.Error()
+		return result
+	}
+	result.Goal = g.goal
+	result.Goal.Stages = slices.Clone(g.goal.Stages)
+	result.World = g.worldViewLocked()
+	result.Control = g.controlViewLocked()
+	result.PersistenceError = g.persistenceError
 	result.ID = g.id
 	result.Running = g.done != nil
 	if g.status != "" {
@@ -98,45 +152,118 @@ func (g *GameAssistantService) SendMessage(text string) error {
 		g.mu.Unlock()
 		return errors.New("游戏助手正在关闭")
 	}
-	if g.done != nil {
+	if g.done != nil || g.refreshing || g.actionDone != nil {
 		g.mu.Unlock()
 		return errors.New("当前规划正在运行，请等待完成或先停止")
 	}
-	if g.id == "" {
-		g.id = g.shared.nextID("game_assistant")
+	owner, valid := gameOwnerIdentity()
+	if !valid {
+		g.mu.Unlock()
+		return errors.New("无法确认游戏助手身份")
+	}
+	if err := g.ensureGoalLoadedLocked(owner); err != nil {
+		g.mu.Unlock()
+		return err
 	}
 	id := g.id
+	if id == "" {
+		id = g.shared.nextID("game_assistant")
+	}
+	worldKey := "planning"
+	if g.goal.BoundSessionID != "" {
+		worldKey = "session:" + g.goal.BoundSessionID
+	}
 	groupID := g.shared.nextID("game_group")
+	lease, err := g.registerTask(agentRegistry.Request{
+		Owner: owner, World: worldKey, Role: "planner", Chain: id, TaskID: groupID,
+		PreviousTaskID: g.lastTask, Incremental: g.lastTask != "", Brief: text, WorldSnapshot: g.planningContextLocked(),
+		Signature: agentRegistry.Signature{Action: "plan"}, ExpiresAt: time.Now().Add(30 * time.Minute),
+	})
+	if err != nil {
+		g.mu.Unlock()
+		return err
+	}
+	previousID, previousTask, previousStatus, previousGoal, previousCreatedAt := g.id, g.lastTask, g.status, g.goal, g.createdAt
+	previousMessages := slices.Clone(g.messages)
+	g.id, g.owner, g.lastTask = id, owner, groupID
+	if g.goal.ID == "" {
+		g.goal = GameGoalView{ID: id, Objective: text, Stages: []GoalStage{}}
+	}
 	message := ChatMessage{ID: g.shared.nextID("game_message"), Role: "user", Kind: "user", GroupID: groupID, Content: text, Status: "done", CreatedAt: time.Now().UnixMilli()}
 	g.appendLocked(message)
-	history := g.historyLocked()
+
+	g.status = agentConstant.StatusThinking
+	if err := g.persistGoalLocked(); err != nil {
+		g.id, g.lastTask, g.status, g.goal, g.createdAt = previousID, previousTask, previousStatus, previousGoal, previousCreatedAt
+		g.messages = previousMessages
+		_ = g.registry.Complete(lease, agentRegistry.Result{Status: "error"})
+		g.mu.Unlock()
+		return err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g.cancel = cancel
 	g.done = make(chan struct{})
-	g.status = agentConstant.StatusThinking
 	g.mu.Unlock()
 	g.emitUpdated()
-	go g.run(ctx, id, groupID, message, history)
+	go g.run(ctx, id, groupID, message, lease)
 	return nil
 }
 
 // Stop 职责：请求停止本次模型规划；使用：前端停止按钮；边界：幂等且仅取消游戏助手运行，保留历史与结果。
 func (g *GameAssistantService) Stop() {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.controlID = ""
+	if g.monitorCancel != nil {
+		g.monitorCancel()
+		g.monitorCancel = nil
+	}
+	g.controlMode, g.controlMessage = "paused", "玩家已停止自动控制"
+	if g.actionCancel != nil {
+		g.actionCancel()
+	}
 	if g.cancel != nil {
 		g.cancel()
 	}
+	g.mu.Unlock()
+	g.emitUpdated()
 }
 
 // ResetConversation 职责：清空当前原型规划并开启新目标；使用：前端新目标操作；边界：运行未退出时拒绝，历史不从工具助手删除。
 func (g *GameAssistantService) ResetConversation() error {
 	g.mu.Lock()
-	if g.closed || g.done != nil {
+	if g.closed || g.done != nil || g.refreshing || g.actionDone != nil {
 		g.mu.Unlock()
 		return errors.New("请等待当前规划停止后再创建新目标")
 	}
-	g.id = ""
+	owner, valid := gameOwnerIdentity()
+	if !valid {
+		g.mu.Unlock()
+		return errors.New("无法确认游戏助手身份")
+	}
+	if err := g.ensureGoalLoadedLocked(owner); err != nil {
+		g.mu.Unlock()
+		return err
+	}
+	if g.persistenceError != "" {
+		if err := g.persistGoalLocked(); err != nil {
+			g.mu.Unlock()
+			return err
+		}
+	}
+	if err := store.ArchiveGameGoal(owner, g.id); err != nil {
+		g.mu.Unlock()
+		return err
+	}
+	g.registry.ForgetChain(g.owner, g.id)
+	g.id, g.lastTask = "", ""
+	g.controlID = ""
+	if g.monitorCancel != nil {
+		g.monitorCancel()
+		g.monitorCancel = nil
+	}
+	g.controlMode, g.controlMessage = "paused", "已切换目标"
+	g.goal, g.lastWorld, g.createdAt = GameGoalView{}, nil, 0
+	g.persistenceError = ""
 	g.messages = nil
 	g.status = agentConstant.StatusIdle
 	g.mu.Unlock()
@@ -152,44 +279,30 @@ func (g *GameAssistantService) appendLocked(message ChatMessage) {
 	}
 }
 
-// historyLocked 职责：生成独立规划模型历史；使用：提交消息后持锁调用；边界：跳过失败及取消提示，始终保留系统提示词和最新用户消息。
-func (g *GameAssistantService) historyLocked() []llm.Message {
-	const maxHistoryChars = 100000
-	history := make([]llm.Message, 0, len(g.messages)+1)
-	total := 0
-	start := len(g.messages)
-	for i := len(g.messages) - 1; i >= 0; i-- {
-		message := g.messages[i]
-		if message.Status != "done" {
-			continue
-		}
-		total += len([]rune(message.Content)) + 32
-		if total > maxHistoryChars {
-			break
-		}
-		start = i
-	}
-	history = append(history, llm.Message{Role: "system", Content: gamePlanningPrompt})
-	for _, message := range g.messages[start:] {
-		if message.Status == "done" {
-			history = append(history, llm.Message{Role: message.Role, Content: message.Content})
-		}
-	}
-	return history
-}
-
-// run 职责：使用共享模型执行器完成本次规划并回填所属对话；使用：SendMessage 的独立 goroutine；边界：不给模型任何工具，仅处理文本回复和失败状态。
-func (g *GameAssistantService) run(ctx context.Context, id, groupID string, user ChatMessage, history []llm.Message) {
+// run 职责：使用共享模型执行器完成本次规划并回填所属对话；使用：SendMessage 的独立 goroutine；边界：通过内部委派工具完成受控查询，再依据实际回执继续模型轮次。
+func (g *GameAssistantService) run(ctx context.Context, id, groupID string, user ChatMessage, lease agentRegistry.Lease) {
 	defer g.finishRun()
+	audit.RecordTaskRegistration(id, groupID, lease)
 	audit.RecordUserInput(id, groupID, user.ID, user.Content)
 	cfg, release, err := g.shared.acquireRunModel(ctx)
 	content := ""
+	g.mu.Lock()
+	owner := g.owner
+	g.mu.Unlock()
+	history := slices.Clone(lease.History)
+	delegations := 0
 	if err == nil {
 		defer release()
-		err = agentRuntime.Run(ctx, cfg, 1, agentRuntime.Callbacks{
-			Prepare: func(int) (agentRuntime.Request, error) { return agentRuntime.Request{History: history}, nil },
+		err = agentRuntime.Run(ctx, cfg, lease.MaxRounds, agentRuntime.Callbacks{
+			Prepare: func(int) (agentRuntime.Request, error) {
+				current, valid := gameOwnerIdentity()
+				if !valid || current != owner {
+					return agentRuntime.Request{}, errors.New("游戏助手身份已变化")
+				}
+				return agentRuntime.Request{History: history, Tools: g.planningTools()}, nil
+			},
 			BeforeComplete: func(round int, request agentRuntime.Request) {
-				audit.RecordLLMRequest(id, groupID, round, cfg.Model, gamePlanningPrompt, request.History, request.Tools)
+				audit.RecordLLMRequest(id, groupID, round, cfg.Model, lease.History[0].Content, request.History, request.Tools)
 			},
 			Handle: func(round int, response agentRuntime.Response) (bool, error) {
 				trace := response.Trace
@@ -200,8 +313,47 @@ func (g *GameAssistantService) run(ctx context.Context, id, groupID string, user
 				if trace.Phase == llm.TracePhaseResponse && trace.HTTPStatus >= 200 && trace.HTTPStatus < 300 {
 					audit.RecordAPIResponse(id, groupID, round, cfg.Model, trace.Endpoint, trace.HTTPStatus, trace.DurationMs)
 				}
+				if reasoning := response.Message.ReasoningText(); reasoning != "" {
+					audit.RecordAssistantThinking(id, groupID, cfg.Model, reasoning, round)
+				}
 				if len(response.Message.ToolCalls) > 0 {
-					return false, errors.New("模型返回了当前规划阶段不可用的工具调用")
+					history = append(history, response.Message)
+					for _, call := range response.Message.ToolCalls {
+						if ctx.Err() != nil {
+							return false, ctx.Err()
+						}
+						var payload string
+						var delegateErr error
+						switch call.Function.Name {
+						case planToolName:
+							payload, delegateErr = g.applyGoalPlan(id, groupID, json.RawMessage(call.Function.Arguments))
+						case worldToolName:
+							payload, delegateErr = g.observeForPlanning(ctx)
+						case specialistToolName:
+							if delegations >= 3 {
+								return false, errors.New("本轮专业任务委派次数已达上限")
+							}
+							delegations++
+							payload, delegateErr = g.executeSpecialist(ctx, owner, id, groupID, call)
+						case delegateToolName:
+							if delegations >= 3 {
+								return false, errors.New("本轮工具委派次数已达上限")
+							}
+							delegations++
+							payload, delegateErr = g.executeDelegation(ctx, owner, id, groupID, call)
+						default:
+							delegateErr = errors.New("当前模型工具不可用")
+						}
+						if delegateErr != nil {
+							if ctx.Err() != nil {
+								return false, ctx.Err()
+							}
+							data, _ := json.Marshal(map[string]string{"status": "error", "error": delegateErr.Error()})
+							payload = string(data)
+						}
+						history = append(history, llm.Message{Role: "tool", Name: call.Function.Name, ToolCallID: call.ID, Content: payload})
+					}
+					return true, nil
 				}
 				content = strings.TrimSpace(response.Message.Content)
 				if content == "" {
@@ -224,7 +376,16 @@ func (g *GameAssistantService) run(ctx context.Context, id, groupID string, user
 		message.Content, message.Status = content, "done"
 		g.status = agentConstant.StatusIdle
 	}
+	result := agentRegistry.Result{Status: message.Status}
+	if message.Status == "done" {
+		result.Output = message.Content
+	}
+	if registryErr := g.registry.Complete(lease, result); registryErr != nil {
+		message.Content, message.Status, message.IsError = "任务会话结算失败："+registryErr.Error(), "error", true
+		g.status = agentConstant.StatusError
+	}
 	g.appendLocked(message)
+	_ = g.persistGoalLocked()
 	g.mu.Unlock()
 	switch message.Status {
 	case "canceled":
@@ -258,14 +419,32 @@ func (g *GameAssistantService) emitUpdated() {
 func (g *GameAssistantService) shutdown() {
 	g.mu.Lock()
 	g.closed = true
+	g.controlID = ""
+	if g.monitorCancel != nil {
+		g.monitorCancel()
+		g.monitorCancel = nil
+	}
+	if g.actionCancel != nil {
+		g.actionCancel()
+	}
+	if g.worldCancel != nil {
+		g.worldCancel()
+	}
 	if g.cancel != nil {
 		g.cancel()
 	}
 	done := g.done
+	actionDone := g.actionDone
 	g.mu.Unlock()
 	if done != nil {
 		select {
 		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if actionDone != nil {
+		select {
+		case <-actionDone:
 		case <-time.After(2 * time.Second):
 		}
 	}

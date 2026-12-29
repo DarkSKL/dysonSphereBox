@@ -32,7 +32,6 @@ func (s *AgentService) registerTaskNotice(taskID, sessionID, groupID, mcpID, too
 		return
 	}
 	s.noticeMu.Lock()
-	defer s.noticeMu.Unlock()
 	if s.noticeRecords == nil {
 		s.noticeRecords = make(map[string]*taskNoticeRecord)
 	}
@@ -50,6 +49,8 @@ func (s *AgentService) registerTaskNotice(taskID, sessionID, groupID, mcpID, too
 			delete(s.noticeRecords, oldest)
 		}
 	}
+	s.noticeMu.Unlock()
+	s.trackDelegatedSeed(sessionID, groupID, taskID)
 }
 
 // taskSourceToolExecutable 复查创建异步任务的工具当前是否仍可执行。
@@ -290,6 +291,9 @@ func (s *AgentService) handleTaskNotification(_ context.Context, task agentMCP.T
 	}
 	groupID := s.taskGroupOwner(task.TaskID)
 	audit.RecordTaskNotification(sessionID, groupID, task.TaskID, task.Status, content, isError)
+	if s.routeDelegatedTerminal(sessionID, task) {
+		return
+	}
 	s.enqueueTerminalTaskNotice(sessionID, ChatMessage{
 		Role:    "notification",
 		Content: content,

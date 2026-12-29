@@ -83,6 +83,10 @@ type AgentService struct {
 	order []string
 	// runningID 职责：当前运行会话 ID；使用：全局单飞控制；边界：空表示无会话运行。
 	runningID string
+	// delegatedRuns 职责：内部工具助手运行及授权；使用：MCP 网关、退出取消；边界：由 mu 保护，不占用直聊运行槽位。
+	delegatedRuns map[string]*delegatedRun
+	// gameControl 职责：共享游戏动作控制权；使用：工具助手写入前核对；边界：服务组注册后保持同一实例。
+	gameControl *GameAssistantService
 	// hostMu 职责：保护 MCP Host 与工具定义；使用：延迟初始化与权限变化重建；边界：不与会话锁嵌套。
 	hostMu sync.Mutex
 	// host 职责：当前 MCP Host；使用：工具清单与调用；边界：权限变化时关闭重建。
@@ -723,12 +727,23 @@ func (s *AgentService) DeleteSession(sessionID string) error {
 func (s *AgentService) Shutdown() {
 	s.mu.Lock()
 	s.closed = true
+	var delegatedDone []chan struct{}
+	for _, run := range s.delegatedRuns {
+		run.cancel()
+		delegatedDone = append(delegatedDone, run.done)
+	}
 	for _, state := range s.sessions {
 		if state.cancel != nil {
 			state.cancel()
 		}
 	}
 	s.mu.Unlock()
+	for _, done := range delegatedDone {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
 	for _, taskID := range s.tasks.cancelAll() {
 		s.emitTaskUpdated(taskID)
 	}

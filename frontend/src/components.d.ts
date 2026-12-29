@@ -43,6 +43,7 @@ declare module 'vue' {
     CommunityStudioStudioResourceTab: typeof import('./components/community/studio/studio-resource-tab.vue')['default']
     DysonSphereBlueprintSpherePreviewPanel: typeof import('./components/dysonSphere/blueprint/sphere-preview-panel.vue')['default']
     DysonSphereBlueprintViewerPanel: typeof import('./components/dysonSphere/blueprint/viewer-panel.vue')['default']
+    DysonSphereControlAssistantSwitch: typeof import('./components/dysonSphere/control/assistant-switch.vue')['default']
     DysonSphereControlChatActions: typeof import('./components/dysonSphere/control/chat-actions.vue')['default']
     DysonSphereControlChatHistory: typeof import('./components/dysonSphere/control/chat-history.vue')['default']
     DysonSphereControlChatSettings: typeof import('./components/dysonSphere/control/chat-settings.vue')['default']

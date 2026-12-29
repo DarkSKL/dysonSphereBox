@@ -11,6 +11,10 @@ type ModelGroup struct {
 	Session Session
 	// Message 职责：保存 AI 会话消息表模型注册对象；使用：RegisterModels 返回迁移指针；边界：不读写具体消息。
 	Message Message
+	// GameGoal 职责：游戏助手目标记录；使用：注册迁移；边界：不进入普通聊天表。
+	GameGoal GameGoal
+	// GameAction 职责：注册游戏动作台账；使用：自动迁移；边界：仅声明模型。
+	GameAction GameAction
 }
 
 // RegisterModels 返回 AI 助手领域需要 AutoMigrate 的全部模型指针。
@@ -21,5 +25,7 @@ func (modelGroup *ModelGroup) RegisterModels() []interface{} {
 	return []interface{}{
 		&modelGroup.Session,
 		&modelGroup.Message,
+		&modelGroup.GameGoal,
+		&modelGroup.GameAction,
 	}
 }

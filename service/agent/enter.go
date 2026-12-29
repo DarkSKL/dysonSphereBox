@@ -11,9 +11,10 @@ type ServiceGroup struct {
 }
 
 // RegisterServices 返回 AI 助手领域需要绑定给前端的服务实例。
-// 职责：向根注册器提供 AgentService 指针；使用：service.RegisterServices 调用；边界：不执行初始化或业务调用。
+// 职责：向根注册器提供两个助手的实例指针并连接共享依赖；使用：service.RegisterServices 调用；边界：不访问数据库、不启动模型或 MCP。
 func (group *ServiceGroup) RegisterServices() []interface{} {
 	group.GameAssistantService.shared = &group.AgentService
+	group.AgentService.gameControl = &group.GameAssistantService
 	return []interface{}{&group.AgentService, &group.GameAssistantService}
 }
 

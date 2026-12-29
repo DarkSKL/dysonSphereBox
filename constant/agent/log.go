@@ -79,3 +79,9 @@ const (
 	// LogTruncatedMarker 职责：标识日志文本已按上限裁剪；使用：统一裁剪函数拼接；边界：不参与业务解析。
 	LogTruncatedMarker = "\n[已截断]"
 )
+
+// LogNamespaceRegistry 职责：标识游戏智能体注册日志；使用：注册审计；边界：仅记录注册决策。
+const LogNamespaceRegistry = "agent.registry"
+
+// LogEventTaskRegistered 职责：标识任务注册成功事件；使用：注册审计；边界：与任务完成事件独立。
+const LogEventTaskRegistered = "taskRegistered"

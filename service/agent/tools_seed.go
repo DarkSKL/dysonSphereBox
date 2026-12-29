@@ -528,7 +528,7 @@ func (s *AgentService) GetSeedTask(taskID string) (SeedTaskDTO, error) {
 	}
 	task, ok := s.seedTasks.get(taskID)
 	s.processRetiredSeedTasks()
-	if !ok {
+	if !ok || delegatedSessionID(task.OwnerSessionID) {
 		return SeedTaskDTO{}, errors.New("种子任务不存在或已过期")
 	}
 	dto := task.taskDTO()
@@ -545,6 +545,9 @@ func (s *AgentService) ListSeedTasks() []SeedTaskDTO {
 	s.processRetiredSeedTasks()
 	result := make([]SeedTaskDTO, 0, len(tasks))
 	for _, task := range tasks {
+		if delegatedSessionID(task.OwnerSessionID) {
+			continue
+		}
 		dto := task.taskDTO()
 		if task.Status == agentConstant.TaskFailed || task.ProtocolFailed {
 			dto.Error = task.Message

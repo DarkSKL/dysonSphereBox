@@ -6,9 +6,16 @@ import {ref} from 'vue'
 // 边界：仅保存在当前渲染进程内存中，应用重启后默认回到主控首页。
 export const CONTROL_HOME_PATH = '/dysonSphere/control'
 export const CONTROL_CHAT_PATH = '/dysonSphere/control/chat'
+export const GAME_ASSISTANT_PATH = '/dysonSphere/control/game-assistant'
+export const controlAssistantMode = ref<'tool' | 'game'>('tool')
 export const controlSessionOpen = ref(false)
 
 /** 更新主控会话页打开状态；离开主控工作区时保持原值，便于再次进入时恢复会话。 */
 export function setControlSessionOpen(open: boolean): void {
   controlSessionOpen.value = open
+}
+
+/** 记录最近使用的助手入口，切换工作区时保留当前模式。 */
+export function setControlAssistantMode(mode: 'tool' | 'game'): void {
+  controlAssistantMode.value = mode
 }
