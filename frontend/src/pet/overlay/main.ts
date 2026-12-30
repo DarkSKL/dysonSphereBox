@@ -46,7 +46,23 @@ const pet = createPet(canvas, {
   },
 })
 pet.setPaused(true)
-const ring = createRing(ringHost, trackSector, chooseSector, () => regions.sample())
+// 环盘与球心共用同一帧的缓动进度，避免贴边时 CSS 位移提前结束。
+let ringPath: { from: Point; to: Point } | undefined
+function moveAlongRing(progress: number): void {
+  if (!ringPath) return
+  const { from, to } = ringPath
+  anchor.style.setProperty('--pet-x', (from.x + (to.x - from.x) * progress) + 'px')
+  anchor.style.setProperty('--pet-y', (from.y + (to.y - from.y) * progress) + 'px')
+}
+
+const ring = createRing(ringHost, trackSector, chooseSector, progress => {
+  moveAlongRing(progress)
+  regions.sample()
+  if (!progress && !open) {
+    ringPath = undefined
+    delete anchor.dataset.ringMotion
+  }
+})
 const shell = createToolShell(shellRoot, {
   close: closeTool,
   start() {
@@ -117,8 +133,12 @@ function renderLayout(preview: Point | undefined = pointer.preview): Point | und
   const height = field.clientHeight
   // 拖动预览和已确认位置分开，延迟保存、Esc 与焦点丢失都不写入半途位置。
   const target = preview ?? { x: layout.position.x * width, y: layout.position.y * height }
-  const expanded = open || (state.interactive && layout.tool !== null)
-  const area = expanded ? areaAt(target) : connectedArea(target, workAreas, width, height, dimensions.ball / 2 + 14)
+  const hasTool = state.interactive && layout.tool !== null
+  // 拖动接管球心后，即使轮盘仍在收起，也不能重新套用贴边位移。
+  const movingRing = !hasTool && !preview && (open || (!!ringPath && ring.progress > 0))
+  const expanded = movingRing || hasTool
+  const freeArea = connectedArea(target, workAreas, width, height, dimensions.ball / 2 + 14)
+  const area = expanded ? areaAt(target) : freeArea
   const placement = placePet(target, area, dimensions, expanded, resizingCenter)
   if (!placement) return
   const { center, floating, space } = placement
@@ -127,8 +147,17 @@ function renderLayout(preview: Point | undefined = pointer.preview): Point | und
   const crossing = laidOutScreen !== screenKey && !('layout' in field.dataset)
   if (crossing) field.dataset.layout = ''
   laidOutScreen = screenKey
-  anchor.style.setProperty('--pet-x', center.x + 'px')
-  anchor.style.setProperty('--pet-y', center.y + 'px')
+  if (movingRing) {
+    const from = placePet(target, freeArea, dimensions, false)?.floating ?? floating
+    ringPath = { from, to: center }
+    anchor.dataset.ringMotion = ''
+    moveAlongRing(ring.progress)
+  } else {
+    ringPath = undefined
+    delete anchor.dataset.ringMotion
+    anchor.style.setProperty('--pet-x', center.x + 'px')
+    anchor.style.setProperty('--pet-y', center.y + 'px')
+  }
   anchor.style.setProperty('--ring-size', space.orbit * 2 + 'px')
   anchor.style.setProperty('--ball-size', space.ball + 'px')
   anchor.style.setProperty('--canvas-size', space.ball / sphereCanvasRatio + 'px')
@@ -138,7 +167,8 @@ function renderLayout(preview: Point | undefined = pointer.preview): Point | und
     anchor.getBoundingClientRect()
     delete field.dataset.layout
   }
-  regions.queue()
+  if (preview) regions.sample()
+  else regions.queue()
   return floating
 }
 
@@ -243,6 +273,38 @@ window.addEventListener('dsbox-pet-outside', dismissMenus)
 
 // =============== 球体手势与菜单 ===============
 // 说明：只有松手确认后才持久化位置；拖动预览、焦点丢失和触摸长按由手势模块区分。
+// 拖动临时接管表情，同一档位只播放一次。松手滑行结束后恢复最新宿主状态。
+let dragFace: PetState | undefined
+let faceUntil = 0
+let restingFaceTimer: number | undefined
+const reducedDrag = matchMedia('(prefers-reduced-motion: reduce)')
+
+function showDragFace(face: PetState, duration: number): void {
+  if (dragFace !== face) pet.setState(face)
+  dragFace = face
+  faceUntil = performance.now() + duration
+}
+
+function updateDragFace(speed: number, impact: boolean): void {
+  if (!dragFace) return
+  window.clearTimeout(restingFaceTimer)
+  if (impact) {
+    showDragFace('surprised', 260)
+    return
+  }
+  // 快甩通常在一百多毫秒内结束，允许从玩耍立即升级为兴奋。
+  const remaining = faceUntil - performance.now()
+  if (remaining > 0 && !(dragFace === 'playful' && speed > 1.55)) {
+    // 按住不动时物理帧会停止，短表情结束后仍需恢复好奇。
+    if (!speed) restingFaceTimer = window.setTimeout(() => showDragFace('curious', 0), remaining)
+    return
+  }
+  const fast = speed > (dragFace === 'excited' ? 1.05 : 1.55)
+  const moving = speed > (dragFace === 'playful' ? .32 : .58)
+  const next = fast ? 'excited' : moving ? 'playful' : 'curious'
+  if (next !== dragFace) showDragFace(next, 160)
+}
+
 const pointer = bindOrbPointer(petButton, anchor, {
   enabled: () => !taskLocked && !!state?.interactive && !shell.resizing,
   toggle(keyboard) {
@@ -254,22 +316,30 @@ const pointer = bindOrbPointer(petButton, anchor, {
     menu.close()
     showRing(false)
     pet.clearGaze()
+    if (state?.animated && !reducedDrag.matches) showDragFace('curious', 0)
+  },
+  endDrag() {
+    if (!dragFace) return
+    window.clearTimeout(restingFaceTimer)
+    dragFace = undefined
+    pet.setState(taskLocked || layout.tool === null ? expression : 'idle')
   },
   animated: () => !!state?.animated,
   shake() {
+    showDragFace('dizzy', 850)
     pet.trigger('spin')
   },
   pose(velocity, pressure, impact) {
-    const motion = state?.animated && !matchMedia('(prefers-reduced-motion: reduce)').matches
-    const x = motion ? clamp(velocity.x * 16, -22, 22) : 0
-    const y = motion ? clamp(velocity.y * 12, -14, 14) : 0
-    const squashX = motion ? clamp(Math.abs(pressure.x) / 80, 0, .12) : 0
-    const squashY = motion ? clamp(Math.abs(pressure.y) / 80, 0, .12) : 0
-    canvas.style.setProperty('--drag-roll', x + 'deg')
-    canvas.style.setProperty('--drag-pitch', y + 'deg')
+    const motion = state?.animated && !reducedDrag.matches
+    if (motion) updateDragFace(Math.hypot(velocity.x, velocity.y), impact)
+    const x = motion ? clamp(velocity.x, -1, 1) : 0
+    const y = motion ? clamp(velocity.y, -1, 1) : 0
+    const squashX = motion ? clamp(Math.abs(pressure.x) / 180, 0, .05) : 0
+    const squashY = motion ? clamp(Math.abs(pressure.y) / 180, 0, .05) : 0
+    pet.setDragDirection(x, y)
     canvas.style.setProperty('--drag-scale-x', String(1 - squashX + squashY * .45))
     canvas.style.setProperty('--drag-scale-y', String(1 - squashY + squashX * .45))
-    if (motion && (x || y)) pet.setGaze(clamp(velocity.x, -1, 1), clamp(velocity.y, -1, 1))
+    if (x || y) pet.setGaze(x, y)
     else pet.clearGaze()
     if (motion && impact) {
       pet.trigger('blink')
@@ -391,7 +461,7 @@ function receive(next: HostState): void {
       showRing(false)
       pet.clearGaze()
       pet.setState(expression)
-    } else if (wasLocked || (!open && layout.tool === null)) {
+    } else if (!dragFace && (wasLocked || (!open && layout.tool === null))) {
       pet.setState(expression)
     }
   }

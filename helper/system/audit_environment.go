@@ -45,21 +45,21 @@ func RecordGamePathFailure(event string, content string, err error, dirPath stri
 }
 
 // RecordGameLaunchSuccess 记录启动戴森球计划游戏成功事件。
-// 职责：写入游戏本体启动成功的环境审计日志，并记录游戏目录与进程 PID。
+// 职责：写入游戏启动请求提交成功的环境审计日志，并记录游戏目录与进程 PID。
 // 使用：EnvironmentService.OpenDysonSphereGame 在 LaunchGame 成功后调用。
 // 边界：只记录启动结果，不启动进程、不校验路径，也不等待游戏退出。
-func RecordGameLaunchSuccess(dirPath string, processID int) {
+func RecordGameLaunchSuccess(dirPath string, result LaunchResult) {
 	RecordLogSilently(LogEntry{
 		Namespace: "system.environment.gameLaunch",
 		Source:    "backend.environment",
 		Reason:    "游戏启动请求已处理，进程句柄已释放，不等待游戏退出",
 		Handler:   "User",
 		Level:     systemModel.Info,
-		Action:    "已启动戴森球计划游戏",
+		Action:    result.Message,
 		Data: map[string]interface{}{
 			"dirPath":   dirPath,
 			"started":   true,
-			"processId": processID,
+			"processId": result.ProcessID,
 		},
 	})
 }

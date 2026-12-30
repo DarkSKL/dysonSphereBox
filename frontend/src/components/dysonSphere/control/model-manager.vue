@@ -15,6 +15,12 @@ import LocalModel from './local-model.vue'
 import AccountQuotaPopover from './account-quota-popover.vue'
 import {localProviderId} from '../../../services/local-model'
 
+import {dshSnapshot as snapshot, dshPending as pending, dshError, manageDSH} from '../../../services/dsh-account-repository'
+
+// =============== DSH 账号状态 ===============
+// 进入模型管理时检查已有凭证，未绑定时不会安装依赖。
+onMounted(() => { void manageDSH('status') })
+
 // =============== 连接总览和编辑草稿 ===============
 // 说明：账号连接固定只读，第三方连接按唯一 ID 管理，编辑和获取模型均不切换主控。
 const {chat} = useControlChat()
@@ -147,6 +153,37 @@ async function save(remove = false) {
           </div>
         </div>
         <AccountQuotaPopover v-if="accountIsAuthenticated" placement="bottom-end" trigger="hover" />
+      </div>
+      <!-- ~ DeepSeek 账号授权 -->
+      <!-- * 说明：展示官方组件验证的账号和独立钱包，不切换聊天模型。 -->
+      <!-- * 交互：首次绑定下载组件并在浏览器授权，可取消、刷新或解绑。 -->
+      <!-- * 依赖：共享账号快照以及 DSHAccount 绑定。 -->
+      <!-- * 边界：凭证尚未通过资料校验时不展示已连接。 -->
+      <div class="connection">
+        <Server :size="20" />
+        <div class="flex-1 min-w-0 break-words">
+          <strong>DeepSeek Harness</strong>
+          <div v-if="pending === 'login'"><small>正在准备官方组件，请在浏览器中完成授权…</small></div>
+          <template v-else-if="snapshot?.status === 'connected'">
+            <div><span class="status ready">已绑定 {{ snapshot.name }}</span></div>
+            <small>充值余额 {{ snapshot.balance || '暂不可用' }}<template v-if="snapshot.bonus"> · 赠金 {{ snapshot.bonus }}</template></small>
+          </template>
+          <div v-else><small>{{ snapshot?.status === 'unverified' ? '凭证已保存，账号待验证' : '使用官方账号登录，无需 API Key' }}</small></div>
+          <div><small>仅管理账号和余额，聊天仍使用当前模型。</small></div>
+          <div v-if="dshError" role="alert"><n-text type="error">{{ dshError }}</n-text></div>
+        </div>
+        <n-button v-if="pending === 'login'" size="small" @click="manageDSH('cancel')">取消</n-button>
+        <template v-else>
+          <n-button size="small" :loading="pending === 'status'" :disabled="!!pending" @click="manageDSH('status')">刷新</n-button>
+          <n-popconfirm v-if="snapshot && snapshot.status !== 'signed-out'" @positive-click="manageDSH('logout')">
+            <template #trigger><n-button size="small" :disabled="!!pending" :loading="pending === 'logout'">解绑</n-button></template>
+            确认退出盒子绑定的 DeepSeek 账号？
+          </n-popconfirm>
+          <n-popconfirm v-else @positive-click="manageDSH('login')">
+            <template #trigger><n-button size="small" :disabled="!!pending">绑定账号</n-button></template>
+            <div class="max-w-xs">首次绑定将通过本机 npm 下载官方 DSH 账号组件和独立 Node 运行环境（Windows x64），凭证由官方组件保存在当前 Windows 用户目录。继续打开浏览器授权？</div>
+          </n-popconfirm>
+        </template>
       </div>
       <LocalModel />
       <div v-for="p in ordered" :key="p.provider" class="connection">

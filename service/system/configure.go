@@ -5,8 +5,10 @@ package system
 // 边界：只编排配置写入和必要运行时刷新；具体配置单元持久化由 core.ConfigUnit 负责。
 
 import (
+	agentConstant "DysonSphereBox/constant/agent"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core"
@@ -42,7 +44,11 @@ func (model *ConfigurationService) GetConfig(group string, key string) (string, 
 		return "", fmt.Errorf("账号凭据及内部账号配置不能通过通用配置读取")
 	}
 	model.waitForDatabase()
-	return core.InitConfigUnit(group, key).Get()
+	value, err := core.InitConfigUnit(group, key).Get()
+	if err == nil && group == "System" && key == agentConstant.IdentityKey && strings.TrimSpace(value) == "" {
+		return agentConstant.DefaultIdentity, nil
+	}
+	return value, err
 }
 
 // SetConfig 按 group 和 key 写入唯一配置项。
@@ -57,6 +63,11 @@ func (model *ConfigurationService) SetConfig(group string, key string, value str
 	}
 	model.waitForDatabase()
 	switch {
+	case group == "System" && key == agentConstant.IdentityKey:
+		if utf8.RuneCountInString(value) > agentConstant.IdentityLimit {
+			return fmt.Errorf("角色身份不能超过 %d 字", agentConstant.IdentityLimit)
+		}
+		value = strings.TrimSpace(value)
 	case group == "Game" && key == "StartupFilePath":
 		normalizedPath := dysonsphere.NormalizeDir(value)
 		if normalizedPath == "" {

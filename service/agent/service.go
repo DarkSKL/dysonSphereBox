@@ -17,6 +17,7 @@ import (
 
 	agentConstant "DysonSphereBox/constant/agent"
 	"DysonSphereBox/core"
+	"DysonSphereBox/helper/agent/dsh"
 	"DysonSphereBox/helper/agent/llm"
 	"DysonSphereBox/helper/agent/localmodel"
 	agentMCP "DysonSphereBox/helper/agent/mcp"
@@ -67,6 +68,8 @@ type Dependencies struct {
 // 职责：管理配置、内存会话缓存与 SQLite 持久化、后台对话循环、MCP Host 与异步蓝图任务。
 // 边界：会话写入经 helper/agent/store 落库；蓝图任务和运行上下文仍为进程内状态；注册阶段不访问数据库、不启动 MCP。
 type AgentService struct {
+	// dshAccount 管理独立账号操作，退出时取消浏览器等待，不影响本地模型。
+	dshAccount dsh.Manager
 	// local 托管本地模型，供会话按需借用，退出时关闭。
 	local localmodel.Manager
 	// configMu 串行化连接切换与模型请求快照，避免跨厂商混用地址和密钥。不得持有会话锁时等待此锁。
@@ -740,6 +743,7 @@ func (s *AgentService) DeleteSession(sessionID string) error {
 // Shutdown 取消全部运行会话并关闭 MCP Host。
 // 使用：app.go 退出流程在关闭数据库前调用；边界：不等待长任务无限阻塞，关闭失败不阻塞退出。
 func (s *AgentService) Shutdown() {
+	s.dshAccount.Stop(true)
 	s.mu.Lock()
 	s.closed = true
 	for _, state := range s.sessions {

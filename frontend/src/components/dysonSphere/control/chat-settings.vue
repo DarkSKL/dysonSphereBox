@@ -3,6 +3,7 @@ import {computed, ref, watch} from 'vue'
 import {BookOpen, Boxes, Database, Orbit, Server, ShieldCheck, SlidersHorizontal, Sparkles, X} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {useControlChat} from '../../../composables/useControlChat'
+import {GetConfig, SetConfig} from '../../../../wailsjs/go/system/ConfigurationService'
 import ModelManager from './model-manager.vue'
 import {normalizeProviderId} from '../../../services/agent-providers'
 import {createPet, stateLabels, type PetState} from '../../../pet/renderer'
@@ -17,7 +18,7 @@ const {settingsOpen, settingsReady, settingsForm, settingsSaving, settingsError,
 const pages = [
   {id:'general', title:'通用设置', icon:SlidersHorizontal, hint:'调整消息展示和发送方式。'},
   {id:'model', title:'模型管理', icon:Server, hint:'管理模型提供商、API 密钥及可用模型。'},
-  {id:'persona', title:'助手个性', icon:Sparkles, hint:'自定义主控问候语和空白会话中的助手名称。'},
+  {id:'persona', title:'助手个性', icon:Sparkles, hint:'设置助手名称、问候语和角色身份。'},
   {id:'pet', title:'小球交互', icon:Orbit, hint:'预览小球表情，调整主控和会话中的交互。'},
   {id:'tools', title:'工具管理', icon:Boxes, hint:'查看已注册的 MCP 工具。可用状态以已保存的权限为准。'},
   {id:'knowledge', title:'知识库', icon:BookOpen, hint:'通过只读工具查询游戏资料。当前版本暂不支持导入个人文档。'},
@@ -81,6 +82,34 @@ watch([canvas, themeMode, pageAnimationsEnabled], ([el, theme, motion], _, clean
   cleanup(() => { stop(); pet.destroy() })
 })
 const message = useMessage()
+
+// =============== 角色身份 ===============
+// 单独保存第一章正文，清空时由后端提供默认值。按 Unicode 码点计数，与后端一致。
+const identity = ref('')
+const savedIdentity = ref('')
+const identityBusy = ref(false)
+const identityReady = ref(false)
+const countCharacters = (text: string) => Array.from(text).length
+async function syncIdentity(value?: string) {
+  if (identityBusy.value) return
+  identityBusy.value = true
+  try {
+    if (value !== undefined) await SetConfig('System', 'AssistantIdentity', value)
+    identity.value = savedIdentity.value = await GetConfig('System', 'AssistantIdentity')
+    identityReady.value = true
+    if (value !== undefined) message.success('角色身份已保存，下次请求生效')
+  } catch {
+    message.error('角色身份读写失败，请重试')
+  } finally {
+    identityBusy.value = false
+  }
+}
+watch(settingsOpen, open => {
+  if (open) {
+    identityReady.value = false
+    void syncIdentity()
+  }
+}, {immediate: true})
 async function exportChat(): Promise<void> {
   if (!current.value) return
   try {
@@ -129,6 +158,20 @@ async function exportChat(): Promise<void> {
           <h3>助手名称</h3><n-input v-model:value="preferences.assistant" maxlength="16" placeholder="AI 助手" @update:value="saveChats" />
           <h3>对你的称呼</h3><n-input v-model:value="preferences.name" maxlength="8" placeholder="工程师" @update:value="saveChats" />
           <h3>问候预览</h3><p>{{ preferences.name.trim() || '工程师' }}，想聊点什么？</p>
+          <!-- 身份偏好与权限、模型配置独立保存。 -->
+          <h3>自定义角色身份</h3>
+          <p>只调整小球的身份、称呼和表达风格，不改变工具权限和行为规则。请勿填写敏感信息。</p>
+          <n-input v-model:value="identity" type="textarea" aria-label="自定义角色身份"
+            :autosize="{minRows: 4, maxRows: 7}" :maxlength="200" :count-graphemes="countCharacters"
+            show-count :disabled="identityBusy || !identityReady" />
+          <div class="mt-2 flex justify-end gap-2">
+            <n-button v-if="!identityReady" :loading="identityBusy" @click="syncIdentity()">重新读取</n-button>
+            <template v-else>
+              <n-button :disabled="identityBusy" @click="syncIdentity('')">恢复默认身份</n-button>
+              <n-button type="primary" :loading="identityBusy" :disabled="identity === savedIdentity || countCharacters(identity) > 200"
+                @click="syncIdentity(identity)">保存身份</n-button>
+            </template>
+          </div>
         </template>
         <template v-else-if="page.id === 'pet'">
           <canvas ref="canvas" class="mx-auto size-32" aria-label="小球预览" />
@@ -212,7 +255,7 @@ async function exportChat(): Promise<void> {
       <footer v-if="page.id !== 'model'">
         <span v-if="storageFailed" role="alert">本地偏好保存失败</span>
         <span v-else-if="remote && settingsError" role="alert">{{ settingsError }}</span>
-        <span v-else>{{ dirty ? '权限有未保存的修改' : '显示偏好自动保存在本机' }}</span>
+        <span v-else>{{ dirty ? '权限有未保存的修改' : page.id === 'persona' ? '角色身份需单独保存' : '显示偏好自动保存在本机' }}</span>
         <n-button :disabled="settingsSaving" @click="closeSettings">{{ dirty ? '放弃修改' : '完成' }}</n-button>
         <n-button v-if="dirty || page.id === 'permissions'" type="primary" :disabled="!dirty" :loading="settingsSaving" @click="saveSettings">保存设置</n-button>
       </footer>

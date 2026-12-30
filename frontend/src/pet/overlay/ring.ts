@@ -14,7 +14,7 @@ export function createRing(
   host: HTMLElement,
   onHover: (index: number | null) => void,
   onSelect: (index: number) => void,
-  onGeometry: () => void,
+  onGeometry: (progress: number) => void,
 ) {
   host.innerHTML = ringFace()
   const wheel = host.querySelector<SVGSVGElement>('.orbit-wheel')!
@@ -68,7 +68,7 @@ export function createRing(
       host.inert = !open
       if (outer) {
         outer = 0
-        onGeometry()
+        onGeometry(0)
       }
       return
     }
@@ -104,7 +104,7 @@ export function createRing(
         content.style.opacity = String(ink)
       })
     })
-    onGeometry()
+    onGeometry(progress)
     if (focusPending) {
       focusPending = false
       sectors[selected ?? 0].focus({ preventScroll: true })
@@ -209,6 +209,7 @@ export function createRing(
 
   return {
     setOpen,
+    get progress() { return ease(0, 1, phase) },
     get radiusRatio() { return outer ? (outer - .5) / 200 : 0 },
     setMotionEnabled(value: boolean) {
       if (motionEnabled === value) return

@@ -115,7 +115,7 @@ export async function detectGameDirectory(): Promise<string> {
 
 // =============== 启动游戏 ===============
 // openGame 启动已保存游戏目录中的戴森球计划游戏本体。
-// 说明：后端直接启动 DSPGAME.exe 且不等待游戏退出；调用前应确认 configuredGameDir 非空。
+// 说明：后端按目录匹配 Steam 或直接启动 DSPGAME.exe 且不等待游戏退出；调用前应确认 configuredGameDir 非空。
 export function openGame(): Promise<GameLaunchResult> {
   assertDesktopBridge()
   return OpenDysonSphereGame()

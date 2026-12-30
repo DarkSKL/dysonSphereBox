@@ -1040,7 +1040,7 @@
   },
   {
     "name": "open_game",
-    "description": "启动已保存游戏目录中的 DSPGAME.exe；不修改配置、不安装 Mod、不等待游戏退出",
+    "description": "通过 Steam 启动匹配的戴森球计划，其他目录直接运行 DSPGAME.exe；不修改配置、不安装 Mod、不等待游戏退出",
     "group": "system",
     "domain": "mod",
     "readOnly": false,

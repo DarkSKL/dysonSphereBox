@@ -7,6 +7,7 @@ interface OrbActions {
   toggle(keyboard: boolean): void
   hold(): void
   beginDrag(): void
+  endDrag(): void
   place(preview?: Point): Point | undefined
   commit(point: Point): void
   animated(): boolean
@@ -49,7 +50,7 @@ export function bindOrbPointer(button: HTMLButtonElement, anchor: HTMLElement, a
   let holdTimer: number | undefined
   let ignorePointerClick = false
   let frame = 0
-  let glide: { point: Point; velocity: Point; distance: number } | undefined
+  let glide: { point: Point; velocity: Point; frictionTime: number } | undefined
   let previousTime = 0
   let contact = false
   let lastDirection = 0
@@ -75,6 +76,7 @@ export function bindOrbPointer(button: HTMLButtonElement, anchor: HTMLElement, a
     if (current && commit) actions.commit(current.point)
     actions.pose(zero, zero, false)
     if (current) {
+      actions.endDrag()
       actions.place()
       delete anchor.dataset.dragging
     }
@@ -94,26 +96,33 @@ export function bindOrbPointer(button: HTMLButtonElement, anchor: HTMLElement, a
         y: desired.y - Math.max(-lag, Math.min(lag, (desired.y - current.y) * (1 - blend))),
       }
       press.target = actions.place(requested) ?? current
-      const pressure = { x: desired.x - press.target.x, y: desired.y - press.target.y }
-      const hit = Math.hypot(requested.x - press.target.x, requested.y - press.target.y) > 2
+      // 只计算工作区实际裁掉的位移，跟随延迟不产生碰撞压力。
+      const pressure = { x: requested.x - press.target.x, y: requested.y - press.target.y }
+      const hit = Math.hypot(pressure.x, pressure.y) > 2
       const speed = now - press.sampleTime < 100 ? press.velocity : zero
       actions.pose(speed, hit ? pressure : zero, hit && !contact)
       contact = hit
-      if ((!hit && Math.hypot(requested.x - desired.x, requested.y - desired.y) > .5) || speed !== zero) queue()
+      const movingX = !pressure.x && Math.abs(requested.x - desired.x) > .5
+      const movingY = !pressure.y && Math.abs(requested.y - desired.y) > .5
+      if (movingX || movingY || speed !== zero) queue()
     } else if (glide) {
       const current = glide
-      const requested = { x: current.point.x + current.velocity.x * dt, y: current.point.y + current.velocity.y * dt }
+      // 对指数衰减速度积分，让不同刷新率下的滑行距离一致。
+      const decay = Math.exp(-dt / current.frictionTime)
+      const travel = current.frictionTime * (1 - decay)
+      const requested = {
+        x: current.point.x + current.velocity.x * travel,
+        y: current.point.y + current.velocity.y * travel,
+      }
       const placed = actions.place(requested) ?? current.point
       const pressure = { x: requested.x - placed.x, y: requested.y - placed.y }
       const hit = Math.abs(pressure.x) > .5 || Math.abs(pressure.y) > .5
-      current.distance += Math.hypot(placed.x - current.point.x, placed.y - current.point.y)
       current.point = placed
-      const decay = Math.exp(-dt / 85)
       current.velocity.x *= decay * (Math.abs(pressure.x) > .5 ? -.35 : 1)
       current.velocity.y *= decay * (Math.abs(pressure.y) > .5 ? -.35 : 1)
       actions.pose(current.velocity, pressure, hit && !contact)
       contact = hit
-      if (!animated() || current.distance >= button.clientWidth * .8 || Math.hypot(current.velocity.x, current.velocity.y) < .035) {
+      if (!animated() || Math.hypot(current.velocity.x, current.velocity.y) < .024) {
         stopGlide(true)
       } else queue()
     }
@@ -159,11 +168,13 @@ export function bindOrbPointer(button: HTMLButtonElement, anchor: HTMLElement, a
     // 每次以按下时的坐标计算位移，越过屏幕空隙时不累积前一帧的夹取误差。
     const point = { x: press.center.x + dx, y: press.center.y + dy }
     const now = performance.now()
-    const dt = Math.max(8, now - press.sampleTime)
+    // 高频鼠标按采样间隔加权，避免固定最小间隔压低甩动速度。
+    const dt = Math.max(1, now - press.sampleTime)
+    const weight = 1 - Math.exp(-dt / 26)
     if (dt > 100) press.velocity = { ...zero }
     press.velocity = {
-      x: .6 * press.velocity.x + .4 * (event.clientX - press.sample.x) / dt,
-      y: .6 * press.velocity.y + .4 * (event.clientY - press.sample.y) / dt,
+      x: (1 - weight) * press.velocity.x + weight * (event.clientX - press.sample.x) / dt,
+      y: (1 - weight) * press.velocity.y + weight * (event.clientY - press.sample.y) / dt,
     }
     // 快速反向甩动达到三次才触发表情，正常定位时不触发。
     if (animated() && Math.abs(press.velocity.x) > .8) {
@@ -198,14 +209,27 @@ export function bindOrbPointer(button: HTMLButtonElement, anchor: HTMLElement, a
     if (target) {
       if (!cancelled) {
         const finalPoint = actions.place(desired ?? target) ?? target
+        // 短暂停手优先精确放置，快速释放时按球径软限制最大滑行距离。
+        const age = performance.now() - sampleTime
         const speed = Math.hypot(velocity.x, velocity.y)
-        if (animated() && performance.now() - sampleTime < 90 && speed > .18) {
-          const limit = Math.min(1, button.clientWidth / (speed * 120))
-          glide = { point: finalPoint, velocity: { x: velocity.x * limit, y: velocity.y * limit }, distance: 0 }
+        const releaseSpeed = speed * Math.max(0, 1 - Math.max(0, age - 20) / 80)
+        if (animated() && releaseSpeed > .22) {
+          const strength = 1 - Math.exp(-(releaseSpeed - .22) / 1.45)
+          const frictionTime = 90 + 85 * strength
+          const distance = button.clientWidth * 3.4 * strength
+          const factor = distance / (frictionTime * speed)
+          glide = {
+            point: finalPoint,
+            velocity: { x: velocity.x * factor, y: velocity.y * factor },
+            frictionTime,
+          }
           queue()
         } else actions.commit(finalPoint)
       }
-      if (!glide) actions.place()
+      if (!glide) {
+        actions.endDrag()
+        actions.place()
+      }
     }
     if (target || cancelled) ignorePointerClick = true
     if (!glide) {
@@ -243,7 +267,7 @@ export function bindOrbPointer(button: HTMLButtonElement, anchor: HTMLElement, a
   return {
     get active() { return !!press || !!glide },
     get preview() { return press?.target ?? glide?.point },
-    get blocksMenu() { return !!press && !press.held },
+    get blocksMenu() { return !!glide || (!!press && !press.held) },
     cancel() { finish(true); stopGlide(false) },
   }
 }

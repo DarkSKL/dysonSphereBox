@@ -18,6 +18,10 @@ export function CreateSession(arg1) {
   return window['go']['agent']['AgentService']['CreateSession'](arg1);
 }
 
+export function DSHAccount(arg1) {
+  return window['go']['agent']['AgentService']['DSHAccount'](arg1);
+}
+
 export function DeleteSession(arg1) {
   return window['go']['agent']['AgentService']['DeleteSession'](arg1);
 }

@@ -4762,6 +4762,29 @@ export namespace display {
 
 }
 
+export namespace dsh {
+	
+	export class Account {
+	    status: string;
+	    name: string;
+	    balance: string;
+	    bonus: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Account(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.name = source["name"];
+	        this.balance = source["balance"];
+	        this.bonus = source["bonus"];
+	    }
+	}
+
+}
+
 export namespace engine {
 	
 	export class ActualVeinView {

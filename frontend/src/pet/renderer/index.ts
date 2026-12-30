@@ -47,6 +47,8 @@ export interface Pet {
   trigger(id: PetAction): void;
   /** 屏幕坐标归一化到 [-1, 1]，向右、向下为正。 */
   setGaze(x: number, y: number): void;
+  /** 桌面拖动时传入归一化速度，松手后传零使球面回正。 */
+  setDragDirection(x: number, y: number): void;
   clearGaze(): void;
   destroy(): void;
 }
@@ -277,6 +279,10 @@ export function createPet(canvas: HTMLCanvasElement, options: PetOptions = {}): 
         timeline.trigger(id);
         refresh();
       }
+    },
+    setDragDirection(x, y) {
+      appearance.dragX = x;
+      appearance.dragY = y;
     },
     setGaze(x, y) {
       if (running()) {

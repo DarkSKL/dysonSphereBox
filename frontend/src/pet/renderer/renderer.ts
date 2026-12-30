@@ -15,6 +15,8 @@ export interface Appearance {
   outline: boolean
   excitation: number
   backingScale: number
+  dragX?: number
+  dragY?: number
 }
 
 /** 宿主管理画布尺寸和时间，主题只影响材质，切换时沿用当前姿态。 */
@@ -31,6 +33,7 @@ export function createRenderer(
   let lastReduced = false
   let started = 0
   let yaw = 0, pitch = 0
+  let dragX = 0, dragY = 0
 
   return (frame, appearance) => {
     if (!canvas.width || !canvas.height) return
@@ -75,8 +78,12 @@ export function createRenderer(
     const spin = reduced ? 0 : frame.spin * TAU
     const lift = Math.min(.222, face.lift + (reduced ? 0 : .176 * frame.bounce))
 
-    const roll = face.roll + .059 * yaw
-    surface.begin(theme, lift, yaw + face.yaw + spin, pitch + face.nod, roll, face.light, backingScale)
+    // 只旋转球面坐标，外轮廓与光源保持稳定。速度归零时平滑回正。
+    const response = reset ? 1 : 1 - Math.exp(-dt * 19)
+    dragX = mix(dragX, reduced ? 0 : appearance.dragX ?? 0, response)
+    dragY = mix(dragY, reduced ? 0 : appearance.dragY ?? 0, response)
+    const roll = face.roll + .059 * yaw + dragX * .26
+    surface.begin(theme, lift, yaw + face.yaw + spin + dragX * .11, pitch + face.nod + dragY * .12, roll, face.light, backingScale)
     try {
       // 睡眠仅保留呼吸与闭眼。问候和爆发沿用时间线传入的粒子相位。
       const asleep = frame.sleepProgress !== undefined || state === 'sleeping' || state === 'snore'

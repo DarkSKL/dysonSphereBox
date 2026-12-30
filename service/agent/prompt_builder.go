@@ -4,6 +4,7 @@ package agent
 // 使用：会话每轮请求前调用 buildSystemPrompt；边界：隐藏工具完全不参与生成，受限工具只生成简要说明，不返回前端或日志明细。
 
 import (
+	"DysonSphereBox/core"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,7 +13,7 @@ import (
 )
 
 // cachedSystemPrompt 描述一条按用户、会话与权限版本缓存的系统提示词。
-// 职责：缓存已生成文本避免同权限状态重复拼接；使用：AgentService.promptCache；边界：只保存最终文本与版本，不保存密钥。
+// 职责：缓存已生成文本避免同权限状态重复拼接；使用：AgentService.promptCache；边界：仅缓存第二至九章与权限版本，不保存密钥。
 type cachedSystemPrompt struct {
 	version string
 	content string
@@ -111,7 +112,7 @@ func groupSortIndex(group string) int {
 	return len(toolGroupOrder)
 }
 
-// Build 按固定十段顺序填充系统提示词模板。
+// Build 按固定章节顺序填充系统提示词模板。
 // 使用：buildSystemPrompt；边界：只替换模板占位符，受限工具不输出使用说明与 Schema，隐藏工具不输出任何内容。
 func (builder *PromptBuilder) Build() string {
 	output := agentConstant.SystemPromptTemplate
@@ -144,11 +145,11 @@ func (builder *PromptBuilder) groupPermissionsSection() string {
 		if !status.enabled {
 			stateText = "未开启"
 		} else if status.available == 0 {
-			stateText = "已开启，全部受限"
+			stateText = "全部受限"
 		} else if status.available < status.total {
-			stateText = "已开启，部分受限"
+			stateText = "部分受限"
 		}
-		lines = append(lines, fmt.Sprintf("- %s：%s", info.DisplayName, stateText))
+		lines = append(lines, fmt.Sprintf("%s：%s", info.DisplayName, stateText))
 	}
 	if len(lines) == 0 {
 		return "无。"
@@ -159,22 +160,12 @@ func (builder *PromptBuilder) groupPermissionsSection() string {
 // groupCapabilitySection 按固定分组顺序为有可执行能力的工具组生成“组名：能力说明”清单。
 // 使用：可用工具组摘要；边界：只输出工具组与简短能力说明，不列具体工具名、描述、参数、提示词或隐藏分组。
 func groupCapabilitySection(states map[string]toolGroupStatus) string {
+	labels := map[string]string{"encyclopedia": "图鉴成就数据集", "mod": "模组与框架", "system": "存档日志启动", "multiplayer": "房间与开服", "community": "论坛市场", "blueprint": "量化与蓝图", "seed": "种子星系"}
 	var lines []string
 	for _, group := range toolGroupOrder {
-		status, exists := states[group]
-		if !exists || status.total == 0 || status.available == 0 {
-			continue
+		if states[group].available > 0 {
+			lines = append(lines, labels[group])
 		}
-		info, ok := toolGroupMetadata(group)
-		if !ok {
-			continue
-		}
-		description := strings.TrimSpace(info.Description)
-		if description == "" {
-			lines = append(lines, "- "+info.DisplayName)
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("- %s：%s", info.DisplayName, description))
 	}
 	if len(lines) == 0 {
 		return "无。"
@@ -189,18 +180,18 @@ func (builder *PromptBuilder) availableToolsSection() string {
 }
 
 // availableToolPromptsSection 生成首轮可用工具说明提示。
-// 使用：Build；边界：首轮不重复展开每个工具的提示词与长 Schema，参数结构以模型工具清单为准，保持系统提示词约 2000 字。
+// 使用：Build；边界：首轮不重复展开每个工具的提示词与长 Schema，参数结构以模型工具清单为准，保持系统提示词不超过 800 字。
 func (builder *PromptBuilder) availableToolPromptsSection() string {
 	if len(builder.available) == 0 {
 		return "无。"
 	}
-	return "具体参数与调用规则以本轮工具清单为准；执行后按真实结果反馈。"
+	return "以本轮清单为准。"
 }
 
 // collaborationSection 生成精简工具依赖、协作与按需加载规则。
 // 使用：Build；边界：只给出组级通用协作规则，不列出具体工具名；真实依赖关系仍由元数据与网关强制校验。
 func (builder *PromptBuilder) collaborationSection() string {
-	return "部分工具存在前置依赖，依赖未授权时禁止执行；相互独立且已授权的任务可继续完成。"
+	return "依赖未授权则停止，独立授权任务继续。"
 }
 
 // permissionSignature 计算当前用户可见提示词依赖的权限与可见性签名。
@@ -228,12 +219,22 @@ func (s *AgentService) permissionSignature() string {
 // buildSystemPrompt 返回当前用户与会话应使用的动态系统提示词。
 // 使用：runLoop 每轮请求与审计日志；边界：按用户/会话隔离缓存，权限或隐藏配置变化后缓存键变化；错误时失败关闭返回错误。
 func (s *AgentService) buildSystemPrompt(userID, sessionID string) (string, error) {
+	// 身份独立于权限缓存，每轮只拼接一次，不解析用户输入中的模板占位符。
+	identity, err := core.InitConfigUnit("System", agentConstant.IdentityKey).Get()
+	if err != nil {
+		return "", err
+	}
+	identity = strings.Join(strings.Fields(identity), " ")
+	if identity == "" || len([]rune(identity)) > agentConstant.IdentityLimit {
+		identity = agentConstant.DefaultIdentity
+	}
+	prefix := "# 一、身份与职责\n角色描述「" + strings.NewReplacer("「", "（", "」", "）", "#", "＃").Replace(identity) + "」\n"
 	version := s.permissionSignature()
 	key := strings.TrimSpace(userID) + "|" + strings.TrimSpace(sessionID)
 	s.promptCacheMu.Lock()
 	if cached, ok := s.promptCache[key]; ok && cached.version == version {
 		s.promptCacheMu.Unlock()
-		return cached.content, nil
+		return prefix + cached.content, nil
 	}
 	s.promptCacheMu.Unlock()
 	builder, err := s.newPromptBuilder()
@@ -247,5 +248,5 @@ func (s *AgentService) buildSystemPrompt(userID, sessionID string) (string, erro
 	}
 	s.promptCache[key] = cachedSystemPrompt{version: version, content: content}
 	s.promptCacheMu.Unlock()
-	return content, nil
+	return prefix + content, nil
 }

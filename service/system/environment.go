@@ -30,7 +30,7 @@ type EnvironmentService struct{}
 type GameLaunchResult struct {
 	// Started 职责：标识启动命令是否已成功执行；使用：前端与 MCP 结果展示；边界：为 true 不代表游戏已完成加载。
 	Started bool `json:"started"`
-	// ProcessID 职责：保存新启动游戏进程的 PID；使用：前端与 MCP 结果展示；边界：启动失败时为 0。
+	// ProcessID 职责：保存新启动游戏进程的 PID；使用：前端与 MCP 结果展示；边界：Steam 代启或启动失败时为 0。
 	ProcessID int `json:"processId"`
 	// Message 职责：保存面向用户或模型的中文提示文本；使用：结果展示；边界：不包含本机完整路径。
 	Message string `json:"message"`
@@ -83,14 +83,14 @@ func (model *EnvironmentService) CheckDysonSphereExe(dirPath string) bool {
 }
 
 // OpenDysonSphereGame 启动已保存游戏目录中的戴森球计划游戏。
-// 职责：读取并校验 Game/StartupFilePath 对应的游戏目录，直接启动 DSPGAME.exe 且不等待游戏退出。
+// 职责：读取并校验 Game/StartupFilePath 对应的游戏目录，按目录匹配 Steam 或直接启动 且不等待游戏退出。
 // 使用：游戏设置页“启动游戏”按钮与 MCP 工具 open_game 调用。
 // 边界：未配置目录、目录失效、缺少 DSPGAME.exe 或启动失败时返回中文错误；不修改配置、不安装 Mod、不等待游戏退出。
 // 逻辑流：1. 通过 gamepath 读取并归一化已保存游戏目录 => 2. 目录异常时区分未配置与缺少 DSPGAME.exe 并记录失败日志 => 3. 调用 LaunchGame 启动进程 => 4. 记录成功或失败日志并返回结果。
 // @MCP:tool
 // @MCP:name open_game
 // @MCP:group system
-// @MCP:description 启动已保存游戏目录中的 DSPGAME.exe；不修改配置、不安装 Mod、不等待游戏退出
+// @MCP:description 通过 Steam 启动匹配的戴森球计划，其他目录直接运行 DSPGAME.exe；不修改配置、不安装 Mod、不等待游戏退出
 // @MCP:displayName 启动游戏
 // @MCP:prompt 适用场景：当用户需要「启动游戏」相关能力时使用。
 // @MCP:prompt 使用规则：启动前确认用户已配置有效游戏目录；仅启动游戏本体，不修改配置或安装 Mod，按真实返回说明结果。
@@ -112,7 +112,7 @@ func (model *EnvironmentService) OpenDysonSphereGame() (GameLaunchResult, error)
 		return GameLaunchResult{}, err
 	}
 
-	systemHelper.RecordGameLaunchSuccess(gameDir, result.ProcessID)
+	systemHelper.RecordGameLaunchSuccess(gameDir, result)
 	return GameLaunchResult{
 		Started:   result.Started,
 		ProcessID: result.ProcessID,
