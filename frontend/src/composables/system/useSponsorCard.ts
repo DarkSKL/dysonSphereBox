@@ -14,6 +14,7 @@ import {
   SponsorError,
 } from '../../services/system/sponsor'
 import {sponsorRepository} from '../../services/system/sponsor-repository'
+import {useAccountAIQuota} from '../agent/useAccountAIQuota'
 import type {
   SponsorActiveCheckout,
   SponsorCatalogLevel,
@@ -120,6 +121,20 @@ export function useSponsorCard(options: {
 
   const membership = computed(() => verification.value?.membership ?? null)
   const binding = computed(() => verification.value?.binding ?? null)
+
+  const {
+    ledgers: accountAILedgers,
+    refreshAccountLedgers,
+    refreshAccountQuota,
+  } = useAccountAIQuota()
+
+  // 说明：赞助回流核验或手动认领成功后静默刷新账号 AI 额度与流水，任何失败均不影响赞助主流程。
+  const refreshAIQuotaSilently = (): void => {
+    void refreshAccountQuota(true).catch(() => undefined)
+    if (accountAILedgers.loaded) {
+      void refreshAccountLedgers(1, accountAILedgers.pageSize).catch(() => undefined)
+    }
+  }
 
   const selectedLevel = computed<SponsorCatalogLevel | null>(() => {
     if (typeof selectedOption.value !== 'number') return null
@@ -272,6 +287,7 @@ export function useSponsorCard(options: {
       paymentFeedback.value = data.membership.isActive
         ? `赞助权益已更新（${data.membership.levelName || `Lv.${data.membership.level}`}）`
         : '已同步到最新赞助记录'
+      refreshAIQuotaSilently()
     }
   }
 
@@ -531,6 +547,7 @@ export function useSponsorCard(options: {
       claimNotice.value = updated.membership.isActive
         ? `认领成功，当前永久权益：${updated.membership.levelName || `Lv.${updated.membership.level}`}`
         : '订单已认领并绑定当前账号，累计实付暂未达到首档生效门槛。'
+      refreshAIQuotaSilently()
     } catch (error) {
       if (currentKey !== accountSessionKey.value) return
       const err = error instanceof SponsorError ? error : new SponsorError('requestFailed', '订单认领失败，请稍后重试。')

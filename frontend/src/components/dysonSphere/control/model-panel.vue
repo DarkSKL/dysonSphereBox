@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {AlertCircle, Check, ChevronRight, RotateCw, Search, Star} from '@lucide/vue'
+import {Check, ChevronRight, RotateCw, Search, Star} from '@lucide/vue'
 import {computed, onMounted, ref} from 'vue'
 import type {InputInst} from 'naive-ui'
 import {accountIsAuthenticated} from '../../../services/system/account'
@@ -32,14 +32,6 @@ const accountGroupSummary = computed(() => {
   return ''
 })
 
-const accountGroupHint = computed(() => {
-  if (!accountIsAuthenticated.value) return '登录 DysonSphereBox 账号即可使用官方开放模型，或直接选用下方第三方/本地模型。'
-  if (accountModels.loaded && !accountAIEnabled.value) return '账号 AI 服务暂未开放，请选用下方第三方或本地模型。'
-  if (isExhaustedQuota.value) return '当前账号 Token 额度已用完，请领取站内信礼包或切换下方其他模型。'
-  if (isLowQuota.value) return '账号剩余 Token 偏低，长对话建议留意消耗或按需切换其他模型。'
-  return ''
-})
-
 const accountSummaryTone = computed(() => {
   if (!accountIsAuthenticated.value || !accountAIEnabled.value) return 'is-muted'
   if (isExhaustedQuota.value) return 'is-error'
@@ -62,8 +54,8 @@ onMounted(() => {
     </n-input>
 
     <!-- ~ 模型目录 -->
-    <!-- * 说明：置顶和最近使用跨厂商展示；DysonSphereBox 分组呈现服务端开放多模型、短标签、非 1x 倍率及余额摘要。 -->
-    <!-- * 交互：独立星标按钮触发轻弹跳反馈，分组箭头平滑旋转，支持手动刷新账号模型与余额。 -->
+    <!-- * 说明：置顶跨厂商展示；DysonSphereBox 分组呈现服务端开放多模型、短标签、非 1x 倍率及余额摘要。 -->
+    <!-- * 交互：独立星标按钮触发轻弹跳反馈，分组箭头平滑旋转，支持手动刷新账号模型与余额；额度耗尽时官方模型置灰不可选。 -->
     <div class="catalog">
       <p v-if="!groups.length" class="empty">{{ query.trim() ? '没有匹配的模型' : '请在 AI 设置中配置服务并获取模型列表' }}</p>
       <div v-for="group in groups" :key="group.key" class="group">
@@ -91,12 +83,12 @@ onMounted(() => {
         </div>
 
         <template v-if="group.expanded">
-          <p v-if="group.builtin && accountGroupHint" class="account-hint" :class="accountSummaryTone">
-            <AlertCircle :size="12" aria-hidden="true" />
-            <span>{{ accountGroupHint }}</span>
-          </p>
-
-          <div v-for="item in group.items" :key="item.id" class="row" :class="{selected: item.id === current?.id}">
+          <div
+            v-for="item in group.items"
+            :key="item.id"
+            class="row"
+            :class="{selected: item.id === current?.id, 'is-disabled': item.disabled}"
+          >
             <button
               type="button"
               class="choice"
@@ -115,10 +107,10 @@ onMounted(() => {
                     :input-multiplier="item.inputMultiplier"
                     :output-multiplier="item.outputMultiplier"
                   />
-                  <small v-if="item.disabled && item.disabledReason">{{ item.disabledReason }}</small>
+                  <small v-if="item.disabled && item.disabledReason && (!group.builtin || item.legacyAccountFallback)">{{ item.disabledReason }}</small>
                   <small v-else-if="item.builtin && item.legacyAccountFallback">Auto</small>
                   <small v-if="item.profile.efforts?.[item.name]">{{ effortLabel(item.profile.efforts[item.name]) }}</small>
-                  <small v-if="group.key === 'recent' || group.key === 'pinned'">· {{ item.label }}</small>
+                  <small v-if="group.key === 'pinned'">· {{ item.label }}</small>
                 </span>
                 <span v-if="item.description" class="choice-desc truncate">{{ item.description }}</span>
               </span>
@@ -126,6 +118,7 @@ onMounted(() => {
             <button
               type="button"
               class="pin"
+              :disabled="item.disabled"
               :aria-pressed="pinned.includes(item.id)"
               :aria-label="(pinned.includes(item.id) ? '取消置顶 ' : '置顶 ') + item.name"
               @click="pin(item.id)"
@@ -157,7 +150,7 @@ onMounted(() => {
           v-for="level in levels"
           :key="level"
           type="button"
-          :disabled="switching"
+          :disabled="switching || current.disabled"
           :aria-pressed="effort === level"
           @click="choose(current, level)"
         >
@@ -306,36 +299,6 @@ small,
   }
 }
 
-.account-hint {
-  display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  margin: 2px 6px 6px;
-  padding: 6px 8px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  color: var(--ds-text-secondary);
-  font-size: 11.5px;
-  line-height: 1.45;
-
-  svg {
-    margin-top: 2px;
-  }
-
-  &.is-warning {
-    border-color: var(--ds-warning-border);
-    background: var(--ds-warning-bg);
-    color: var(--ds-warning);
-  }
-
-  &.is-error {
-    border-color: var(--ds-error-border);
-    background: var(--ds-error-bg);
-    color: var(--ds-error);
-  }
-}
-
 .group-chev {
   transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 
@@ -353,12 +316,20 @@ small,
   border-radius: 4px;
   transition: background-color 120ms ease-out;
 
-  &:hover {
+  &:not(.is-disabled):hover {
     background: var(--ds-hover-bg);
   }
 
   &.selected {
     background: var(--ds-active-bg);
+  }
+
+  &.is-disabled {
+    color: var(--ds-text-disabled);
+
+    &.selected {
+      background: transparent;
+    }
   }
 }
 
@@ -380,7 +351,8 @@ small,
   }
 
   &:disabled {
-    opacity: 0.56;
+    opacity: 0.45;
+    filter: grayscale(1);
     cursor: not-allowed;
   }
 
@@ -424,13 +396,19 @@ small,
   cursor: pointer;
   transition: color 130ms ease-out, transform 100ms ease-out;
 
-  &:active {
+  &:active:enabled {
     transform: scale(0.9);
   }
 
-  &:hover,
-  &[aria-pressed='true'] {
+  &:hover:enabled,
+  &[aria-pressed='true']:enabled {
     color: var(--ds-warning);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    filter: grayscale(1);
+    cursor: not-allowed;
   }
 
   &[aria-pressed='true'] .pin-star {
@@ -511,10 +489,15 @@ footer {
   cursor: pointer;
   transition: color 140ms ease-out;
 
-  &:hover,
-  &[aria-pressed='true'] {
+  &:hover:enabled,
+  &[aria-pressed='true']:enabled {
     color: var(--ds-brand);
     font-weight: 600;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 }
 

@@ -3,12 +3,15 @@ import {
   ArrowRightLeft,
   ChevronRight,
   Clock3,
+  Coins,
+  Heart,
   KeyRound,
   LoaderCircle,
   RotateCw,
 } from '@lucide/vue'
 import {computed, onMounted, ref, watch} from 'vue'
 import {accountIsAuthenticated} from '../../../services/system/account'
+import {openSponsorModal} from '../../../composables/system/useSponsorModal'
 import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
 import {
   formatGrantSourceLabel,
@@ -23,9 +26,9 @@ import type {AccountAILedgerItem} from '../../../services/agent'
 import AccountApiKeysDialog from './account-api-keys-dialog.vue'
 
 // =============== 账号 AI Token 额度弹层 ===============
-// 说明：采用克制的单色层级排版呈现当前账号可用余额、频控摘要、有效额度包余量与近期流水，
+// 说明：采用克制的单色层级排版呈现当前账号可用余额、有效额度包余量与近期消耗热力，
 //       不依赖高饱和装饰色与发光特效，自动贴合日间石墨与夜间深空双主题。
-// 交互：点击触发胶囊展开弹层并自动刷新余额；滑块切换额度包与流水视图；底部直达对外 API 密钥管理。
+// 交互：点击触发胶囊展开弹层并自动刷新余额；顶栏直达充值与刷新；滑块切换额度包与消耗热力视图；底部直达对外 API 密钥管理。
 // 边界：不持有独立缓存副本，全部业务状态统一来自 useAccountAIQuota；严禁展示敏感凭据或对话原文。
 
 const props = withDefaults(defineProps<{
@@ -46,6 +49,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'switch-model'): void
+  (event: 'open-sponsor'): void
 }>()
 
 const {
@@ -115,47 +119,24 @@ const abnormalStatusLabel = computed(() => {
   if (!accountIsAuthenticated.value) return '未登录'
   if (quota.loading && !quota.loaded) return '同步中'
   if (!accountAIEnabled.value) return '未开放'
-  if (availableTokens.value <= 0) return '已耗尽'
+  if (quota.loaded && availableTokens.value <= 0) return '已耗尽'
   if (quotaTone.value === 'low') return '余额偏低'
   return ''
 })
 
-// =============== 频控三栏摘要 ===============
-// 说明：rpd > 0 时展示「已用 / 上限」，rpd === 0（不限每日次数）时仅展示当日已调用次数。
-const telemetryItems = computed(() => {
-  const limit = quota.data?.rateLimit
-  if (!limit) return []
-  const used = Math.max(0, Number(limit.usedToday) || 0)
-  const hasRpm = limit.rpm > 0
-  const hasConcurrency = Boolean(limit.maxConcurrency && limit.maxConcurrency > 0)
-  if (!hasRpm && limit.rpd <= 0 && !hasConcurrency && used <= 0) return []
-  const items: Array<{label: string; value: string}> = []
-  if (limit.rpd > 0) {
-    items.push({label: '今日调用', value: `${used} / ${limit.rpd}`})
-  } else if (hasRpm || hasConcurrency || used > 0) {
-    items.push({label: '今日调用', value: `${used} 次`})
-  }
-  if (hasRpm) {
-    items.push({label: '速率上限', value: `${limit.rpm} 次/分`})
-  }
-  if (hasConcurrency) {
-    items.push({label: '并发通道', value: `${limit.maxConcurrency} 路`})
-  }
-  return items
-})
+// 余额耗尽或偏低时，顶部状态标签直接作为前往赞助补充额度的快捷入口。
+const isStatusTagClickable = computed(() => (
+  accountIsAuthenticated.value
+  && accountAIEnabled.value
+  && (quotaTone.value === 'exhausted' || quotaTone.value === 'low')
+))
 
-const guidanceNotice = computed<{tone: 'error' | 'warning' | 'muted'; text: string} | null>(() => {
+const guidanceNotice = computed<{tone: 'muted'; text: string} | null>(() => {
   if (!accountIsAuthenticated.value) {
     return {tone: 'muted', text: '登录后可使用 DysonSphereBox 账号 AI 开放模型并同步额度包。'}
   }
   if (!accountAIEnabled.value) {
     return {tone: 'muted', text: '账号 AI 服务当前未开放，可切换第三方 API 或本地模型继续对话。'}
-  }
-  if (quota.loaded && availableTokens.value <= 0) {
-    return {tone: 'error', text: '当前可用 Token 额度已耗尽，可领取站内信礼包或切换其他模型。'}
-  }
-  if (quotaTone.value === 'low') {
-    return {tone: 'warning', text: '账号剩余 Token 偏低，长对话建议按需切换第三方或本地模型。'}
   }
   return null
 })
@@ -357,6 +338,12 @@ function handleSwitchModel(): void {
   emit('switch-model')
 }
 
+function handleOpenSponsor(): void {
+  open.value = false
+  emit('open-sponsor')
+  openSponsorModal()
+}
+
 function handleOpenAPIKeys(): void {
   open.value = false
   apiKeysOpen.value = true
@@ -397,9 +384,9 @@ onMounted(() => {
 
 <template>
   <!-- ~ 账号 AI Token 额度摘要与弹层 -->
-  <!-- * 说明：折叠态为克制单色胶囊；展开后以无嵌套盒框的分层排版展示总余量、频控、额度包与流水 -->
-  <!-- * 交互：点击切换弹层显隐，滑块切换额度包与流水视图，支持手动刷新与对外 API 密钥管理 -->
-  <!-- * 依赖：useAccountAIQuota 全局状态与 account-ai-format 格式化工具 -->
+  <!-- * 说明：折叠态为克制单色胶囊；展开后以无嵌套盒框的分层排版展示总余量、额度包与消耗热力 -->
+  <!-- * 交互：点击切换弹层显隐，顶栏提供充值与刷新快捷按钮，耗尽/偏低标签点击直达赞助，底部直达对外 API 密钥管理 -->
+  <!-- * 依赖：useAccountAIQuota 全局状态、useSponsorModal 与 account-ai-format 格式化工具 -->
   <!-- * 边界：全部色彩严格基于 --ds-* 语义变量，随日夜主题自动切换 -->
   <n-popover
     v-model:show="open"
@@ -463,54 +450,62 @@ onMounted(() => {
         <header class="sheet-header">
           <div class="sheet-heading">
             <span class="sheet-title">账号 AI 额度</span>
-            <span v-if="abnormalStatusLabel" class="sheet-state-tag">{{ abnormalStatusLabel }}</span>
+            <button
+              v-if="abnormalStatusLabel && isStatusTagClickable"
+              type="button"
+              class="sheet-state-tag is-clickable"
+              :title="`${abnormalStatusLabel}，点击前往赞助补充额度`"
+              :aria-label="`${abnormalStatusLabel}，点击前往赞助补充额度`"
+              @click="handleOpenSponsor"
+            >
+              {{ abnormalStatusLabel }}
+            </button>
+            <span v-else-if="abnormalStatusLabel" class="sheet-state-tag">{{ abnormalStatusLabel }}</span>
           </div>
 
-          <button
-            type="button"
-            class="sheet-refresh"
-            :disabled="quota.loading || ledgers.loading || !accountIsAuthenticated"
-            title="刷新额度与流水"
-            aria-label="刷新额度与流水"
-            @click="handleRefresh"
-          >
-            <RotateCw :size="13" :class="{'quota-spin': quota.loading || ledgers.loading}" aria-hidden="true" />
-          </button>
+          <div class="sheet-header-actions">
+            <button
+              v-if="accountAIEnabled"
+              type="button"
+              class="sheet-icon-btn is-recharge"
+              title="充值额度（前往赞助）"
+              aria-label="充值额度（前往赞助）"
+              @click="handleOpenSponsor"
+            >
+              <Coins :size="13.5" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              class="sheet-icon-btn"
+              :disabled="quota.loading || ledgers.loading || !accountIsAuthenticated"
+              title="刷新额度与流水"
+              aria-label="刷新额度与流水"
+              @click="handleRefresh"
+            >
+              <RotateCw :size="13" :class="{'quota-spin': quota.loading || ledgers.loading}" aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
         <div class="sheet-balance">
-          <div class="balance-top">
-            <div class="balance-main">
-              <strong class="balance-figure type-display">
-                {{ accountIsAuthenticated && quota.loaded ? formatTokenCompact(availableTokens) : '—' }}
-              </strong>
-              <span class="balance-unit">Tokens</span>
-            </div>
-
-            <span
-              v-if="accountIsAuthenticated && quota.loaded && accountAIEnabled"
-              class="balance-ratio type-display"
-              :title="`有效额度包剩余占比 ${aggregateCapacity.ratio}%`"
-            >
-              {{ aggregateCapacity.ratio }}%
-            </span>
-          </div>
-
-          <div v-if="accountIsAuthenticated && quota.loaded" class="balance-sub type-mono">
-            <span>{{ formatTokenExact(availableTokens) }}</span>
-            <template v-if="reservedTokens > 0">
-              <span class="balance-sep" aria-hidden="true">·</span>
-              <span>冻结 {{ formatTokenExact(reservedTokens) }}</span>
-            </template>
-          </div>
-
           <div
-            v-if="accountIsAuthenticated && quota.loaded && accountAIEnabled"
-            class="balance-meter"
-            aria-hidden="true"
+            class="balance-main"
+            :title="accountIsAuthenticated && quota.loaded ? `可用 ${formatTokenExact(availableTokens)} Tokens` : undefined"
           >
-            <span class="balance-meter-fill" :style="{width: `${aggregateCapacity.ratio}%`}" />
+            <strong class="balance-figure type-display">
+              {{ accountIsAuthenticated && quota.loaded ? formatTokenCompact(availableTokens) : '—' }}
+            </strong>
+            <span class="balance-unit">Tokens</span>
           </div>
+
+          <span
+            v-if="accountIsAuthenticated && quota.loaded && reservedTokens > 0"
+            class="balance-reserved type-mono"
+            :title="`进行中请求预扣 ${formatTokenExact(reservedTokens)} Tokens`"
+          >
+            冻结 {{ formatTokenCompact(reservedTokens) }}
+          </span>
         </div>
 
         <div
@@ -523,23 +518,15 @@ onMounted(() => {
             将于 {{ formatShortDate(quota.data.nextExpireAt) }} 到期
           </span>
         </div>
-
-        <!-- ~ 三栏克制频控摘要 -->
-        <div v-if="telemetryItems.length" class="sheet-telemetry">
-          <div v-for="item in telemetryItems" :key="item.label" class="telemetry-item">
-            <span class="telemetry-label">{{ item.label }}</span>
-            <strong class="telemetry-value type-display">{{ item.value }}</strong>
-          </div>
-        </div>
       </div>
 
-      <!-- ~ 异常与切换模型提示 -->
+      <!-- ~ 异常与停用提示 -->
       <div v-if="quota.error" class="sheet-notice is-error" role="alert">
         <span>{{ quota.error }}</span>
         <button type="button" class="sheet-notice-btn" @click="handleRefresh">重试</button>
       </div>
       <div v-else-if="guidanceNotice" class="sheet-notice" :class="`is-${guidanceNotice.tone}`">
-        <span>{{ guidanceNotice.text }}</span>
+        <span class="sheet-notice-text">{{ guidanceNotice.text }}</span>
         <button
           v-if="props.showSwitchAction && accountIsAuthenticated"
           type="button"
@@ -588,8 +575,17 @@ onMounted(() => {
             <LoaderCircle class="quota-spin" :size="13" aria-hidden="true" />
             <span>正在读取额度包…</span>
           </div>
-          <div v-else-if="!activeGrants.length" class="sheet-empty">
-            暂无有效额度包
+          <div v-else-if="!activeGrants.length" class="sheet-empty is-column">
+            <span>暂无有效额度包</span>
+            <button
+              v-if="accountAIEnabled && quota.loaded"
+              type="button"
+              class="sheet-empty-sponsor-btn"
+              @click="handleOpenSponsor"
+            >
+              <Heart :size="11.5" aria-hidden="true" />
+              <span>前往赞助获取额度</span>
+            </button>
           </div>
           <div v-else class="grant-list">
             <div
@@ -892,8 +888,8 @@ onMounted(() => {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 13px 16px 11px;
+  gap: 8px;
+  padding: 12px 16px 13px;
   border-bottom: 1px solid var(--ds-border-subtle);
 }
 
@@ -918,26 +914,61 @@ onMounted(() => {
 }
 
 .sheet-state-tag {
+  display: inline-flex;
+  align-items: center;
   padding: 1px 6px;
+  border: 1px solid transparent;
   border-radius: 4px;
   background: var(--ds-hover-bg);
   color: var(--ds-text-muted);
+  font-family: inherit;
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1.5;
+
+  &.is-clickable {
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease, transform 110ms ease-out;
+
+    &:active {
+      transform: scale(0.95);
+    }
+
+    &:focus-visible {
+      outline: 1.5px solid currentColor;
+      outline-offset: 1px;
+    }
+  }
 }
 
 .quota-sheet.is-low .sheet-state-tag {
   background: var(--ds-warning-bg);
   color: var(--ds-warning);
+
+  &.is-clickable:hover {
+    border-color: var(--ds-warning-border);
+    background: color-mix(in srgb, var(--ds-warning-bg) 145%, var(--ds-hover-bg));
+  }
 }
 
 .quota-sheet.is-exhausted .sheet-state-tag {
   background: var(--ds-error-bg);
   color: var(--ds-error);
+
+  &.is-clickable:hover {
+    border-color: var(--ds-error-border);
+    background: color-mix(in srgb, var(--ds-error-bg) 145%, var(--ds-hover-bg));
+  }
 }
 
-.sheet-refresh {
+.sheet-header-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.sheet-icon-btn {
   display: inline-grid;
   place-items: center;
   width: 24px;
@@ -955,8 +986,18 @@ onMounted(() => {
     background: var(--ds-hover-bg);
   }
 
+  &.is-recharge:hover:enabled {
+    color: var(--ds-warning);
+    background: var(--ds-warning-bg);
+  }
+
   &:active:enabled {
     transform: scale(0.92);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
   }
 
   &:disabled {
@@ -967,12 +1008,6 @@ onMounted(() => {
 
 .sheet-balance {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.balance-top {
-  display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
@@ -981,12 +1016,12 @@ onMounted(() => {
 .balance-main {
   display: flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 
 .balance-figure {
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 600;
   line-height: 1.05;
   letter-spacing: -0.025em;
@@ -1000,52 +1035,11 @@ onMounted(() => {
   color: var(--ds-text-muted);
 }
 
-.balance-ratio {
-  font-size: 12.5px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--ds-text-muted);
-}
-
-.balance-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+.balance-reserved {
+  flex: none;
   font-size: 11px;
-  color: var(--ds-text-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.balance-sep {
-  opacity: 0.45;
-}
-
-.balance-meter {
-  height: 2px;
-  margin-top: 4px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--ds-border-subtle);
-}
-
-.balance-meter-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--ds-text-primary);
-  opacity: 0.82;
-  transition: width 400ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.quota-sheet.is-low .balance-meter-fill {
-  background: var(--ds-warning);
-  opacity: 0.9;
-}
-
-.quota-sheet.is-exhausted .balance-meter-fill {
-  background: var(--ds-error);
-  opacity: 0.9;
+  color: var(--ds-text-muted);
 }
 
 .sheet-expiring {
@@ -1057,63 +1051,28 @@ onMounted(() => {
   line-height: 1.4;
 }
 
-// =============== 三栏极简遥测 ===============
-.sheet-telemetry {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
-  padding-top: 9px;
-  border-top: 1px solid var(--ds-border-subtle);
-}
-
-.telemetry-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 0 10px;
-  border-right: 1px solid var(--ds-border-subtle);
-
-  &:first-child {
-    padding-left: 0;
-  }
-
-  &:last-child {
-    padding-right: 0;
-    border-right: none;
-  }
-}
-
-.telemetry-label {
-  font-size: 10.5px;
-  color: var(--ds-text-muted);
-}
-
-.telemetry-value {
-  font-size: 12.5px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--ds-text-primary);
-}
-
 // =============== 异常与引导条 ===============
 .sheet-notice {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 9px 18px;
+  gap: 7px 10px;
+  padding: 9px 16px;
   border-bottom: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
   color: var(--ds-text-secondary);
   font-size: 11.5px;
   line-height: 1.45;
 
-  &.is-warning {
-    color: var(--ds-warning);
-  }
-
   &.is-error {
     color: var(--ds-error);
   }
+}
+
+.sheet-notice-text {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .sheet-notice-btn {
@@ -1130,7 +1089,7 @@ onMounted(() => {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 140ms ease, transform 110ms ease-out;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 110ms ease-out;
 
   &:hover {
     background: var(--ds-hover-bg);
@@ -1231,8 +1190,39 @@ onMounted(() => {
   color: var(--ds-text-muted);
   font-size: 12px;
 
+  &.is-column {
+    flex-direction: column;
+    gap: 8px;
+    padding: 20px 8px;
+  }
+
   &.is-error {
     color: var(--ds-error);
+  }
+}
+
+.sheet-empty-sponsor-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--ds-warning-border);
+  border-radius: 5px;
+  background: var(--ds-warning-bg);
+  color: var(--ds-warning);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 110ms ease-out;
+
+  &:hover {
+    border-color: var(--ds-warning);
+    background: color-mix(in srgb, var(--ds-warning-bg) 140%, var(--ds-hover-bg));
+  }
+
+  &:active {
+    transform: scale(0.97);
   }
 }
 

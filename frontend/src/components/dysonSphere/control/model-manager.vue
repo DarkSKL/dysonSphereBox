@@ -1,279 +1,721 @@
 <script setup lang="ts">
 import {computed, onMounted, ref} from 'vue'
-import {useMessage} from 'naive-ui'
-import {ArrowLeft, Plus, Server} from '@lucide/vue'
+import {KeyRound, Plus, RefreshCw, Server, X} from '@lucide/vue'
 import icon from '../../../assets/images/appicon.png'
 import {accountIsAuthenticated} from '../../../services/system/account'
-import {agentProviderPresets, findAgentProvider, accountProviderId} from '../../../services/agent-providers'
-import {manageProvider, listAgentModels, parseAgentError, type AgentProviderProfile, type AgentModelOption} from '../../../services/agent'
-import {useControlChat} from '../../../composables/useControlChat'
-import {syncActiveSettings, useModelCatalog} from '../../../composables/agent/useModelCatalog'
+import {accountProviderId, agentProviderPresets, customProviderId, findAgentProvider} from '../../../services/agent-providers'
+import type {AgentProviderProfile} from '../../../services/agent'
+import {useModelCatalog} from '../../../composables/agent/useModelCatalog'
 import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
-import {effortOptions} from '../../../composables/agent/model-effort'
-import ModelOption from './model-option.vue'
-import LocalModel from './local-model.vue'
+import {localProviderId, useLocalModelStatus} from '../../../services/local-model'
+import {dshError, dshPending, dshSnapshot, manageDSH} from '../../../services/dsh-account-repository'
 import AccountQuotaPopover from './account-quota-popover.vue'
-import {localProviderId} from '../../../services/local-model'
+import LocalModel from './local-model.vue'
+import ProviderApiForm from './provider-api-form.vue'
 
-import {dshSnapshot as snapshot, dshPending as pending, dshError, manageDSH} from '../../../services/dsh-account-repository'
+// =============== 模型提供商管理总览与统一原地表单 ===============
+// 说明：顶部精简展示官方账号及已接入/运行中的提供商；点击「添加模型提供商」原地展开单一表单，
+//       在统一的「服务厂商」下拉内汇总 API 提供商、DeepSeek Harness 与本地模型，按选择动态切换专属表单。
+// 使用：由 chat-settings.vue 在「模型管理」标签页挂载。
+// 边界：官方账号连接只读；新增面板与行内编辑互斥展开。
+const DSH_VENDOR = '__dsh__'
+const LOCAL_VENDOR = '__local__'
 
-// =============== DSH 账号状态 ===============
-// 进入模型管理时检查已有凭证，未绑定时不会安装依赖。
-onMounted(() => { void manageDSH('status') })
-
-// =============== 连接总览和编辑草稿 ===============
-// 说明：账号连接固定只读，第三方连接按唯一 ID 管理，编辑和获取模型均不切换主控。
-const {chat} = useControlChat()
 const {profiles, active, modelsFor} = useModelCatalog()
 const {accountModels, accountAIEnabled, ensureAccountAIReady} = useAccountAIQuota()
+const {data: localStatus} = useLocalModelStatus()
+
+onMounted(() => {
+  void manageDSH('status')
+  if (accountIsAuthenticated.value) void ensureAccountAIReady(false)
+})
+
 const accountConnectionMeta = computed(() => {
   if (!accountIsAuthenticated.value) return ''
   if (accountModels.loaded && !accountAIEnabled.value) return ' · 暂未开放'
   if (accountModels.loaded && accountModels.models.length > 0) return ` · ${accountModels.models.length} 个官方模型`
   return ''
 })
-onMounted(() => {
-  if (accountIsAuthenticated.value) void ensureAccountAIReady(false)
+
+// 已绑定的 DeepSeek Harness 会在上方列表展示，未绑定态收敛到新增下拉内。
+const dshBoundOrBusy = computed(() => (
+  dshPending.value === 'login'
+  || Boolean(dshSnapshot.value && dshSnapshot.value.status !== 'signed-out')
+))
+
+// 已激活、已加载或安装/加载中的本地模型在上方列表展示；未加载态收敛到新增下拉内。
+const localActiveOrRunning = computed(() => (
+  active.provider === localProviderId
+  || Boolean(localStatus.value?.loaded || localStatus.value?.busy || localStatus.value?.installing)
+))
+
+const orderedProviders = computed(() => (
+  profiles.value
+    .filter(p => p.provider !== localProviderId)
+    .sort((a, b) => Number(b.provider === active.provider) - Number(a.provider === active.provider))
+))
+
+function modelCount(p: AgentProviderProfile): number {
+  if (p.models) return p.models.length
+  return new Set([p.model, ...modelsFor(p.provider, p.baseUrl)].filter(Boolean)).size
+}
+
+const dshStatusText = computed(() => {
+  if (dshPending.value === 'login') return '浏览器授权中…'
+  if (dshSnapshot.value?.status === 'connected') return `已绑定 · ${dshSnapshot.value.name || 'DeepSeek'}`
+  if (dshSnapshot.value?.status === 'unverified') return '凭证已保存，待验证'
+  return '未绑定官方账号'
 })
-const message = useMessage()
-const saving = chat.settingsSaving
-const editing = ref(false)
-const draft = ref<AgentProviderProfile & {models: AgentModelOption[]}>({
-  provider: '', baseUrl: '', model: '', hasApiKey: false, models: [],
+
+const dshBalanceText = computed(() => {
+  if (dshSnapshot.value?.status !== 'connected') return '—'
+  const balance = dshSnapshot.value.balance || '暂不可用'
+  return dshSnapshot.value.bonus ? `${balance}（赠金 ${dshSnapshot.value.bonus}）` : balance
 })
-const creating = ref(false)
-const key = ref('')
-const expanded = ref(-1)
-const presets = agentProviderPresets.filter(p => p.id !== 'custom').map(p => ({value:p.id, label:p.label}))
-const ordered = computed(() => profiles.value.filter(p => p.provider !== localProviderId).sort((a,b) => Number(b.provider === active.provider) - Number(a.provider === active.provider)))
-const original = computed(() => !creating.value && profiles.value.find(p => p.provider === draft.value.provider))
-const sameAddress = computed(() => original.value && original.value.baseUrl === draft.value.baseUrl.trim().replace(/\/+$/, ''))
-const custom = computed(() => draft.value.preset === 'custom')
-const savedKey = computed(() => original.value && sameAddress.value && original.value.hasApiKey)
 
-// 旧连接沿用原有目录与当前模型，首次编辑保存时写入完整模型定义。
-function initial(id: string, provider: string): AgentModelOption {
-  const levels = (effortOptions(provider, id) ?? []).filter(v => v !== 'default')
-  return {id, label:'', levels:Object.fromEntries(levels.map(v => [v, v]))}
-}
-function entries(p: AgentProviderProfile) {
-  return p.models ?? [...new Set([p.model, ...modelsFor(p.provider, p.baseUrl)].filter(Boolean))].map(id => initial(id, p.provider))
-}
-function create(preset: string) {
-  editing.value = true
-  creating.value = true
-  const p = findAgentProvider(preset)
-  let id = p.id
-  let n = 1
-  while (profiles.value.some(item => item.provider === id)) id = p.id + '-' + (++n)
-  draft.value = {provider:id, preset:p.id, baseUrl:p.baseUrl, label:p.id === 'custom' ? '' : p.label + (n > 1 ? ' ' + n : ''),
-    model:'', models:[], hasApiKey:false, timeout:120}
-  key.value = ''
-  expanded.value = -1
-}
-function edit(p: AgentProviderProfile) {
-  editing.value = true
-  creating.value = false
-  const preset = findAgentProvider(p.preset || p.provider)
-  draft.value = {...p, preset:preset.id, label:p.label || preset.label, timeout:p.timeout || 120,
-    models:entries(p).map(m => ({...m, levels:{...m.levels}}))}
-  expanded.value = -1
-  key.value = ''
-}
-function cancel() {
-  editing.value = false
-  key.value = ''
-  showList.value = false
+// =============== 原地展开状态与统一服务厂商下拉 ===============
+const addOpen = ref(false)
+const selectedVendor = ref<string>('openai')
+const editingProviderId = ref('')
+
+const vendorOptions = computed(() => [
+  {
+    type: 'group' as const,
+    label: 'API 提供商',
+    key: 'api-providers',
+    children: agentProviderPresets.map(p => ({
+      value: p.id,
+      label: p.id === customProviderId ? '自定义 OpenAI 兼容 API' : p.label,
+    })),
+  },
+  {
+    type: 'group' as const,
+    label: '官方账号与本地推理',
+    key: 'special-providers',
+    children: [
+      {
+        value: DSH_VENDOR,
+        label: dshSnapshot.value?.status === 'connected' ? 'DeepSeek Harness（已绑定）' : 'DeepSeek Harness',
+      },
+      {
+        value: LOCAL_VENDOR,
+        label: localStatus.value?.loaded
+          ? '本地模型（已加载）'
+          : localStatus.value?.installed
+            ? '本地模型（引擎已安装）'
+            : '本地模型',
+      },
+    ],
+  },
+])
+
+function openAddPanel(): void {
+  editingProviderId.value = ''
+  selectedVendor.value = 'openai'
+  addOpen.value = true
 }
 
-// =============== 可用模型勾选 ===============
-// 说明：远端目录只在临时列表展示，取消或获取失败不会覆盖已配置的模型。
-const showList = ref(false)
-const fetching = ref(false)
-const remote = ref<string[]>([])
-const selected = ref<string[]>([])
-const query = ref('')
-const matching = computed(() => remote.value.filter(id => id.toLowerCase().includes(query.value.trim().toLowerCase())))
-async function fetchList() {
-  const p = draft.value
-  if (!editing.value || fetching.value) return
-  fetching.value = true
-  try {
-    const result = await listAgentModels({provider:p.provider, preset:p.preset, baseUrl:p.baseUrl, apiKey:key.value})
-    if (!editing.value || draft.value !== p) return
-    const existing = new Set(p.models.map(m => m.id))
-    remote.value = [...new Set(result.models)].filter(id => !existing.has(id))
-    if (!remote.value.length) return message.info('没有可添加的新模型')
-    query.value = ''
-    selected.value = []
-    showList.value = true
-  } catch (e) { message.error(parseAgentError(e)) } finally { fetching.value = false }
-}
-function toggleAll(on: boolean) {
-  const ids = new Set(selected.value)
-  for (const id of matching.value) on ? ids.add(id) : ids.delete(id)
-  selected.value = [...ids]
-}
-function addModels() {
-  const p = draft.value
-  if (editing.value) p.models.push(...selected.value.map(id => initial(id, p.preset || 'custom')))
-  showList.value = false
+function closeAddPanel(): void {
+  addOpen.value = false
 }
 
-// 保存成功后同步主控和权限页连接字段，不覆盖用户尚未提交的权限。
-async function save(remove = false) {
-  const p = draft.value
-  if (!editing.value || saving.value) return
-  saving.value = true
-  try {
-    const result = await manageProvider(remove ? 'delete' : creating.value ? 'create' : 'update', p, key.value)
-    syncActiveSettings(result)
-    chat.settings.value = result
-    Object.assign(chat.settingsForm.value, {provider:result.provider, model:result.model, baseUrl:result.baseUrl, apiKey:''})
-    cancel()
-    message.success(remove ? '已删除提供商' : '已保存提供商')
-  } catch (e) { message.error(parseAgentError(e)) } finally { saving.value = false }
+function toggleEditProvider(providerId: string): void {
+  if (editingProviderId.value === providerId) {
+    editingProviderId.value = ''
+    return
+  }
+  addOpen.value = false
+  editingProviderId.value = providerId
+}
+
+function handleApiCreated(): void {
+  addOpen.value = false
+}
+
+function handleApiUpdated(): void {
+  editingProviderId.value = ''
+}
+
+function startDSHLogin(): void {
+  addOpen.value = false
+  void manageDSH('login')
 }
 </script>
 
 <template>
+  <!-- ~ 模型提供商管理 -->
+  <!-- * 说明：上方展示官方账号与已接入/运行中的提供商；下方单一「添加模型提供商」原地展开统一表单 -->
+  <!-- * 交互：所有提供商类型汇总至「服务厂商」下拉，选择 DeepSeek Harness 或本地模型时原地切换专属表单 -->
+  <!-- * 依赖：useModelCatalog、useAccountAIQuota、useLocalModelStatus、dsh-account-repository 与 ProviderApiForm -->
+  <!-- * 边界：新增面板与行内编辑互斥；单屏容纳无滚动条抖动 -->
   <div class="manager">
-    <!-- ~ 提供商总览：登录状态由应用账号管理，账号连接无编辑和删除操作。 -->
-    <template v-if="!editing">
-      <div class="connection is-account">
-        <img :src="icon" width="26" height="26" alt="" />
-        <div class="flex-1 min-w-0">
-          <strong>DysonSphereBox 账号</strong>
-          <small v-if="active.provider === accountProviderId" class="ml-2">当前使用</small>
-          <div>
-            <span class="status" :class="{ready: accountIsAuthenticated && accountAIEnabled}">
-              {{ accountIsAuthenticated ? '已登录' : '未登录' }}
-            </span>
-            <small v-if="accountConnectionMeta">{{ accountConnectionMeta }}</small>
+    <!-- ~ 已接入提供商列表 -->
+    <div class="provider-list">
+      <!-- 官方内置账号 -->
+      <div class="provider-card is-account">
+        <div class="provider-row">
+          <span class="provider-icon is-brand">
+            <img :src="icon" width="22" height="22" alt="" />
+          </span>
+          <div class="provider-meta">
+            <div class="provider-title">
+              <strong>DysonSphereBox 账号</strong>
+              <span v-if="active.provider === accountProviderId" class="active-pill">当前使用</span>
+            </div>
+            <div class="provider-sub">
+              <span class="status" :class="{ready: accountIsAuthenticated && accountAIEnabled}">
+                {{ accountIsAuthenticated ? '已登录' : '未登录' }}
+              </span>
+              <span v-if="accountConnectionMeta">{{ accountConnectionMeta }}</span>
+            </div>
+          </div>
+          <AccountQuotaPopover v-if="accountIsAuthenticated" placement="bottom-end" trigger="hover" />
+        </div>
+      </div>
+
+      <!-- 已绑定的 DeepSeek Harness -->
+      <div v-if="dshBoundOrBusy" class="provider-card">
+        <div class="provider-row">
+          <span class="provider-icon" aria-hidden="true"><KeyRound :size="17" /></span>
+          <div class="provider-meta">
+            <div class="provider-title">
+              <strong>DeepSeek Harness</strong>
+            </div>
+            <div v-if="dshPending === 'login'" class="provider-sub">正在准备官方组件，请在浏览器中完成授权…</div>
+            <template v-else-if="dshSnapshot?.status === 'connected'">
+              <div class="provider-sub">
+                <span class="status ready">已绑定 {{ dshSnapshot.name }}</span>
+                <span> · 充值余额 {{ dshSnapshot.balance || '暂不可用' }}<template v-if="dshSnapshot.bonus"> · 赠金 {{ dshSnapshot.bonus }}</template></span>
+              </div>
+            </template>
+            <div v-else class="provider-sub">凭证已保存，账号待验证</div>
+            <div v-if="dshError" class="provider-error" role="alert">{{ dshError }}</div>
+          </div>
+          <div class="provider-actions">
+            <n-button v-if="dshPending === 'login'" size="small" @click="manageDSH('cancel')">取消</n-button>
+            <template v-else>
+              <n-button size="small" :loading="dshPending === 'status'" :disabled="!!dshPending" @click="manageDSH('status')">
+                刷新
+              </n-button>
+              <n-popconfirm @positive-click="manageDSH('logout')">
+                <template #trigger>
+                  <n-button size="small" :disabled="!!dshPending" :loading="dshPending === 'logout'">解绑</n-button>
+                </template>
+                确认退出盒子绑定的 DeepSeek 账号？
+              </n-popconfirm>
+            </template>
           </div>
         </div>
-        <AccountQuotaPopover v-if="accountIsAuthenticated" placement="bottom-end" trigger="hover" />
       </div>
-      <!-- ~ DeepSeek 账号授权 -->
-      <!-- * 说明：展示官方组件验证的账号和独立钱包，不切换聊天模型。 -->
-      <!-- * 交互：首次绑定下载组件并在浏览器授权，可取消、刷新或解绑。 -->
-      <!-- * 依赖：共享账号快照以及 DSHAccount 绑定。 -->
-      <!-- * 边界：凭证尚未通过资料校验时不展示已连接。 -->
-      <div class="connection">
-        <Server :size="20" />
-        <div class="flex-1 min-w-0 break-words">
-          <strong>DeepSeek Harness</strong>
-          <div v-if="pending === 'login'"><small>正在准备官方组件，请在浏览器中完成授权…</small></div>
-          <template v-else-if="snapshot?.status === 'connected'">
-            <div><span class="status ready">已绑定 {{ snapshot.name }}</span></div>
-            <small>充值余额 {{ snapshot.balance || '暂不可用' }}<template v-if="snapshot.bonus"> · 赠金 {{ snapshot.bonus }}</template></small>
+
+      <!-- 已激活或运行中的本地模型 -->
+      <LocalModel v-if="localActiveOrRunning" />
+
+      <!-- 已配置的第三方 / 自定义 API 提供商（点击编辑原地展开） -->
+      <div
+        v-for="p in orderedProviders"
+        :key="p.provider"
+        class="provider-card"
+        :class="{'is-editing': editingProviderId === p.provider}"
+      >
+        <div class="provider-row">
+          <span class="provider-icon" aria-hidden="true"><Server :size="17" /></span>
+          <div class="provider-meta">
+            <div class="provider-title">
+              <strong>{{ p.label || findAgentProvider(p.provider).label }}</strong>
+              <span v-if="p.provider === active.provider" class="active-pill">当前使用</span>
+            </div>
+            <div class="provider-sub">
+              <span class="status" :class="{ready: p.hasApiKey || p.environment}">
+                {{ p.hasApiKey ? '已配置' : p.environment ? '环境变量认证' : '未配置密钥' }}
+              </span>
+              <span> · {{ modelCount(p) }} 个模型</span>
+            </div>
+          </div>
+          <n-button size="small" @click="toggleEditProvider(p.provider)">
+            {{ editingProviderId === p.provider ? '收起' : '编辑' }}
+          </n-button>
+        </div>
+
+        <div v-if="editingProviderId === p.provider" class="inline-edit-body">
+          <ProviderApiForm
+            :profile="p"
+            @cancel="editingProviderId = ''"
+            @saved="handleApiUpdated"
+          />
+        </div>
+      </div>
+    </div>
+
+    <!-- ~ 统一新增区：收起时为触发条，展开后通过「服务厂商」单一下拉统一切换所有类型 -->
+    <button
+      v-if="!addOpen"
+      type="button"
+      class="add-trigger"
+      @click="openAddPanel"
+    >
+      <Plus :size="15" aria-hidden="true" />
+      <span>添加模型提供商</span>
+    </button>
+
+    <section
+      v-else
+      class="add-panel"
+      aria-label="添加模型提供商"
+    >
+      <header class="add-panel-head">
+        <strong class="add-panel-title">添加模型提供商</strong>
+        <button
+          type="button"
+          class="panel-close"
+          title="收起"
+          aria-label="收起添加模型提供商表单"
+          @click="closeAddPanel"
+        >
+          <X :size="15" aria-hidden="true" />
+        </button>
+      </header>
+
+      <div class="add-panel-body">
+        <!-- DeepSeek Harness 专属表单 -->
+        <div v-if="selectedVendor === DSH_VENDOR" class="dsh-form">
+          <div class="dsh-fields">
+            <div class="field-grid">
+              <div class="field">
+                <span class="field-label">服务厂商</span>
+                <n-select
+                  v-model:value="selectedVendor"
+                  :options="vendorOptions"
+                  size="small"
+                />
+              </div>
+
+              <div class="field">
+                <span class="field-label">账号状态</span>
+                <div class="readonly-field">
+                  <span
+                    class="status-dot"
+                    :class="{'is-ready': dshSnapshot?.status === 'connected'}"
+                  />
+                  <span class="readonly-text">{{ dshStatusText }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <span class="field-label">账户余额</span>
+              <div class="readonly-field type-display">
+                <span class="readonly-text">{{ dshBalanceText }}</span>
+              </div>
+            </div>
+
+            <div v-if="dshError" class="provider-error" role="alert">{{ dshError }}</div>
+            <p v-else class="inline-note">
+              使用官方账号浏览器授权，无需 API Key；仅管理账号与余额，聊天仍使用当前模型。
+            </p>
+          </div>
+
+          <div class="panel-footer">
+            <div class="panel-footer-left">
+              <n-button
+                v-if="dshPending !== 'login'"
+                size="small"
+                quaternary
+                :loading="dshPending === 'status'"
+                :disabled="!!dshPending"
+                @click="manageDSH('status')"
+              >
+                <template #icon><RefreshCw :size="12" /></template>
+                刷新状态
+              </n-button>
+            </div>
+
+            <div class="panel-footer-right">
+              <n-button size="small" @click="closeAddPanel">取消</n-button>
+              <n-button v-if="dshPending === 'login'" size="small" @click="manageDSH('cancel')">取消授权</n-button>
+              <n-popconfirm
+                v-else-if="dshSnapshot && dshSnapshot.status !== 'signed-out'"
+                @positive-click="manageDSH('logout')"
+              >
+                <template #trigger>
+                  <n-button size="small" type="error" secondary :disabled="!!dshPending" :loading="dshPending === 'logout'">
+                    解绑账号
+                  </n-button>
+                </template>
+                确认退出盒子绑定的 DeepSeek 账号？
+              </n-popconfirm>
+              <n-popconfirm v-else @positive-click="startDSHLogin">
+                <template #trigger>
+                  <n-button size="small" type="primary" :disabled="!!dshPending">绑定账号</n-button>
+                </template>
+                <div class="max-w-xs">
+                  首次绑定将通过本机 npm 下载官方 DSH 账号组件和独立 Node 运行环境（Windows x64），凭证由官方组件保存在当前 Windows 用户目录。继续打开浏览器授权？
+                </div>
+              </n-popconfirm>
+            </div>
+          </div>
+        </div>
+
+        <!-- 本地模型专属表单 -->
+        <LocalModel
+          v-else-if="selectedVendor === LOCAL_VENDOR"
+          embedded
+          @activated="closeAddPanel"
+          @cancel="closeAddPanel"
+        >
+          <template #vendor>
+            <span class="field-label">服务厂商</span>
+            <n-select
+              v-model:value="selectedVendor"
+              :options="vendorOptions"
+              size="small"
+            />
           </template>
-          <div v-else><small>{{ snapshot?.status === 'unverified' ? '凭证已保存，账号待验证' : '使用官方账号登录，无需 API Key' }}</small></div>
-          <div><small>仅管理账号和余额，聊天仍使用当前模型。</small></div>
-          <div v-if="dshError" role="alert"><n-text type="error">{{ dshError }}</n-text></div>
-        </div>
-        <n-button v-if="pending === 'login'" size="small" @click="manageDSH('cancel')">取消</n-button>
-        <template v-else>
-          <n-button size="small" :loading="pending === 'status'" :disabled="!!pending" @click="manageDSH('status')">刷新</n-button>
-          <n-popconfirm v-if="snapshot && snapshot.status !== 'signed-out'" @positive-click="manageDSH('logout')">
-            <template #trigger><n-button size="small" :disabled="!!pending" :loading="pending === 'logout'">解绑</n-button></template>
-            确认退出盒子绑定的 DeepSeek 账号？
-          </n-popconfirm>
-          <n-popconfirm v-else @positive-click="manageDSH('login')">
-            <template #trigger><n-button size="small" :disabled="!!pending">绑定账号</n-button></template>
-            <div class="max-w-xs">首次绑定将通过本机 npm 下载官方 DSH 账号组件和独立 Node 运行环境（Windows x64），凭证由官方组件保存在当前 Windows 用户目录。继续打开浏览器授权？</div>
-          </n-popconfirm>
-        </template>
-      </div>
-      <LocalModel />
-      <div v-for="p in ordered" :key="p.provider" class="connection">
-        <Server :size="20" />
-        <div class="flex-1 min-w-0">
-          <strong>{{ p.label || findAgentProvider(p.provider).label }}</strong>
-          <small v-if="p.provider === active.provider" class="ml-2">当前使用</small>
-          <div><span class="status" :class="{ready:p.hasApiKey || p.environment}">{{ p.hasApiKey ? '已配置' : p.environment ? '环境变量认证' : '未配置密钥' }}</span>
-            <small> · {{ entries(p).length }} 个模型</small></div>
-        </div>
-        <n-button size="small" @click="edit(p)">编辑</n-button>
-      </div>
-      <n-button block dashed size="large" @click="create('openai')"><template #icon><Plus :size="16" /></template>添加模型提供商</n-button>
-    </template>
+        </LocalModel>
 
-    <!-- ~ 连接编辑：内置预设填充地址，自定义服务固定使用 OpenAI 兼容协议。 -->
-    <fieldset v-else :disabled="saving || fetching" :inert="saving || fetching">
-      <div class="line">
-        <n-button text :disabled="saving" @click="cancel"><ArrowLeft :size="17" /> 返回</n-button>
-        <strong>{{ creating ? '添加模型提供商' : draft.label }}</strong>
-        <small v-if="!creating">{{ draft.provider }}</small>
+        <!-- API 提供商表单（内置预设与自定义 OpenAI 兼容 API） -->
+        <ProviderApiForm
+          v-else
+          creating
+          :preset="selectedVendor"
+          @cancel="closeAddPanel"
+          @saved="handleApiCreated"
+        >
+          <template #vendor>
+            <span class="field-label">服务厂商</span>
+            <n-select
+              v-model:value="selectedVendor"
+              :options="vendorOptions"
+              size="small"
+            />
+          </template>
+        </ProviderApiForm>
       </div>
-      <n-radio-group v-if="creating" :value="custom ? 'custom' : 'preset'" @update:value="v => create(v === 'custom' ? 'custom' : 'openai')">
-        <n-radio-button value="preset">第三方模型提供商</n-radio-button>
-        <n-radio-button value="custom">自定义模型 API</n-radio-button>
-      </n-radio-group>
-      <label v-if="!custom && creating">提供商<n-select :options="presets" :value="draft.preset" @update:value="create" /></label>
-      <div class="pair">
-        <label>提供商 ID<n-input v-model:value="draft.provider" :disabled="!creating || !custom" maxlength="64" placeholder="my-gateway" /></label>
-        <label>显示名称<n-input v-model:value="draft.label" placeholder="提供商名称" /></label>
-      </div>
-      <label v-if="custom">API 地址<n-input v-model:value="draft.baseUrl" placeholder="https://gateway.example/v1" /></label>
-      <label>API 密钥<n-input v-model:value="key" type="password" show-password-on="click" :placeholder="savedKey ? '已保存，留空保持不变' : '输入 API 密钥'" /></label>
-      <small v-if="!key && !savedKey">{{ custom ? '使用 OpenAI Chat Completions 兼容协议。' : original && sameAddress && original.environment ? '已通过环境变量配置' : '留空时仅在官方地址使用对应环境变量。' }}</small>
-      <div class="line justify-between">
-        <strong>模型（{{ draft.models.length }}）</strong>
-        <n-button size="small" :loading="fetching" :disabled="!draft.baseUrl.trim()" @click="fetchList">获取可用模型</n-button>
-      </div>
-      <div v-if="!draft.models.length" class="empty">暂无模型，请获取或手动添加</div>
-      <ModelOption v-for="(item, i) in draft.models" :key="i" :item="item" :expanded="expanded === i"
-        @toggle="expanded = expanded === i ? -1 : i" @remove="draft.models.splice(i, 1); expanded = -1" />
-      <n-button size="small" @click="expanded = draft.models.push(initial('', draft.preset || 'custom')) - 1">＋ 添加模型</n-button>
-      <details>
-        <summary>高级设置</summary>
-        <label v-if="!custom">API 地址<n-input v-model:value="draft.baseUrl" /></label>
-        <label>请求超时（秒）<n-input-number v-model:value="draft.timeout" :min="1" :max="3600" :precision="0" /></label>
-      </details>
-      <div class="line actions">
-        <n-popconfirm v-if="!creating" @positive-click="save(true)">
-          <template #trigger><n-button text type="error" :disabled="draft.provider === active.provider || saving">删除提供商</n-button></template>
-          确认删除此提供商和已保存的连接配置？
-        </n-popconfirm>
-        <n-button class="ml-auto" :disabled="saving" @click="cancel">取消</n-button>
-        <n-button type="primary" :loading="saving" :disabled="fetching" @click="save()">{{ creating ? '创建提供商' : '保存' }}</n-button>
-      </div>
-    </fieldset>
-
-    <!-- ~ 批量添加模型：全选仅作用于搜索结果，已有模型不重复添加。 -->
-    <n-modal v-model:show="showList" preset="card" title="获取可用模型" style="width:min(480px,90vw)">
-      <n-input v-model:value="query" placeholder="搜索模型" clearable />
-      <div class="line justify-between">
-        <n-checkbox :checked="!!matching.length && matching.every(id => selected.includes(id))" @update:checked="toggleAll">全选</n-checkbox>
-        <small>共 {{ matching.length }} 个 · 已选 {{ selected.length }}</small>
-      </div>
-      <n-checkbox-group v-model:value="selected" class="remote">
-        <n-checkbox v-for="id in matching" :key="id" :value="id">{{ id }}</n-checkbox>
-      </n-checkbox-group>
-      <div class="line justify-end">
-        <n-button @click="showList = false">取消</n-button>
-        <n-button type="primary" :disabled="!selected.length" @click="addModels">添加已选模型（{{ selected.length }}）</n-button>
-      </div>
-    </n-modal>
+    </section>
   </div>
 </template>
 
-<style scoped>
-.manager { margin-top: 20px; font-size: 14px; }
-.connection, .line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.connection { border: 1px solid var(--ds-border-default); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
-.connection.is-account { background: color-mix(in srgb, var(--ds-bg-panel-elevated) 55%, transparent); }
-.connection strong { font-weight: 600; }
-.status, small, .empty { color: var(--ds-text-secondary); font-size: 12px; }
-.status::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 6px; }
-.status.ready::before { background: var(--ds-success); }
-.line { margin: 16px 0 12px; }
-.pair { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
-label { display: grid; gap: 6px; margin-top: 14px; min-width: 0; }
-.empty { padding: 18px; text-align: center; border: 1px dashed var(--ds-border-default); margin-bottom: 10px; }
-details { margin: 18px 0; }
-summary { cursor: pointer; }
-.actions { padding-top: 14px; border-top: 1px solid var(--ds-border-subtle); }
-.remote { display: grid; gap: 8px; overflow-y: auto; max-height: 44vh; overflow-wrap: anywhere; }
+<style scoped lang="scss">
+.manager {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+  font-size: 13.5px;
+}
+
+.provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.provider-card {
+  border: 1px solid var(--ds-border-default);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--ds-bg-panel) 55%, transparent);
+  transition: border-color 150ms ease, background-color 150ms ease;
+
+  &.is-account {
+    background: color-mix(in srgb, var(--ds-bg-panel-elevated) 72%, transparent);
+  }
+
+  &.is-editing {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-bg-panel);
+  }
+}
+
+.provider-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.provider-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  border: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-secondary);
+
+  &.is-brand {
+    padding: 4px;
+  }
+}
+
+.provider-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.provider-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+
+  strong {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ds-text-primary);
+  }
+}
+
+.active-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ds-active-bg);
+  color: var(--ds-text-primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.provider-sub {
+  font-size: 12px;
+  color: var(--ds-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.provider-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.provider-error {
+  font-size: 12px;
+  color: var(--ds-error);
+  overflow-wrap: anywhere;
+}
+
+.status::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ds-text-muted);
+  margin-right: 6px;
+  vertical-align: 0.5px;
+}
+
+.status.ready::before {
+  background: var(--ds-success);
+}
+
+.inline-edit-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
+// =============== 统一添加触发条 ===============
+.add-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px dashed var(--ds-border-default);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+
+  &:hover {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+}
+
+// =============== 原地展开的统一新增面板 ===============
+.add-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 8px;
+  background: var(--ds-bg-panel);
+  animation: panel-enter 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.add-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.add-panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ds-text-primary);
+}
+
+.panel-close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+    background: var(--ds-hover-bg);
+  }
+}
+
+.add-panel-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 186px;
+}
+
+// =============== DeepSeek Harness 专属表单 ===============
+.dsh-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dsh-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ds-text-secondary);
+}
+
+.readonly-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-panel-elevated);
+  color: var(--ds-text-primary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.readonly-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ds-text-muted);
+
+  &.is-ready {
+    background: var(--ds-success);
+  }
+}
+
+.inline-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ds-text-muted);
+}
+
+.panel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
+.panel-footer-left,
+.panel-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-footer-right {
+  margin-left: auto;
+}
+
+@keyframes panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 600px) {
+  .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+:global(.ds-page-animations-off) .add-panel {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .add-panel {
+    animation: none !important;
+  }
+}
 </style>

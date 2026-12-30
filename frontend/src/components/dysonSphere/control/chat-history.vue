@@ -244,8 +244,8 @@ onBeforeUnmount(cleanupTransientState)
         <strong>历史会话</strong>
         <span v-if="sessions.length" class="head-count">{{ sessions.length }}</span>
       </div>
-      <button v-if="drawer" type="button" class="icon-btn" title="收起历史会话" aria-label="收起历史会话" @click="emit('close')">
-        <PanelLeftClose :size="15" />
+      <button type="button" class="icon-btn" title="收起历史会话" aria-label="收起历史会话" @click="emit('close')">
+        <PanelLeftClose :size="16" />
       </button>
     </header>
 
@@ -263,7 +263,7 @@ onBeforeUnmount(cleanupTransientState)
           <X :size="12" />
         </button>
       </div>
-      <button type="button" class="new-btn" title="新对话" aria-label="新对话" @click="emit('create')">
+      <button type="button" class="new-btn" title="返回主控发起新对话" aria-label="新对话" @click="emit('create')">
         <SquarePen :size="13" />
         <span>新对话</span>
       </button>
@@ -360,12 +360,12 @@ onBeforeUnmount(cleanupTransientState)
   display: flex;
   flex-direction: column;
   color: var(--ds-text-primary);
-  background: var(--ds-bg-sidebar);
+  background: color-mix(in srgb, var(--ds-bg-panel) 54%, transparent);
   border-right: 1px solid var(--ds-border-subtle);
   user-select: none;
 }
 
-// =============== 46px 齐平顶栏 ===============
+// =============== 46px 无割裂轻顶栏 ===============
 .history-head {
   flex: none;
   display: flex;
@@ -373,8 +373,7 @@ onBeforeUnmount(cleanupTransientState)
   justify-content: space-between;
   gap: 6px;
   height: 46px;
-  padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--ds-border-subtle);
+  padding: 0 10px 0 14px;
 }
 
 .head-title {
@@ -430,7 +429,7 @@ onBeforeUnmount(cleanupTransientState)
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 10px 10px 4px;
+  margin: 2px 10px 6px;
 }
 
 .search-box {

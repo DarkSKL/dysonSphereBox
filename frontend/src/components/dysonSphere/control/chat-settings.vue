@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, ref, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, reactive, ref, watch, type ComponentPublicInstance} from 'vue'
 import {BookOpen, Boxes, Database, Orbit, Server, ShieldCheck, SlidersHorizontal, Sparkles, X} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {useControlChat} from '../../../composables/useControlChat'
@@ -9,6 +9,7 @@ import {normalizeProviderId} from '../../../services/agent-providers'
 import {createPet, stateLabels, type PetState} from '../../../pet/renderer'
 import {useThemeMode} from '../../../composables/useThemeMode'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
+import {sponsorModalOpen} from '../../../composables/system/useSponsorModal'
 
 // =============== 设置导航与保存 ===============
 // 说明：界面偏好立即写入本机；连接、密钥与权限统一由后端显式保存，各厂商连接配置分别保留。
@@ -44,7 +45,79 @@ const dirty = computed(() => {
 watch(settingsOpen, open => {
   if (open) page.value = pages[0]
 })
-watch(page, () => { keyword.value = '' })
+// 在设置弹窗或其子弹窗内触发全局赞助弹窗时自动收起设置中心，避免 Naive UI 模态层遮挡赞助弹窗。
+watch(sponsorModalOpen, opened => {
+  if (opened && settingsOpen.value) closeSettings()
+})
+watch(page, () => {
+  keyword.value = ''
+  if (navIndicator.ready) syncNavIndicator(true)
+  else void nextTick(() => syncNavIndicator(false))
+})
+
+// =============== 左侧导航位移指示条 ===============
+// 说明：按当前激活分类按钮的真实几何位置驱动单元素 translateY 位移，跨分组分隔线也能平滑过渡；
+//       首次打开弹窗与窗口尺寸变化时直接落位，不产生首帧滑入抖动。
+const navRef = ref<HTMLElement>()
+const navButtonRefs: Array<HTMLButtonElement | null> = []
+const navIndicator = reactive({
+  ready: false,
+  animated: false,
+  top: 0,
+  height: 0,
+})
+let navFrameId: number | null = null
+
+function setNavButtonRef(index: number, el: Element | ComponentPublicInstance | null): void {
+  navButtonRefs[index] = el instanceof HTMLButtonElement ? el : null
+}
+
+function cancelNavFrame(): void {
+  if (navFrameId !== null) {
+    window.cancelAnimationFrame(navFrameId)
+    navFrameId = null
+  }
+}
+
+function syncNavIndicator(animate: boolean): void {
+  const idx = pages.findIndex(item => item.id === page.value.id)
+  const target = idx >= 0 ? navButtonRefs[idx] : null
+  if (!target || target.offsetHeight <= 0) return
+  navIndicator.animated = animate && navIndicator.ready
+  navIndicator.top = target.offsetTop
+  navIndicator.height = target.offsetHeight
+  if (!navIndicator.ready) {
+    navIndicator.ready = true
+    cancelNavFrame()
+    navFrameId = window.requestAnimationFrame(() => {
+      navFrameId = null
+      navIndicator.animated = true
+    })
+  }
+}
+
+const navIndicatorStyle = computed(() => ({
+  height: `${navIndicator.height}px`,
+  transform: `translateY(${navIndicator.top}px)`,
+}))
+
+watch(navRef, (el, _, onCleanup) => {
+  cancelNavFrame()
+  navIndicator.ready = false
+  navIndicator.animated = false
+  if (!el) return
+  void nextTick(() => syncNavIndicator(false))
+  const observer = new ResizeObserver(() => syncNavIndicator(false))
+  observer.observe(el)
+  onCleanup(() => {
+    observer.disconnect()
+    cancelNavFrame()
+  })
+})
+
+onBeforeUnmount(() => {
+  cancelNavFrame()
+})
 const filtered = computed(() => tools.value.filter(tool => {
   const text = tool.displayName + ' ' + tool.name + ' ' + tool.groupName + ' ' + tool.description
   if (page.value.id === 'knowledge' && !(tool.readOnly && /dataset|recipe|item|encyclopedia|图鉴|配方|物品|数据集/.test(text))) return false
@@ -135,8 +208,22 @@ async function exportChat(): Promise<void> {
       <header><Sparkles :size="19" />AI 设置
         <button class="ml-auto" aria-label="关闭设置" title="关闭设置" :disabled="settingsSaving" @click="closeSettings"><X :size="18" /></button>
       </header>
-      <nav aria-label="设置分类">
-        <button v-for="tab in pages" :key="tab.id" :aria-current="tab.id === page.id ? 'page' : undefined" @click="page = tab">
+      <nav ref="navRef" aria-label="设置分类" :class="{'has-indicator': navIndicator.ready}">
+        <span
+          v-show="navIndicator.ready"
+          class="nav-indicator"
+          :class="{'is-animated': navIndicator.animated}"
+          :style="navIndicatorStyle"
+          aria-hidden="true"
+        />
+        <button
+          v-for="(tab, index) in pages"
+          :key="tab.id"
+          :ref="el => setNavButtonRef(index, el)"
+          type="button"
+          :aria-current="tab.id === page.id ? 'page' : undefined"
+          @click="page = tab"
+        >
           <component :is="tab.icon" :size="17" />{{ tab.title }}
         </button>
       </nav>
@@ -149,10 +236,13 @@ async function exportChat(): Promise<void> {
           <label>显示工具调用记录<n-switch v-model:value="preferences.toolLog" @update:value="saveChats" /></label>
           <label>宽窗口展开历史会话<n-switch v-model:value="preferences.expanded" @update:value="saveChats" /></label>
           <h3>键盘</h3>
-          <label>发送快捷键<n-switch v-model:value="preferences.ctrlEnter" @update:value="saveChats">
-            <template #checked>Ctrl + Enter</template><template #unchecked>Enter</template>
-          </n-switch></label>
-          <p>{{ preferences.ctrlEnter ? '按 Enter 换行' : '按 Shift + Enter 换行' }}</p>
+          <div class="agent-permission-row">
+            <div>
+              <span>使用 Ctrl + Enter 发送</span>
+              <p>{{ preferences.ctrlEnter ? '当前按 Ctrl + Enter 发送，按 Enter 换行' : '当前按 Enter 发送，按 Shift + Enter 换行' }}</p>
+            </div>
+            <n-switch v-model:value="preferences.ctrlEnter" @update:value="saveChats" />
+          </div>
         </template>
         <template v-else-if="page.id === 'persona'">
           <h3>助手名称</h3><n-input v-model:value="preferences.assistant" maxlength="16" placeholder="AI 助手" @update:value="saveChats" />
@@ -290,11 +380,32 @@ header {
   border-bottom: 1px solid var(--ds-border-subtle);
 }
 nav {
+  position: relative;
   grid-row: 2 / 4;
   padding: 16px 12px;
   background: var(--ds-bg-panel);
   border-right: 1px solid var(--ds-border-subtle);
   overflow-y: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+.nav-indicator {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  z-index: 0;
+  border-radius: 5px;
+  background: var(--ds-active-bg);
+  pointer-events: none;
+  will-change: transform;
+
+  &.is-animated {
+    transition: transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
 }
 button:where(:not(.n-button)) {
   padding: 7px 10px;
@@ -302,17 +413,57 @@ button:where(:not(.n-button)) {
   color: var(--ds-text-secondary);
   font-size: 14px;
 }
-nav button { width: 100%; padding: 11px 14px; margin-bottom: 3px; }
-nav button:nth-child(5), nav button:last-child { margin-top: 20px; position: relative; }
-nav button:nth-child(5)::before, nav button:last-child::before {
+nav button {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  padding: 11px 14px;
+  margin-bottom: 3px;
+  background: transparent;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+
+  &:active {
+    transform: scale(0.98);
+  }
+}
+nav button:nth-of-type(5), nav button:last-of-type { margin-top: 20px; }
+nav button:nth-of-type(5)::before, nav button:last-of-type::before {
   content: ''; position: absolute; inset: -10px 8px auto; border-top: 1px solid var(--ds-border-subtle);
 }
-button:where(:not(.n-button)):hover, button[aria-current], button[aria-pressed=true] {
+@media (hover: hover) and (pointer: fine) {
+  button:where(:not(.n-button)):hover {
+    background: var(--ds-active-bg);
+    color: var(--ds-text-primary);
+  }
+  nav button:not([aria-current]):hover {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+  nav.has-indicator button[aria-current]:hover {
+    background: transparent;
+  }
+}
+button[aria-current], button[aria-pressed=true] {
   background: var(--ds-active-bg);
   color: var(--ds-text-primary);
 }
+nav.has-indicator button[aria-current] {
+  background: transparent;
+}
 button[aria-current] { font-weight: 600; }
-main { overflow-y: auto; padding: 26px 32px; overflow-wrap: anywhere; }
+main {
+  overflow-y: auto;
+  padding: 24px 30px;
+  overflow-wrap: anywhere;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
 h2 { font-size: 22px; font-weight: 650; margin: 0 0 5px; }
 h3 { font-weight: 600; margin: 24px 0 9px; font-size: 14px; }
 p, footer, .agent-tool-disabled { color: var(--ds-text-secondary); font-size: 13px; line-height: 1.65; margin: 0; }
@@ -329,11 +480,31 @@ footer span { flex: 1; overflow-wrap: anywhere; max-height: 70px; overflow-y: au
 @media (max-width: 780px) {
   .ai-center { grid-template-columns: 144px minmax(0,1fr); width: 96vw; height: 94vh; }
   nav { padding: 10px 6px; }
+  .nav-indicator { left: 6px; right: 6px; }
   nav button { padding: 9px; }
   main, footer { padding: 14px; }
 }
 @media (max-width: 560px) {
   footer { flex-wrap: wrap; }
   footer span { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-indicator.is-animated {
+    transition: opacity 150ms ease;
+  }
+  nav button {
+    transition: color 150ms ease, background-color 150ms ease;
+
+    &:active {
+      transform: none;
+    }
+  }
+}
+:global(.ds-page-animations-off) .nav-indicator,
+:global(.ds-page-animations-off) nav button {
+  transition: none !important;
+}
+:global(.ds-page-animations-off) nav button:active {
+  transform: none !important;
 }
 </style>

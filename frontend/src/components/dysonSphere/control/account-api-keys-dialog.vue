@@ -4,6 +4,7 @@ import {
   Check,
   Clock3,
   Copy,
+  Heart,
   KeyRound,
   Plus,
   RotateCw,
@@ -19,6 +20,7 @@ import {
   formatShortDateTime,
 } from '../../../composables/agent/account-ai-format'
 import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
+import {openSponsorModal, sponsorModalOpen} from '../../../composables/system/useSponsorModal'
 import {
   parseAgentError,
   type AccountAIAPIKeyItem,
@@ -65,11 +67,22 @@ const VALID_DAYS_OPTIONS = [
 
 const message = useMessage()
 const {
+  quota,
+  accountAIEnabled,
+  availableTokens,
   apiKeys,
+  refreshAccountQuota,
   refreshAccountAPIKeys,
   createPersonalAPIKey,
   revokePersonalAPIKey,
 } = useAccountAIQuota()
+
+const isQuotaExhausted = computed(() => (
+  accountIsAuthenticated.value
+  && accountAIEnabled.value
+  && quota.loaded
+  && availableTokens.value <= 0
+))
 
 const keyName = ref('')
 const validDays = ref<number>(90)
@@ -301,7 +314,18 @@ function handleClose(): void {
   emit('update:show', false)
 }
 
+function handleOpenSponsor(): void {
+  emit('update:show', false)
+  openSponsorModal()
+}
+
 // =============== 生命周期与安全清理 ===============
+watch(sponsorModalOpen, (opened) => {
+  if (opened && props.show) {
+    emit('update:show', false)
+  }
+})
+
 watch(
   () => props.show,
   (visible) => {
@@ -310,6 +334,7 @@ watch(
         if (!serverAddressReady.value) {
           void loadServerAddress()
         }
+        void refreshAccountQuota(false)
         void refreshAccountAPIKeys(true)
       }
       return
@@ -408,6 +433,18 @@ onBeforeUnmount(() => {
           在第三方客户端（如 Cursor、Cherry Studio）中选择 OpenAI 兼容模式，填入上方地址与下方生成的个人密钥（Bearer Token），即可在外部客户端共享当前 DysonSphereBox 账号的开放模型与 Token 额度。
         </p>
       </section>
+
+      <!-- ~ 账号可用额度为 0 提示条 -->
+      <div v-if="isQuotaExhausted" class="apikeys-quota-banner" role="status">
+        <div class="apikeys-quota-copy">
+          <AlertTriangle :size="14" class="apikeys-quota-icon" aria-hidden="true" />
+          <span>当前账号可用 AI 额度为 0，外部客户端使用密钥调用时会提示余额不足。</span>
+        </div>
+        <button type="button" class="apikeys-sponsor-btn" @click="handleOpenSponsor">
+          <Heart :size="11.5" aria-hidden="true" />
+          <span>前往赞助</span>
+        </button>
+      </div>
 
       <!-- ~ 首次加载与错误态 -->
       <div v-if="!accountIsAuthenticated" class="apikeys-state-box">
@@ -739,6 +776,64 @@ onBeforeUnmount(() => {
   color: var(--ds-text-secondary);
   font-size: 11.5px;
   line-height: 1.55;
+}
+
+.apikeys-quota-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--ds-error-border);
+  border-radius: 4px;
+  background: var(--ds-error-bg);
+  color: var(--ds-error);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.apikeys-quota-copy {
+  display: inline-flex;
+  flex: 1 1 260px;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.apikeys-quota-icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.apikeys-sponsor-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 9px;
+  border: 1px solid var(--ds-warning-border);
+  border-radius: 4px;
+  background: var(--ds-warning-bg);
+  color: var(--ds-warning);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 110ms ease-out;
+
+  &:hover {
+    border-color: var(--ds-warning);
+    background: color-mix(in srgb, var(--ds-warning-bg) 145%, var(--ds-bg-panel-elevated));
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
 }
 
 .apikeys-state-box {

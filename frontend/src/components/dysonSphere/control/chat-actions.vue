@@ -66,7 +66,7 @@ function confirm(): void {
   <!-- * 依赖：会话对象及其回复状态 -->
   <!-- * 边界：没有完整内容时不允许复制 -->
   <n-dropdown v-model:show="menu" trigger="click" placement="bottom-end" :options="options" @select="act">
-    <button class="chat-menu-trigger" title="会话操作" :aria-label="row ? '会话设置：' + item.title : '会话操作'" @click.stop aria-haspopup="menu" :aria-expanded="menu"><Ellipsis :size="19" /></button>
+    <button class="chat-menu-trigger" title="会话操作" :aria-label="row ? '会话设置：' + item.title : '会话操作'" @click.stop aria-haspopup="menu" :aria-expanded="menu"><Ellipsis :size="17" /></button>
   </n-dropdown>
   <n-modal :show="!!panel" preset="card" style="width: min(420px, 92vw)"
     :title="panel === 'rename' ? '重命名会话' : '删除会话'"
@@ -87,12 +87,12 @@ function confirm(): void {
   display: grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
-  border: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ds-text-secondary);
-  border-radius: 4px;
+  border-radius: 5px;
   cursor: pointer;
   transition: background-color 140ms ease-out, color 140ms ease-out, transform 100ms ease-out;
 }
