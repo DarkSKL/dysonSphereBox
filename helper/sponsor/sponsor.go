@@ -46,7 +46,7 @@ type claimWirePayload struct {
 }
 
 // FetchCatalog 匿名查询服务端当前启用的公开赞助档位目录。
-// 职责：请求 GET /open/sponsor/catalog 并将 nil 切片归一化为空切片。
+// 职责：请求 GET /open/sponsor/catalog 并归一化目录切片、公开充值规则和预计发放量。
 // 使用：SponsorService.Catalog 在未登录或未验证账号态下加载实时赞助档位时调用。
 // 边界：不携带账号令牌，不返回个人绑定或权益信息；旧版服务器返回 404 时由错误映射层收敛为 unsupported。
 func FetchCatalog(ctx context.Context) (api.CatalogResult, error) {
@@ -57,6 +57,10 @@ func FetchCatalog(ctx context.Context) (api.CatalogResult, error) {
 	if result.Levels == nil {
 		result.Levels = []api.CatalogLevel{}
 	}
+	for index := range result.Levels {
+		result.Levels[index].EstimatedTokens = max(0, result.Levels[index].EstimatedTokens)
+	}
+	result.TokenRecharge = normalizeTokenRecharge(result.TokenRecharge)
 	return result, nil
 }
 
@@ -129,10 +133,10 @@ func ClaimOrder(ctx context.Context, input api.ClaimRequest) (api.VerificationRe
 	return normalizeVerification(result), nil
 }
 
-// normalizeVerification 归一化赞助核验响应中的切片与基础文本字段。
-// 职责：确保 Levels、Membership.Entitlements 及各档位 Entitlements 均为非 nil 切片。
+// normalizeVerification 归一化赞助核验和认领响应。
+// 职责：统一目录与权益切片、公开充值规则和各档位预计发放量。
 // 使用：Verify 与 ClaimOrder 返回结果前调用。
-// 边界：不改动服务端返回的档位排序、金额分值或可空指针字段语义。
+// 边界：保留服务端的档位排序、金额分值和绑定及权益状态。
 func normalizeVerification(result api.VerificationResult) api.VerificationResult {
 	if result.Membership.Entitlements == nil {
 		result.Membership.Entitlements = []string{}
@@ -141,11 +145,31 @@ func normalizeVerification(result api.VerificationResult) api.VerificationResult
 		result.Levels = []api.PublicLevel{}
 	}
 	for index := range result.Levels {
-		if result.Levels[index].Entitlements == nil {
-			result.Levels[index].Entitlements = []string{}
+		level := &result.Levels[index]
+		if level.Entitlements == nil {
+			level.Entitlements = []string{}
 		}
+		level.EstimatedTokens = max(0, level.EstimatedTokens)
 	}
+	result.TokenRecharge = normalizeTokenRecharge(result.TokenRecharge)
 	return result
+}
+
+// normalizeTokenRecharge 归一化新解码的公开充值规则。
+// 职责：省略缺失或关闭的规则，并为已启用规则补齐空切片。
+// 使用：FetchCatalog 和 normalizeVerification 返回 DTO 前调用。
+// 边界：启用时保留服务端的规则参数和阶梯顺序。
+func normalizeTokenRecharge(rule *api.TokenRechargeRule) *api.TokenRechargeRule {
+	if rule == nil || !rule.Enabled {
+		return nil
+	}
+	if rule.AllowedPlanIDs == nil {
+		rule.AllowedPlanIDs = []string{}
+	}
+	if rule.BonusTiers == nil {
+		rule.BonusTiers = []api.TokenRechargeTier{}
+	}
+	return rule
 }
 
 // isSafeCheckoutURL 校验服务端返回的收银台跳转链接是否安全可用。

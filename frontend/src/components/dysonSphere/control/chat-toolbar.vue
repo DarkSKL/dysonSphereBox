@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import {computed, onDeactivated} from 'vue'
-import {ArrowLeft, ChevronDown, ChevronUp, ListTree, PanelLeftClose, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
+import {ChevronDown, ChevronUp, ListTree, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
 import {useControlChat} from '../../../composables/useControlChat'
 import ChatSettings from './chat-settings.vue'
 import ChatActions from './chat-actions.vue'
 
 const {current, chat} = useControlChat()
 
-// =============== 单行动态会话工具栏 ===============
-// 说明：将原多层顶栏压平为唯一 46px 栏位；长对话向上溯源时，中央标题原地平滑切换为当前轮次摘要并附轻量上下跳轮按钮。
+// =============== 统一轻悬浮会话顶栏 ===============
+// 说明：与主控首页保持同一套 46px 透明无边框悬浮顶栏与 32px 轻图标按钮语言；
+//       历史栏展开时收起钮归位历史栏自身，此处左侧留空不堆叠重复入口；收起时仅展示展开历史与新对话（回主控）。
 const props = defineProps<{
   expanded: boolean
   busy: boolean
@@ -20,7 +21,6 @@ const props = defineProps<{
 }>()
 
 defineEmits<{
-  back: []
   create: []
   expand: []
   toggleTrace: []
@@ -43,26 +43,32 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
 </script>
 
 <template>
-  <!-- ~ 单行会话工具栏 -->
-  <!-- * 说明：左侧导航（历史开关与返回主控），中央动态标题与轻上下跳轮，右侧溯源索引、会话操作与设置 -->
-  <!-- * 交互：所有操作保持 4px 轻触态与按压微缩反馈；标题随阅读轮次原地交叉淡变 -->
-  <!-- * 边界：窄屏自动收起文字标签，仅保留图标与标题 -->
+  <!-- ~ 透明轻悬浮会话顶栏 -->
+  <!-- * 说明：去除生硬底边框，与主控首页对齐 46px 高度与 32px 轻图标按钮；历史栏展开时左侧不重复放置开关与返回 -->
+  <!-- * 交互：历史收起态左侧提供展开历史与新对话（回主控）；中央显示会话标题与轮次跳转；右侧提供溯源、更多与 AI 设置 -->
+  <!-- * 边界：窄屏自动隐藏溯源文字标签，仅保留图标与标题 -->
   <header class="chat-toolbar">
     <div class="bar-left">
-      <button
-        type="button"
-        :title="expanded ? '收起历史会话' : '展开历史会话'"
-        :aria-label="expanded ? '收起历史会话' : '展开历史会话'"
-        :class="{'is-on': expanded}"
-        @click="$emit('expand')"
-      >
-        <PanelLeftClose v-if="expanded" :size="17" />
-        <PanelLeftOpen v-else :size="17" />
-      </button>
-      <button type="button" class="back-btn" title="返回主控" aria-label="返回主控" @click="$emit('back')">
-        <ArrowLeft :size="15" />
-        <span>主控</span>
-      </button>
+      <template v-if="!expanded">
+        <button
+          type="button"
+          class="icon-action"
+          title="展开历史会话"
+          aria-label="展开历史会话"
+          @click="$emit('expand')"
+        >
+          <PanelLeftOpen :size="17" />
+        </button>
+        <button
+          type="button"
+          class="icon-action"
+          title="新对话（返回主控）"
+          aria-label="新对话（返回主控）"
+          @click="$emit('create')"
+        >
+          <SquarePen :size="16" />
+        </button>
+      </template>
     </div>
 
     <div class="bar-center">
@@ -80,12 +86,10 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
     </div>
 
     <div class="bar-right">
-      <button v-if="!expanded" type="button" title="新对话" aria-label="新对话" @click="$emit('create')">
-        <SquarePen :size="16" />
-      </button>
       <button
         v-if="turnCount >= 1 || traceOpen"
         type="button"
+        class="trace-btn"
         :class="{'is-on': traceOpen}"
         title="聊天内溯源与检索"
         aria-label="聊天内溯源与检索"
@@ -96,8 +100,8 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
         <span class="trace-label">溯源</span>
       </button>
       <ChatActions v-if="current" :item="current" :busy="busy" />
-      <button type="button" title="AI 设置" aria-label="AI 设置" @click="settings">
-        <Settings :size="16" />
+      <button type="button" class="icon-action" title="AI 设置" aria-label="AI 设置" @click="settings">
+        <Settings :size="17" />
       </button>
     </div>
   </header>
@@ -107,14 +111,16 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
 <style scoped lang="scss">
 .chat-toolbar {
   display: grid;
-  grid-template-columns: minmax(108px, 1fr) minmax(0, auto) minmax(108px, 1fr);
+  grid-template-columns: minmax(76px, 1fr) minmax(0, auto) minmax(76px, 1fr);
   align-items: center;
   gap: 8px;
   height: 46px;
   padding: 0 14px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  background: color-mix(in srgb, var(--ds-bg-shell) 72%, transparent);
-  backdrop-filter: blur(8px);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-bg-shell) 54%, transparent) 0%,
+    transparent 100%
+  );
 }
 
 .bar-left,
@@ -128,7 +134,7 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
 
 .bar-center {
   justify-content: center;
-  max-width: min(620px, 54cqw);
+  max-width: min(620px, 56cqw);
 }
 
 .bar-right {
@@ -140,11 +146,10 @@ button {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-width: 32px;
   height: 32px;
   padding-inline: 7px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   color: var(--ds-text-secondary);
   font-size: 13px;
@@ -164,7 +169,6 @@ button {
   &.is-on {
     color: var(--ds-text-primary);
     background: var(--ds-active-bg);
-    border-color: var(--ds-border-subtle);
   }
 
   &:disabled {
@@ -173,10 +177,19 @@ button {
   }
 }
 
+.icon-action {
+  width: 32px;
+  padding: 0;
+}
+
+.trace-btn {
+  padding-inline: 8px;
+}
+
 .title {
   margin: 0;
   min-width: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--ds-text-primary);
   overflow: hidden;
@@ -218,10 +231,9 @@ button {
 
 @container (max-width: 560px) {
   .chat-toolbar {
-    padding: 0 8px;
+    padding: 0 10px;
     gap: 4px;
   }
-  .back-btn span,
   .trace-label {
     display: none;
   }

@@ -60,6 +60,7 @@ declare module 'vue' {
     DysonSphereControlModelMultiplierBadge: typeof import('./components/dysonSphere/control/model-multiplier-badge.vue')['default']
     DysonSphereControlModelOption: typeof import('./components/dysonSphere/control/model-option.vue')['default']
     DysonSphereControlModelPanel: typeof import('./components/dysonSphere/control/model-panel.vue')['default']
+    DysonSphereControlProviderApiForm: typeof import('./components/dysonSphere/control/provider-api-form.vue')['default']
     DysonSphereControlReplyResults: typeof import('./components/dysonSphere/control/reply-results.vue')['default']
     DysonSphereControlRoomTask: typeof import('./components/dysonSphere/control/room-task.vue')['default']
     DysonSphereEncyclopediaAchievementList: typeof import('./components/dysonSphere/encyclopedia/achievement-list.vue')['default']

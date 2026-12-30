@@ -27,37 +27,44 @@ function add() {
         <span>{{ item.id || '新模型' }}</span><small>{{ item.label }}</small>
       </button>
       <template v-else>
-        <n-input v-model:value="item.id" placeholder="模型 ID" />
-        <n-input v-model:value="item.label" placeholder="显示名称（选填）" />
+        <n-input v-model:value="item.id" class="type-mono" size="small" placeholder="模型 ID" />
+        <n-input v-model:value="item.label" size="small" placeholder="显示名称（选填）" />
       </template>
-      <button type="button" :aria-expanded="expanded" aria-label="展开或收起模型" @click="emit('toggle')"><ChevronDown :size="16" :class="{'rotate-180': expanded}" /></button>
-      <button type="button" aria-label="移除模型" @click="emit('remove')"><Trash2 :size="15" /></button>
+      <button type="button" :aria-expanded="expanded" aria-label="展开或收起模型" @click="emit('toggle')"><ChevronDown :size="15" :class="{'rotate-180': expanded}" /></button>
+      <button type="button" aria-label="移除模型" @click="emit('remove')"><Trash2 :size="14" /></button>
     </div>
     <!-- ~ 档位映射：仅启用的档位进入主控，至少保留一档。 -->
     <template v-if="expanded">
-      <div class="line justify-between">思考等级
-        <n-switch :value="!!Object.keys(item.levels).length" @update:value="on => item.levels = on ? {low: 'low', medium: 'medium', high: 'high'} : {}" />
+      <div class="line justify-between">
+        <span class="effort-label">思考等级</span>
+        <n-switch size="small" :value="!!Object.keys(item.levels).length" @update:value="on => item.levels = on ? {low: 'low', medium: 'medium', high: 'high'} : {}" />
       </div>
       <template v-if="Object.keys(item.levels).length">
         <div class="line"><small class="flex-1">档位</small><small class="flex-1">API 参数值</small></div>
         <div v-for="(_, key) in item.levels" :key="key" class="line">
-          <n-select :value="key" :options="keys.map(k => ({value:k, label:effortLabel(k), disabled:k !== key && !available.includes(k)}))"
-            @update:value="value => rename(String(key), value)" />
-          <n-input v-model:value="item.levels[key]" placeholder="API 参数值" />
-          <button type="button" aria-label="删除档位" :disabled="Object.keys(item.levels).length === 1" @click="delete item.levels[key]"><Trash2 :size="15" /></button>
+          <n-select
+            size="small"
+            :value="key"
+            :options="keys.map(k => ({value: k, label: effortLabel(k), disabled: k !== key && !available.includes(k)}))"
+            @update:value="value => rename(String(key), value)"
+          />
+          <n-input v-model:value="item.levels[key]" class="type-mono" size="small" placeholder="API 参数值" />
+          <button type="button" aria-label="删除档位" :disabled="Object.keys(item.levels).length === 1" @click="delete item.levels[key]"><Trash2 :size="14" /></button>
         </div>
-        <n-button v-if="available.length" text @click="add">＋ 添加档位</n-button>
+        <n-button v-if="available.length" text size="small" @click="add">＋ 添加档位</n-button>
       </template>
     </template>
   </div>
 </template>
 
 <style scoped>
-.option { border: 1px solid var(--ds-border-default); border-radius: 6px; padding: 10px 12px; margin: 8px 0; }
-.line, .summary { display: flex; align-items: center; gap: 10px; }
-.line + * { margin-top: 10px; }
-.summary { flex: 1; min-width: 0; text-align: left; flex-wrap: wrap; overflow-wrap: anywhere; }
-small { color: var(--ds-text-secondary); font-size: 12px; }
-button:disabled { opacity: .35; }
-button:hover:enabled { color: var(--ds-brand); }
+.option { border: 1px solid var(--ds-border-default); border-radius: 6px; padding: 9px 11px; background: var(--ds-bg-panel-elevated); }
+.line, .summary { display: flex; align-items: center; gap: 8px; }
+.line + * { margin-top: 8px; }
+.summary { flex: 1; min-width: 0; text-align: left; flex-wrap: wrap; overflow-wrap: anywhere; font-size: 12.5px; color: var(--ds-text-primary); }
+.effort-label { font-size: 12px; color: var(--ds-text-secondary); }
+small { color: var(--ds-text-secondary); font-size: 11.5px; }
+button { background: transparent; border: none; padding: 2px; color: var(--ds-text-muted); cursor: pointer; }
+button:disabled { opacity: .35; cursor: default; }
+button:hover:enabled { color: var(--ds-text-primary); }
 </style>

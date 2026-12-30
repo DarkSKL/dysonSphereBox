@@ -3,11 +3,12 @@ import {petOverlayVisible} from '../../../services/pet-overlay'
 import ChatHistory from '../../../components/dysonSphere/control/chat-history.vue'
 import ChatToolbar from '../../../components/dysonSphere/control/chat-toolbar.vue'
 import ChatTraceIndex, {type TraceTurnSummary} from '../../../components/dysonSphere/control/chat-trace-index.vue'
-import {ArrowDown, Undo2} from '@lucide/vue'
+import {ArrowDown, Heart, Undo2} from '@lucide/vue'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {useMessage} from 'naive-ui'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
+import {openSponsorModal} from '../../../composables/system/useSponsorModal'
 import {
   provideControlChat, returnToHome, takeChatEntry, type ControlTransitionSnapshot,
 } from '../../../composables/useControlChat'
@@ -74,12 +75,17 @@ const messages = ref<HTMLElement>()
 const {wake, listen, show} = useControlPet()
 const {chat, turns, current, preferences, saveChats} = provideControlChat()
 const {activeRunning, anyRunning, sending, initializing, creating, error, activeSessionId} = chat
+const QUOTA_ERROR_PATTERN = /余额不足|额度不足|额度已耗尽|额度已用完|insufficient_quota/i
+const isQuotaError = computed(() => Boolean(error.value && QUOTA_ERROR_PATTERN.test(error.value)))
 const waiting = computed(() => activeRunning.value || sending.value)
 const visible = ref(false)
 const partial = ref<string | null>(null)
 const busy = computed(() => initializing.value || creating.value || anyRunning.value || waiting.value || partial.value !== null)
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
 let entryAnimations: Animation[] = []
+let exitAnimations: Animation[] = []
+let leaveToken = 0
+const leavingHome = ref(false)
 const {pageAnimationsEnabled} = usePageAnimations()
 let timer: number | undefined
 
@@ -96,6 +102,11 @@ watch([initializing, activeSessionId, () => turns.value.length], ([loading, sid,
 function cancelEntryAnimations(): void {
   entryAnimations.forEach(item => item.cancel())
   entryAnimations = []
+}
+
+function cancelExitAnimations(): void {
+  exitAnimations.forEach(item => item.cancel())
+  exitAnimations = []
 }
 
 // =============== 唯一悬浮球高亮轮次与溯源状态 ===============
@@ -251,25 +262,77 @@ function toggleTrace(): void {
   traceOpen.value = !traceOpen.value
 }
 
-async function newChat(): Promise<void> {
-  drawer.value = false
-  traceOpen.value = false
-  returnTurnId.value = null
-  launchingQuestion.value = null
-  if (!current.value || turns.value.length || buffer.draft || current.value.title !== '新对话') {
-    if (!initializing.value && !creating.value) await chat.createSession()
-  }
-  await nextTick()
-  footer.value?.querySelector('textarea')?.focus({preventScroll: true})
+// 新对话与回到主控合并为同一入口：平滑清场后返回主控起始台，消除重复空白对话页。
+function newChat(): void {
+  void back()
 }
 
-// 点击“主控”返回首页时记录当前输入框坐标，驱动首页输入台逆向抬升归位；
-// 乐观首轮占位与溯源栏均留待退场动画结束于 leaveChat 复位，避免离开前触发球体二次跳动或面板瞬隐。
-function back(): void {
+// 第一阶段退场清场（对话 → 主控）：先将顶栏、历史栏、溯源栏与正文内容移除，保留输入台与球体不动；
+// 全部移除完成后再切换路由进入第二阶段（共享输入台与球体顺滑归位 + 主控部件组装）。
+async function playChatExit(): Promise<void> {
+  if (reduced.matches || !pageAnimationsEnabled.value) return
+  cancelEntryAnimations()
+  cancelExitAnimations()
+
+  const easeOut = 'cubic-bezier(0.23, 1, 0.32, 1)'
+  const anims: Animation[] = []
+
+  if (expanded.value && historyRailRef.value) {
+    anims.push(historyRailRef.value.animate([
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(-34px, 0, 0)'},
+    ], {duration: 165, easing: easeOut, fill: 'forwards'}))
+  }
+
+  if (toolbarWrapRef.value) {
+    anims.push(toolbarWrapRef.value.animate([
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(0, -16px, 0)'},
+    ], {duration: 160, easing: easeOut, fill: 'forwards'}))
+  }
+
+  const traceNodes = shell.value?.querySelectorAll<HTMLElement>('.trace-panel, .edge-ticks, .return-pill')
+  traceNodes?.forEach(node => {
+    anims.push(node.animate([
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(20px, 0, 0)'},
+    ], {duration: 155, easing: easeOut, fill: 'forwards'}))
+  })
+
+  // 逐项退场消息内容而不位移/隐藏 .orb-dock，确保唯一悬浮球在清场阶段保持常亮稳定。
+  const msgNodes = messages.value?.querySelectorAll<HTMLElement>(
+    '.user-row, .answer, .folded-hint, .orb-rail-node, .empty-name, .empty-prompt',
+  )
+  msgNodes?.forEach(node => {
+    anims.push(node.animate([
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(0, -18px, 0)'},
+    ], {duration: 165, easing: easeOut, fill: 'forwards'}))
+  })
+
+  exitAnimations = anims
+  if (!anims.length) return
+  await Promise.allSettled(anims.map(item => item.finished))
+}
+
+// 点击“主控”返回首页：先等待对话四周部件退场完毕，再携带输入框坐标切回首页抬升归位。
+async function back(): Promise<void> {
+  if (leavingHome.value) return
+  leavingHome.value = true
   drawer.value = false
-  returnToHome(composerHost.value?.getBoundingClientRect())
-  setControlSessionOpen(false)
-  void router.replace(CONTROL_HOME_PATH)
+  const token = ++leaveToken
+  try {
+    const origin = composerHost.value?.getBoundingClientRect()
+    await playChatExit()
+    if (token !== leaveToken) return
+    returnToHome(origin)
+    setControlSessionOpen(false)
+    if (await router.replace(CONTROL_HOME_PATH)) {
+      cancelExitAnimations()
+    }
+  } finally {
+    leavingHome.value = false
+  }
 }
 
 function select(id: string): void {
@@ -368,6 +431,8 @@ function settle(): void {
 watch(pageAnimationsEnabled, enabled => { if (!enabled) settle() })
 
 function leaveChat(): void {
+  leaveToken += 1
+  leavingHome.value = false
   activeMounted = false
   visible.value = false
   drawer.value = false
@@ -375,6 +440,7 @@ function leaveChat(): void {
   launchingQuestion.value = null
   observer.disconnect()
   reduced.removeEventListener('change', settle)
+  cancelExitAnimations()
   finish()
 }
 onDeactivated(leaveChat)
@@ -385,14 +451,14 @@ watch([initializing, activeSessionId], ([loading, id]) => {
   if (!loading) setControlSessionOpen(Boolean(id))
 }, {immediate: true})
 
-// =============== 主控 → 对话 因果组装编排 ===============
+// =============== 主控 → 对话 因果组装编排（第二阶段） ===============
 // 说明：
-// 1. 共享输入台从主控精确坐标平滑直落底部（420ms 纯 GPU 平移，无横向挤压变形）。
-// 2. 历史栏自左缘、顶栏按左/中/右分件、用户气泡自右下、AI 正文自左错峰拼装就位，
-//    全程不位移 .orb-dock，保持宠物球落点测量 100% 精准。
+// 1. 主控芯片与外围部件已在第一阶段完全移除，本阶段直接让共享输入台从主控坐标平滑沉降底部（340ms 纯 GPU 平移）。
+// 2. 历史栏自左缘、顶栏自上方、用户气泡自右下、AI 正文自左错峰拼装就位，全程不位移 .orb-dock。
 async function enterChat(): Promise<void> {
   if (activeMounted) return
   activeMounted = true
+  cancelExitAnimations()
   if (!initializing.value) setControlSessionOpen(Boolean(activeSessionId.value))
   if (shell.value) {
     narrow.value = shell.value.clientWidth < 880
@@ -426,7 +492,7 @@ async function enterChat(): Promise<void> {
   if (reduced.matches || !pageAnimationsEnabled.value) return
   cancelEntryAnimations()
 
-  const easeOut = 'cubic-bezier(0.22, 1, 0.36, 1)'
+  const easeOut = 'cubic-bezier(0.23, 1, 0.32, 1)'
   const to = el.getBoundingClientRect()
   const dx = (from.left + from.width / 2) - (to.left + to.width / 2)
   const dy = from.top - to.top
@@ -434,43 +500,43 @@ async function enterChat(): Promise<void> {
     entryAnimations.push(el.animate([
       {transform: `translate3d(${dx}px, ${dy}px, 0)`},
       {transform: 'translate3d(0, 0, 0)'},
-    ], {duration: 420, easing: easeOut}))
+    ], {duration: 340, easing: easeOut}))
   }
 
-  // 主控部件撤出后，对话工作台各分件按结构方位依次拼装合拢：历史栏自左、顶栏分左/中/右锁紧、正文分向呈现。
+  // 第一阶段已完全清场，此处各工作台部件紧随输入台沉降依次落位，无视觉穿插。
   if (expanded.value && historyRailRef.value) {
     entryAnimations.push(historyRailRef.value.animate([
-      {opacity: 0, transform: 'translate3d(-52px, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(-34px, 0, 0)'},
       {opacity: 1, transform: 'translate3d(0, 0, 0)'},
-    ], {duration: 310, delay: 105, easing: easeOut, fill: 'backwards'}))
+    ], {duration: 260, delay: 45, easing: easeOut, fill: 'backwards'}))
   }
 
   if (toolbarWrapRef.value) {
     entryAnimations.push(toolbarWrapRef.value.animate([
-      {opacity: 0, transform: 'translate3d(0, -20px, 0)'},
+      {opacity: 0, transform: 'translate3d(0, -16px, 0)'},
       {opacity: 1, transform: 'translate3d(0, 0, 0)'},
-    ], {duration: 270, delay: 115, easing: easeOut, fill: 'backwards'}))
+    ], {duration: 240, delay: 55, easing: easeOut, fill: 'backwards'}))
 
     const barLeft = toolbarWrapRef.value.querySelector<HTMLElement>('.bar-left')
     const barCenter = toolbarWrapRef.value.querySelector<HTMLElement>('.bar-center')
     const barRight = toolbarWrapRef.value.querySelector<HTMLElement>('.bar-right')
     if (barLeft) {
       entryAnimations.push(barLeft.animate([
-        {opacity: 0, transform: 'translate3d(-32px, 0, 0)'},
+        {opacity: 0, transform: 'translate3d(-20px, 0, 0)'},
         {opacity: 1, transform: 'translate3d(0, 0, 0)'},
-      ], {duration: 270, delay: 145, easing: easeOut, fill: 'backwards'}))
+      ], {duration: 230, delay: 75, easing: easeOut, fill: 'backwards'}))
     }
     if (barCenter) {
       entryAnimations.push(barCenter.animate([
-        {opacity: 0, transform: 'translate3d(0, -16px, 0) scale(0.96)'},
+        {opacity: 0, transform: 'translate3d(0, -10px, 0) scale(0.97)'},
         {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
-      ], {duration: 270, delay: 165, easing: easeOut, fill: 'backwards'}))
+      ], {duration: 230, delay: 90, easing: easeOut, fill: 'backwards'}))
     }
     if (barRight) {
       entryAnimations.push(barRight.animate([
-        {opacity: 0, transform: 'translate3d(36px, 0, 0)'},
+        {opacity: 0, transform: 'translate3d(20px, 0, 0)'},
         {opacity: 1, transform: 'translate3d(0, 0, 0)'},
-      ], {duration: 270, delay: 145, easing: easeOut, fill: 'backwards'}))
+      ], {duration: 230, delay: 75, easing: easeOut, fill: 'backwards'}))
     }
   }
 
@@ -478,31 +544,31 @@ async function enterChat(): Promise<void> {
   const userRows = messages.value?.querySelectorAll<HTMLElement>('.user-row')
   userRows?.forEach((node, idx) => {
     entryAnimations.push(node.animate([
-      {opacity: 0, transform: 'translate3d(28px, 24px, 0) scale(0.97)'},
+      {opacity: 0, transform: 'translate3d(22px, 18px, 0) scale(0.97)'},
       {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
-    ], {duration: 310, delay: 165 + Math.min(idx, 3) * 28, easing: easeOut, fill: 'backwards'}))
+    ], {duration: 260, delay: 85 + Math.min(idx, 3) * 24, easing: easeOut, fill: 'backwards'}))
   })
   const answers = messages.value?.querySelectorAll<HTMLElement>('.answer')
   answers?.forEach((node, idx) => {
     entryAnimations.push(node.animate([
-      {opacity: 0, transform: 'translate3d(-18px, 12px, 0)'},
+      {opacity: 0, transform: 'translate3d(-14px, 10px, 0)'},
       {opacity: 1, transform: 'translate3d(0, 0, 0)'},
-    ], {duration: 300, delay: 205 + Math.min(idx, 3) * 28, easing: easeOut, fill: 'backwards'}))
+    ], {duration: 250, delay: 115 + Math.min(idx, 3) * 24, easing: easeOut, fill: 'backwards'}))
   })
   const emptyHints = messages.value?.querySelectorAll<HTMLElement>('.empty-name, .empty-prompt')
   emptyHints?.forEach((node, idx) => {
     entryAnimations.push(node.animate([
-      {opacity: 0, transform: 'translate3d(0, 20px, 0)'},
+      {opacity: 0, transform: 'translate3d(0, 16px, 0)'},
       {opacity: 1, transform: 'translate3d(0, 0, 0)'},
-    ], {duration: 280, delay: 170 + idx * 40, easing: easeOut, fill: 'backwards'}))
+    ], {duration: 240, delay: 90 + idx * 35, easing: easeOut, fill: 'backwards'}))
   })
 
   const edgeTicks = shell.value?.querySelector<HTMLElement>('.edge-ticks')
   if (edgeTicks) {
     entryAnimations.push(edgeTicks.animate([
-      {opacity: 0, transform: 'translate3d(20px, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(16px, 0, 0)'},
       {opacity: 1, transform: 'translate3d(0, 0, 0)'},
-    ], {duration: 260, delay: 200, easing: easeOut, fill: 'backwards'}))
+    ], {duration: 230, delay: 110, easing: easeOut, fill: 'backwards'}))
   }
 }
 
@@ -541,7 +607,6 @@ onActivated(() => { void enterChat() })
           :active-turn-title="activeTurnTitle"
           :show-turn-context="showTurnContext"
           @expand="toggleHistory"
-          @back="back"
           @create="newChat"
           @toggle-trace="toggleTrace"
           @step-prev="stepTurn(-1)"
@@ -594,7 +659,20 @@ onActivated(() => { void enterChat() })
           </button>
         </Transition>
 
-        <n-alert v-if="error" class="mb-2" type="error" closable @close="chat.clearError">{{ error }}</n-alert>
+        <n-alert v-if="error" class="mb-2" type="error" closable @close="chat.clearError">
+          <div class="chat-error-row">
+            <span class="chat-error-text">{{ error }}</span>
+            <button
+              v-if="isQuotaError"
+              type="button"
+              class="chat-error-sponsor-btn"
+              @click="openSponsorModal()"
+            >
+              <Heart :size="11.5" aria-hidden="true" />
+              <span>前往赞助补充额度</span>
+            </button>
+          </div>
+        </n-alert>
         <p v-else-if="anyRunning && !activeRunning" class="other-running">其他会话正在执行，请等待完成或切回该会话停止生成。</p>
 
         <div ref="composerHost" class="composer-host">
@@ -681,6 +759,49 @@ footer {
 
 .composer-host {
   will-change: transform;
+}
+
+.chat-error-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.chat-error-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-error-sponsor-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--ds-warning-border);
+  border-radius: 4px;
+  background: var(--ds-warning-bg);
+  color: var(--ds-warning);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 110ms ease-out;
+
+  &:hover {
+    border-color: var(--ds-warning);
+    background: color-mix(in srgb, var(--ds-warning-bg) 145%, var(--ds-bg-panel-elevated));
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
 }
 
 .other-running {
@@ -798,134 +919,17 @@ footer {
 </style>
 
 <style lang="scss">
-// =============== 对话 ↔ 主控双向因果叠层过渡（非 scoped 确保关键帧名与全局选择器严格一致） ===============
-// 说明：对话页退场返回主控时以绝对定位悬浮并透明化底板，顶栏上滑、历史栏左滑、溯源栏右滑、正文上飘渐隐，
-//       输入框立即隐藏交棒给主控抬升的共享输入台；根节点采用确定性 animation 触发 animationend。
+// =============== 对话 ↔ 主控两段式过渡无缝交棒 ===============
+// 说明：第一阶段清场已在路由切换前完成，切入瞬间保持满不透明度，直接交棒共享输入台与球体。
 @media (prefers-reduced-motion: no-preference) {
-  // 主控 → 对话：对话页入场立于 (0, 0)，不做整体缩放或位移以免干扰球体与输入台坐标。
   .app-route-viewport:has(.ds-page-fade-leave-active .control-scene) {
     .ds-page-fade-enter-active:has(.chat) {
-      transition: opacity 220ms ease-out;
+      transition: none;
     }
 
     .ds-page-fade-enter-from:has(.chat) {
-      opacity: 0.92;
+      opacity: 1;
     }
-  }
-
-  // 对话 → 主控：对话工作台向四周拆解撤出（顶栏按左/中/右三向飞散、历史栏向左、溯源栏向右、正文上飘）。
-  .app-route-viewport:has(.ds-page-fade-enter-active .control-scene) {
-    .ds-page-fade-leave-active:has(.chat) {
-      position: absolute;
-      inset: 0;
-      z-index: 3;
-      display: block;
-      pointer-events: none;
-      transition: none;
-      animation: ds-ctrl-chat-leave-hold 300ms linear forwards;
-    }
-
-    .ds-page-fade-leave-active .chat {
-      background: transparent !important;
-
-      .composer-host,
-      .return-pill {
-        visibility: hidden !important;
-      }
-
-      .chat-toolbar {
-        animation: ds-ctrl-chat-bar-fade 180ms ease-out forwards;
-
-        .bar-left {
-          animation: ds-ctrl-chat-bar-left 195ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-        }
-
-        .bar-center {
-          animation: ds-ctrl-chat-fly-up 185ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-        }
-
-        .bar-right {
-          animation: ds-ctrl-chat-bar-right 195ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-        }
-      }
-
-      .history-rail {
-        animation: ds-ctrl-chat-fly-left 220ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-      }
-
-      .trace-panel,
-      .edge-ticks {
-        animation: ds-ctrl-chat-fly-right 210ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-      }
-
-      .messages {
-        animation: ds-ctrl-chat-drift-up 220ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-      }
-    }
-  }
-
-  .ds-page-animations-off .app-route-viewport .ds-page-fade-leave-active:has(.chat) {
-    display: none !important;
-    animation: none !important;
-  }
-}
-
-@keyframes ds-ctrl-chat-leave-hold {
-  0%, 92% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-  }
-}
-
-@keyframes ds-ctrl-chat-bar-fade {
-  to {
-    background-color: transparent;
-    border-bottom-color: transparent;
-    backdrop-filter: none;
-  }
-}
-
-@keyframes ds-ctrl-chat-bar-left {
-  to {
-    opacity: 0;
-    transform: translate3d(-52px, 0, 0);
-  }
-}
-
-@keyframes ds-ctrl-chat-bar-right {
-  to {
-    opacity: 0;
-    transform: translate3d(52px, 0, 0);
-  }
-}
-
-@keyframes ds-ctrl-chat-fly-up {
-  to {
-    opacity: 0;
-    transform: translate3d(0, -28px, 0);
-  }
-}
-
-@keyframes ds-ctrl-chat-fly-left {
-  to {
-    opacity: 0;
-    transform: translate3d(-72px, 0, 0);
-  }
-}
-
-@keyframes ds-ctrl-chat-fly-right {
-  to {
-    opacity: 0;
-    transform: translate3d(64px, 0, 0);
-  }
-}
-
-@keyframes ds-ctrl-chat-drift-up {
-  to {
-    opacity: 0;
-    transform: translate3d(0, -36px, 0) scale(0.985);
   }
 }
 </style>

@@ -4,14 +4,52 @@
   --gold: #ffb830;
   --spill: #e67e00;
   --response: 180ms cubic-bezier(.23, 1, .32, 1);
-  display: block;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
+  visibility: hidden;
   pointer-events: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
+
+/* 三层共用宿主圆心。裁剪留在盘面外侧，避免缩放微孔和球窝，底盘投影也不被截断。 */
+.orbit-wheel, .orbit-wheel svg, .orbit-reveal {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.orbit-wheel svg {
+  overflow: visible;
+  transform-origin: center;
+}
+
+/* 收起后释放合成层，图标淡入时不重绘下方的点阵底板。 */
+.pet-ring:not([inert]) .orbit-wheel svg,
+.orbit-wheel[data-prepaint] svg { will-change: transform; }
+.pet-ring:not([inert]) .orbit-wheel .orbit-ink,
+.orbit-wheel[data-prepaint] .orbit-ink { will-change: opacity; }
+
+.orbit-reveal { clip-path: circle(0%); }
+
+/* WebView2 会跳过透明或隐藏的盘面。预绘只在合成输出时遮蔽，宿主始终保持 inert。 */
+.orbit-wheel[data-prepaint] {
+  visibility: visible;
+  filter: opacity(0);
+}
+
+.pet-ring[inert] .orbit-wheel * { pointer-events: none !important; }
+
+/* 初始高亮随外圈和图标显现，切换扇区时再播放通电效果。 */
+.pet-ring[inert] .orbit-wheel *,
+.orbit-wheel .is-lit.is-initial * {
+  transition: none !important;
+  animation: none !important;
+}
+
+.orbit-wheel[data-prepaint="partial"] :is(.orbit-back, .orbit-bezel) { transform: scale(.82); }
+.orbit-wheel[data-prepaint="partial"] .orbit-reveal { clip-path: circle(40.5%); }
+.orbit-wheel[data-prepaint="partial"] .orbit-ink { opacity: .56; }
+.orbit-wheel[data-prepaint="full"] .orbit-reveal { clip-path: circle(49.5%); }
 
 /* 盘面缝隙也由底盘接住，避免点到被遮住的卡片边线。 */
 .orbit-base {
@@ -27,7 +65,7 @@
   pointer-events: none;
 }
 
-.is-open .orbit-target { pointer-events: fill; }
+.orbit-wheel.is-open .orbit-target { pointer-events: visibleFill; }
 .orbit-target:focus-visible { stroke: var(--hot); stroke-width: 1.5; }
 
 /* 倒角、导轨、指示灯按屏幕像素计宽，缩放圆盘不会把它们放大成光带。 */
@@ -122,16 +160,16 @@
   transition: opacity var(--response), transform var(--response);
 }
 
-.orbit-key.is-lit .orbit-symbol { transform: translateY(-11px) scale(.84); }
-.orbit-key.is-lit .orbit-diode { color: var(--hot); }
-.orbit-key.is-lit .orbit-ticks { stroke: #b48034; }
-.orbit-key.is-lit .orbit-indicator { stroke: var(--gold); }
-.orbit-key.is-lit :is(.orbit-power,.orbit-name) { opacity: 1; }
-.orbit-key.is-lit .orbit-name { transform: translateY(0); }
+.orbit-icon.is-lit .orbit-symbol { transform: translateY(-11px) scale(.84); }
+.orbit-icon.is-lit .orbit-diode { color: var(--hot); }
+.orbit-edge.is-lit .orbit-ticks { stroke: #b48034; }
+.orbit-edge.is-lit .orbit-indicator { stroke: var(--gold); }
+.orbit-wheel .is-lit :is(.orbit-power,.orbit-name) { opacity: 1; }
+.orbit-icon.is-lit .orbit-name { transform: translateY(0); }
 
 /* 短促的通电脉冲只影响光晕，热核与文字的亮度不闪动。 */
 @media (prefers-reduced-motion: no-preference) {
-  .orbit-key.is-lit .orbit-bloom { animation: orbit-energize 210ms ease-out; }
+  .orbit-icon.is-lit .orbit-bloom { animation: orbit-energize 210ms ease-out; }
   .orbit-key.is-lit .orbit-filament { animation: orbit-arc-on 190ms ease-out; }
 }
 

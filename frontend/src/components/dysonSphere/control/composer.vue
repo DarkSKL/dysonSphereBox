@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {ArrowUp, Square, ChevronDown, Cpu, LoaderCircle} from '@lucide/vue'
+import {ArrowUp, ChevronDown, Cpu, LoaderCircle, Square} from '@lucide/vue'
 import type {InputInst} from 'naive-ui'
 import ModelPanel from './model-panel.vue'
 import AccountQuotaPopover from './account-quota-popover.vue'
@@ -10,6 +10,7 @@ import {computed, onActivated, onDeactivated, onMounted, reactive, ref, toRefs, 
 import {preferences} from '../../../composables/useControlChat'
 import {modelCatalogKey, useModelCatalog} from '../../../composables/agent/useModelCatalog'
 import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
+import {openSponsorModal} from '../../../composables/system/useSponsorModal'
 
 // =============== 对话输入与模型选择 ===============
 // 说明：主控与对话页共用同一输入栏；左下角承载模型选择、思考等级面板与账号 AI 额度弹层，右下角承载三态形变发送/停止键。
@@ -18,9 +19,10 @@ const emit = defineEmits<{stop: []; focus: []; typing: []; send: [question: stri
 const input = ref<InputInst>()
 const {draft} = toRefs(props.buffer ?? reactive({draft: ''}))
 const {active, profiles, switching, refreshActiveConnection} = useModelCatalog()
-const {accountModels, findAccountModel, ensureAccountAIReady} = useAccountAIQuota()
+const {accountModels, isExhaustedQuota, findAccountModel, ensureAccountAIReady} = useAccountAIQuota()
 const open = ref(false)
 const builtin = computed(() => active.provider === accountProviderId)
+const showExhaustedHint = computed(() => builtin.value && isExhaustedQuota.value)
 const profile = computed(() => profiles.value.find(p => modelCatalogKey(p.provider, p.baseUrl) === modelCatalogKey(active.provider, active.provider === accountProviderId ? '' : active.baseUrl)))
 const accountMeta = computed(() => builtin.value ? findAccountModel(active.model) : undefined)
 const providerLabel = computed(() => profile.value?.label || findAgentProvider(active.provider).label)
@@ -91,6 +93,7 @@ onDeactivated(() => { open.value = false })
       @input="emit('typing')"
       @keydown="handleKey"
     />
+
     <div class="composer-actions">
       <!-- ~ 模型选择：锚定左下角弹出本地模型目录与思考等级滑动条 -->
       <n-popover
@@ -123,7 +126,17 @@ onDeactivated(() => { open.value = false })
       <!-- ~ 账号 AI Token 额度环形指示器：仅在选中官方账号模型时展示，悬停展开额度与流水详情 -->
       <AccountQuotaPopover v-if="builtin" compact trigger="hover" show-switch-action @switch-model="open = true" />
 
-      <span class="assistant-label">{{ preferences.assistant.trim() || 'AI 助手' }}</span>
+      <button
+        v-if="showExhaustedHint"
+        type="button"
+        class="assistant-label is-exhausted"
+        title="额度耗尽，点击前往赞助"
+        aria-label="额度耗尽，点击前往赞助"
+        @click="openSponsorModal()"
+      >
+        <span class="assistant-label-text">额度耗尽，点击前往赞助</span>
+      </button>
+      <span v-else class="assistant-label">{{ preferences.assistant.trim() || 'AI 助手' }}</span>
       <span class="key-hint">{{ preferences.ctrlEnter ? 'Ctrl + Enter 发送' : 'Enter 发送' }}</span>
 
       <button
@@ -287,6 +300,45 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+
+  &.is-exhausted {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    max-width: 100%;
+    padding: 2px 5px;
+    margin-left: -5px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ds-error);
+    font-family: inherit;
+    font-weight: 500;
+    line-height: 1.4;
+    text-align: left;
+
+    &:hover {
+      background: var(--ds-error-bg);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    &:active {
+      transform: scale(0.98);
+    }
+
+    &:focus-visible {
+      outline: 1.5px solid var(--ds-error-border);
+      outline-offset: 1px;
+    }
+  }
+}
+
+.assistant-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .key-hint {
@@ -385,6 +437,10 @@ button {
     grid-column: 1 / -1;
     grid-row: 1;
     margin-left: 4px;
+
+    &.is-exhausted {
+      margin-left: 0;
+    }
   }
   .model {
     max-width: 100%;

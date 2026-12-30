@@ -498,7 +498,7 @@ function receive(next: HostState): void {
   if (animated && !previous?.visible && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     canvas.animate([{opacity: 0, scale: '.35'}, {opacity: 1, scale: '1'}], {
       duration: 320, easing: 'cubic-bezier(.2,.8,.3,1.2)',
-    })
+    }).addEventListener('finish', ring.prepaint, { once: true })
   }
   shell.show(canInteract ? layout.tool : null)
   renderLayout()

@@ -51,7 +51,6 @@ function historyList(key: string) {
 }
 
 const pins = historyList('dsbox:agent:pinned:v1')
-const recent = historyList('dsbox:agent:recent:v1')
 // 记录账号模型在本次运行期间选择的思考等级（当后端 profiles 未单独回传 dsbox-account efforts 时作为兜底）。
 const accountEffortOverrides = ref<Record<string, string>>({})
 // 当服务端开放模型启用思考且 thinkingProtocol 为 auto、allowedEfforts 为空时提供的标准档位兜底。
@@ -79,7 +78,7 @@ function resolveAccountAllowedEfforts(item: {
 // 说明：DysonSphereBox 分组动态展示服务端开放模型、标签、倍率与思考档位；三方与本地模型沿用已缓存目录。
 export function useModelPicker() {
   const {active, profiles, modelsFor, switching, selectActiveModel} = useModelCatalog()
-  const {accountModels, accountAIEnabled, ensureAccountAIReady} = useAccountAIQuota()
+  const {accountModels, accountAIEnabled, isExhaustedQuota, ensureAccountAIReady} = useAccountAIQuota()
   const message = useMessage()
   const query = ref('')
   const collapsed = ref(new Set<string>())
@@ -121,8 +120,14 @@ export function useModelPicker() {
         models: modelOptions,
         efforts: accountEfforts.value,
       }
-      const disabled = !authed || !accountAIEnabled.value
-      const disabledReason = !authed ? '请先登录' : !accountAIEnabled.value ? '暂未开放' : undefined
+      const disabled = !authed || !accountAIEnabled.value || isExhaustedQuota.value
+      const disabledReason = !authed
+        ? '请先登录'
+        : !accountAIEnabled.value
+          ? '暂未开放'
+          : isExhaustedQuota.value
+            ? '额度已耗尽'
+            : undefined
       return {
         key,
         label,
@@ -160,14 +165,16 @@ export function useModelPicker() {
       efforts: accountEfforts.value,
     }
     const serverExplicitlyEmpty = accountModels.loaded && (!accountAIEnabled.value || serverModels.length === 0)
-    const disabled = !authed || serverExplicitlyEmpty
+    const disabled = !authed || serverExplicitlyEmpty || isExhaustedQuota.value
     const disabledReason = !authed
       ? '请先登录'
       : !accountAIEnabled.value
         ? '暂未开放'
         : serverExplicitlyEmpty
           ? '暂无可用模型'
-          : undefined
+          : isExhaustedQuota.value
+            ? '额度已耗尽'
+            : undefined
     return {
       key,
       label,
@@ -222,7 +229,6 @@ export function useModelPicker() {
     const resolve = (ids: string[]) => ids.map(id => choices.value.get(id)).filter((v): v is ModelPickerChoice => !!v)
     return [
       {key: 'pinned', label: '置顶', builtin: false, items: resolve(pinned.value)},
-      {key: 'recent', label: '最近使用', builtin: false, items: resolve(recent.values.value.filter(id => !pinned.value.includes(id)))},
       ...providers.value,
     ].map(group => ({
       ...group,
@@ -271,7 +277,6 @@ export function useModelPicker() {
   async function choose(item: ModelPickerChoice, level = '') {
     if (item.disabled || switching.value || (item.id === current.value?.id && (!level || level === effort.value))) return
     try {
-      const old = current.value?.id
       await selectActiveModel(item.profile, item.name, level)
       if (item.builtin && level) {
         accountEffortOverrides.value = {
@@ -279,8 +284,6 @@ export function useModelPicker() {
           [item.name]: level === 'default' ? '' : level,
         }
       }
-      const ids = [item.id, ...(old ? [old] : []), ...recent.values.value]
-      recent.save([...new Set(ids)].slice(0, 5))
     } catch (error) {
       message.error(parseAgentError(error))
     }

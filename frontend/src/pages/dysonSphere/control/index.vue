@@ -29,6 +29,7 @@ const router = useRouter()
 const {wake, listen} = useControlPet()
 const {chat, preferences} = provideControlChat('settings')
 const suggestions = [examples.multiplayer, examples.catalog, examples.recipe, examples.join]
+const sceneRef = ref<HTMLElement>()
 const entry = ref<HTMLElement>()
 const historyBtnRef = ref<HTMLElement>()
 const settingsBtnRef = ref<HTMLElement>()
@@ -37,24 +38,102 @@ const chipsRef = ref<HTMLElement>()
 const opening = ref(false)
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
 let returnAnimations: Animation[] = []
+let exitAnimations: Animation[] = []
+let transitionToken = 0
 
 function cancelReturnAnimations(): void {
   returnAnimations.forEach(item => item.cancel())
   returnAnimations = []
 }
 
-// =============== 逆向因果组装动画（对话 → 主控） ===============
-// 说明：在对话页四周部件解体撤出后，共享输入台自底部精确坐标平滑抬升归位（420ms）；
-//       右上设置钮自右缘滑入、问候主副标题自上方错峰落定、
-//       下方 4 枚快捷芯片由左右两侧向上聚拢卡位，营造清晰的“页面重新组装”机械节奏。
+function cancelExitAnimations(): void {
+  exitAnimations.forEach(item => item.cancel())
+  exitAnimations = []
+}
+
+function cleanupAnimations(): void {
+  transitionToken += 1
+  cancelReturnAnimations()
+  cancelExitAnimations()
+}
+
+// =============== 第一阶段退场清场（主控 → 对话） ===============
+// 说明：在真正切往对话页之前，先让主控的快捷芯片、问候语、顶角按钮与背景流线彻底退场移除，
+//       共享输入台与球体原地保持稳定；全部退场完成后再进入第二阶段（路由切换 + 输入台/球体直移 + 对话组装）。
+async function playHomeExit(): Promise<void> {
+  if (reduced.matches || !pageAnimationsEnabled.value) return
+  cancelReturnAnimations()
+  cancelExitAnimations()
+
+  const easeOut = 'cubic-bezier(0.23, 1, 0.32, 1)'
+  const anims: Animation[] = []
+
+  if (chipsRef.value) {
+    const chips = chipsRef.value.querySelectorAll<HTMLElement>('.suggestion-chip')
+    const mid = (chips.length - 1) / 2
+    chips.forEach((chip, index) => {
+      const sideX = index < mid ? -14 : 14
+      const dist = Math.abs(index - mid)
+      anims.push(chip.animate([
+        {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
+        {opacity: 0, transform: `translate3d(${sideX}px, 26px, 0) scale(0.95)`},
+      ], {duration: 165, delay: Math.round(dist * 20), easing: easeOut, fill: 'forwards'}))
+    })
+  }
+
+  const heading = welcomeRef.value?.querySelector<HTMLElement>('h1')
+  const subtitle = welcomeRef.value?.querySelector<HTMLElement>('p')
+  if (heading) {
+    anims.push(heading.animate([
+      {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
+      {opacity: 0, transform: 'translate3d(0, -24px, 0) scale(0.97)'},
+    ], {duration: 165, easing: easeOut, fill: 'forwards'}))
+  }
+  if (subtitle) {
+    anims.push(subtitle.animate([
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(0, -16px, 0)'},
+    ], {duration: 155, delay: 14, easing: easeOut, fill: 'forwards'}))
+  }
+
+  if (historyBtnRef.value) {
+    anims.push(historyBtnRef.value.animate([
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(-24px, 0, 0)'},
+    ], {duration: 150, easing: easeOut, fill: 'forwards'}))
+  }
+  if (settingsBtnRef.value) {
+    anims.push(settingsBtnRef.value.animate([
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+      {opacity: 0, transform: 'translate3d(24px, 0, 0)'},
+    ], {duration: 150, easing: easeOut, fill: 'forwards'}))
+  }
+
+  const ambientNodes = sceneRef.value?.querySelectorAll<HTMLElement>('.pet-hint, .control-flow')
+  ambientNodes?.forEach(node => {
+    anims.push(node.animate([
+      {opacity: getComputedStyle(node).opacity},
+      {opacity: 0},
+    ], {duration: 145, easing: 'ease-out', fill: 'forwards'}))
+  })
+
+  exitAnimations = anims
+  if (!anims.length) return
+  await Promise.allSettled(anims.map(item => item.finished))
+}
+
+// =============== 逆向因果组装动画（对话 → 主控，第二阶段） ===============
+// 说明：对话页已在第一阶段完成退场清场；本阶段直接将共享输入台自底部平滑抬升归位，
+//       随后右上/左上轻按钮、问候语与下方 4 枚快捷芯片错峰落位。
 async function playReverseReturn(): Promise<void> {
   const from = takeHomeReturn()
+  cancelExitAnimations()
   if (!from || reduced.matches || !pageAnimationsEnabled.value) return
   await nextTick()
   const el = entry.value
   if (!el?.isConnected) return
   cancelReturnAnimations()
-  const easeOut = 'cubic-bezier(0.22, 1, 0.36, 1)'
+  const easeOut = 'cubic-bezier(0.23, 1, 0.32, 1)'
   const to = el.getBoundingClientRect()
   const dx = (from.left + from.width / 2) - (to.left + to.width / 2)
   const dy = from.top - to.top
@@ -62,44 +141,44 @@ async function playReverseReturn(): Promise<void> {
     returnAnimations.push(el.animate([
       {transform: `translate3d(${dx}px, ${dy}px, 0)`},
       {transform: 'translate3d(0, 0, 0)'},
-    ], {duration: 420, easing: easeOut}))
+    ], {duration: 340, easing: easeOut}))
   }
   if (historyBtnRef.value) {
     returnAnimations.push(historyBtnRef.value.animate([
-      {opacity: 0, transform: 'translate3d(-52px, 0, 0) rotate(24deg)'},
-      {opacity: 1, transform: 'translate3d(0, 0, 0) rotate(0deg)'},
-    ], {duration: 290, delay: 125, easing: easeOut, fill: 'backwards'}))
+      {opacity: 0, transform: 'translate3d(-28px, 0, 0)'},
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+    ], {duration: 240, delay: 75, easing: easeOut, fill: 'backwards'}))
   }
   if (settingsBtnRef.value) {
     returnAnimations.push(settingsBtnRef.value.animate([
-      {opacity: 0, transform: 'translate3d(52px, 0, 0) rotate(-24deg)'},
-      {opacity: 1, transform: 'translate3d(0, 0, 0) rotate(0deg)'},
-    ], {duration: 290, delay: 125, easing: easeOut, fill: 'backwards'}))
+      {opacity: 0, transform: 'translate3d(28px, 0, 0)'},
+      {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+    ], {duration: 240, delay: 75, easing: easeOut, fill: 'backwards'}))
   }
   const heading = welcomeRef.value?.querySelector<HTMLElement>('h1')
   const subtitle = welcomeRef.value?.querySelector<HTMLElement>('p')
   if (heading) {
     returnAnimations.push(heading.animate([
-      {opacity: 0, transform: 'translate3d(0, -34px, 0) scale(0.96)'},
+      {opacity: 0, transform: 'translate3d(0, -24px, 0) scale(0.97)'},
       {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
-    ], {duration: 300, delay: 135, easing: easeOut, fill: 'backwards'}))
+    ], {duration: 250, delay: 80, easing: easeOut, fill: 'backwards'}))
   }
   if (subtitle) {
     returnAnimations.push(subtitle.animate([
-      {opacity: 0, transform: 'translate3d(0, -22px, 0)'},
+      {opacity: 0, transform: 'translate3d(0, -16px, 0)'},
       {opacity: 1, transform: 'translate3d(0, 0, 0)'},
-    ], {duration: 280, delay: 175, easing: easeOut, fill: 'backwards'}))
+    ], {duration: 240, delay: 110, easing: easeOut, fill: 'backwards'}))
   }
   if (chipsRef.value) {
     const chips = chipsRef.value.querySelectorAll<HTMLElement>('.suggestion-chip')
     const mid = (chips.length - 1) / 2
     chips.forEach((chip, index) => {
-      const sideX = index < mid ? -18 : 18
+      const sideX = index < mid ? -14 : 14
       const dist = Math.abs(index - mid)
       returnAnimations.push(chip.animate([
-        {opacity: 0, transform: `translate3d(${sideX}px, 34px, 0) scale(0.93)`},
+        {opacity: 0, transform: `translate3d(${sideX}px, 24px, 0) scale(0.95)`},
         {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
-      ], {duration: 290, delay: 150 + Math.round(dist * 34), easing: easeOut, fill: 'backwards'}))
+      ], {duration: 240, delay: 105 + Math.round(dist * 24), easing: easeOut, fill: 'backwards'}))
     })
   }
 }
@@ -111,35 +190,59 @@ onMounted(() => {
 
 let firstActivation = true
 onActivated(() => {
+  cancelExitAnimations()
   if (!firstActivation) {
     void playReverseReturn()
   }
   firstActivation = false
 })
-onDeactivated(cancelReturnAnimations)
-onBeforeUnmount(cancelReturnAnimations)
+onDeactivated(cleanupAnimations)
+onBeforeUnmount(cleanupAnimations)
 
 // =============== 会话列表入口 ===============
-// 说明：复用对话页历史会话面板图标，点击后携带输入台起点进入对话页并展开会话列表。
-function openHistory(): void {
-  openChatHistory(entry.value?.getBoundingClientRect())
-  void router.push(CONTROL_CHAT_PATH)
+// 说明：先等待主控外围部件完全移除，再携带输入台坐标进入对话页并展开会话列表。
+async function openHistory(): Promise<void> {
+  if (opening.value) return
+  opening.value = true
+  const token = ++transitionToken
+  try {
+    const origin = entry.value?.getBoundingClientRect()
+    await playHomeExit()
+    if (token !== transitionToken) return
+    openChatHistory(origin)
+    if (await router.push(CONTROL_CHAT_PATH)) {
+      takeChatEntry()
+      cancelExitAnimations()
+    }
+  } catch (error) {
+    takeChatEntry()
+    cancelExitAnimations()
+    throw error
+  } finally {
+    opening.value = false
+  }
 }
 
 // =============== 提问发射 ===============
-// 说明：记录问题与输入台起点坐标，提交后进入会话页触发共享元素直移与页面组装动效。
+// 说明：第一阶段完成主控芯片与标题退场清场，结束后进入第二阶段切往对话页并执行共享输入台直移与组装。
 async function send(question: string): Promise<void> {
   if (opening.value) return
   opening.value = true
+  const token = ++transitionToken
   try {
-    startChat(question, entry.value?.getBoundingClientRect())
+    const origin = entry.value?.getBoundingClientRect()
+    await playHomeExit()
+    if (token !== transitionToken) return
+    startChat(question, origin)
     if (await router.push(CONTROL_CHAT_PATH)) {
       takeOpening()
       takeChatEntry()
+      cancelExitAnimations()
     }
   } catch (error) {
     takeOpening()
     takeChatEntry()
+    cancelExitAnimations()
     throw error
   } finally {
     opening.value = false
@@ -153,7 +256,7 @@ async function send(question: string): Promise<void> {
   <!-- * 交互：提交提问时主控元素分向撤出，输入台与球体直接位移落入对话页，对话页组件错峰组装就位 -->
   <!-- * 依赖：usePagePetDock 关联唯一原生宠物实例，不叠加任何额外球体特效 -->
   <!-- * 边界：全幅页面不滚动，高宽受限时按容器查询平滑压缩纵向间距 -->
-  <section class="control-scene" aria-label="主控">
+  <section ref="sceneRef" class="control-scene" aria-label="主控">
     <Flow :signal="Number(opening)" :anchor="settled ? petDock : null" :appearance="appearance" />
 
     <!-- ~ 顶部轻操作栏 -->
@@ -241,17 +344,19 @@ async function send(question: string): Promise<void> {
   --control-highlight: color-mix(in srgb, var(--ds-brand-hover), var(--ds-text-primary) 38%);
 }
 
-// =============== 顶部轻操作栏 ===============
+// =============== 顶部轻操作栏（与对话页 46px 顶栏严格对齐） ===============
 .home-topbar {
   position: absolute;
-  top: 16px;
-  left: 20px;
-  right: 20px;
+  top: 0;
+  left: 0;
+  right: 0;
   z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  height: 46px;
+  padding: 0 14px;
   pointer-events: none;
 
   > button {
@@ -265,16 +370,15 @@ async function send(question: string): Promise<void> {
   width: 32px;
   height: 32px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   color: var(--ds-text-secondary);
   cursor: pointer;
-  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 110ms ease-out;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 100ms ease-out;
 
   &:hover {
     color: var(--ds-text-primary);
     background: var(--ds-active-bg);
-    border-color: var(--ds-border-subtle);
   }
 
   &:active {
@@ -504,7 +608,7 @@ async function send(question: string): Promise<void> {
 }
 
 @container (max-width: 480px) {
-  .home-topbar { top: 12px; left: 12px; right: 12px; }
+  .home-topbar { padding: 0 10px; }
   .welcome h1 { font-size: 24px; }
   .chip-arrow { display: none; }
 }
@@ -523,139 +627,17 @@ async function send(question: string): Promise<void> {
 </style>
 
 <style lang="scss">
-// =============== 主控 ↔ 对话双向因果叠层过渡（非 scoped 确保关键帧名与全局选择器严格一致） ===============
-// 说明：退场页以绝对定位浮于 (0, 0) 并透明化自身底板，绝不把入场页挤到视口下方；
-//       根节点采用确定性 animation 触发 animationend，旧输入框立即隐藏交棒，其余组件按空间方向飞出消失。
+// =============== 主控 ↔ 对话两段式过渡无缝交棒 ===============
+// 说明：退场清场已在路由切换前的第一阶段完成，切入瞬间保持满不透明度直接交棒共享输入台与球体，避免叠层穿插与闪烁。
 @media (prefers-reduced-motion: no-preference) {
-  // 主控 → 对话：主控各部件按各自边缘解体撤出（右上向右、标题向上、芯片向左右下方散开）。
-  .app-route-viewport:has(.ds-page-fade-enter-active .chat) {
-    .ds-page-fade-leave-active:has(.control-scene) {
-      position: absolute;
-      inset: 0;
-      z-index: 3;
-      display: block;
-      pointer-events: none;
-      transition: none;
-      animation: ds-ctrl-home-leave-hold 300ms linear forwards;
-    }
-
-    .ds-page-fade-leave-active .control-scene {
-      background: transparent !important;
-
-      .entry-anchor {
-        visibility: hidden !important;
-      }
-
-      .history-btn {
-        animation: ds-ctrl-fly-left 190ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-      }
-
-      .settings-btn {
-        animation: ds-ctrl-fly-right 190ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-      }
-
-      .welcome h1 {
-        animation: ds-ctrl-fly-up 210ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-      }
-
-      .welcome p {
-        animation: ds-ctrl-fly-up-soft 195ms cubic-bezier(0.32, 0, 0.67, 0) 18ms forwards;
-      }
-
-      .suggestion-chip:nth-child(1) {
-        animation: ds-ctrl-fly-down-left 200ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
-      }
-
-      .suggestion-chip:nth-child(2) {
-        animation: ds-ctrl-fly-down-left 200ms cubic-bezier(0.32, 0, 0.67, 0) 24ms forwards;
-      }
-
-      .suggestion-chip:nth-child(3) {
-        animation: ds-ctrl-fly-down-right 200ms cubic-bezier(0.32, 0, 0.67, 0) 24ms forwards;
-      }
-
-      .suggestion-chip:nth-child(4) {
-        animation: ds-ctrl-fly-down-right 200ms cubic-bezier(0.32, 0, 0.67, 0) 48ms forwards;
-      }
-
-      .pet-hint,
-      .control-flow {
-        animation: ds-ctrl-fade-out 160ms ease-out forwards;
-      }
-    }
-  }
-
-  // 对话 → 主控：主控页入场直接位于 (0, 0)，保持瞬时清晰不闪烁。
   .app-route-viewport:has(.ds-page-fade-leave-active .chat) {
     .ds-page-fade-enter-active:has(.control-scene) {
-      transition: opacity 220ms ease-out;
+      transition: none;
     }
 
     .ds-page-fade-enter-from:has(.control-scene) {
-      opacity: 0.92;
+      opacity: 1;
     }
-  }
-
-  .ds-page-animations-off .app-route-viewport .ds-page-fade-leave-active:has(.control-scene) {
-    display: none !important;
-    animation: none !important;
-  }
-}
-
-@keyframes ds-ctrl-home-leave-hold {
-  0%, 92% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-  }
-}
-
-@keyframes ds-ctrl-fly-up {
-  to {
-    opacity: 0;
-    transform: translate3d(0, -48px, 0) scale(0.96);
-  }
-}
-
-@keyframes ds-ctrl-fly-up-soft {
-  to {
-    opacity: 0;
-    transform: translate3d(0, -34px, 0);
-  }
-}
-
-@keyframes ds-ctrl-fly-down-left {
-  to {
-    opacity: 0;
-    transform: translate3d(-18px, 42px, 0) scale(0.93);
-  }
-}
-
-@keyframes ds-ctrl-fly-down-right {
-  to {
-    opacity: 0;
-    transform: translate3d(18px, 42px, 0) scale(0.93);
-  }
-}
-
-@keyframes ds-ctrl-fly-left {
-  to {
-    opacity: 0;
-    transform: translate3d(-60px, 0, 0) rotate(-24deg);
-  }
-}
-
-@keyframes ds-ctrl-fly-right {
-  to {
-    opacity: 0;
-    transform: translate3d(60px, 0, 0) rotate(24deg);
-  }
-}
-
-@keyframes ds-ctrl-fade-out {
-  to {
-    opacity: 0;
   }
 }
 </style>

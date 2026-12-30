@@ -47,17 +47,20 @@ export function formatMultiplierTooltip(inputMultiplier?: number, outputMultipli
   return `输入倍率 ${formatMultiplierValue(input)}x · 输出倍率 ${formatMultiplierValue(output)}x`
 }
 
-// formatTokenCompact 将 Token 数量转换为中文紧凑展示（如 58.2 万、120 万、8,400）。
+// formatTokenCompact 将 Token 数量转换为中文紧凑展示（如 58.2 万、120 万、880 万、8,400）。
 export function formatTokenCompact(tokens: number): string {
   if (!Number.isFinite(tokens)) return '0'
   const sign = tokens < 0 ? '-' : ''
   const abs = Math.abs(Math.trunc(tokens))
+  const trimDecimalZeros = (raw: string): string => raw.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')
   if (abs >= 100_000_000) {
-    const val = (abs / 100_000_000).toFixed(abs >= 1_000_000_000 ? 1 : 2).replace(/\.?0+$/, '')
+    const val = trimDecimalZeros((abs / 100_000_000).toFixed(abs >= 1_000_000_000 ? 1 : 2))
     return `${sign}${val} 亿`
   }
   if (abs >= 10_000) {
-    const val = (abs / 10_000).toFixed(abs >= 1_000_000 ? 0 : 1).replace(/\.?0+$/, '')
+    const val = abs >= 1_000_000
+      ? String(Math.round(abs / 10_000))
+      : trimDecimalZeros((abs / 10_000).toFixed(1))
     return `${sign}${val} 万`
   }
   return `${sign}${abs.toLocaleString('zh-CN')}`
@@ -83,6 +86,8 @@ export function formatGrantSourceLabel(sourceType: string): string {
       return '体验包'
     case 'sponsor_level':
       return '赞助赠礼'
+    case 'sponsor_order':
+      return '赞助同步'
     case 'ops_gift':
       return '运营礼包'
     case 'admin_adjust':
@@ -128,6 +133,7 @@ export function formatLedgerTitle(item: AccountAILedgerItem): string {
     case 'grant':
       if (item.refType === 'starter') return '新手体验额度包入账'
       if (item.refType === 'sponsor_level') return '赞助会员额度包入账'
+      if (item.refType === 'sponsor_order') return '赞助同步额度入账'
       if (item.refType === 'ops_gift') return '官方礼包额度入账'
       return '额度包入账'
     case 'revoke':

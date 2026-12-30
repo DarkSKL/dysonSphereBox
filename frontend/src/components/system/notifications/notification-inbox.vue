@@ -37,6 +37,7 @@ import type {forum as forumModels} from '../../../../wailsjs/go/models'
 import appIconUrl from '../../../assets/images/appicon.png'
 import {openStudioEditPost, type StudioRevisionFeedback} from '../../../composables/community/useCreatorStudio'
 import {useForumTitleStylesheet} from '../../../composables/forum/useForumTitleStylesheet'
+import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
 import {useNotifications} from '../../../composables/useNotifications'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {accountSessionKey, defaultAvatarUrl, requestOpenAccountModal, resolveAvatarUrl} from '../../../services/system/account'
@@ -55,6 +56,7 @@ import {
   hasOpsGiftCard,
   isCoCreatorEntry,
   isOpsGiftEntry,
+  isSponsorTokenEntry,
   isSponsorWelcomeEntry,
   parseFeedbackBizTarget,
   resolveInboxCategoryLabel as bizLabel,
@@ -94,6 +96,8 @@ const router = useRouter()
 const message = useMessage()
 const {pageAnimationsEnabled} = usePageAnimations()
 const {syncForumTitleStylesheet} = useForumTitleStylesheet()
+const {ledgers: accountAILedgers, refreshAccountLedgers, refreshAccountQuota} = useAccountAIQuota()
+const syncedSponsorTokenIDs = new Set<string>()
 const {
   inbox,
   listRevision,
@@ -344,6 +348,9 @@ const reviewIcon = (tone: InboxEntryTone, fallback: typeof Mail): typeof Mail =>
 const entryIcon = (entry: InboxEntry) => {
   if (entry.recalledAt) return MailX
   if (isSponsorWelcomeEntry(entry)) return Heart
+  if (isSponsorTokenEntry(entry)) {
+    return entry.detail?.action === 'revoke' ? ShieldAlert : Sparkles
+  }
   if (isOpsGiftEntry(entry)) {
     if (entry.detail?.action === 'revoke') return ShieldAlert
     return entry.bizType === 'ops.gift' || entry.detail?.action === 'grant' ? Gift : Sparkles
@@ -681,8 +688,16 @@ function handleRowClick(entry: InboxEntry, event: MouseEvent): void {
     expandedID.value = ''
     return
   }
+  const wasUnread = isUnread(entry)
   expandedID.value = entry.ID
-  if (isUnread(entry)) void markRead(entry)
+  if (wasUnread) void markRead(entry)
+  if (isSponsorTokenEntry(entry) && (wasUnread || !syncedSponsorTokenIDs.has(entry.ID))) {
+    syncedSponsorTokenIDs.add(entry.ID)
+    void refreshAccountQuota(true).catch(() => undefined)
+    if (accountAILedgers.loaded) {
+      void refreshAccountLedgers(1, accountAILedgers.pageSize).catch(() => undefined)
+    }
+  }
   if (canLoadReview(entry)) void loadReview(entry)
   scheduleScrollIntoView(entry.ID, event.currentTarget)
 }
@@ -823,6 +838,7 @@ watch(() => props.batchMode, (active) => {
 watch(accountSessionKey, () => {
   clearTimeout(scrollTimer)
   expandedID.value = ''
+  syncedSponsorTokenIDs.clear()
   clearSelection()
   closeContextMenu()
   clearReviewStates()
