@@ -52,7 +52,7 @@ export interface BuildingPanelWorkspace {
   itemName(id: number): string
 }
 
-export interface BuildingPanelOptions {
+interface BuildingPanelOptions {
   /** 产线归属文案 */
   readonly owner: (building: AlgoVizBuilding) => string
   /** 按记录下标读取当前蓝图的建筑记录 */

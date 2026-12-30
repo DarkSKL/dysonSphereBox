@@ -5,7 +5,7 @@ package model
 // 边界：不包含远端接口 DTO、服务编排或文件系统操作。
 
 import (
-	"DysonSphereBox/model/agent"
+	agentModel "DysonSphereBox/agent/model"
 	"DysonSphereBox/model/environment"
 	"DysonSphereBox/model/forum"
 	"DysonSphereBox/model/modDependence"
@@ -34,8 +34,8 @@ type ModelGroup struct {
 	EnvironmentModelGroup environment.ModelGroup
 	// ForumModelGroup 职责：聚合社区论坛本地草稿等持久化模型注册器；使用：RegisterModels 收集论坛本地模型；边界：不保存远端论坛帖子。
 	ForumModelGroup forum.ModelGroup
-	// AgentModelGroup 职责：聚合 AI 助手会话与消息持久化模型注册器；使用：RegisterModels 收集 AI 会话模型；边界：不保存运行时任务或模型连接凭据。
-	AgentModelGroup agent.ModelGroup
+	// AgentModelGroup 职责：聚合会话、消息、黑板与游戏动作模型注册器；使用：RegisterModels 收集主控模型；边界：不保存运行时任务或模型连接凭据。
+	AgentModelGroup agentModel.ModelGroup
 }
 
 // RegisterModels 返回当前应用需要 AutoMigrate 的全部模型。

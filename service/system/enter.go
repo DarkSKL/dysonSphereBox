@@ -9,7 +9,7 @@ package system
 // 使用：根 service.RegisterServices 调用本组 RegisterServices 后绑定给 Wails。
 // 边界：只保存服务结构体，不执行初始化、数据库访问或业务调用。
 type ServiceGroup struct {
-	// GameBridgeService 供前端按需读取游戏工具，启动时不占用插件端点。
+	// GameBridgeService 职责：暴露常驻游戏桥状态；使用：桌面按需读取；边界：注册阶段不创建端点。
 	GameBridgeService
 	// EnvironmentService 职责：暴露游戏目录探测和校验服务；使用：RegisterServices 绑定给设置页；边界：注册时不读取或修改配置。
 	EnvironmentService

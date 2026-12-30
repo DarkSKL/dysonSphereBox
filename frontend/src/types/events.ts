@@ -4,8 +4,8 @@ import type {PetAction} from '../pet/renderer'
 // =============== 前端业务事件契约 ===============
 // 说明：事件统一按「模块:功能:触发点」命名，before 表示操作开始，after 表示操作完成。
 // 边界：事件只通知当前前端中的订阅者，不保存状态，也不代表后端任务成功；新增事件在此集中声明载荷。
-export type AppEventPhase = 'before' | 'after'
-export type AppEventPattern = `${string}:${string}:${AppEventPhase}`
+type AppEventPhase = 'before' | 'after'
+type AppEventPattern = `${string}:${string}:${AppEventPhase}`
 
 export type AppEvents = {
   /** 宠物短动作只交付给当前挂载的视图，避免切换布局后补播。 */

@@ -174,7 +174,7 @@ export interface ProjectedChronicleView {
 }
 
 /** 单条致谢频段记录 */
-export interface AboutCreditEntry {
+interface AboutCreditEntry {
   readonly channel: string
   readonly name: string
   readonly tag?: string

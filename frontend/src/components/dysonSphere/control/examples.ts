@@ -55,5 +55,3 @@ export const examples = {
     question: '列出我的本地蓝图',
   },
 } as const
-
-export type ExampleKey = keyof typeof examples

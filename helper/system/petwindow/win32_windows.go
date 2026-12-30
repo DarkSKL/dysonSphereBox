@@ -126,7 +126,15 @@ func petWindowProc(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
 		host := value.(*windowHost)
 		switch message {
 		case wmMouseActivate, wmPointerActivate:
+			if hwnd == host.hwnd && host.editable() {
+				return 1
+			} // 仅在点击可编辑卡片时允许激活。
 			return 3 // MA_NOACTIVATE / PA_NOACTIVATE
+		case 0x0007: // WM_SETFOCUS
+			if hwnd == host.hwnd && host.editable() {
+				host.inputFocus = true
+				host.wake()
+			}
 		case 0x0113: // WM_TIMER
 			if hwnd == host.hwnd && wparam == menuFocusTimer {
 				host.checkMenuForeground()

@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	agentConstant "DysonSphereBox/constant/agent"
+	agentConstant "DysonSphereBox/agent/constant"
+	"DysonSphereBox/agent/llm"
+	"DysonSphereBox/agent/localmodel"
+	agentSettings "DysonSphereBox/agent/settings"
 	"DysonSphereBox/core"
-	"DysonSphereBox/helper/agent/llm"
-	"DysonSphereBox/helper/agent/localmodel"
-	agentSettings "DysonSphereBox/helper/agent/settings"
 )
 
 // providerProfiles 读取按厂商保存的连接档案。
@@ -174,8 +174,10 @@ func (s *AgentService) ListModels(req ListModelsRequest) (ModelListDTO, error) {
 // SetModel 只切换当前全局模型并同步当前厂商档案。
 // 使用：主控或会话输入框的模型列表选择调用；边界：要求模型服务和模型名称已配置，不修改 API Key、Base URL 与工具权限，下一次提问使用新模型。
 func (s *AgentService) SetModel(model string) (SettingsDTO, error) {
-	s.configMu.Lock()
-	defer s.configMu.Unlock()
+	if !s.configBusy.CompareAndSwap(false, true) {
+		return SettingsDTO{}, errors.New("正在切换模型或权限，请稍后重试")
+	}
+	defer s.configBusy.Store(false)
 	if core.GLOBAL.DB == nil {
 		return SettingsDTO{}, errors.New("数据库尚未就绪")
 	}

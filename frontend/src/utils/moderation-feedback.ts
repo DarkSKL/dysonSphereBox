@@ -2,7 +2,7 @@
 // 说明：统一处理 Wails 拒绝值、服务包装错误和 WebSocket 房名校验。
 
 export type ModerationRejectKind = 'quality' | 'violation' | ''
-export type ModerationErrorCode = 'MODERATION_PRECHECK_FAILED' | 'MODERATION_KEYWORD_BLOCKED'
+type ModerationErrorCode = 'MODERATION_PRECHECK_FAILED' | 'MODERATION_KEYWORD_BLOCKED'
 
 export interface ModerationFeedback {
   readonly errorCode: ModerationErrorCode
@@ -17,7 +17,7 @@ export interface AuthorReviewFeedback {
   readonly issueTags?: readonly string[]
 }
 
-export function readModerationStrings(value: unknown): readonly string[] {
+function readModerationStrings(value: unknown): readonly string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : []
 }
 
@@ -64,7 +64,7 @@ export function readAuthorReviewFeedback(value?: {rejectKind?: unknown; suggesti
   }
 }
 
-export const MODERATION_ISSUE_TAG_LABELS: Readonly<Record<string, string>> = {
+const MODERATION_ISSUE_TAG_LABELS: Readonly<Record<string, string>> = {
   blank_test: '空白/测试内容',
   missing_description: '缺少说明',
   off_topic: '与分区不符',

@@ -38,7 +38,7 @@ export interface HomeSphereConfig {
   readonly pointerAttract: boolean
 }
 
-export interface StarColorPreset {
+interface StarColorPreset {
   readonly label: string
   readonly color: string
 }
@@ -61,7 +61,7 @@ export const STAR_COLOR_PRESETS: readonly StarColorPreset[] = [
   {label: '脉冲紫星', color: '#b58cff'},
 ]
 
-export const DEFAULT_HOME_SPHERE_CONFIG: Readonly<HomeSphereConfig> = Object.freeze({
+const DEFAULT_HOME_SPHERE_CONFIG: Readonly<HomeSphereConfig> = Object.freeze({
   quality: DEFAULT_PARAMS.quality,
   autoProgress: true,
   manualProgress: DEFAULT_PARAMS.progress,
@@ -103,7 +103,7 @@ function isQuality(value: unknown): value is DysonQuality {
 }
 
 /** 按进度与画质档位计算自动太阳帆粒子数（10%~100%，按 1% 步进防抖重建）。 */
-export function resolveAutoParticleCount(progress: number, quality: DysonQuality): number {
+function resolveAutoParticleCount(progress: number, quality: DysonQuality): number {
   const maxCount = QUALITY_PRESETS[quality].particleCount
   const clamped = Math.min(Math.max(progress, 0), 1)
   const ratio = MIN_PARTICLE_RATIO + (1 - MIN_PARTICLE_RATIO) * clamped
@@ -112,7 +112,7 @@ export function resolveAutoParticleCount(progress: number, quality: DysonQuality
 }
 
 /** 归一化未知配置补丁，确保所有数值、枚举与色值处于渲染引擎合法范围。 */
-export function normalizeHomeSphereConfig(
+function normalizeHomeSphereConfig(
   raw: Partial<Record<keyof HomeSphereConfig, unknown>>,
   base: HomeSphereConfig = DEFAULT_HOME_SPHERE_CONFIG,
 ): HomeSphereConfig {

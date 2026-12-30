@@ -5,7 +5,7 @@ package system
 // 边界：只编排配置写入和必要运行时刷新；具体配置单元持久化由 core.ConfigUnit 负责。
 
 import (
-	agentConstant "DysonSphereBox/constant/agent"
+	agentConstant "DysonSphereBox/agent/constant"
 	"fmt"
 	"strings"
 	"unicode/utf8"

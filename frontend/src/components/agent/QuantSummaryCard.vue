@@ -5,7 +5,7 @@ import type {AgentQuantSummary} from '../../composables/agent/chat-message-model
 
 // =============== 量化摘要交付卡 ===============
 // 说明：把 solve_production 结果中的目标、设备表、原料需求提升为 L1 主卡片。
-// 使用：AgentFinalResult 在用户请求包含量化求解时渲染。
+// 使用：主控回复结果在请求包含量化求解时渲染。
 // 边界：只读展示，不重新计算方案；planId 等内部信息折叠到诊断区。
 const props = defineProps<{
   summary: AgentQuantSummary

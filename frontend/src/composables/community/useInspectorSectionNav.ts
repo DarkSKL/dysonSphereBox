@@ -7,15 +7,15 @@ import {nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch, type Comp
 // 使用：由 StudioResourceInspector 与 ForumEditorInspector 传入滚动容器、锚点清单与目标解析函数。
 // 边界：只操作指定滚动容器自身的 scrollTop，不触发外层画布或窗口滚动；遵循减弱动态偏好与页面动画开关。
 
-export type InspectorAnchorStatus = 'pending' | 'error'
+type InspectorAnchorStatus = 'pending' | 'error'
 
-export interface InspectorAnchorCheckLike {
+interface InspectorAnchorCheckLike {
   readonly key: string
   readonly status: 'ok' | 'pending' | 'error'
   readonly detail?: string
 }
 
-export interface InspectorAnchorStatusPatch {
+interface InspectorAnchorStatusPatch {
   readonly status?: InspectorAnchorStatus
   readonly statusDetail?: string
 }
@@ -57,7 +57,7 @@ export function resolveInspectorAnchorCheck(
   return {}
 }
 
-export interface InspectorScrollOptions {
+interface InspectorScrollOptions {
   /** 可选自定义聚焦元素（如定位子分区内的某个校验字段），未提供时按锚点 key 解析。 */
   readonly targetEl?: HTMLElement | null
   /** 是否在到达目标分区时触发轻微到焦脉冲反馈。 */

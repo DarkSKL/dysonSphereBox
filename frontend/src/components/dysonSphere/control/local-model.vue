@@ -350,18 +350,12 @@ async function activate(): Promise<void> {
   }
 }
 
-.local-status-row,
-.inline-status,
-.embedded-loading {
+.local-status-row {
   display: flex;
   align-items: center;
   gap: 7px;
   flex-wrap: wrap;
   font-size: 12px;
-  color: var(--ds-text-muted);
-}
-
-.local-status-row {
   color: var(--ds-text-secondary);
 }
 

@@ -2902,12 +2902,6 @@ function onSearchInput(event: Event): void {
   opacity: 0.6;
 }
 
-.meta-replies {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .meta-metrics-group {
   display: inline-flex;
   align-items: center;

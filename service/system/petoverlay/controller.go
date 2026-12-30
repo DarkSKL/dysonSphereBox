@@ -32,7 +32,7 @@ type Lifecycle struct {
 
 // Start 职责：在数据库就绪后注册事件并启动协调；使用：App.startup 传入运行上下文和内嵌资源。
 // 边界：按需启动宿主，不新增 Wails 绑定。
-func (p *Lifecycle) Start(ctx context.Context, assets fs.ReadFileFS) {
+func (p *Lifecycle) Start(ctx context.Context, assets fs.ReadFileFS, surface *SurfaceHub) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.stopping || p.controller != nil || ctx == nil || ctx.Err() != nil {
@@ -42,7 +42,7 @@ func (p *Lifecycle) Start(ctx context.Context, assets fs.ReadFileFS) {
 	c := &petOverlayController{
 		ctx: lifetime, cancel: cancel, done: make(chan struct{}),
 		wake: make(chan struct{}, 1), configDB: core.GLOBAL.DB,
-		assets: assets,
+		assets: assets, surface: surface,
 	}
 	c.stopEvents = runtime.EventsOn(ctx, systemConstant.PetCommandEvent, c.onCommand)
 	p.controller = c
@@ -71,6 +71,7 @@ func (p *Lifecycle) Stop() {
 
 // petOverlayController 职责：在单一协程持有协调状态；使用：App 管理生命周期；边界：外部回调只使用收件队列。
 type petOverlayController struct {
+	surface    *SurfaceHub // 应用持有的独立业务通道。
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
@@ -91,8 +92,6 @@ type petOverlayController struct {
 	window petMainWindow
 	policy petOverlayPolicy
 	motion bool
-	// 当前表情只用于同步窗口画面，不写入偏好或布局快照。
-	expression string
 	// receiveState 由首次 sync 开启，避免 Wails 页面装载前投递状态。
 	receiveState bool
 	lastState    petOverlayState
@@ -157,6 +156,7 @@ func (c *petOverlayController) run() {
 		}
 		forceState := c.handlePending(now)
 		c.updateNative(now)
+		c.surface.Visible(c.updates != nil && c.policy.Visible && c.policy.wantVisible() && !c.policy.Passthrough)
 		if !now.Before(c.saveRetryAt) {
 			c.flushSettings(c.ctx)
 		}
@@ -227,7 +227,7 @@ func (c *petOverlayController) updateNative(now time.Time) {
 	options := petwindow.Options{
 		// 收回后结束本轮原生交互，临时隐藏仍允许快捷键唤回。
 		Enabled: visible || p.Hidden, Visible: visible, Independent: p.Independent,
-		Passthrough: p.Passthrough, Size: p.Size, Motion: c.motion, Expression: c.expression,
+		Passthrough: p.Passthrough, Size: p.Size, Motion: c.motion,
 	}
 	if c.nativeExit == nil {
 		if !options.Enabled {
@@ -245,7 +245,7 @@ func (c *petOverlayController) updateNative(now time.Time) {
 		c.awaitingFirstFrame = true
 		c.sendNativeOptions(options)
 		go func() {
-			exited <- petwindow.Run(c.ctx, c.loadPetOverlayHTML, updates, c.onNative)
+			exited <- petwindow.Run(c.ctx, c.loadPetOverlayHTML, updates, c.surface.out, c.onNative)
 		}()
 		return
 	}
@@ -272,6 +272,7 @@ func (c *petOverlayController) sendNativeOptions(options petwindow.Options) {
 // 边界：宿主与数据库分别限时清理，退出时不访问 Wails 窗口，不依赖即将关闭的全局数据库指针。
 // 逻辑流：1. 取消订阅和宿主 => 2. 等待最后的快照回调 => 3. 按独立时限补写未保存内容。
 func (c *petOverlayController) finish() {
+	c.surface.Visible(false)
 	c.cancel()
 	if c.stopEvents != nil {
 		c.stopEvents()

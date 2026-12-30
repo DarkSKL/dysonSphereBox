@@ -1,3 +1,5 @@
+import { watch } from 'vue'
+import { memo, receiveSurface } from './surface'
 import { AGENT_FEEDBACK_STATES, isPetState, type PetState } from '../renderer/catalog'
 import { createPet } from '../renderer'
 import { petSizes } from '../size'
@@ -181,7 +183,7 @@ function scheduleSnapshot(): void {
 function saveSnapshot(): void {
   window.clearTimeout(snapshotTimer)
   snapshotTimer = undefined
-  const value = writeSnapshot(layout.position, layout.tool, layout.sizes)
+  const value = writeSnapshot(layout.position, layout.tool, layout.sizes, memo.value)
   if (lastSnapshot === value) return
   lastSnapshot = value
   sendAction('snapshot', value)
@@ -198,7 +200,7 @@ function showRing(next: boolean, keyboard = false): void {
     pet.setState('idle')
   } else {
     pet.setExcitation(false)
-    if (layout.tool === null || taskLocked) pet.setState(expression)
+    pet.setState(expression)
   }
   if (returnFocus) focusPet()
   petButton.setAttribute('aria-expanded', String(open))
@@ -322,7 +324,7 @@ const pointer = bindOrbPointer(petButton, anchor, {
     if (!dragFace) return
     window.clearTimeout(restingFaceTimer)
     dragFace = undefined
-    pet.setState(taskLocked || layout.tool === null ? expression : 'idle')
+    pet.setState(expression)
   },
   animated: () => !!state?.animated,
   shake() {
@@ -398,6 +400,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault()
     return
   }
+  if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) return
   const step = keySteps[event.key]
   if (!step || pointer.active || shell.resizing || open || !management.hidden || event.altKey || event.ctrlKey || event.metaKey) return
   if (event.shiftKey && shellRoot.contains(document.activeElement)) {
@@ -432,6 +435,17 @@ window.addEventListener('blur', () => {
 
 // =============== 接收宿主状态 ===============
 // 首次消息只还原快照。随后应用宿主设定并停止不可交互节点的动画与命中采样。
+// 实时表情通过专用批次到达，不能被随后到达的布局、显隐或大小选项覆盖。
+function applyExpression(value: string): void {
+  const incoming = isPetState(value) ? value : null
+  if (incoming === expression) return
+  expression = incoming
+  taskLocked = expression !== null && taskFeedback.has(expression)
+  if (taskLocked) { pointer.cancel(); menu.close(); showRing(false); pet.clearGaze() }
+  petButton.inert = !state?.interactive || taskLocked
+  if (!dragFace && !open) pet.setState(expression)
+}
+
 function receive(next: HostState): void {
   const previous = state
   // 未知或缺失的档位回到中档，菜单勾选和显示尺寸必须一致。
@@ -447,23 +461,8 @@ function receive(next: HostState): void {
       x: first.left + (first.right - first.left) * defaultPosition.x,
       y: first.top + (first.bottom - first.top) * defaultPosition.y,
     })
+    memo.value = layout.memo ?? ''
     if (layout.tool !== null) pet.setState('idle')
-  }
-  // 轮盘和工具卡片保留指针引导，关闭后恢复主窗最新表情。
-  const incoming = isPetState(next.expression) ? next.expression : null
-  if (incoming !== expression) {
-    const wasLocked = taskLocked
-    expression = incoming
-    taskLocked = expression !== null && taskFeedback.has(expression)
-    if (taskLocked) {
-      pointer.cancel()
-      menu.close()
-      showRing(false)
-      pet.clearGaze()
-      pet.setState(expression)
-    } else if (!dragFace && (wasLocked || (!open && layout.tool === null))) {
-      pet.setState(expression)
-    }
   }
   const canInteract = next.visible && !next.passthrough
   const animated = canInteract && next.motion
@@ -526,7 +525,11 @@ viewport.observe(field)
 
 // 宿主只能在穿透状态取一帧球面，不暴露画布、卡片内容或整页截图。
 const disconnect = connect(receive, (width, height) =>
-  state?.visible && !state.interactive ? captureOrb(canvas, petButton, width, height) : null)
+  state?.visible && !state.interactive ? captureOrb(canvas, petButton, width, height) : null,
+  batch => { if (state?.interactive) receiveSurface(batch, applyExpression) })
+
+// 便签属于本地布局偏好。问答、遥测和黑板绝不进入布局快照。
+const unwatchMemo = watch(memo, scheduleSnapshot)
 
 window.addEventListener('pagehide', event => {
   if (event.persisted) return
@@ -534,6 +537,7 @@ window.addEventListener('pagehide', event => {
   shell.cancelResize()
   if (snapshotTimer !== undefined) saveSnapshot()
   disconnect()
+  unwatchMemo()
   viewport.disconnect()
   window.clearTimeout(snapshotTimer)
   regions.destroy()

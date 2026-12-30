@@ -1,15 +1,15 @@
 package agent
 
 // 文件职责：加载开发/服务端专用高级隐藏配置并计算工具可见性签名。
-// 使用：注册表过滤、统一权限网关、PromptBuilder 与 ensureHost 构建前调用。
+// 使用：注册表过滤、统一权限网关、PromptBuilder 与 插件装配 构建前调用。
 // 边界：不提供前端读写接口，不接受模型或用户输入；配置文件异常时由调用方按失败关闭处理，不自动授予工具权限。
 
 import (
+	boxtools "DysonSphereBox/agent/tools"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -33,7 +33,7 @@ type visibilitySnapshot struct {
 
 // isHidden 判断给定工具是否被高级隐藏。
 // 使用：注册名过滤、网关隐藏校验与提示词构建；边界：工具组隐藏优先覆盖组内所有工具，代码级与配置级隐藏均生效。
-func (snapshot visibilitySnapshot) isHidden(spec toolSpec) bool {
+func (snapshot visibilitySnapshot) isHidden(spec boxtools.ToolSpec) bool {
 	if spec.Hidden {
 		return true
 	}
@@ -45,7 +45,7 @@ func (snapshot visibilitySnapshot) isHidden(spec toolSpec) bool {
 
 // hiddenReason 返回工具被隐藏的来源说明。
 // 使用：审计日志内部原因字段；边界：不返回给模型或前端。
-func (snapshot visibilitySnapshot) hiddenReason(spec toolSpec) string {
+func (snapshot visibilitySnapshot) hiddenReason(spec boxtools.ToolSpec) string {
 	switch {
 	case spec.Hidden:
 		return "code_hidden"
@@ -58,12 +58,8 @@ func (snapshot visibilitySnapshot) hiddenReason(spec toolSpec) string {
 	}
 }
 
-// visibilityPath 返回高级隐藏配置文件路径。
-// 使用：loadVisibilitySnapshot；边界：测试可通过 AgentService.visibilityFileOverride 指定独立路径；生产环境优先环境变量，其次可执行文件同目录。
-func (s *AgentService) visibilityPath() string {
-	if value := strings.TrimSpace(s.visibilityFileOverride); value != "" {
-		return value
-	}
+// visibilityPath 职责：定位高级隐藏配置。使用：优先使用环境变量，其次读取可执行文件同目录配置。边界：无法定位时返回空路径。
+func (*AgentService) visibilityPath() string {
 	if value := strings.TrimSpace(os.Getenv("DSBOX_AGENT_VISIBILITY_FILE")); value != "" {
 		return value
 	}
@@ -110,33 +106,4 @@ func (s *AgentService) loadVisibilitySnapshot() (visibilitySnapshot, error) {
 		}
 	}
 	return snapshot, nil
-}
-
-// visibilitySignature 计算当前隐藏配置与可见工具集合的稳定签名。
-// 使用：ensureHost 判断是否需要重建 Host 与工具定义缓存；边界：仅反映可见性，不包含普通执行权限，普通权限关闭不触发 Host 重建。
-func (s *AgentService) visibilitySignature() (string, error) {
-	snapshot, err := s.loadVisibilitySnapshot()
-	if err != nil {
-		return "", err
-	}
-	specs := s.allToolSpecs()
-	visibleNames := make([]string, 0, len(specs))
-	hiddenGroups := make([]string, 0, len(snapshot.hiddenGroups))
-	hiddenTools := make([]string, 0, len(snapshot.hiddenTools))
-	for name := range snapshot.hiddenGroups {
-		hiddenGroups = append(hiddenGroups, name)
-	}
-	for name := range snapshot.hiddenTools {
-		hiddenTools = append(hiddenTools, name)
-	}
-	sort.Strings(hiddenGroups)
-	sort.Strings(hiddenTools)
-	for _, spec := range specs {
-		if snapshot.isHidden(spec) {
-			continue
-		}
-		visibleNames = append(visibleNames, spec.Name)
-	}
-	sort.Strings(visibleNames)
-	return strings.Join(visibleNames, ",") + "|g:" + strings.Join(hiddenGroups, ",") + "|t:" + strings.Join(hiddenTools, ","), nil
 }

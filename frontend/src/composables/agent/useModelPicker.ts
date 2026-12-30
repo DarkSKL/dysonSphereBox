@@ -9,7 +9,7 @@ import {useAccountAIQuota} from './useAccountAIQuota'
 
 // =============== 模型选择条目定义 ===============
 // 说明：只保存模型身份与展示元数据，不缓存密钥；账号多模型优先采用服务端开放清单，兼容旧版单模型回退。
-export interface ModelPickerChoice {
+interface ModelPickerChoice {
   display: string
   description?: string
   badge?: string
@@ -29,7 +29,7 @@ export interface ModelPickerChoice {
   profile: AgentProviderProfile
 }
 
-export interface ModelPickerGroup {
+interface ModelPickerGroup {
   key: string
   label: string
   builtin?: boolean

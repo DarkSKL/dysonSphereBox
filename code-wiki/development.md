@@ -37,13 +37,14 @@ wails doctor
 | 前端依赖安装 | `frontend`：`npm install` |
 | Go 绑定的服务、方法或 DTO 变更 | 根目录：`wails generate module`；随后检查 `frontend/wailsjs` 的差异，并运行前端构建和 Go 检查 |
 | 前端生产构建与类型检查 | `frontend`：`npm run build`；开发期也可 `npm run typecheck` |
-| Go 编译 / 测试 | 根目录：`go build ./...` / `go test ./...`。干净检出的默认构建依赖嵌入目录 `frontend/dist`，先构建前端 |
-| AI 工具契约 | 根目录：`go generate ./service/agent`，然后 `go test ./service/agent ./cmd/mcpgen` |
-| 种子 WASM 打包检查 | `frontend`：`node --test tools/seed/verify-package.test.mjs` |
+| Go 编译与静态检查 | 在根目录运行 `go mod tidy -diff`、`go vet ./...` 和 `go build ./...`。干净检出时先构建前端以提供嵌入目录 |
+| AI 工具契约 | 在根目录连续执行两次 `go generate ./agent/tools`，核对生成结果稳定、工具声明和适配器一一对应 |
+| 游戏桥与双视图 | 参照[现场核验](game-automation-design.md#现场核验)检查特性协商、动态目录、位置切换和审批状态 |
+| 聊天增量 | 切换会话、取消运行和重新聚焦外窗，核对末帧、序号与快照回补 |
 | 查看生产蓝图工作流的配置 Schema | 根目录：`go run ./cmd/blueprint-workflow-schema`；默认输出到标准输出，`-out` 可指定已有目录内的文件 |
 | 静态预览生产前端 | `frontend`：`npm run preview`；桌面功能仍在 Wails 宿主验证 |
 
-[`build-runner.mjs`](../frontend/tools/build-runner.mjs) 依次校验种子预构建包与许可、同步星纪快照、构建 Vite 产物、校验输出种子资源，再用本次构建生成的声明运行 TypeScript 检查。星纪同步在上游不可用时可沿用已有快照。Go 测试覆盖 MCP 生成、AI 会话和任务、图鉴、种子桥、日志与缩放等现有逻辑；文件拖放、窗口表现、游戏写入与联机仍需按场景验证桌面端。
+[`build-runner.mjs`](../frontend/tools/build-runner.mjs) 依次同步星纪快照、构建主窗和独立悬浮页，再用本次构建生成的声明运行 TypeScript 检查。星纪同步在上游不可用时可沿用已有快照。编译和静态检查不覆盖桌面交互。文件拖放、窗口表现、游戏写入与联机需要按场景验证。
 
 ## 本地打包和发布
 
@@ -53,7 +54,7 @@ wails doctor
 .\deploy\build.bat v1.2.3 balanced
 ```
 
-示例版本应替换为本次版本。[`deploy/build.bat`](../deploy/build.bat) 会先生成 MCP 工具注册表，再构建 `windows/amd64` 和 `windows/arm64`，可选 `quality`、`balanced`、`compact` 模型压缩档位，并通过 `-X DysonSphereBox/core.Version=…` 注入应用版本。[`package-release.ps1`](../deploy/package-release.ps1) 将产物归档到 `deploy/release/<版本>/<档位>/`，两个架构的更新 ZIP 和 `checksums.txt` 用于对应版本的 GitHub/Gitee Release。当前版本默认值与注入点在 [`core/version.go`](../core/version.go)；安装包属性另见 [`wails.json`](../wails.json) 与 [`build/windows`](../build/windows/)。
+示例版本应替换为本次版本。[`deploy/build.bat`](../deploy/build.bat) 会先生成盒子工具的 Go 调用表，再构建 `windows/amd64` 和 `windows/arm64`，可选 `quality`、`balanced`、`compact` 模型压缩档位，并通过 `-X DysonSphereBox/core.Version=…` 注入应用版本。[`package-release.ps1`](../deploy/package-release.ps1) 将产物归档到 `deploy/release/<版本>/<档位>/`，两个架构的更新 ZIP 和 `checksums.txt` 用于对应版本的 GitHub/Gitee Release。当前版本默认值与注入点在 [`core/version.go`](../core/version.go)；安装包属性另见 [`wails.json`](../wails.json) 与 [`build/windows`](../build/windows/)。
 
 ## 配置从哪里生效
 
@@ -74,5 +75,5 @@ wails doctor
 | 目录已选中但仍无法安装 | 核对是否有 `DSPGAME.exe`、配置是否已写入、当前任务许可和根身份是否变化；资源路径若显示 `NeedConfirm`，先确认写入根 |
 | 模组失败或重启后状态不同 | 对照任务、稳定登记、文件恢复日志、当前磁盘证据；按[恢复章节](game-workflows.md)核对处理范围 |
 | 预览正常、生成却报方案过期 | 重新量化，使用本次 `Solve` 返回的方案 ID 和快照；每次生成给新 `taskId` |
-| 种子包校验失败 | 对照预构建文件、`manifest.json`、许可材料和输出 WASM 是否匹配；一次更新须保持整套产物一致 |
+| 游戏桥无读数或工具缺失 | 依次检查进程、桥接程序、端点冲突、协商特性、目录修订号、插件开关及当前进档 |
 | 想找错误所在阶段 | 查看日志页或 EXE 同级 `logs/`，按操作关联号、会话、来源和命名空间定位；日志页也可导出脱敏诊断包 |

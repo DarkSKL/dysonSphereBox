@@ -5,7 +5,7 @@ description: Project-level coding, architecture, and release-writing rules for t
 
 # DysonSphereBox Project
 
-Use this skill for work inside `D:\Workspace\DysonSphere\DysonSphereBox`.
+Use this skill for work inside `D:\Workspace\DysonSphere\DysonSphereBox\develop\client`.
 
 This skill is mandatory project policy. When editing this repository, follow these rules strictly unless the user explicitly asks for an exception.
 
@@ -20,9 +20,11 @@ Before editing, inspect the relevant local files instead of assuming current sta
 - Root Wails files: `main.go`, `app.go`, `wails.json`, `go.mod`.
 - Frontend config: `frontend/package.json`, `frontend/vite.config.ts`, `frontend/tsconfig.json`, `frontend/tailwind.config.cjs`, `frontend/postcss.config.cjs`.
 - Frontend entry and shell: `frontend/src/main.ts`, `frontend/src/App.vue`, `frontend/src/router.ts`, `frontend/src/style.scss`.
-- Existing directories: `frontend/src/pages`, `frontend/src/layouts`, `frontend/src/components`, `frontend/src/types`, `frontend/wailsjs`.
+- Existing directories: `agent`, `service`, `helper`, `frontend/src/pages`, `frontend/src/layouts`, `frontend/src/components`, `frontend/src/types`, `frontend/wailsjs`.
 
 Read `references/project-standards.md` when implementing or reviewing non-trivial changes.
+
+Before creating, changing, or reviewing anything under `agent/`, `service/agent/`, `helper/gamebridge/`, `cmd/mcpgen/`, `service/system/petoverlay/`, `helper/system/petwindow/`, or the unified AI control / floating-pet UI, read [Agent 与游戏桥架构规范](references/agent-architecture.md). It defines the unified `agent/` directory DAG, Harness microkernel and plugin entry contract, `agent/toolkit` typed adapters, game bridge integration and 4-stage permission rules, memory-first hot sessions, and dual-view `SurfaceHub` protocol.
 
 Before creating, changing, or reviewing frontend typography, UI layout, controls, theme colors, or visual states, read [界面视觉规范](references/ui-visual-standards.md). It defines the project's font roles, day/night palette, token ownership, and UI verification requirements. Use current source to verify token values and asset paths.
 
@@ -39,7 +41,7 @@ Use the libraries already installed in this project:
 - SQLite is the local database. Open it through `core.GLOBAL.DB`; prefer the pure-Go SQLite driver already configured for this project.
 - Use `gorm.io/datatypes` for JSON columns, especially `datatypes.JSON`.
 - Vue 3 with Composition API and TypeScript.
-- Vite 3 for frontend build/dev.
+- Vite 8 for frontend build/dev.
 - Naive UI for UI components. The user may call it `Native-UI`; treat that as `naive-ui` unless the package actually changes.
 - `unplugin-vue-components` with `NaiveUiResolver` for automatic Naive UI component imports.
 - Vue Router 4 and `unplugin-vue-router` for file-based auto-routes in `frontend/src/pages`.
@@ -61,13 +63,14 @@ Separate files by responsibility. Do not put unrelated layout, page, service, ty
 - Frontend route setup belongs in `frontend/src/router.ts`.
 - Global styles and Tailwind directives belong in `frontend/src/style.scss`.
 - Wails generated files under `frontend/wailsjs` are generated output. Do not hand edit them.
-- Go methods exposed to frontend must be exported methods on a bound struct, usually `App` in `app.go`.
+- Go methods exposed to frontend must be exported methods on a bound struct: registered service structs aggregated in `service/enter.go`, or desktop lifecycle methods on `App` in `app.go`.
 - Backend global initialization belongs in `core`; keep it small and focused on application-wide infrastructure such as database lifecycle.
-- GORM models belong under `model/<domain>`. Each domain must expose an `enter.go` with `RegisterModels() []interface{}`.
-- The root `model/enter.go` is the only place that aggregates domain model groups. `core` must call `model.RegisterModels()` instead of importing domain model packages directly.
-- Services belong under `service/<domain>` and are the core backend business layer. Each service domain must expose an `enter.go` that registers Wails-bound service structs.
+- GORM models belong under `model/<domain>` (and `agent/model` for the unified Agent subsystem). Each domain must expose an `enter.go` with `RegisterModels() []interface{}`.
+- The root `model/enter.go` is the only place that aggregates domain model groups (including `agent/model`). `core` must call `model.RegisterModels()` instead of importing domain model packages directly.
+- The AI Agent subsystem lives under the top-level `agent/` directory (`constant/`, `model/`, `api/`, `harness/`, `plugins/`, `toolkit/`, `tools/<domain>/`, `llm/`, `runtime/`, `store/`, `settings/`, `tasks/`, `audit/`, `accountai/`, `dsh/`, `localmodel/`). Do not scatter new agent constants, models, APIs, plugins, or tool adapters back into `constant/agent`, `model/agent`, `apiDefinition/agent*`, `helper/agent`, or flat `service/agent/tools_*.go` files.
+- Services belong under `service/<domain>` and are the core backend business layer. Each service domain must expose an `enter.go` that registers Wails-bound service structs. Keep `service/agent/` as a thin Wails facade over `agent/`.
 - Helpers belong under `helper/` and only assist services with reusable implementation details. Helpers must not replace services as the owner of business workflows.
-- All backend directories must also follow single-responsibility directory structure, not only `helper/<domain>`. When any directory under `apiDefinition/`, `constant/`, `core/`, `model/`, `service/`, `helper/`, or `utils/` accumulates many files or clearly contains multiple concerns, split it into concern subdirectories instead of leaving a wide flat folder. Examples: `helper/modDependence/audit/`, `helper/modDependence/installer/`, `service/modDependence/marketplace/`, `apiDefinition/modDependence/thunderstore/`, `model/modDependence/installed/`, `constant/modDependence/install/`, or `utils/path/` when those concerns grow enough to justify a package boundary.
+- All backend directories must also follow single-responsibility directory structure, not only `helper/<domain>`. When any directory under `agent/`, `apiDefinition/`, `constant/`, `core/`, `model/`, `service/`, `helper/`, or `utils/` accumulates many files or clearly contains multiple concerns, split it into concern subdirectories instead of leaving a wide flat folder. Examples: `agent/plugins/<name>/`, `agent/tools/<domain>/`, `helper/modDependence/audit/`, `helper/modDependence/installer/`, `service/modDependence/marketplace/`, `apiDefinition/modDependence/thunderstore/`, `model/modDependence/installed/`, `constant/modDependence/install/`, or `utils/path/` when those concerns grow enough to justify a package boundary.
 - A backend subdirectory must have one responsibility and one reason to change. For example, `helper/modDependence/audit/` may contain only operation-log builders and audit event helpers; it must not contain installer file-copy logic, marketplace HTTP queries, BepInEx archive extraction, or headless process control. The same rule applies everywhere: `service/.../installer/` owns installer orchestration methods, `apiDefinition/.../thunderstore/` owns Thunderstore contracts, and `model/.../installed/` owns installed-record persistence models. If a concern grows again inside a subdirectory, split it one level deeper instead of creating broad catch-all files.
 - Reusable utility functions belong under `utils/`. Do not hide general helpers inside `core`, `service`, `model`, or frontend code.
 - Service-specific helper functions and helper objects belong under `helper/`. Do not place free helper functions in service files.
@@ -78,44 +81,85 @@ Separate files by responsibility. Do not put unrelated layout, page, service, ty
 Keep these backend root directories as the stable project architecture. Subdirectories may expand by domain or workflow, but the root responsibility must not drift:
 
 ```text
+agent/           # 独立智能体子系统（常量、模型、契约、Harness 微内核、插件、适配器、分域工具、运行时）
 apiDefinition/   # 外部 API 契约层
 constant/        # 全局常量与枚举层
 core/            # 基础设施层
-model/           # 数据库模型层
-service/         # 核心业务层
-helper/          # 业务辅助层
+model/           # 数据库模型层（及全局 AutoMigrate 聚合入口）
+service/         # 核心业务层（Wails 绑定门面与业务编排）
+helper/          # 业务辅助层（含应用级共享常驻游戏桥 helper/gamebridge）
 utils/           # 通用工具层
 ```
 
+- `agent/` owns the cohesive AI Agent subsystem: `constant/`, `model/`, `api/`, `harness/` (pure-Go microkernel), `plugins/` (isolated per-directory plugins assembled solely via `agent/plugins/enter.go`), `toolkit/` (generic typed adapters), `tools/<domain>/` (domain-partitioned box tool adapters + generated `zz_tools.gen.go`), and agent runtime/LLM/store/tasks/audit/localmodel packages. Follow the strict internal DAG in [Agent 与游戏桥架构规范](references/agent-architecture.md).
 - `apiDefinition/` describes external API contracts only. Put API paths, request parameters, third-party response DTOs, and URL builders here. Do not send HTTP requests, read databases, or make business decisions here.
 - API paths must be defined in `apiDefinition/` as documented constants, never inside `service/` or `helper/`. Static paths should follow the documented constant style shown by `APIURLPackageList` and `APIURLDownloadRecord`: the constant only stores a relative path, and its Chinese comment explains `职责`、`使用`、`边界`. Dynamic path parameters must be expressed in the path template as `/api/{{UserID}}/{{TestID}}`; callers should pass a struct or struct pointer to the shared `utils.ResolveAPIPath` helper, which replaces exported fields with matching placeholder names through reflection. Query strings, request timing, error policy, and HTTP execution stay in service/helper workflows, not in API constants.
 - `constant/` contains stable constants, enum-like values, event names, state names, source names, and shared keys. Use it to avoid duplicated magic strings in service, helper, model, and frontend-facing DTO code.
 - `core/` owns application infrastructure initialization only: database lifecycle, HTTP client construction, global runtime context, configuration units, infrastructure paths, and version metadata. Do not place Mod installation, marketplace queries, logging workflows, or other business behavior here.
-- `model/` contains GORM persistence models and model registration only. Do not place third-party API responses, frontend DTOs, DTO conversion, or service behavior in model packages.
-- `service/` is the core business owner. Put input validation, workflow orchestration, transaction boundaries, state transitions, calls into helper/model/core, and the decision of when to record operation logs here. Wails-bound business methods should be service methods.
-- `helper/` assists services with implementation details. It may contain file operations, archive extraction, path resolution, database query helpers, DTO conversion helpers, log builders, progress event helpers, and validation helpers. Helpers must not own complete business use cases.
-- `utils/` contains pure, reusable, dependency-light utilities. Prefer standard library dependencies only. Do not import `core`, `model`, `service`, or `helper` from `utils`.
+- `model/` contains GORM persistence models and model registration only (`model/enter.go` also aggregates `agent/model`). Do not place third-party API responses, frontend DTOs, DTO conversion, or service behavior in model packages.
+- `service/` is the core business owner. Put input validation, workflow orchestration, transaction boundaries, state transitions, calls into helper/model/core, and the decision of when to record operation logs here. Wails-bound business methods should be service methods. `service/agent/` stays a thin Wails facade over `agent/`.
+- `helper/` assists services with implementation details. It may contain file operations, archive extraction, path resolution, database query helpers, DTO conversion helpers, log builders, progress event helpers, validation helpers, and cross-service infrastructure such as `helper/gamebridge/` and `helper/system/petwindow/`. Helpers must not own complete business use cases.
+- `utils/` contains pure, reusable, dependency-light utilities. Prefer standard library dependencies only. Do not import `core`, `model`, `service`, `helper`, or `agent` from `utils`.
 
 Use this dependency direction unless a task explicitly redesigns the architecture:
 
 ```text
-service  -> helper / model / core / apiDefinition / constant / utils
-helper   -> model / core / apiDefinition / constant / utils
-core     -> model / constant / utils
-model    -> constant
-utils    -> standard library first; no business package dependencies
-constant -> no business package dependencies
+service/agent -> agent/* / helper / core / constant / utils
+agent/tools/* -> service/<domain> / agent/toolkit / agent/harness / agent/tasks / agent/constant / core / apiDefinition / helper / utils  (NEVER service/agent)
+agent/plugins -> agent/harness / agent/constant / helper/gamebridge (gamebridge plugin only)  (NEVER service/*, agent/tools/*, or sibling plugins)
+agent/toolkit -> stdlib / agent/harness
+agent/harness -> stdlib / agent/constant / jsonschema/v6
+service       -> helper / model / core / apiDefinition / constant / utils
+helper        -> model / core / apiDefinition / constant / utils (plus helper/system/logging -> agent/constant only)
+core          -> model / constant / utils
+model         -> constant (and model/enter.go -> agent/model)
+utils         -> standard library first; no business package dependencies
+constant      -> no business package dependencies
 ```
 
 Reference backend subdirectory design for new or refactored code. This is an architecture example, not a mandatory file checklist. Use it to guide naming, responsibility boundaries, and future expansion; when implementing a concrete feature, keep only the subdirectories and files that the current domain genuinely needs.
 
 ```text
+agent/
+  constant/
+  model/
+  api/
+    local/
+    agentai/
+  harness/
+  plugins/
+    enter.go
+    boxtools/
+    gamebridge/
+    coordinator/
+    companion/
+  toolkit/
+  tools/
+    enter.go
+    metadata.go
+    generate.go
+    zz_tools.gen.go
+    encyclopedia/
+    system/
+    environment/
+    mod/
+    multiplayer/
+    community/
+    blueprint/
+    seed/
+  llm/
+  runtime/
+  store/
+  settings/
+  tasks/
+  audit/
+  accountai/
+  dsh/
+  localmodel/
+
 apiDefinition/
   modDependence/
-    official_api.go
     thunderstore_api.go
-    download_api.go
-    official_dto.go
     thunderstore_dto.go
   system/
     update_api.go
@@ -130,6 +174,7 @@ constant/
   system/
     config.go
     log.go
+    game_bridge.go
     update.go
 
 core/
@@ -141,7 +186,7 @@ core/
   runtime.go
 
 model/
-  enter.go
+  enter.go               # 聚合 system / modDependence / agent/model
   system/
     enter.go
     config.go
@@ -157,89 +202,48 @@ model/
 
 service/
   enter.go
+  agent/                 # 薄 Wails 绑定门面，不含 tools_*.go 胶水
+    enter.go
+    service.go
   system/
     enter.go
     configuration_service.go
     environment_service.go
+    game_bridge.go
     log_service.go
     update_service.go
     startup_service.go
+    petoverlay/
     dto.go
     errors.go
   modDependence/
     enter.go
-    marketplace_service.go
-    installer_service.go
-    bep_in_ex_service.go
-    headless_service.go
+    marketplace.go
+    installer.go
+    bep_in_ex.go
+    headless.go
     dto.go
     errors.go
-    marketplace/
-      provider.go
-      official_provider.go
-      thunderstore_provider.go
-      manual_provider.go
-    installer/
-      remote_install.go
-      legacy_install.go
-      uninstall.go
-      conflict.go
-      session.go
-      progress.go
-      artifact.go
-      result.go
 
 helper/
+  gamebridge/            # 应用级唯一常驻游戏桥接入管理器
   system/
     audit.go
     log_builder.go
     config_reflection.go
+    petwindow/
   modDependence/
     audit/
-      bep_in_ex.go
-      headless.go
-      install.go
     store/
-      package_store.go
-      component_store.go
-      file_store.go
-      cache_store.go
-      install_session_store.go
     installer/
-      remote_install.go
-      legacy_install.go
-      uninstall.go
-      conflict.go
-      session.go
-      progress.go
+    engine/
     artifact/
-      resolver.go
-      layout.go
-      validator.go
     marketplace/
-      provider.go
-      official.go
-      thunderstore.go
     file/
-      copy.go
-      backup.go
-      cleanup.go
     archive/
-      zip.go
-      extract.go
     bepInEx/
-      install.go
-      uninstall.go
-      status.go
-      config.go
     headless/
-      environment.go
-      process.go
-      settings.go
-      network.go
     progress/
-      event.go
-      snapshot.go
   updater/
     gitee_source.go
     release_validator.go
@@ -276,7 +280,8 @@ Keep code modular and readable:
 - Prefer flat UI with fewer cards, very small radii, subtle borders, and clear full-width sections. Avoid card-heavy pages and nested cards.
 - Add comments only for non-obvious module boundaries, business rules, Wails bridge behavior, or complex layout decisions.
 - Avoid obvious comments such as "set value" or "render button".
-- Use named, focused files. Split files before they become mixed-purpose.
+- Use named, focused files. Split files before they become mixed-purpose. Keep newly written or refactored production Go files at **≤ 350 lines** (core state machines ≤ 450 lines).
+- Maintain zero dead code, zero empty directories, and zero test-only struct fields or private test hooks in production code. After major phase verification passes, clean up temporary test scripts, redundant `*_test` files, and unused fixtures per workspace policy so the repository stays lean and maintainable.
 - Design code for reasonable reuse and ease of use. Public service methods, helper functions, utilities, DTOs, and constants should have clear names, narrow responsibilities, predictable inputs and outputs, and extension points that support likely future features without over-engineering the current task.
 - Prefer general, composable helpers over one-off local implementations when the behavior is not tied to a single function. Keep the call site easy to read, and avoid hiding important business decisions behind overly generic helpers.
 
@@ -331,29 +336,29 @@ func (model *EnvironmentService) LoadOrInitDysonSphereExe() (dirPath string, err
 
 ### AI-Operable Features and MCP Tool Registration Comments
 
-Any capability that the built-in AI assistant may operate through MCP must be declared with `@MCP:*` annotation comments directly above its business function in `service/environment`, `service/factory`, `service/forum`, `service/modDependence`, `service/multiplayer`, or `service/system`. The annotations are the single source of truth for tool metadata and input Schema. Never place `@MCP:*` annotations in `service/agent`, never maintain a manual tool list in `tools.go`, and never hand edit the generated `service/agent/zz_mcp_tools.gen.go`; regenerate it with `go generate ./service/agent` and commit the generated file. See `docs/添加MCP工具说明.md` for the full tool addition, permission-domain, and settings-switch workflow.
+Box tool contracts live in `@MCP:*` annotations directly above their business functions in the service packages listed in `agent/tools/generate.go`. Their metadata and input Schema come from these annotations. Keep tool annotations out of `agent/tools` and `service/agent`. Regenerate `agent/tools/zz_tools.gen.go` with `go generate ./agent/tools`. Never hand edit generated files or maintain parallel manual tool lists. Game capabilities come from the live Bridge catalog. See `docs/添加MCP工具说明.md` for the workflow.
 
-- Complex tools keep a handwritten handler as an unexported method on `*AgentService` with the exact signature `func (s *AgentService) toolXxx(ctx context.Context, args json.RawMessage) (any, error)`, linked by `@MCP:handler toolXxx`. Do not expose MCP handlers as exported methods or Wails bindings. Every `tool*` handler must be bound by exactly one business contract, and every contract that declares a handler must reference an existing handler with a valid signature.
-- Simple zero-input read-only queries may omit `@MCP:handler`; `cmd/mcpgen` then generates a direct-call closure for an exported business method with no parameters or a free business function whose first parameter is the service pointer and returns `(toolReadyResult, error)`. The generated closure decodes empty arguments, checks `AgentService.Deps` for nil, and returns the business result unchanged. Parameterized, aggregated, truncated, redacted, async or stateful tools must keep a handwritten handler.
+- Complex box tools use a factory with signature `func (s Tools) ToolXxx() toolkit.Handler` in `agent/tools/<domain>`. The service annotation remains `@MCP:handler toolXxx`. Every factory must bind exactly one contract. Register its domain dependencies in `agent/tools/enter.go` and keep handlers off Wails bindings.
+- Simple zero-input read-only queries may omit `@MCP:handler`; `cmd/mcpgen` then generates a direct-call closure for an exported business method with no parameters or a free business function whose first parameter is the service pointer and returns `(toolReadyResult, error)`. The generated closure decodes empty arguments, checks the corresponding `agent/tools.Dependencies` service for nil, and returns the business result unchanged. Parameterized, aggregated, truncated, redacted, async or stateful tools must keep a handwritten handler.
 - Place the annotations in the same comment group immediately above the business `func` declaration, alongside the existing Chinese `职责`、`使用`、`边界` documentation.
 - Required tags:
   - `@MCP:tool`: marks the business function as an MCP tool contract.
   - `@MCP:name`: stable external name in snake_case (`^[a-z][a-z0-9_]*$`); must be unique. Keep existing names when moving code.
+  - `@MCP:displayName` and `@MCP:prompt` supply the readable name and the tool's instructions.
   - `@MCP:description`: Chinese description of what the tool does and its important boundaries or side effects; never include secrets, tokens, or user data.
   - `@MCP:domain`: permission domain, one of `read`, `community`, `mod`, `blueprint`, `multiplayer`.
   - `@MCP:group`: business group for on-demand tool loading, one of `mod`, `blueprint`, `multiplayer`, `community`, `seed`, `encyclopedia`, `system`; required, validated by `cmd/mcpgen`, and independent from the permission `domain`.
   - `@MCP:access`: `read` or `write`. `read` requires `@MCP:domain read` or `@MCP:domain community`; `write` requires a non-`read` domain.
   - `@MCP:destructive`: required for write tools (`true` or `false`); read tools may omit it or set `false` only.
-  - `@MCP:handler`: unexported `*AgentService` handler method name that implements the tool; optional only for simple zero-input read-only direct-call queries.
+  - `@MCP:handler` names the adapter using its stable `toolXxx` key. Only simple zero-input read-only direct-call queries may omit it.
 - Input Schema tags:
   - `@MCP:param <jsonName> <JSON Schema fragment>` declares one input property and may be repeated.
   - `@MCP:required a,b` declares required properties; every name must have a matching `@MCP:param`.
   - `@MCP:schema <JSON object>` declares the complete Schema and cannot be combined with `param` or `required`.
   - Tools without parameters generate an empty object Schema with `additionalProperties: false`.
-- Keep the generated JSON Schema consistent with the handler's `agentToolkit.Decode` validation and default/range checks. Schemas only guide the model; handlers remain responsible for rejecting unknown fields and invalid values.
-- Write tools must still enforce `allowDomain` permission inside the handler (unless a shared wrapper explicitly owns that check) and must return Chinese error strings.
-- After adding or editing annotations, run `go generate ./service/agent` and then `go test ./service/agent ./cmd/mcpgen`. Do not silence, skip, or hand patch a generation failure.
-- `service/agent/testdata/mcp_tools_baseline.json` is a hand-maintained regression baseline snapshot, not written by `cmd/mcpgen`. When tool metadata or fields change, manually sync that JSON and the `baselineTool` struct/comparison in `service/agent/tools_generated_test.go` (including `group`).
+- Keep the generated JSON Schema consistent with the adapter's `toolkit.Adapt` or `toolkit.AdaptEmpty` validation (`agent/toolkit/validate.go`) and bounded output projection (`agent/toolkit/projection.go`). Schemas only guide the model; handlers remain responsible for rejecting unknown fields and invalid values.
+- Write tools must still enforce write-domain permission via `toolkit.Authorized` (`AdaptOptions.BeforeDecode`) and must return Chinese error strings.
+- After adding or editing annotations or adapters, run `go generate ./agent/tools`, `go vet ./...`, and `go build ./...`. Do not silence, skip, or hand patch a generation failure; `cmd/mcpgen` enforces 1:1 compile-time binding between `@MCP:handler` and `agent/tools/<domain>` methods.
 
 Read-only example:
 
@@ -362,6 +367,8 @@ Read-only example:
 // 使用：页面搜索与 search_mods 工具。
 // @MCP:tool
 // @MCP:name search_mods
+// @MCP:displayName 搜索模组
+// @MCP:prompt 仅显示市场检索结果，安装需另行授权。
 // @MCP:description 搜索 Thunderstore Mod，返回分页摘要
 // @MCP:domain read
 // @MCP:group mod
@@ -379,6 +386,8 @@ Write example:
 ```go
 // @MCP:tool
 // @MCP:name install_mod
+// @MCP:displayName 安装模组
+// @MCP:prompt 核对包身份和版本后再发起安装。
 // @MCP:description 从 Thunderstore 解析并安装指定 Mod，支持取消
 // @MCP:domain mod
 // @MCP:group mod
@@ -514,30 +523,26 @@ Each service domain should follow the existing `service/<domain>/enter.go` patte
 - Keep the system log schema generic: use `namespace`, `module`, `event`, `level`, and `type` as query dimensions; put user-readable state changes in `content`; put structured details such as port, PID, package ID, path, version, or source in `metadata`.
 - Do not add workflow-specific log columns such as `subject`, `stateBefore`, or `stateAfter` unless the user explicitly redesigns the log model.
 - Do not hand edit `frontend/wailsjs`; regenerate it with Wails.
-- When adding or changing a capability the built-in AI assistant may operate, declare `@MCP:*` annotations on the owning business function and regenerate `service/agent/zz_mcp_tools.gen.go` with `go generate ./service/agent`. Do not add manual tool entries to `tools.go`, do not annotate Agent handlers, and do not hand edit generated files.
+- When adding or changing a capability the built-in AI assistant may operate, declare `@MCP:*` annotations on the owning business function and regenerate `agent/tools/zz_tools.gen.go` with `go generate ./agent/tools`. Do not add manual tool entries, annotate adapter factories, or hand edit generated files.
 
 ## Validation
 
 After frontend or routing changes, run:
 
 ```powershell
-cd D:\Workspace\DysonSphere\DysonSphereBox\frontend
+cd D:\Workspace\DysonSphere\DysonSphereBox\develop\client\frontend
 npm run build
 ```
 
-After Go backend or Wails binding changes, run the appropriate Wails generation/build flow:
+After Go backend, Agent tool, or Wails binding changes, run:
 
 ```powershell
-cd D:\Workspace\DysonSphere\DysonSphereBox
-go build ./...
+cd D:\Workspace\DysonSphere\DysonSphereBox\develop\client
+go generate ./agent/tools
 wails generate module
+go mod tidy -diff
+go vet ./...
+go build ./...
 ```
 
-Use `wails dev` when runtime verification is needed.
-
-After changing built-in AI assistant tools or `@mcp:*` annotations, run:
-
-```powershell
-go generate ./service/agent
-go test ./service/agent ./cmd/mcpgen
-```
+Use `wails dev` when runtime verification is needed. During major architectural refactors, run targeted tests (and `-race` where applicable) while developing, then clean up temporary `*_test` files, test-only fixtures, and test-only production hooks once the phase passes verification.

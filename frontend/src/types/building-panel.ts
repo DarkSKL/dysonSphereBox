@@ -11,7 +11,7 @@ export interface BuildingPanelItem {
 }
 
 /** 建筑功率（瓦）：work 为满载工作功率（已计入增产剂耗电），idle 为待机功率 */
-export interface BuildingPanelPower {
+interface BuildingPanelPower {
   readonly work: number
   readonly idle: number
 }
@@ -79,7 +79,7 @@ export interface StationFacts {
 /** 物流逻辑：supply 供应、demand 需求、none 仓储 */
 export type StationLogic = 'none' | 'supply' | 'demand'
 
-export interface StationStorage {
+interface StationStorage {
   readonly itemId: number
   readonly local: StationLogic
   readonly remote: StationLogic
@@ -87,7 +87,7 @@ export interface StationStorage {
 }
 
 /** 物流站设置；距离与比例已换算为游戏界面单位 */
-export interface StationSettings {
+interface StationSettings {
   /** 最大充能功率（瓦） */
   readonly chargePower: number
   /** 运输机最远路程（度） */

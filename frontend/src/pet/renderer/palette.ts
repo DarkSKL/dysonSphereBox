@@ -6,7 +6,7 @@ type Ink = readonly [face: string, core: string, glow: string]
 export type Tone = 'primary' | 'bright' | 'gold' | 'lemon' | 'honey' | 'orange' | 'red'
   | 'pink' | 'mauve' | 'blue' | 'ice' | 'cyan' | 'mint'
 
-export interface PetPalette {
+interface PetPalette {
   readonly base: RGB
   readonly sky: RGB
   readonly key: RGB

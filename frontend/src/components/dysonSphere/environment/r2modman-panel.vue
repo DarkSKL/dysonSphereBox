@@ -374,34 +374,8 @@ onBeforeUnmount(() => { pageActive = false; invalidateModActions(); emit('busy',
   grid-template-columns: repeat(auto-fill, minmax(min(118px, 100%), 1fr));
   gap: 12px;
 }
-.r2modman-error {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 10px 0;
-  border: 1px solid var(--ds-error-border);
-  border-radius: 4px;
-  background: var(--ds-error-bg);
-  padding: 8px;
-  color: var(--ds-error);
-  span { min-width: 0; flex: 1 1 180px; overflow-wrap: anywhere; }
-}
 .r2modman-dialog-body { max-height: 60vh; overflow-y: auto; overflow-wrap: anywhere; }
 .r2modman-dialog-body h3 { margin: 0; font-size: 13px; font-weight: 600; }
-.r2modman-sync-local {
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  padding-bottom: 12px;
-  p { margin: 4px 0 0; color: var(--ds-text-secondary); }
-}
-.r2modman-profile-list { display: block; width: 100%; min-width: 0; }
-.r2modman-profile-row {
-  border-bottom: 1px solid var(--ds-border-subtle);
-  padding: 10px 0;
-  :deep(.n-radio) { max-width: 100%; white-space: normal; }
-  :deep(.n-radio__label) { min-width: 0; overflow-wrap: anywhere; }
-}
 .r2modman-details {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);

@@ -1,8 +1,8 @@
 # 地图种子扫描规则
 
-[返回种子查找](factory-seed-agent.md#种子查找) · [本地产物清单](../frontend/src/packages/DSP-Seed-Finder/manifest.json) · [上游规则定义（c050ff0）](https://github.com/DoubleUTH/DSP-Seed-Finder/blob/c050ff02ac59923ae318e04c613c98ecf92ee9f8/src/transform_rules.rs) · [上游数值比较源码（c050ff0）](https://github.com/DoubleUTH/DSP-Seed-Finder/blob/c050ff02ac59923ae318e04c613c98ecf92ee9f8/src/data/rule.rs)
+[返回种子查找](factory-seed-agent.md#种子查找) · [原生种子引擎](../helper/seed/engine/) · [上游规则定义（c050ff0）](https://github.com/DoubleUTH/DSP-Seed-Finder/blob/c050ff02ac59923ae318e04c613c98ecf92ee9f8/src/transform_rules.rs) · [上游数值比较源码（c050ff0）](https://github.com/DoubleUTH/DSP-Seed-Finder/blob/c050ff02ac59923ae318e04c613c98ecf92ee9f8/src/data/rule.rs)
 
-本文按附件《搜索规则.md》《DSP-rules.json》对照当前客户端。内置 WASM 由对应的上游提交 `c050ff0` 加[桌面适配补丁](../frontend/tools/seed/upstream-c050ff0.patch)构建。客户端接受的规则以[规则校验](../frontend/src/packages/DSP-Seed-Finder/src/rules.ts)和[扫描计划](../frontend/src/packages/DSP-Seed-Finder/src/search-plan.ts)为准。
+页面和聊天工具均调用本地 Go 引擎。规则输入由[引擎解码](../helper/seed/engine/rule_decode.go)和[规则校验](../helper/seed/engine/rule_validate.go)约束，扫描范围和输入源由[扫描计划](../helper/seed/exchange/rule.go)校验。
 
 ## 扫描参数
 
@@ -14,7 +14,7 @@
 | 黑雾初始占领率 `hiveInitialColonize` | `0.01`、`0.25`、`0.5`、`0.75`、`1`、`1.5`、`2`；`1` 表示 `100%` | `1` |
 | 黑雾巢穴最大密度 `hiveMaxDensity` | `1`、`1.5`、`2`、`2.5`、`3` 倍 | `1` |
 
-页面和 AI 的区间扫描共用本地引擎。页面支持连续区间与指定种子列表，两者均可保存、暂停和续搜。旧引擎的档案可查看并导出历史命中；使用新版引擎时需新建搜索，避免混用两版结果。AI 的返回数量和提前停搜参数另见[种子工具契约](../service/system/seed_contracts.go)。
+页面和 AI 的区间扫描共用本地引擎。页面支持连续区间与指定种子列表，两者均可保存、暂停和续搜。旧引擎的档案可查看并导出历史命中；使用新版引擎时需新建搜索，避免混用两版结果。AI 的返回数量和提前停搜参数另见[种子工具契约](../service/seed/mcp_contracts.go)。
 
 ## 条件如何组合
 
@@ -44,7 +44,7 @@
 | `OceanType` 海洋类型 | `oceanType`：无海洋 `0`、冰 `-2`、熔岩 `-1`、水 `1000`、硫酸 `1116`。 |
 | `GasRate` 气体采集速率 | `gasType`：氢 `1120`、重氢 `1121`、可燃冰 `1011`；`condition` 比较恒星系合计速率（`/s`）。 |
 | `AverageVeinAmount` 恒星系估算矿量 | `vein`、`condition`。先估算每颗行星的矿量，再按恒星系求和。保留旧规则名称以兼容已有档案。 |
-| `VeinAmount` 恒星系模拟矿量 | `vein`、`useActual`、`condition`。`useActual: true` 运行上游矿脉模拟并按恒星系合计；`false` 等价于估算规则。两种矿量规则都支持[14 个矿种](../frontend/src/packages/DSP-Seed-Finder/src/types.ts)，原油输入为 `/s`，转换为引擎阈值时乘 `25,000`。 |
+| `VeinAmount` 恒星系模拟矿量 | `vein`、`useActual`、`condition`。`useActual: true` 运行上游矿脉模拟并按恒星系合计；`false` 等价于估算规则。两种矿量规则都支持[14 个矿种](../frontend/src/types/seed.ts)，原油输入为 `/s`，转换为引擎阈值时乘 `25,000`。 |
 | `HiveCount` 黑雾巢穴数量 | `initial: true` 统计初始巢穴，`false` 统计最大巢穴；`condition` 使用非负整数阈值。 |
 
 下面是可在「找星系」导入的引擎规则：至少两颗光度大于等于 `2 L` 的 O 型或 B 型恒星。
@@ -68,6 +68,6 @@
 - **指定种子列表**：可多选 UTF-8 的 TXT、CSV 或 TSV，文件合计最多 10 MiB，去重后最多 100 万颗种子。TXT 每行一个种子，CSV/TSV 使用第一列，可有 `seed`、`种子` 等表头。校验失败会指出文件及行号并保留原草稿。导出当前列表、导出命中结果均为逐行八位种子的 TXT；导出命中结果包含已保存的全部结果而不限于当前页。
 - **规则 JSON**：支持客户端导出的 `dsbox-seed-rules-v1`、单个引擎规则对象，以及附件格式中对应「找恒星」或「找星系」的 `engineStarRule` / `engineGalaxyRule`。只替换规则草稿；不会自动改动范围、生成参数或保存档案。引擎 JSON 中的原油阈值已换算成内部单位，导入时还原为页面 `/s`，再次执行时只换算一次。附件中的 `simpleRules` 是独立示例合集，不作为一条组合规则执行。
 
-## 本地样例核对
+## 估算与模拟
 
-用升级后的随包 WASM 运行 `12345678`、64 颗恒星、1 倍资源、初始占领率 100%、最大密度 1 倍：初始巢穴数 ≥ 1 的恒星系有 31 个，含水世界的恒星系有 1 个、排除水世界后有 63 个。出生恒星系第一颗行星的铁矿模拟量为 `22,304,726`，与该行星的估算量 `21,780,000` 不同。模拟可用于筛选，星系查看仍展示估算资源数据；这些数值未与游戏实机对照。
+星系预览和规则筛选可采用不同计算口径。检查矿量时要区分[估算值](../helper/seed/engine/vein_estimate.go)和[模拟值](../helper/seed/engine/vein_actual.go)，并使用相同的种子、恒星数量和资源倍率。游戏内实际生成结果仍需实机核对。

@@ -6,12 +6,12 @@ import {
 } from '../../wailsjs/go/system/DisplayService';
 import type { display } from '../../wailsjs/go/models';
 
-export const DEFAULT_DISPLAY_SCALE_PRESETS = [100, 115, 125, 150, 175, 200] as const;
+const DEFAULT_DISPLAY_SCALE_PRESETS = [100, 115, 125, 150, 175, 200] as const;
 export const DISPLAY_SCALE_MODE_AUTO = 'auto' as const;
 
 export type DisplayScaleMode = typeof DISPLAY_SCALE_MODE_AUTO | string;
 
-export interface DisplayScreenSnapshot {
+interface DisplayScreenSnapshot {
   readonly physicalWidth: number;
   readonly physicalHeight: number;
   readonly logicalWidth: number;
@@ -29,7 +29,7 @@ export interface DisplayScaleFeedback {
   readonly nativeSupported: boolean;
 }
 
-export interface DisplayScaleShortcutCallbacks {
+interface DisplayScaleShortcutCallbacks {
   readonly onFeedback?: (feedback: DisplayScaleFeedback) => void;
   readonly onError?: (error: unknown) => void;
 }
@@ -77,7 +77,7 @@ function applyDisplayState(state: display.State): void {
 }
 
 /** 格式化当前显示器物理分辨率与操作系统缩放信息，用于设置页副标与说明行。 */
-export function formatDisplayScreenSummary(screen: DisplayScreenSnapshot | null): string {
+function formatDisplayScreenSummary(screen: DisplayScreenSnapshot | null): string {
   if (!screen || screen.physicalWidth <= 0 || screen.physicalHeight <= 0) {
     return '';
   }

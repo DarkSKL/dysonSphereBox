@@ -60,7 +60,7 @@ import {
   verifiedAccountSession,
 } from '../services/system/account'
 import {useAnnouncements} from '../composables/useAnnouncements'
-import {CONTROL_CHAT_PATH, CONTROL_HOME_PATH, GAME_ASSISTANT_PATH, controlAssistantMode, controlSessionOpen} from '../services/control-navigation'
+import {CONTROL_CHAT_PATH, CONTROL_HOME_PATH, controlSessionOpen} from '../services/control-navigation'
 import {serverAddressReady, serverEffectiveAddress} from '../services/system/server'
 
 const route = useRoute()
@@ -358,10 +358,9 @@ const activeNavIndex = computed(() => {
 })
 
 // =============== 工作区导航目标 ===============
-// 说明：主控入口恢复最近使用的助手模式，工具助手按原有会话打开状态返回会话或首页。
+// 说明：主控入口按会话打开状态返回会话或首页。
 const workspaceNavigationTarget = (item: {readonly to: string}): string => {
   if (item.to !== CONTROL_HOME_PATH) return item.to
-  if (controlAssistantMode.value === 'game') return GAME_ASSISTANT_PATH
   return controlSessionOpen.value ? CONTROL_CHAT_PATH : CONTROL_HOME_PATH
 }
 

@@ -27,7 +27,7 @@ export interface SponsorPublicLevel extends SponsorCatalogLevel {
 }
 
 /** 当前盒子账号与爱发电账号的一对一绑定信息 */
-export interface SponsorBinding {
+interface SponsorBinding {
   readonly bound: boolean
   readonly provider: string
   readonly afdianUserId: string
@@ -37,7 +37,7 @@ export interface SponsorBinding {
 }
 
 /** 当前账号的赞助权益快照与升级基准 */
-export interface SponsorMembership {
+interface SponsorMembership {
   readonly state: SponsorMembershipState
   readonly isActive: boolean
   readonly isPermanent: boolean

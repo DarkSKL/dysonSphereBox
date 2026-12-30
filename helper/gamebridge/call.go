@@ -1,157 +1,119 @@
 package gamebridge
 
+// 文件职责：按冻结的能力契约执行只读查询、预演和回执查回。
+// 使用：常驻管理器按请求类型调用。边界：不接受任意 opcode，不从通用入口执行写入。
+
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"strconv"
-
-	"github.com/gorilla/websocket"
 )
 
-// Call 在当前连接目录中解析工具名称后调用，动态 opcode 只在此连接使用。
-func Call(ctx context.Context, name, phase, sessionID, operationID string, args map[string]any) (map[string]any, error) {
-	return call(ctx, name, phase, sessionID, operationID, args, false)
+// PreviewResult 职责：绑定预演依据；使用：审批记录与提交前契约比较；边界：预演成功不代表玩家已授权。
+type PreviewResult struct {
+	// SessionID 职责：绑定预演进档，审批时禁止跨档复用。
+	SessionID string `json:"sessionId"`
+	// ControlEpoch 职责：记录控制代次，提交前变化即失效。
+	ControlEpoch uint64 `json:"controlEpoch"`
+	// Capability 职责：冻结当前动作契约，审批前用 SameContract 核验。
+	Capability Capability `json:"capability"`
+	// Data 职责：保存插件预演回包，不能作为执行回执。
+	Data map[string]any `json:"data"`
 }
 
-// CallObserved 职责：执行绑定进档的只读查询或预演；使用：专业角色；边界：同一连接内前后核对进档与时钟，不执行真实动作。
-func CallObserved(ctx context.Context, name, phase, sessionID string, args map[string]any) (map[string]any, error) {
-	if !cursorID.MatchString(sessionID) || (phase != "query" && phase != "preview") {
-		return nil, errors.New("专业角色仅允许已绑定进档的查询或预演")
-	}
-	return call(ctx, name, phase, sessionID, "", args, true)
-}
-
-// call 职责：共享桥接目录协商与能力调用；使用：普通桥接工具和专业角色；边界：strict 模式额外核对同一进档。
-func call(ctx context.Context, name, phase, sessionID, operationID string, args map[string]any, strict bool) (map[string]any, error) {
-	root := os.Getenv("LOCALAPPDATA")
-	if !filepath.IsAbs(root) {
-		return nil, errors.New("无法定位游戏桥目录")
-	}
-	return withConnection(ctx, filepath.Join(root, "DysonSphereBox", "bridge", "endpoint.json"), func(conn *websocket.Conn) (map[string]any, error) {
-		seq := 0
-		catalog, err := readCatalogSequence(conn, &seq)
-		if err != nil {
-			return nil, err
-		}
-		var first WorldObservation
-		if strict {
-			state, err := request(conn, &seq, 3, map[string]any{})
-			if err != nil {
-				return nil, err
-			}
-			first, err = decodeWorldSession(state)
-			if err != nil {
-				return nil, err
-			}
-			if first.SessionID != sessionID {
-				return nil, errors.New("当前进档已变化，请重新观测")
-			}
-		}
-		if phase == "result" {
-			if !cursorID.MatchString(sessionID) || !cursorID.MatchString(operationID) {
-				return nil, errors.New("会话或操作编号无效")
-			}
-			return request(conn, &seq, 5, map[string]any{"sessionId": sessionID, "operationId": operationID})
-		}
-		for _, tool := range catalog.Services {
-			if tool["name"] != name {
-				continue
-			}
-			kind := "query"
-			if phase != "query" {
-				kind = "action"
-			}
-			if tool["kind"] != kind {
-				return nil, fmt.Errorf("工具类型不支持 %s", phase)
-			}
-			if args == nil {
-				args = map[string]any{}
-			}
-			data := map[string]any{"args": args}
-			if phase == "execute" {
-				if !cursorID.MatchString(sessionID) || !cursorID.MatchString(operationID) {
-					return nil, errors.New("执行须提供预览对应的会话编号与唯一操作编号")
-				}
-				data["operationId"] = operationID
-			}
-			if sessionID == "" && tool["requiresSession"] != false {
-				state, err := request(conn, &seq, 3, map[string]any{})
-				if err != nil {
-					return nil, err
-				}
-				sessionID, _ = state["sessionId"].(string)
-				if sessionID == "" {
-					return nil, errors.New("游戏会话未就绪")
-				}
-			}
-			if sessionID != "" {
-				if !cursorID.MatchString(sessionID) {
-					return nil, errors.New("会话编号无效")
-				}
-				data["sessionId"] = sessionID
-			}
-			if kind == "action" {
-				data["phase"] = phase
-			}
-			result, err := request(conn, &seq, int(tool["opcode"].(float64)), data)
-			if err != nil {
-				return nil, err
-			}
-			if strict {
-				state, err := request(conn, &seq, 3, map[string]any{})
-				if err != nil {
-					return nil, err
-				}
-				last, err := decodeWorldSession(state)
-				if err != nil {
-					return nil, err
-				}
-				before, _ := strconv.ParseInt(first.Tick, 10, 64)
-				after, _ := strconv.ParseInt(last.Tick, 10, 64)
-				if last.SessionID != first.SessionID || last.Mode != first.Mode || !samePlanet(first.PlanetID, last.PlanetID) || after < before {
-					return nil, errors.New("专业角色观测期间游戏状态发生变化")
-				}
-				return map[string]any{"sessionId": sessionID, "phase": phase, "tick": last.Tick, "data": result}, nil
-			}
-			return map[string]any{"sessionId": sessionID, "operationId": operationID, "data": result}, nil
-		}
-		return nil, fmt.Errorf("游戏工具不存在：%s", name)
-	})
-}
-
-// request 读取与请求匹配的应答，跳过插件异步推送。
-func request(conn *websocket.Conn, seq *int, opcode int, data map[string]any) (map[string]any, error) {
-	*seq++
-	if err := conn.WriteJSON(map[string]any{"msgType": "seq", "opcode": opcode, "seq": *seq, "data": data}); err != nil {
+// Query 职责：按当前目录直通查询；使用：进程内只读插件；边界：仅需要会话时附加进档标识。
+func (m *Manager) Query(ctx context.Context, name string, args map[string]any, expected ...Capability) (map[string]any, error) {
+	v, err := m.view()
+	if err != nil {
 		return nil, err
 	}
-	return readResponse(conn, *seq, opcode)
+	result, err := v.invoke(ctx, name, "query", args, expected)
+	return result.Data, err
 }
 
-// readResponse 职责：读取指定请求的应答；使用：同步查询与经控制权锁发送的动作；边界：忽略异步推送，拒绝其他请求的回执。
-func readResponse(conn *websocket.Conn, seq, opcode int) (map[string]any, error) {
-	for {
-		var reply struct {
-			MsgType     string
-			Opcode, Ack int
-			Code        *int
-			Data        map[string]any
-		}
-		if err := readPacket(conn, &reply); err != nil {
-			return nil, err
-		}
-		if reply.MsgType == "push" {
-			continue
-		}
-		if reply.MsgType != "ack" || reply.Opcode != opcode || reply.Ack != seq || reply.Code == nil {
-			return nil, errors.New("游戏工具应答不匹配")
-		}
-		if *reply.Code != 0 {
-			return nil, fmt.Errorf("游戏拒绝操作，错误码 %d：%v", *reply.Code, reply.Data)
-		}
-		return reply.Data, nil
+// Preview 职责：执行一次真实预演；使用：生成待审批或自动执行前的依据；边界：不发送 operationId。
+func (m *Manager) Preview(ctx context.Context, name string, args map[string]any, expected ...Capability) (PreviewResult, error) {
+	v, err := m.view()
+	if err != nil {
+		return PreviewResult{}, err
 	}
+	return v.invoke(ctx, name, "preview", args, expected)
+}
+
+// ActionResult 职责：在常驻连接按原身份查回；使用：异步结果、断线恢复；边界：只发送 opcode 5。
+func (m *Manager) ActionResult(ctx context.Context, sessionID, operationID string) (map[string]any, error) {
+	v, err := m.view()
+	if err != nil {
+		return nil, err
+	}
+	return v.result(ctx, sessionID, operationID)
+}
+
+// result 职责：核对查回请求与应答的身份；使用：原动作结果恢复；边界：不匹配时回执仍为未知。
+func (v bridgeView) result(ctx context.Context, sessionID, operationID string) (map[string]any, error) {
+	if !ValidActionIdentity(sessionID, operationID) {
+		return nil, errors.New("会话或操作编号无效")
+	}
+	data, err := v.wire.request(ctx, 5, map[string]any{"sessionId": sessionID, "operationId": operationID}, nil)
+	return verifyReceipt(data, err, sessionID, operationID)
+}
+
+// state 职责：主动获取权威进档状态；使用：严格观测与写前复核；边界：常驻连接由读协程按原始顺序更新缓存。
+func (v bridgeView) state(ctx context.Context) (SessionState, error) {
+	data, err := v.wire.request(ctx, 3, map[string]any{}, nil)
+	if err != nil {
+		return SessionState{}, err
+	}
+	return decodeWorldSession(data)
+}
+
+// invoke 职责：按名称、类型、权限和会话约束组包；使用：读取或预演；边界：只读 API 即使传入动作名也无法调度执行。
+func (v bridgeView) invoke(ctx context.Context, name, phase string, args map[string]any, expected []Capability) (PreviewResult, error) {
+	var result PreviewResult
+	kind := "query"
+	if phase == "preview" {
+		kind = "action"
+	} else if phase != "query" {
+		return result, errors.New("不支持的只读调用类型")
+	}
+	b, err := v.directory.lookup(name, kind)
+	if err != nil {
+		return result, err
+	}
+	if len(expected) > 1 || len(expected) == 1 && !b.capability.SameContract(expected[0]) {
+		return result, errors.New("游戏能力契约已变化")
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	data := map[string]any{"args": args}
+	if b.capability.RequiresSession || kind == "action" {
+		sessionID := v.session.SessionID
+		if !cursorID.MatchString(sessionID) {
+			return result, errors.New("游戏会话未就绪")
+		}
+		data["sessionId"] = sessionID
+		result.SessionID = sessionID
+	}
+	if kind == "action" {
+		if v.session.Phase != "running" || v.session.Mode != "single" {
+			return result, errors.New("预演仅允许在运行中的单机进档执行")
+		}
+		data["phase"] = phase
+	}
+	payload, err := v.wire.request(ctx, b.opcode, data, v.guard)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	m := v.manager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !v.validLocked() || (kind == "action" && v.epoch != m.snapshot.ControlEpoch) {
+		return PreviewResult{}, errors.New("请求期间游戏状态或契约已变化")
+	}
+	result.ControlEpoch = v.epoch
+	if kind == "action" {
+		result.Capability = b.capability.clone()
+	}
+	result.Data = payload
+	return result, nil
 }

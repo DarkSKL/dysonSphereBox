@@ -65,8 +65,7 @@ type geometryDraftData struct {
 type geometryPhase uint8
 
 const (
-	geometryAssembled geometryPhase = iota
-	geometryPositioned
+	geometryPositioned geometryPhase = iota + 1 // 零值保留给尚未定位的装配草稿。
 	geometryPowerRepaired
 	geometryPowerPruned
 	geometryRelocated

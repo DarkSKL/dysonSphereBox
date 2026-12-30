@@ -12,7 +12,7 @@ import {
 // 使用：由论坛帖子分享卡片（utils/forum/forum-share-card.ts）与资源市场分享卡片（market-helpers.ts）共同调用。
 // 边界：仅加载白名单内的同源本地静态表情路径，避免污染 Canvas 导出权限；未知或加载失败的表情优雅回退为 [表情]。
 
-export interface CanvasEmojiLayoutOptions {
+interface CanvasEmojiLayoutOptions {
   readonly maxWidth: number
   readonly maxLines: number
   readonly lineHeight: number
@@ -27,7 +27,7 @@ export interface CanvasEmojiLayoutOptions {
   readonly largeLineHeight?: number
 }
 
-export type CanvasEmojiRun =
+type CanvasEmojiRun =
   | {readonly kind: 'text'; readonly text: string}
   | {
     readonly kind: 'emoji'
@@ -37,7 +37,7 @@ export type CanvasEmojiRun =
     readonly padRight: number
   }
 
-export interface CanvasEmojiLayoutResult {
+interface CanvasEmojiLayoutResult {
   readonly lines: ReadonlyArray<readonly CanvasEmojiRun[]>
   readonly lineHeight: number
   readonly isLarge: boolean

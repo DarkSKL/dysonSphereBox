@@ -29,7 +29,7 @@ import {createQrCodeMatrix} from '../../../utils/qrcode'
 // 说明：集中维护 5 类原生资源（模组、蓝图、存档、机甲、球壳）文案与导入标签、审核状态语义、封面内存缓存与 2× Canvas 资源分享卡绘制。
 // 边界：只做展示格式化、上传候选处理与前端画布绘制，不发起 Wails 业务写请求，也不包含外链图片资源；彻底不包含 blueprint_pack / other 类型。
 
-export interface ResourceTypeMeta {
+interface ResourceTypeMeta {
   readonly value: ResourceType
   readonly label: string
   readonly shortLabel: string
@@ -99,7 +99,7 @@ export const RESOURCE_TYPES: readonly ResourceTypeMeta[] = [
   },
 ] as const
 
-export const RESOURCE_TYPE_MAP: Record<ResourceType, ResourceTypeMeta> = Object.fromEntries(
+const RESOURCE_TYPE_MAP: Record<ResourceType, ResourceTypeMeta> = Object.fromEntries(
   RESOURCE_TYPES.map((item) => [item.value, item]),
 ) as Record<ResourceType, ResourceTypeMeta>
 
@@ -116,13 +116,13 @@ export const REVIEW_SORT_OPTIONS = [
   {label: '评分最低', value: 'ratingAsc'},
 ] as const
 
-export interface StateBadgeInfo {
+interface StateBadgeInfo {
   readonly label: string
   readonly tone: 'info' | 'warning' | 'success' | 'error' | 'muted'
   readonly hint: string
 }
 
-export const RESOURCE_STATE_MAP: Record<ResourceState, StateBadgeInfo> = {
+const RESOURCE_STATE_MAP: Record<ResourceState, StateBadgeInfo> = {
   pending: {label: '审核中', tone: 'info', hint: '正在执行 AI 文本与封面视觉审核，通过后将自动上架。'},
   manual: {label: '待人工复核', tone: 'warning', hint: '已转入人工审核队列，审核完成后将通过站内通知告知。'},
   visible: {label: '已上架', tone: 'success', hint: '当前已公开展示，所有玩家均可浏览与下载。'},
@@ -131,7 +131,7 @@ export const RESOURCE_STATE_MAP: Record<ResourceState, StateBadgeInfo> = {
   takenDown: {label: '版务下架', tone: 'error', hint: '资源已被版务下架，作者无法自行编辑或重新上架。'},
 }
 
-export const REVIEW_STATE_MAP: Record<ReviewState, StateBadgeInfo> = {
+const REVIEW_STATE_MAP: Record<ReviewState, StateBadgeInfo> = {
   pending: {label: '审核中', tone: 'info', hint: '内容正在 AI 审核中，通过后将公开显示。'},
   manual: {label: '待人工复核', tone: 'warning', hint: '内容已转人工复核，审核通过后公开显示。'},
   visible: {label: '已发布', tone: 'success', hint: '内容已通过审核并公开显示。'},
@@ -313,7 +313,7 @@ export async function loadCachedCoverUrl(
 
 export type MarketShareTheme = 'paper' | 'cosmos'
 
-export interface MarketShareCardInput {
+interface MarketShareCardInput {
   readonly resource: ResourceDetail | ResourceSummary
   readonly coverDataUrl?: string
   readonly shareUrl?: string

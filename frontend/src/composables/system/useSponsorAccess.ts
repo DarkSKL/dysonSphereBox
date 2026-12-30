@@ -6,7 +6,7 @@ import {sponsorRepository} from '../../services/system/sponsor-repository'
 import type {SponsorVerification} from '../../types/sponsor'
 
 // 赞助入口订阅同一权益查询。只有仍在有效期内的已核验权益可以直接用于放行。
-export type SponsorAccessCheckResult =
+type SponsorAccessCheckResult =
   | {readonly status: 'unauthenticated'}
   | {readonly status: 'allowed'; readonly verification: SponsorVerification}
   | {readonly status: 'not_sponsor'; readonly verification: SponsorVerification}
@@ -15,7 +15,7 @@ export type SponsorAccessCheckResult =
 const ACTIVE_SPONSOR_CACHE_TTL_MS = 5 * 60 * 1000
 
 /** 判断一份赞助核验快照是否具备有效赞助身份。 */
-export function isSponsorMemberActive(data: SponsorVerification | null): boolean {
+function isSponsorMemberActive(data: SponsorVerification | null): boolean {
   return Boolean(data && data.membership.state === 'unlocked' && data.membership.isActive)
 }
 

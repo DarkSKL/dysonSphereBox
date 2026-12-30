@@ -7,7 +7,7 @@ import {defaultAvatarUrl} from '../services/system/account'
 // 使用：供快捷栏头像（MainLayout）与账号弹窗头像（account-modal）复用，返回 displayedUrl、loading、hasLoadedRemote 与 failed。
 // 边界：切换账号身份时先复位远端已加载状态再预加载新头像，防止残留上一账号画面；组件卸载或源地址变化时立即作废在途预加载。
 
-export interface PreloadedAvatarOptions {
+interface PreloadedAvatarOptions {
   readonly fallbackUrl?: string
   readonly identity?: () => string | number | undefined
 }

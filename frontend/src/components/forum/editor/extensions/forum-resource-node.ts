@@ -7,7 +7,7 @@ import ForumResourceNodeView from './forum-resource-node-view.vue'
 // 说明：将独立行 [[resource:key]] 映射为 TipTap 块级原子节点，在所见即所得模式下直接渲染本地图片、MP4 播放器或游戏资源卡。
 // 边界：不保存二进制内容，只保存槽位键 slot；真实文件元数据从编辑器的响应式 bindings 动态读取。
 
-export interface ForumResourceNodeOptions {
+interface ForumResourceNodeOptions {
   getBindings: () => ForumDraftBindings
   onRemoveSlot: (slot: string) => void
   onCropSlot?: (slot: string) => void

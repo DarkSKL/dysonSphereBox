@@ -71,7 +71,7 @@ export const inspectFactoryBlueprint = async (code: string, dataset: string): Pr
 export const decodeFactoryBlueprint = async (code: string, strict = true): Promise<blueprint.Document> => {
   ready(); return unwrap(await Decode(new factorycontract.DecodeRequest({blueprint: code, strict})))
 }
-export const encodeFactoryBlueprint = async (document: blueprint.Document): Promise<string> => {
+const encodeFactoryBlueprint = async (document: blueprint.Document): Promise<string> => {
   ready()
   const result = unwrap(await Encode(new factorycontract.EncodeRequest({document, envelope: document.envelopeVersion, recompute: true})))
   return readGenerated(result)
@@ -82,7 +82,7 @@ export const renameFactoryBlueprint = async (code: string, name: string): Promis
   document.name = name
   return encodeFactoryBlueprint(document)
 }
-export const WORKSPACE_CODE_PREFIX = 'DSBPLAN:'
+const WORKSPACE_CODE_PREFIX = 'DSBPLAN:'
 export const isWorkspacePlanCode = (text: string): boolean => text.replace(/^\uFEFF/, '').trimStart().startsWith(WORKSPACE_CODE_PREFIX)
 export const exportFactoryBlueprint = async (name: string, code: string): Promise<string> => { ready(); return ExportBlueprint(name, code) }
 

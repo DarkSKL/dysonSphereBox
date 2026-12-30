@@ -1,8 +1,8 @@
 import {shallowRef} from 'vue'
 import {
-  agentBridgeAvailable, getAgentSession, getAgentBlueprintTask, getAgentSeedTask,
+  agentBridgeAvailable, getAgentBlueprintTask, getAgentSeedTask,
   listAgentSessions, listAgentBlueprintTasks, listAgentSeedTasks,
-  onAgentSessionUpdated, onAgentTaskUpdated, onAgentSeedTaskUpdated,
+  onAgentSessionDelta, onAgentSessionUpdated, onAgentTaskUpdated, onAgentSeedTaskUpdated,
 } from './agent'
 import type {AGENT_FEEDBACK_STATES} from '../pet/renderer/catalog'
 
@@ -41,7 +41,7 @@ export function petSent(): void { if (running.has('send')) update('send', null) 
 export function petSendFailed(reason: unknown): void { update('send', failure(reason)) }
 
 // =============== 事件快照 ===============
-// 说明：事件只带 ID。同一任务的高频进度合并回读，启动仅恢复进行中的任务，避免回放历史结果。
+// 说明：会话只看增量里的忙闲与终态。独立任务仍按标识合并回读，启动时不回放历史结果。
 export function installAgentPet(): () => void {
   let disposed = false
   const cleanups: Array<() => void> = []
@@ -88,16 +88,19 @@ export function installAgentPet(): () => void {
     }
   }
 
-  function session(id: string): void {
+  // 保留本轮终态类型，不保存消息正文或反复读取聊天历史。
+  const outcomes = new Map<string, Feedback>()
+  function session(id: string, status: string, busy: boolean): void {
     const key = 'session:' + id
-    enqueue(key, async () => {
-      const data = await getAgentSession(id)
-      if (data.running) return data.status === 'auto_resuming' ? 'retry' : 'loading'
-      const last = data.messages?.at(-1)
-      if (data.status === 'error' || last?.status === 'error' || last?.isError) return failure(last?.content)
-      if (last?.status === 'canceled') return 'warning'
-      return last?.role === 'assistant' && last.status !== 'waiting_background' ? 'success' : null
-    })
+    if (restoring) seen.add(key)
+    if (busy) {
+      const next = status === 'auto_resuming' ? 'retry' : 'loading'
+      if (running.get(key) !== next) update(key, next)
+      return
+    }
+    const result = outcomes.get(id)
+    if (result || running.has(key)) update(key, result ?? (status === 'error' ? 'failure' : null))
+    outcomes.delete(id)
   }
 
   function resumeTasks(kind: string, tasks: Array<{taskId: string; status: string}>): void {
@@ -114,7 +117,20 @@ export function installAgentPet(): () => void {
       return
     }
     cleanups.push(
-      onAgentSessionUpdated(({sessionId}) => { if (sessionId) session(sessionId) }),
+      onAgentSessionDelta(delta => {
+        const last = delta.message
+        if (last?.role === 'assistant' && last.kind === 'final') {
+          const result = last.status === 'error' || last.isError ? failure(last.content)
+            : last.status === 'canceled' ? 'warning' : 'success'
+          outcomes.set(delta.sessionId, result)
+        }
+        if (!delta.messageId || last) session(delta.sessionId, delta.sessionStatus, delta.running)
+      }),
+      onAgentSessionUpdated(({sessionId, deleted}) => {
+        if (!deleted) return
+        outcomes.delete(sessionId)
+        session(sessionId, 'idle', false)
+      }),
       onAgentTaskUpdated(({taskId}) => {
         if (taskId) enqueue('blueprint:' + taskId, async () => taskState(await getAgentBlueprintTask(taskId)))
       }),
@@ -124,7 +140,7 @@ export function installAgentPet(): () => void {
     )
     void Promise.allSettled([
       listAgentSessions().then(items => {
-        for (const item of items ?? []) if (!disposed && item.running && !seen.has('session:' + item.id)) session(item.id)
+        for (const item of items ?? []) if (!disposed && item.running && !seen.has('session:' + item.id)) session(item.id, item.status, true)
       }),
       listAgentBlueprintTasks().then(items => resumeTasks('blueprint:', items)),
       listAgentSeedTasks().then(items => resumeTasks('seed:', items)),

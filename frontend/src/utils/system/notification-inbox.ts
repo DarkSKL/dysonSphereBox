@@ -31,18 +31,18 @@ export interface InboxActorStamp {
   readonly roleCaption: string
 }
 
-export interface InboxStatusBadge {
+interface InboxStatusBadge {
   readonly label: string
   readonly title?: string
   readonly emphasis: 'accent' | 'danger' | 'tabular'
 }
 
-export interface InboxTargetMeta {
+interface InboxTargetMeta {
   readonly label: string
   readonly value: string
 }
 
-export interface InboxReasonMeta {
+interface InboxReasonMeta {
   readonly label: string
   readonly value: string
 }

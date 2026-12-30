@@ -23,7 +23,7 @@ import {
 import {accountIsAuthenticated, accountSessionKey} from '../../services/system/account'
 import {LOW_QUOTA_THRESHOLD} from './account-ai-format'
 
-export type AccountAIQuotaTone = 'unauthenticated' | 'loading' | 'disabled' | 'exhausted' | 'low' | 'normal'
+type AccountAIQuotaTone = 'unauthenticated' | 'loading' | 'disabled' | 'exhausted' | 'low' | 'normal'
 
 interface AccountModelsState {
   loaded: boolean
@@ -108,7 +108,7 @@ let inFlightAPIKeys: Promise<void> | null = null
 
 // =============== 作用域重置与会话监听 ===============
 // 说明：退出登录或切换账号时递增代次并清空缓存，彻底丢弃在途旧响应。
-export function resetAccountAIState(): void {
+function resetAccountAIState(): void {
   scopeEpoch += 1
   modelsSeq += 1
   quotaSeq += 1
@@ -154,7 +154,7 @@ watch([accountIsAuthenticated, accountSessionKey], ([authed], [prevAuthed]) => {
 
 // =============== 远端加载动作 ===============
 // 说明：内置并发合并与会话代次校验，防止面板反复开关产生冗余请求或脏写。
-export async function refreshAccountModels(force = false): Promise<void> {
+async function refreshAccountModels(force = false): Promise<void> {
   if (!accountIsAuthenticated.value || !agentBridgeAvailable()) return
   if (!force && accountModels.loaded && !accountModels.error) return
   if (inFlightModels && !force) return inFlightModels
@@ -239,7 +239,7 @@ export async function refreshAccountQuota(force = false): Promise<void> {
   return task
 }
 
-export async function refreshAccountLedgers(page = 1, pageSize = 15): Promise<void> {
+async function refreshAccountLedgers(page = 1, pageSize = 15): Promise<void> {
   if (!accountIsAuthenticated.value || !agentBridgeAvailable()) return
   const epoch = scopeEpoch
   const seq = ++ledgersSeq
@@ -267,7 +267,7 @@ export async function refreshAccountLedgers(page = 1, pageSize = 15): Promise<vo
 
 // =============== 个人外部 OpenAI API 密钥管理 ===============
 // 说明：共享脱敏密钥清单与开放策略；明文 secretKey 仅在创建返回值中一次性交付调用方，绝不写入共享状态。
-export async function refreshAccountAPIKeys(force = false): Promise<void> {
+async function refreshAccountAPIKeys(force = false): Promise<void> {
   if (!accountIsAuthenticated.value || !agentBridgeAvailable()) return
   if (!force && apiKeys.loaded && !apiKeys.error) return
   if (inFlightAPIKeys && !force) return inFlightAPIKeys
@@ -303,7 +303,7 @@ export async function refreshAccountAPIKeys(force = false): Promise<void> {
   return task
 }
 
-export async function createPersonalAPIKey(name: string, validDays: number): Promise<CreateAccountAIAPIKeyResponse> {
+async function createPersonalAPIKey(name: string, validDays: number): Promise<CreateAccountAIAPIKeyResponse> {
   const epoch = scopeEpoch
   const result = await createAccountAIAPIKey(name.trim(), validDays)
   if (epoch === scopeEpoch && result?.key) {
@@ -319,7 +319,7 @@ export async function createPersonalAPIKey(name: string, validDays: number): Pro
   return result
 }
 
-export async function revokePersonalAPIKey(keyId: number | string): Promise<void> {
+async function revokePersonalAPIKey(keyId: number | string): Promise<void> {
   const epoch = scopeEpoch
   const normalizedId = String(keyId)
   await revokeAccountAIAPIKey(normalizedId)
@@ -331,7 +331,7 @@ export async function revokePersonalAPIKey(keyId: number | string): Promise<void
 }
 
 // ensureAccountAIReady 按需并发预热官方模型列表与当前额度快照。
-export async function ensureAccountAIReady(force = false): Promise<void> {
+async function ensureAccountAIReady(force = false): Promise<void> {
   if (!accountIsAuthenticated.value || !agentBridgeAvailable()) return
   await Promise.all([refreshAccountModels(force), refreshAccountQuota(force)])
 }
@@ -380,7 +380,7 @@ const quotaTone = computed<AccountAIQuotaTone>(() => {
   return 'normal'
 })
 
-export function findAccountModel(code: string): AccountAIModelItem | undefined {
+function findAccountModel(code: string): AccountAIModelItem | undefined {
   const normalized = code.trim()
   if (!normalized) return undefined
   return accountModels.models.find(item => item.code === normalized)

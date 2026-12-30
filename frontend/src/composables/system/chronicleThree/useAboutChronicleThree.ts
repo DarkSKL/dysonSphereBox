@@ -33,7 +33,7 @@ import {
 // 使用：由 orbital-timeline.vue 挂载时创建，在视口变更、平移缩放、悬停聚焦与主题切换时同步场景数据。
 // 边界：不绘制独立背景底色或星云；WebGL 不可用时 supported 为 false 静默降级；失活或关闭动效时暂停循环。
 
-export interface ThreeBranchInput {
+interface ThreeBranchInput {
   readonly forkStartX: number
   readonly forkEndX: number
   readonly mergeStartX: number
@@ -54,7 +54,7 @@ export interface ThreeActivePulseInput {
   readonly tone: AboutAccentTone | 'main-origin' | 'main-update'
 }
 
-export interface ThreeMainSegmentInput {
+interface ThreeMainSegmentInput {
   readonly kind: 'solid' | 'gap' | 'future'
   readonly x1: number
   readonly x2: number
@@ -62,14 +62,14 @@ export interface ThreeMainSegmentInput {
   readonly endWx: number
 }
 
-export interface ThreeBeaconInput {
+interface ThreeBeaconInput {
   readonly x: number
   readonly y: number
   readonly major: boolean
   readonly isCurrent: boolean
 }
 
-export interface ChronicleThreeScenePayload {
+interface ChronicleThreeScenePayload {
   readonly width: number
   readonly height: number
   readonly panX: number

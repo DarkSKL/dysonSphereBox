@@ -18,13 +18,13 @@ export interface ForumMentionSuggestState {
   coords: {left: number; top: number; bottom: number}
 }
 
-export interface ForumMentionInsertAttrs {
+interface ForumMentionInsertAttrs {
   userId: number
   label: string
   replyToReplyId?: number
 }
 
-export interface ForumMentionNodeOptions {
+interface ForumMentionNodeOptions {
   onSuggestChange?: (state: ForumMentionSuggestState) => void
   onSuggestKeyDown?: (event: KeyboardEvent) => boolean
 }

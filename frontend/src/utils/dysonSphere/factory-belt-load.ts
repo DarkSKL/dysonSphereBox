@@ -23,7 +23,7 @@ import {
 
 export type BeltStackLevel = 1 | 2 | 3 | 4
 
-export interface BeltTierSpec {
+interface BeltTierSpec {
   readonly level: 1 | 2 | 3
   readonly code: 'Mk.I' | 'Mk.II' | 'Mk.III'
   readonly label: string
@@ -33,7 +33,7 @@ export interface BeltTierSpec {
 }
 
 // 说明：基准运力与 Go helper/transport/capacity.go 严格一致（6/12/30 件每秒 => 360/720/1800 件每分钟）。
-export const BELT_TIER_SPECS: readonly BeltTierSpec[] = [
+const BELT_TIER_SPECS: readonly BeltTierSpec[] = [
   {level: 1, code: 'Mk.I', label: '传送带', icon: '传送带', itemsPerSecond: 6, basePerMinute: 360},
   {level: 2, code: 'Mk.II', label: '高速传送带', icon: '高速传送带', itemsPerSecond: 12, basePerMinute: 720},
   {level: 3, code: 'Mk.III', label: '极速传送带', icon: '急速传送带', itemsPerSecond: 30, basePerMinute: 1800},
@@ -41,9 +41,9 @@ export const BELT_TIER_SPECS: readonly BeltTierSpec[] = [
 
 export const BELT_STACK_LEVELS: readonly BeltStackLevel[] = [1, 2, 3, 4]
 
-export type BeltChannelSide = 'in' | 'out' | 'spray'
+type BeltChannelSide = 'in' | 'out' | 'spray'
 
-export interface BeltChannelLoad {
+interface BeltChannelLoad {
   itemId: number
   name: string
   side: BeltChannelSide
@@ -85,7 +85,7 @@ export interface BeltTierLoadRow {
   tooltip: string
 }
 
-export interface ProductionBeltLoadSummary {
+interface ProductionBeltLoadSummary {
   machineCount: number
   stackLevel: BeltStackLevel
   /** 触发单带瓶颈的单机峰值通道（并列最大值全部保留） */

@@ -14,7 +14,7 @@ const DISMANTLE_DURATION = MINUTES_PER_DAY - BUILD_DURATION
 const REFRESH_INTERVAL_MS = 30_000
 
 /** 按本地时间计算建造进度 0~1 */
-export function resolveBuildProgress(date: Date): number {
+function resolveBuildProgress(date: Date): number {
   const minute = date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60
   const sinceStart = (minute - BUILD_START_MINUTE + MINUTES_PER_DAY) % MINUTES_PER_DAY
   if (sinceStart <= BUILD_DURATION) {

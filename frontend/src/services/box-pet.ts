@@ -1,5 +1,6 @@
 import {preferences} from './control-preferences'
 import {agentExpression, installAgentPet} from './agent-pet'
+import {companion, installCompanion} from './agent-control'
 import {computed, shallowRef, watch} from 'vue'
 import {EventsOn} from '../../wailsjs/runtime/runtime'
 import {actions, isPetState, type PetAction, type PetState} from '../pet/renderer/catalog'
@@ -8,7 +9,7 @@ import {eventBus} from '../utils/event-bus'
 // =============== 盒子宠物表现接口 ===============
 // 说明：前端与 Wails 共用指令。睡眠期间只记录最新业务状态，不播放或排队短动作。
 // 使用：用 wake / sleep 控制唤醒和睡眠，用 state 更新任务表情，reset 只清除任务表情。
-export type PetCommand =
+type PetCommand =
   | {type: 'wake'}
   | {type: 'sleep'}
   | {type: 'state'; state: PetState}
@@ -38,7 +39,12 @@ const wakeDuration = 2500
 const interactionDuration = 3000
 export const petActivated = computed(() => awake.value)
 export const petBusy = computed(() => !!agentExpression.value)
-export const petState = computed<PetState>(() => agentExpression.value ?? (awake.value
+// 伴随反馈独立于交互锁，待审批时仍能打开外窗工具。
+const companionExpression = computed<PetState | null>(() => {
+  const value = companion.value?.expression
+  return isPetState(value) && value !== 'idle' ? value : null
+})
+export const petState = computed<PetState>(() => companionExpression.value ?? agentExpression.value ?? (awake.value
   ? transient.value ?? controlExpression.value ?? requestedState.value ?? 'idle'
   : transient.value ?? resting.value))
 
@@ -142,6 +148,7 @@ export function installPetCommands(): () => void {
   const stopRest = installRest()
   if (typeof runtime?.EventsOnMultiple !== 'function') return stopRest
   const stopAgent = installAgentPet()
+  const stopCompanion = installCompanion()
   const stopCommands = EventsOn('pet:command', dispatchPetCommand)
-  return () => { stopRest(); stopAgent(); stopCommands() }
+  return () => { stopRest(); stopAgent(); stopCompanion(); stopCommands() }
 }

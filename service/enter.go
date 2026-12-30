@@ -55,7 +55,7 @@ type ServiceGroup struct {
 	CommunityServiceGroup community.ServiceGroup
 	// SponsorServiceGroup 职责：聚合赞助核验、建链与订单认领桥接服务；使用：根注册器；边界：注册时不访问服务器。
 	SponsorServiceGroup sponsor.ServiceGroup
-	// AgentServiceGroup 职责：聚合应用内 AI 助手服务；使用：根注册器；边界：注册时不访问数据库或启动 MCP。
+	// AgentServiceGroup 职责：聚合主控服务；使用：注入共用业务实例；边界：注册时不访问数据库或挂载插件。
 	AgentServiceGroup agent.ServiceGroup
 }
 

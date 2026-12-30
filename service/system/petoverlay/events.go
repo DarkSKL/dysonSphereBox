@@ -32,11 +32,6 @@ func (c *petOverlayController) onCommand(args ...interface{}) {
 		return
 	}
 	switch action {
-	case "expression":
-		// 标识仅传给悬浮页，由共享表情表校验；限制长度避免异常消息占用队列。
-		if len(value) > 48 {
-			return
-		}
 	case "sync", "show", "hide", "restore":
 		if value != "" {
 			return
@@ -57,6 +52,13 @@ func (c *petOverlayController) onCommand(args ...interface{}) {
 
 // onNative 职责：接收宿主动作；使用：原生 Run 的回调；边界：仅接收运行中回执，退出原因由 Run 返回，快照不积压。
 func (c *petOverlayController) onNative(action, value string) {
+	// 原生路径再次检查命令和值，直接交付有界上行队列，避免高频输入占据设置邮箱。
+	if petwindow.ValidSurfaceAction(action, value) {
+		if c.surface != nil {
+			c.surface.Command(action, value)
+		}
+		return
+	}
 	switch action {
 	case "snapshot":
 		value = c.compactPetSnapshot(value)
@@ -180,8 +182,6 @@ func (c *petOverlayController) applyEvent(event petOverlayEvent, now time.Time) 
 		}
 	case "enabled", "independent", "passthrough":
 		c.setPreference(event.action, event.value == "true")
-	case "expression":
-		c.expression = event.value
 	case "motion":
 		c.motion = event.value == "true"
 	case "show", "hide", "toggleVisible":

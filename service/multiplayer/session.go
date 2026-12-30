@@ -109,7 +109,7 @@ func (c *controller) runSession(stop chan struct{}) (bool, int, bool) {
 		c.mu.Unlock()
 
 		open := mpAPI.SessionOpenRequest{
-			ProtocolVersion: mpConstant.ProtocolVersion, ClientVersion: c.opts.clientVersion, PeerID: h.ID().String(),
+			ProtocolVersion: mpConstant.ProtocolVersion, ClientVersion: c.clientVersion, PeerID: h.ID().String(),
 			ManagementEvents: true, RelayAdmissionEvents: true,
 		}
 		reply, err := conn.Request(context.Background(), mpConstant.OpSessionOpen, open)

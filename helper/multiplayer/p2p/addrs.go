@@ -57,7 +57,7 @@ type ObserverResult struct {
 }
 
 // Observe 连接全部观测节点并等待 identify 给出 observed address。
-// 职责：按 /p2p 分组观测地址、每个节点最多等待 timeout；使用：测试；边界：单个节点失败只跳过。
+// 职责：按 /p2p 分组观测地址、每个节点最多等待 timeout；使用：只需观测结果的调用方；边界：单个节点失败只跳过。
 func Observe(ctx context.Context, h *Host, observers []string, timeout time.Duration) []Observation {
 	observations, _ := ObserveDetailed(ctx, h, observers, timeout)
 	return observations
@@ -139,7 +139,7 @@ type Report struct {
 }
 
 // Collect 汇总本机可达地址与诊断。
-// 职责：接口地址（去回环、链路本地与 169.254 自动配置地址）、UPnP 映射地址、observed 地址合并去重；使用：控制器上报 peer.addrs；边界：顺序为 observed、UPnP、接口地址，keepLoopback 只用于进程内测试。
+// 职责：接口地址（去回环、链路本地与 169.254 自动配置地址）、UPnP 映射地址、observed 地址合并去重；使用：控制器上报 peer.addrs；边界：顺序为 observed、UPnP、接口地址，对外上报时禁用 keepLoopback。
 func Collect(h *Host, observations []Observation, firewallRule bool, keepLoopback bool, reachability string) Report {
 	listen := h.Network().ListenAddresses()
 	ifaceAddrs, _ := manet.InterfaceMultiaddrs()
@@ -206,7 +206,7 @@ func Collect(h *Host, observations []Observation, firewallRule bool, keepLoopbac
 }
 
 // sameListenPort 判断映射地址是否来自本 host 的监听端口。
-// 职责：避免把观测地址误判为 UPnP；使用：Collect；边界：port 为 0（测试随机端口）时不限制。
+// 职责：避免把观测地址误判为 UPnP；使用：Collect；边界：port 为 0（系统分配端口）时不限制。
 func sameListenPort(addr ma.Multiaddr, port int) bool {
 	if port == 0 {
 		return true

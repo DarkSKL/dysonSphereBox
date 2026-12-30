@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GameAction from './game-action.vue'
 import {useOrbAvatar} from '../../../composables/useOrbAvatar'
 import {Check, ChevronDown, ChevronUp, CircleAlert, Copy, LoaderCircle} from '@lucide/vue'
 import {computed, onActivated, reactive, ref, watch} from 'vue'
@@ -39,7 +40,8 @@ function openLibrary(): void {
   void router.push('/dysonSphere/environment')
 }
 
-const {preferences, turns, chat} = useControlChat()
+const {preferences, turns, chat, game} = useControlChat()
+const {actions: gameActions} = game
 
 // =============== 联机任务 ===============
 // 说明：同一房间多次进出仅保留最后一张实时卡片；激活时校准快照，平时由联机事件驱动。
@@ -237,6 +239,8 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
             <CircleAlert :size="14" />{{ turn.taskEvents.find(e => e.isError)?.errorMessage || '执行失败，请检查任务条件后重试' }}
           </div>
           <ExecutionLog v-if="preferences.toolLog && (turn.rounds.length || turn.taskEvents.length)" :turn="turn" />
+          <!-- ~ 真实审批卡片与模型文本分离，按原请求组归位 -->
+          <GameAction v-for="action in gameActions.filter(row => row.groupId === turn.id)" :key="action.id" :row="action" />
           <div v-if="hasTaskCards(turn, i)" class="sticky-tasks">
             <JoinRoomTask v-if="i === rows.length - 1 && joinReady(turn)" :key="turn.id" />
             <RoomTask

@@ -1,5 +1,6 @@
 import {computed, inject, provide, watch, type InjectionKey} from 'vue'
 import {useAgentChat} from './agent/useChat'
+import {useGameControl} from './agent/useGameControl'
 import {buildAgentChatGroups} from './agent/chat-message-model'
 import {getAgentSession, type AgentSessionSummary} from '../services/agent'
 import {chatScope, defaults, labels, preferences, saveChats, storageFailed, type Labels} from '../services/control-preferences'
@@ -65,6 +66,7 @@ const key: InjectionKey<ReturnType<typeof provideControlChat>> = Symbol('control
 
 export function provideControlChat(mode: 'chat' | 'settings' = 'chat') {
   const chat = useAgentChat(mode === 'chat' ? takeOpening : undefined)
+  const game = useGameControl(chat, mode === 'chat')
   function updateLabel(id: string, changes: Labels) {
     labels.value[id] = {...labels.value[id], ...changes}
     saveChats()
@@ -94,7 +96,7 @@ export function provideControlChat(mode: 'chat' | 'settings' = 'chat') {
     preferences.value = {...defaults}
     saveChats()
   }
-  const state = {resetPreferences, chat, preferences, sessions, current, turns, saveChats, updateLabel, removeChat, storageFailed, conversation}
+  const state = {resetPreferences, chat, game, preferences, sessions, current, turns, saveChats, updateLabel, removeChat, storageFailed, conversation}
   provide(key, state)
   return state
 }

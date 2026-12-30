@@ -57,13 +57,13 @@ export function moveBusColumn(order: readonly BusTableColumnKey[], source: BusTa
 // 说明：把规范物料图（FlowLayout）拆分为「顶置外部供给方框 + 表体产线/目标行」，并计算左侧竖直总线与区间复用轨道坐标。
 // 边界：只做确定性展示排布，不改变求解器边集；跨行循环边完整保留，自循环边保留在节点行徽标中。
 
-export interface BusSourceTrack {
+interface BusSourceTrack {
   node: FlowLayoutNode
   x: number
   edges: FlowLayoutEdge[]
 }
 
-export interface BusMidTrack {
+interface BusMidTrack {
   sourceNodeId: string
   slot: number
   x: number
@@ -96,7 +96,7 @@ export interface BusDirectedRelation {
 
 // =============== 传送带运力折算 ===============
 // 说明：按戴森球计划 1/2/3 级传送带（6/12/30 格每秒 => 360/720/1800 每分钟）估算单层所需带数。
-export const beltSpeedPerMinute = (beltLv: number): number => {
+const beltSpeedPerMinute = (beltLv: number): number => {
   if (beltLv === 3) return 1800
   if (beltLv === 2) return 720
   return 360

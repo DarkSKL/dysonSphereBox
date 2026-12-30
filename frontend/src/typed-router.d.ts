@@ -128,13 +128,6 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '/dysonSphere/control/game-assistant': RouteRecordInfo<
-      '/dysonSphere/control/game-assistant',
-      '/dysonSphere/control/game-assistant',
-      Record<never, never>,
-      Record<never, never>,
-      | never
-    >,
     '/dysonSphere/encyclopedia': RouteRecordInfo<
       '/dysonSphere/encyclopedia',
       '/dysonSphere/encyclopedia',
@@ -319,12 +312,6 @@ declare module 'vue-router/auto-routes' {
     'src/pages/dysonSphere/control/chat.vue': {
       routes:
         | '/dysonSphere/control/chat'
-      views:
-        | never
-    }
-    'src/pages/dysonSphere/control/game-assistant.vue': {
-      routes:
-        | '/dysonSphere/control/game-assistant'
       views:
         | never
     }

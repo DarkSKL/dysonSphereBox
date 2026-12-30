@@ -21,7 +21,6 @@ import {
   SendBindEmailCode,
   SendEmailCode,
   SetSelfInfo,
-  SetSelfSetting,
   SyncSession,
   UploadAvatar,
 } from '../../../wailsjs/go/system/AccountService'
@@ -31,14 +30,14 @@ import {parseModerationFeedback, type ModerationFeedback} from '../../utils/mode
 import {applyServerAddressFromSession, loadServerAddress, serverAddressReady, serverEffectiveAddress} from './server'
 
 export type CaptchaInfo = system.AccountCaptcha
-export type AccountUser = system.AccountUser
-export type PendingAvatarReview = system.PendingAvatarReview
-export type AccountAvatarUploadResult = system.AccountAvatarData
-export type AccountSession = system.AccountSessionState
-export type EmailCodePurpose = 'register' | 'reset'
-export type EmailCodeReceipt = system.AccountEmailCodeReceipt
+type AccountUser = system.AccountUser
+type PendingAvatarReview = system.PendingAvatarReview
+type AccountAvatarUploadResult = system.AccountAvatarData
+type AccountSession = system.AccountSessionState
+type EmailCodePurpose = 'register' | 'reset'
+type EmailCodeReceipt = system.AccountEmailCodeReceipt
 export type DefaultAvatarItem = system.AccountDefaultAvatar
-export type AccountModalTarget = 'default' | 'bindEmail'
+type AccountModalTarget = 'default' | 'bindEmail'
 
 // defaultAvatarUrl 是账号无头像、头像解析失败或图片加载失败时统一使用的默认头像。
 // 使用：快捷栏、账号弹窗和联机座位只在该地址为空或加载失败时渲染它。
@@ -48,10 +47,10 @@ export const defaultAvatarUrl = defaultAvatarAssetUrl
 // 账号会话阶段。
 // 说明：后端返回 initializing、anonymous、pending、authenticated、passwordRequired、expired、offline；
 // 前端额外使用 idle 与 error 表示尚未开始同步或绑定调用失败。
-export type AccountStatus = 'idle' | 'syncing' | 'initializing' | 'anonymous' | 'pending' | 'authenticated' | 'passwordRequired' | 'expired' | 'offline' | 'error'
+type AccountStatus = 'idle' | 'syncing' | 'initializing' | 'anonymous' | 'pending' | 'authenticated' | 'passwordRequired' | 'expired' | 'offline' | 'error'
 
 // 后端主动推送与业务层异常同步共用的会话变更提示。
-export type AccountSyncHint = 'unauthorized' | 'expired' | 'passwordRequired' | 'stale' | 'serverSwapped' | 'cleared' | 'verified'
+type AccountSyncHint = 'unauthorized' | 'expired' | 'passwordRequired' | 'stale' | 'serverSwapped' | 'cleared' | 'verified'
 
 const accountStatuses = new Set<AccountStatus>([
   'initializing', 'anonymous', 'pending', 'authenticated', 'passwordRequired', 'expired', 'offline',
@@ -158,7 +157,7 @@ export function normalizeAccountEmail(raw: string): string {
 }
 
 /** 读取服务端已确认的验证邮箱；旧资料中的未验证 email 不计入已绑定状态。 */
-export function getAccountVerifiedEmail(user: AccountUser | null | undefined): string {
+function getAccountVerifiedEmail(user: AccountUser | null | undefined): string {
   return typeof user?.verifiedEmail === 'string' ? user.verifiedEmail.trim() : ''
 }
 
@@ -222,7 +221,7 @@ const statusOf = (state: AccountSession): AccountStatus => {
   return state.verified ? 'authenticated' : 'pending'
 }
 
-export function parseAccountError(error: unknown): AccountApiError {
+function parseAccountError(error: unknown): AccountApiError {
   const blocked = parseModerationFeedback(error)
   if (blocked) return new AccountApiError(blocked.reason, blocked.errorCode, 0, blocked)
   if (error instanceof AccountApiError) return error
@@ -376,7 +375,7 @@ function applyAccountUser(user: AccountUser): void {
 //       同代次内已有同等或更强（force）的同步在途时直接复用，不重复轰炸 /user/getUserInfo；
 //       若在途期间发生会话代次切换（登录/注销/切服）或升级为 force，则在当前轮结束后立刻补跑一次最新同步。
 // 边界：网络失败不清除 token；只有后端返回 expired 才表示登录失效。
-export interface AccountRefreshResult {
+interface AccountRefreshResult {
   readonly ok: boolean
   readonly status: AccountStatus
   readonly message: string
@@ -927,11 +926,6 @@ export async function updateSelfInfo(payload: {
   }
   const result = await refreshAccountSession({force: true, reason: 'profile'})
   return result.ok && revision === sessionRevision ? currentUser.value : null
-}
-
-// updateSelfSetting 覆盖保存个人界面配置。
-export function updateSelfSetting(settings: Record<string, unknown>): Promise<void> {
-  return callAccount(() => SetSelfSetting(settings))
 }
 
 // changeAccountPassword 使用当前密码修改账户密码。

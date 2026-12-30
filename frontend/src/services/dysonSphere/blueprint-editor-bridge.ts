@@ -39,7 +39,7 @@ export interface BlueprintViewerBridgeState {
 }
 
 /** 事件回调：载荷与组件 emit 一一对应，宿主负责映射回组件的 emit */
-export interface BlueprintViewerBridgeEvents {
+interface BlueprintViewerBridgeEvents {
   onReady(payload: {buildingCount: number; blank?: boolean}): void
   onSelect(payload: {index: number | null}): void
   onError(payload: {code: string; message: string}): void
@@ -48,7 +48,7 @@ export interface BlueprintViewerBridgeEvents {
 }
 
 /** 宿主输入快照：全部用读取函数，桥接每次使用时求值，不缓存 Vue 响应式值 */
-export interface BlueprintViewerBridgeInputs {
+interface BlueprintViewerBridgeInputs {
   /** 挂载容器（组件挂载前后都可能为空） */
   container(): HTMLElement | null
   /** 当前蓝图编码与版本号 */
@@ -64,7 +64,7 @@ export interface BlueprintViewerBridgeInputs {
 }
 
 /** 桥接宿主：composable 在 setup 中组装一次 */
-export interface BlueprintEditorBridgeHost {
+interface BlueprintEditorBridgeHost {
   inputs: BlueprintViewerBridgeInputs
   theme: BlueprintEditorThemePort
   events: BlueprintViewerBridgeEvents
@@ -93,7 +93,7 @@ export interface BlueprintViewerBridgeApi {
 // =============== 空白蓝图 ===============
 // 说明：仅包含星球主体、没有任何建筑的合法蓝图；预览器首次加载（还没有任何 code 时）用它先渲染星球主体。
 // 边界：增量预览不再用它清场（那会把星球一起重建）；只在分批清场失败时作为兜底重建空场景。
-export const BLANK_BLUEPRINT = 'BLUEPRINT:1,10,0,0,0,0,0,0,639273500692970000,0.10.35.29104,%E6%96%B0%E8%93%9D%E5%9B%BE,,,,"H4sIAAAAAAAAA2NiYGDgAGJmBggQAGI2KJuR4T8DwwmoMBtUCAgA9wEkuTQAAAA="7FFF389CC152F6E763D8B8B72DF4D44A'
+const BLANK_BLUEPRINT = 'BLUEPRINT:1,10,0,0,0,0,0,0,639273500692970000,0.10.35.29104,%E6%96%B0%E8%93%9D%E5%9B%BE,,,,"H4sIAAAAAAAAA2NiYGDgAGJmBggQAGI2KJuR4T8DwwmoMBtUCAgA9wEkuTQAAAA="7FFF389CC152F6E763D8B8B72DF4D44A'
 
 // =============== 分批清场参数 ===============
 // 说明：deleteBuilding 每次调用都会触发一次整场景重建（库文档 4.10 明确"要删很多目标请合并成一次调用"），

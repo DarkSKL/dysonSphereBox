@@ -7,14 +7,16 @@ import (
 	"errors"
 	"strings"
 
-	agentConstant "DysonSphereBox/constant/agent"
-	agentSettings "DysonSphereBox/helper/agent/settings"
+	agentConstant "DysonSphereBox/agent/constant"
+	agentSettings "DysonSphereBox/agent/settings"
 )
 
 // ManageProvider 保存或删除模型连接，供设置面板显式提交；拒绝覆盖同名连接及删除当前模型。
 func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, key string) (SettingsDTO, error) {
-	s.configMu.Lock()
-	defer s.configMu.Unlock()
+	if !s.configBusy.CompareAndSwap(false, true) {
+		return SettingsDTO{}, errors.New("正在切换模型或权限，请稍后重试")
+	}
+	defer s.configBusy.Store(false)
 	current, err := s.GetSettings()
 	if err != nil {
 		return SettingsDTO{}, err
@@ -89,7 +91,7 @@ func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, k
 			next.Model = next.Models[0].ID
 		}
 		if active {
-			return s.saveSettings(SaveSettingsRequest{Provider: id, BaseURL: url, APIKey: next.APIKey, Model: next.Model, AllowCommunity: current.AllowCommunity, AllowBlueprintWrite: current.AllowBlueprintWrite, AllowModWrite: current.AllowModWrite, AllowGameWrite: current.AllowGameWrite, AllowMultiplayerWrite: current.AllowMultiplayerWrite}, "", &next)
+			return s.saveSettings(SaveSettingsRequest{Provider: id, BaseURL: url, APIKey: next.APIKey, Model: next.Model, AllowCommunity: current.AllowCommunity, AllowBlueprintWrite: current.AllowBlueprintWrite, AllowModWrite: current.AllowModWrite, GamePermissionStage: current.GamePermissionStage, AllowMultiplayerWrite: current.AllowMultiplayerWrite}, "", &next)
 		}
 		profiles[id] = next
 	default:

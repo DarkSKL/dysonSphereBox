@@ -5,7 +5,7 @@ import type {ForumAuthorSort, ForumCategory, ForumPostSort, ForumPostSummary} fr
 //       确保列表、网格、详情、博主卡与我的收藏共享一致的展示口径。
 // 边界：不持有响应式状态或网络请求；非法或负数计数统一回退为 0。
 
-export interface ForumSortOption<T extends string> {
+interface ForumSortOption<T extends string> {
   readonly value: T
   readonly label: string
 }
@@ -85,9 +85,9 @@ export function formatFavoriteUnavailableText(reason?: string): string {
   return '该帖子已被隐藏或下架'
 }
 
-export type ForumPrimaryMetricKey = 'likes' | 'favorites' | 'views' | 'replies'
+type ForumPrimaryMetricKey = 'likes' | 'favorites' | 'views' | 'replies'
 
-export interface ForumPrimaryMetricDisplay {
+interface ForumPrimaryMetricDisplay {
   readonly key: ForumPrimaryMetricKey
   readonly label: string
   readonly count: number

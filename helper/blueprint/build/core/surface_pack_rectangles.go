@@ -159,8 +159,5 @@ func planSurfaceBlockRectanglesBounded(ctx context.Context, layout *SurfaceLayou
 	for i := range packing.blocks {
 		packing.blocks[i].band = remap[packing.blocks[i].band]
 	}
-	if len(packing.blocks) > 0 {
-		packing.selected = bandCenter(packing.bands[packing.blocks[order[0]].band])
-	}
 	return packing, nil
 }

@@ -15,7 +15,7 @@ import {createEmptyBindings, previewTokens} from './useForumDraftResources'
 
 type LocalResource<K extends ForumResourceType> = ForumDraftBindings[typeof forumBindingKeys[K]][string]
 
-export interface UseForumBindingSyncOptions {
+interface UseForumBindingSyncOptions {
   readonly getBody: () => string
   readonly getBindings: () => ForumDraftBindings
   readonly enabled: () => boolean
@@ -30,7 +30,7 @@ function allowedKinds(post: boolean, blueprint: boolean): ForumResourceType[] {
   return forumResourceKinds.filter(kind => kind === 'image' || (kind === 'blueprint' ? blueprint : post))
 }
 
-export function pruneUnreferencedLocalBindings(
+function pruneUnreferencedLocalBindings(
   body: string,
   bindings: ForumDraftBindings,
   allowPostOnlyResources: boolean,

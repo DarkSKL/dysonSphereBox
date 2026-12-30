@@ -1736,16 +1736,6 @@ defineExpose({
   background: var(--ds-bg-panel-elevated);
 }
 
-.current-archive-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel-elevated);
-}
-
 .current-archive-icon {
   color: var(--ds-text-muted);
   flex-shrink: 0;
@@ -1767,33 +1757,6 @@ defineExpose({
   font-size: 11px;
   color: var(--ds-text-muted);
   white-space: nowrap;
-}
-
-.current-archive-hint {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--ds-text-muted);
-}
-
-.inline-switch-link {
-  display: inline;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--ds-brand);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-
-  &:hover:not(:disabled) {
-    text-decoration: underline;
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
 }
 
 // =============== 实时客户端审验反馈（字段下方即时提示 + 一键操作） ===============

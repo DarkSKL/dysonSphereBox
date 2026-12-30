@@ -222,6 +222,30 @@ export namespace agent {
 	        this.finishedAt = source["finishedAt"];
 	    }
 	}
+	export class CapabilityDTO {
+	    name: string;
+	    displayName: string;
+	    toolName: string;
+	    group: string;
+	    pluginId: string;
+	    enabled: boolean;
+	    available: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CapabilityDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.displayName = source["displayName"];
+	        this.toolName = source["toolName"];
+	        this.group = source["group"];
+	        this.pluginId = source["pluginId"];
+	        this.enabled = source["enabled"];
+	        this.available = source["available"];
+	    }
+	}
 	export class ToolCallInfo {
 	    id: string;
 	    name: string;
@@ -292,6 +316,28 @@ export namespace agent {
 		    return a;
 		}
 	}
+	export class CompanionStateDTO {
+	    sessionId: string;
+	    expression: string;
+	    hint: string;
+	    suggestions: string[];
+	    source: string;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CompanionStateDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.expression = source["expression"];
+	        this.hint = source["hint"];
+	        this.suggestions = source["suggestions"];
+	        this.source = source["source"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
 	export class CreateAccountAIAPIKeyDTO {
 	    key: AccountAIAPIKeyDTO;
 	    secretKey: string;
@@ -324,152 +370,106 @@ export namespace agent {
 		    return a;
 		}
 	}
-	export class GameActionView {
+	export class GameActionDTO {
 	    id: string;
-	    name: string;
-	    role: string;
 	    sessionId: string;
+	    gameSessionId: string;
+	    groupId: string;
+	    name: string;
+	    effect: string;
 	    status: string;
-	    args: string;
-	    preview: string;
-	    receipt: string;
 	    message: string;
-	    canApprove: boolean;
-	    canRecover: boolean;
-	    canReview: boolean;
+	    arguments: Record<string, any>;
+	    preview?: Record<string, any>;
+	    receipt?: Record<string, any>;
+	    expiresAt: number;
+	    updatedAt: number;
 	
 	    static createFrom(source: any = {}) {
-	        return new GameActionView(source);
+	        return new GameActionDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.sessionId = source["sessionId"];
+	        this.gameSessionId = source["gameSessionId"];
+	        this.groupId = source["groupId"];
+	        this.name = source["name"];
+	        this.effect = source["effect"];
+	        this.status = source["status"];
+	        this.message = source["message"];
+	        this.arguments = source["arguments"];
+	        this.preview = source["preview"];
+	        this.receipt = source["receipt"];
+	        this.expiresAt = source["expiresAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class ToolGroupDTO {
+	    id: string;
+	    name: string;
+	    pluginId: string;
+	    enabled: boolean;
+	    count: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ToolGroupDTO(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.name = source["name"];
-	        this.role = source["role"];
-	        this.sessionId = source["sessionId"];
-	        this.status = source["status"];
-	        this.args = source["args"];
-	        this.preview = source["preview"];
-	        this.receipt = source["receipt"];
-	        this.message = source["message"];
-	        this.canApprove = source["canApprove"];
-	        this.canRecover = source["canRecover"];
-	        this.canReview = source["canReview"];
+	        this.pluginId = source["pluginId"];
+	        this.enabled = source["enabled"];
+	        this.count = source["count"];
 	    }
 	}
-	export class GameControlView {
-	    mode: string;
-	    message: string;
-	    busy: boolean;
-	    monitoring: boolean;
-	    actions: GameActionView[];
+	export class PluginDTO {
+	    id: string;
+	    name: string;
+	    description: string;
+	    category: string;
+	    enabled: boolean;
 	
 	    static createFrom(source: any = {}) {
-	        return new GameControlView(source);
+	        return new PluginDTO(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.mode = source["mode"];
-	        this.message = source["message"];
-	        this.busy = source["busy"];
-	        this.monitoring = source["monitoring"];
-	        this.actions = this.convertValues(source["actions"], GameActionView);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.category = source["category"];
+	        this.enabled = source["enabled"];
 	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
 	}
-	export class GameWorldView {
-	    status: string;
-	    error: string;
-	    sessionId: string;
-	    saveRef: string;
-	    phase: string;
-	    mode: string;
-	    tick: string;
-	    planetId?: number;
-	    observedAt: number;
-	    needsReview: boolean;
+	export class HarnessStateDTO {
+	    registryVersion: number;
+	    gamePermissionStage: string;
+	    plugins: PluginDTO[];
+	    groups: ToolGroupDTO[];
+	    capabilities: CapabilityDTO[];
+	    capabilityCount: number;
+	    availableCount: number;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
-	        return new GameWorldView(source);
+	        return new HarnessStateDTO(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
+	        this.registryVersion = source["registryVersion"];
+	        this.gamePermissionStage = source["gamePermissionStage"];
+	        this.plugins = this.convertValues(source["plugins"], PluginDTO);
+	        this.groups = this.convertValues(source["groups"], ToolGroupDTO);
+	        this.capabilities = this.convertValues(source["capabilities"], CapabilityDTO);
+	        this.capabilityCount = source["capabilityCount"];
+	        this.availableCount = source["availableCount"];
 	        this.error = source["error"];
-	        this.sessionId = source["sessionId"];
-	        this.saveRef = source["saveRef"];
-	        this.phase = source["phase"];
-	        this.mode = source["mode"];
-	        this.tick = source["tick"];
-	        this.planetId = source["planetId"];
-	        this.observedAt = source["observedAt"];
-	        this.needsReview = source["needsReview"];
-	    }
-	}
-	export class GoalStage {
-	    id: string;
-	    title: string;
-	    objective: string;
-	    dependsOn: string[];
-	    criteria: string[];
-	
-	    static createFrom(source: any = {}) {
-	        return new GoalStage(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.title = source["title"];
-	        this.objective = source["objective"];
-	        this.dependsOn = source["dependsOn"];
-	        this.criteria = source["criteria"];
-	    }
-	}
-	export class GameGoalView {
-	    id: string;
-	    objective: string;
-	    planVersion: number;
-	    stages: GoalStage[];
-	    boundSessionId: string;
-	    boundSaveRef: string;
-	    needsReview: boolean;
-	    updatedAt: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new GameGoalView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.objective = source["objective"];
-	        this.planVersion = source["planVersion"];
-	        this.stages = this.convertValues(source["stages"], GoalStage);
-	        this.boundSessionId = source["boundSessionId"];
-	        this.boundSaveRef = source["boundSaveRef"];
-	        this.needsReview = source["needsReview"];
-	        this.updatedAt = source["updatedAt"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -490,80 +490,6 @@ export namespace agent {
 		    return a;
 		}
 	}
-	export class GameAssistantSnapshot {
-	    id: string;
-	    running: boolean;
-	    status: string;
-	    messages: ChatMessage[];
-	    configured: boolean;
-	    model: string;
-	    goal: GameGoalView;
-	    world: GameWorldView;
-	    persistenceError: string;
-	    control: GameControlView;
-	
-	    static createFrom(source: any = {}) {
-	        return new GameAssistantSnapshot(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.running = source["running"];
-	        this.status = source["status"];
-	        this.messages = this.convertValues(source["messages"], ChatMessage);
-	        this.configured = source["configured"];
-	        this.model = source["model"];
-	        this.goal = this.convertValues(source["goal"], GameGoalView);
-	        this.world = this.convertValues(source["world"], GameWorldView);
-	        this.persistenceError = source["persistenceError"];
-	        this.control = this.convertValues(source["control"], GameControlView);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
-	export class GameGoalSummary {
-	    id: string;
-	    objective: string;
-	    status: string;
-	    active: boolean;
-	    planVersion: number;
-	    updatedAt: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new GameGoalSummary(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.objective = source["objective"];
-	        this.status = source["status"];
-	        this.active = source["active"];
-	        this.planVersion = source["planVersion"];
-	        this.updatedAt = source["updatedAt"];
-	    }
-	}
-	
-	
-	
 	export class ListModelsRequest {
 	    preset: string;
 	    provider: string;
@@ -658,6 +584,21 @@ export namespace agent {
 	        this.availableTokens = source["availableTokens"];
 	    }
 	}
+	export class PlanningModelDTO {
+	    provider: string;
+	    model: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PlanningModelDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.provider = source["provider"];
+	        this.model = source["model"];
+	    }
+	}
+	
 	export class ProviderProfileDTO {
 	    label: string;
 	    preset: string;
@@ -713,7 +654,7 @@ export namespace agent {
 	    effort?: string;
 	    apiKey: string;
 	    allowModWrite: boolean;
-	    allowGameWrite: boolean;
+	    gamePermissionStage: string;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
 	    allowCommunity: boolean;
@@ -730,7 +671,7 @@ export namespace agent {
 	        this.effort = source["effort"];
 	        this.apiKey = source["apiKey"];
 	        this.allowModWrite = source["allowModWrite"];
-	        this.allowGameWrite = source["allowGameWrite"];
+	        this.gamePermissionStage = source["gamePermissionStage"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
 	        this.allowCommunity = source["allowCommunity"];
@@ -813,7 +754,59 @@ export namespace agent {
 		}
 	}
 	
+	export class SessionBlackboardDTO {
+	    sessionId: string;
+	    enabled: boolean;
+	    revision: number;
+	    planEpoch: number;
+	    objective: string;
+	    status: string;
+	    stages: coordinator.PlanStage[];
+	    artifacts: coordinator.BlackboardArtifact[];
+	    evidence: coordinator.BlackboardEvidence[];
+	    lastError: string;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionBlackboardDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.enabled = source["enabled"];
+	        this.revision = source["revision"];
+	        this.planEpoch = source["planEpoch"];
+	        this.objective = source["objective"];
+	        this.status = source["status"];
+	        this.stages = this.convertValues(source["stages"], coordinator.PlanStage);
+	        this.artifacts = this.convertValues(source["artifacts"], coordinator.BlackboardArtifact);
+	        this.evidence = this.convertValues(source["evidence"], coordinator.BlackboardEvidence);
+	        this.lastError = source["lastError"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class SessionDTO {
+	    generation: number;
+	    revision: number;
 	    id: string;
 	    title: string;
 	    running: boolean;
@@ -828,6 +821,8 @@ export namespace agent {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.generation = source["generation"];
+	        this.revision = source["revision"];
 	        this.id = source["id"];
 	        this.title = source["title"];
 	        this.running = source["running"];
@@ -885,7 +880,7 @@ export namespace agent {
 	    hasApiKey: boolean;
 	    profiles: ProviderProfileDTO[];
 	    allowModWrite: boolean;
-	    allowGameWrite: boolean;
+	    gamePermissionStage: string;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
 	    allowCommunity: boolean;
@@ -903,7 +898,7 @@ export namespace agent {
 	        this.hasApiKey = source["hasApiKey"];
 	        this.profiles = this.convertValues(source["profiles"], ProviderProfileDTO);
 	        this.allowModWrite = source["allowModWrite"];
-	        this.allowGameWrite = source["allowGameWrite"];
+	        this.gamePermissionStage = source["gamePermissionStage"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
 	        this.allowCommunity = source["allowCommunity"];
@@ -934,7 +929,7 @@ export namespace agent {
 	    provider: string;
 	    baseUrl: string;
 	    allowModWrite: boolean;
-	    allowGameWrite: boolean;
+	    gamePermissionStage: string;
 	    allowBlueprintWrite: boolean;
 	    allowMultiplayerWrite: boolean;
 	    allowCommunity: boolean;
@@ -955,7 +950,7 @@ export namespace agent {
 	        this.provider = source["provider"];
 	        this.baseUrl = source["baseUrl"];
 	        this.allowModWrite = source["allowModWrite"];
-	        this.allowGameWrite = source["allowGameWrite"];
+	        this.gamePermissionStage = source["gamePermissionStage"];
 	        this.allowBlueprintWrite = source["allowBlueprintWrite"];
 	        this.allowMultiplayerWrite = source["allowMultiplayerWrite"];
 	        this.allowCommunity = source["allowCommunity"];
@@ -965,6 +960,7 @@ export namespace agent {
 	        this.lastError = source["lastError"];
 	    }
 	}
+	
 	
 	export class ToolInfoDTO {
 	    name: string;
@@ -4889,6 +4885,63 @@ export namespace contract {
 		    }
 		    return a;
 		}
+	}
+
+}
+
+export namespace coordinator {
+	
+	export class BlackboardArtifact {
+	    ref: string;
+	    summary: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BlackboardArtifact(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ref = source["ref"];
+	        this.summary = source["summary"];
+	    }
+	}
+	export class BlackboardEvidence {
+	    capability: string;
+	    summary: string;
+	    observedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BlackboardEvidence(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.capability = source["capability"];
+	        this.summary = source["summary"];
+	        this.observedAt = source["observedAt"];
+	    }
+	}
+	export class PlanStage {
+	    id: string;
+	    title: string;
+	    status: string;
+	    dependsOn: string[];
+	    acceptance: string;
+	    summary: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PlanStage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.status = source["status"];
+	        this.dependsOn = source["dependsOn"];
+	        this.acceptance = source["acceptance"];
+	        this.summary = source["summary"];
+	    }
 	}
 
 }
@@ -11307,6 +11360,300 @@ export namespace forward {
 
 export namespace gamebridge {
 	
+	export class TelemetryDyson {
+	    generatedW: number;
+	    requestedW: number;
+	    sails?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TelemetryDyson(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.generatedW = source["generatedW"];
+	        this.requestedW = source["requestedW"];
+	        this.sails = source["sails"];
+	    }
+	}
+	export class TelemetryResearch {
+	    currentTechId?: number;
+	    currentTechName: string;
+	    progress?: number;
+	    queueLength: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TelemetryResearch(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.currentTechId = source["currentTechId"];
+	        this.currentTechName = source["currentTechName"];
+	        this.progress = source["progress"];
+	        this.queueLength = source["queueLength"];
+	    }
+	}
+	export class TelemetryGlobalPower {
+	    factoryCount: number;
+	    capacityW: number;
+	    requiredW: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TelemetryGlobalPower(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.factoryCount = source["factoryCount"];
+	        this.capacityW = source["capacityW"];
+	        this.requiredW = source["requiredW"];
+	    }
+	}
+	export class TelemetryLocalPower {
+	    capacityW: number;
+	    requiredW: number;
+	    servedW: number;
+	    deficitW: number;
+	    shortage: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new TelemetryLocalPower(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.capacityW = source["capacityW"];
+	        this.requiredW = source["requiredW"];
+	        this.servedW = source["servedW"];
+	        this.deficitW = source["deficitW"];
+	        this.shortage = source["shortage"];
+	    }
+	}
+	export class TelemetryMecha {
+	    energyRatio?: number;
+	    hpRatio?: number;
+	    shieldRatio?: number;
+	    sandCount: number;
+	    inventoryUsed?: number;
+	    inventorySize?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TelemetryMecha(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.energyRatio = source["energyRatio"];
+	        this.hpRatio = source["hpRatio"];
+	        this.shieldRatio = source["shieldRatio"];
+	        this.sandCount = source["sandCount"];
+	        this.inventoryUsed = source["inventoryUsed"];
+	        this.inventorySize = source["inventorySize"];
+	    }
+	}
+	export class TelemetrySummary {
+	    sessionId: string;
+	    tick: string;
+	    planetId?: number;
+	    starId?: number;
+	    planetName: string;
+	    starName?: string;
+	    combatMode: boolean;
+	    mecha?: TelemetryMecha;
+	    localPower?: TelemetryLocalPower;
+	    globalPower?: TelemetryGlobalPower;
+	    research?: TelemetryResearch;
+	    dyson?: TelemetryDyson;
+	
+	    static createFrom(source: any = {}) {
+	        return new TelemetrySummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.tick = source["tick"];
+	        this.planetId = source["planetId"];
+	        this.starId = source["starId"];
+	        this.planetName = source["planetName"];
+	        this.starName = source["starName"];
+	        this.combatMode = source["combatMode"];
+	        this.mecha = this.convertValues(source["mecha"], TelemetryMecha);
+	        this.localPower = this.convertValues(source["localPower"], TelemetryLocalPower);
+	        this.globalPower = this.convertValues(source["globalPower"], TelemetryGlobalPower);
+	        this.research = this.convertValues(source["research"], TelemetryResearch);
+	        this.dyson = this.convertValues(source["dyson"], TelemetryDyson);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class TelemetryThreat {
+	    sessionId: string;
+	    tick: string;
+	    combatMode: boolean;
+	    active: boolean;
+	    reason: string;
+	    incomplete: boolean;
+	    planetId?: number;
+	    starId?: number;
+	    groundAssaultCount: number;
+	    spaceAssaultCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TelemetryThreat(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.tick = source["tick"];
+	        this.combatMode = source["combatMode"];
+	        this.active = source["active"];
+	        this.reason = source["reason"];
+	        this.incomplete = source["incomplete"];
+	        this.planetId = source["planetId"];
+	        this.starId = source["starId"];
+	        this.groundAssaultCount = source["groundAssaultCount"];
+	        this.spaceAssaultCount = source["spaceAssaultCount"];
+	    }
+	}
+	export class SessionState {
+	    sessionId: string;
+	    saveRef: string;
+	    phase: string;
+	    mode: string;
+	    tick: string;
+	    planetId?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.saveRef = source["saveRef"];
+	        this.phase = source["phase"];
+	        this.mode = source["mode"];
+	        this.tick = source["tick"];
+	        this.planetId = source["planetId"];
+	    }
+	}
+	export class BridgeSnapshot {
+	    state: string;
+	    gameRunning: boolean;
+	    gameDir: string;
+	    bridgeInstalled: boolean;
+	    pids: number[];
+	    controlEpoch: number;
+	    session: SessionState;
+	    telemetrySupported: boolean;
+	    threat?: TelemetryThreat;
+	    summary?: TelemetrySummary;
+	    catalogRevision: number;
+	    capabilityCount: number;
+	    lastError: string;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BridgeSnapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.gameRunning = source["gameRunning"];
+	        this.gameDir = source["gameDir"];
+	        this.bridgeInstalled = source["bridgeInstalled"];
+	        this.pids = source["pids"];
+	        this.controlEpoch = source["controlEpoch"];
+	        this.session = this.convertValues(source["session"], SessionState);
+	        this.telemetrySupported = source["telemetrySupported"];
+	        this.threat = this.convertValues(source["threat"], TelemetryThreat);
+	        this.summary = this.convertValues(source["summary"], TelemetrySummary);
+	        this.catalogRevision = source["catalogRevision"];
+	        this.capabilityCount = source["capabilityCount"];
+	        this.lastError = source["lastError"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CapabilityInfo {
+	    name: string;
+	    kind: string;
+	    description: string;
+	    provider: string;
+	    major: number;
+	    requiresSession: boolean;
+	    effect?: string;
+	    delivery?: string;
+	    domain?: string;
+	    tags?: string[];
+	    allowDuringThreat?: boolean;
+	    riskLevel?: string;
+	    inputSchema: Record<string, any>;
+	    outputSchema: Record<string, any>;
+	    previewSchema?: Record<string, any>;
+	    sampleSchema?: Record<string, any>;
+	
+	    static createFrom(source: any = {}) {
+	        return new CapabilityInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.description = source["description"];
+	        this.provider = source["provider"];
+	        this.major = source["major"];
+	        this.requiresSession = source["requiresSession"];
+	        this.effect = source["effect"];
+	        this.delivery = source["delivery"];
+	        this.domain = source["domain"];
+	        this.tags = source["tags"];
+	        this.allowDuringThreat = source["allowDuringThreat"];
+	        this.riskLevel = source["riskLevel"];
+	        this.inputSchema = source["inputSchema"];
+	        this.outputSchema = source["outputSchema"];
+	        this.previewSchema = source["previewSchema"];
+	        this.sampleSchema = source["sampleSchema"];
+	    }
+	}
 	export class Catalog {
 	    revision: number;
 	    services: any[];
@@ -11321,6 +11668,13 @@ export namespace gamebridge {
 	        this.services = source["services"];
 	    }
 	}
+	
+	
+	
+	
+	
+	
+	
 
 }
 

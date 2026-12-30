@@ -1,10 +1,8 @@
 import {progressLabels, type DisplayStar, type StarProgress} from '../../types/feedback'
 import {cameraFrame, DISK_RADIUS, HOME_CAMERA, project, type Camera, type ProjectedStar, type ViewSize} from './galaxy-camera'
 import {randomFor, spiralPhase} from './galaxy-nebula'
-import {GALAXY_THEMES, type GalaxyTheme} from './galaxy-theme'
+import type {GalaxyTheme} from './galaxy-theme'
 
-// 深色星色保留为导出常量，供星点列表等只需要一套色值的调用方兜底。
-export const starColors: Record<StarProgress, string> = GALAXY_THEMES.dark.starColors
 const FULL_TURN = 2 * Math.PI
 
 // =============== 静默星盘底盘（远景星尘与隐约尘埃丝缕） ===============

@@ -1,10 +1,15 @@
 package gamebridge
 
+// 文件职责：验证协议握手，分页读取当前连接的完整目录。
+// 使用：初始连接与目录热更新共用。边界：不把动态编号缓存到另一条连接。
+
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 
 	"github.com/gorilla/websocket"
 )
@@ -12,14 +17,18 @@ import (
 // Catalog 职责：保存单一版本的工具快照。使用：Wails 返回给调用方。
 // 边界：保留插件和第三方 Mod 的全部描述字段，编号仅在原连接有效。
 type Catalog struct {
-	Revision int64            `json:"revision"`
+	// generation 记录本连接已消费的变更推送次数，防止分页重试后重复刷新，不向前端输出。
+	generation uint64
+	// Revision 职责：标记一组分页的共同修订号，不跨连接复用。
+	Revision int64 `json:"revision"`
+	// Services 职责：保留全部原始描述字段，编号只属于当前连接。
 	Services []map[string]any `json:"services"`
 }
 
-// cursorID 限制插件分页标识的字符和长度，避免回传任意数据。
+// cursorID 职责：约束协议标识字符与长度；使用：游标、订阅、进档和操作编号；边界：不判断所有权。
 var cursorID = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,96}$`)
 
-// readPacket 仅解析协议规定的文本帧，拒绝二进制消息。
+// readPacket 职责：解析协议文本帧；使用：Hello 与唯一读协程；边界：拒绝二进制消息。
 func readPacket(conn *websocket.Conn, dst any) error {
 	kind, body, err := conn.ReadMessage()
 	if err != nil {
@@ -31,71 +40,66 @@ func readPacket(conn *websocket.Conn, dst any) error {
 	return json.Unmarshal(body, dst)
 }
 
-// readCatalog 完成版本协商，按序读取目录；目录变更时丢弃旧页并有限重试。
-func readCatalog(conn *websocket.Conn) (Catalog, error) {
-	return readCatalogSequence(conn, new(int))
-}
-
-func readCatalogSequence(conn *websocket.Conn, seq *int) (Catalog, error) {
+// hello 职责：确认由 Mod 发起的版本协商；使用：在唯一读循环启动前；边界：只接受协议一的首包。
+func (w *wire) hello() error {
+	conn := w.conn
 	var hello struct {
 		MsgType     string
 		Opcode, Seq int
 		Ack, Code   json.RawMessage
-		Data        struct{ ProtocolVersion int }
+		Data        struct {
+			ProtocolVersion int
+			Features        []string
+		}
 	}
 	if err := readPacket(conn, &hello); err != nil {
-		return Catalog{}, err
+		return err
 	}
 	if hello.MsgType != "seq" || hello.Opcode != 1 || hello.Seq != 1 || hello.Ack != nil || hello.Code != nil {
-		return Catalog{}, errors.New("游戏桥 Hello 请求无效")
+		return errors.New("游戏桥 Hello 请求无效")
 	}
 	code, data := 0, map[string]any{}
 	if hello.Data.ProtocolVersion != 1 {
 		code = 1
 		data["protocolVersion"] = 1
+	} else {
+		var shared []string
+		for _, feature := range []string{"catalog_metadata_v1", "runtime_telemetry_v1"} {
+			if slices.Contains(hello.Data.Features, feature) {
+				shared = append(shared, feature)
+				if feature == "runtime_telemetry_v1" {
+					w.telemetry = true
+				}
+			}
+		}
+		if len(shared) > 0 {
+			data["features"] = shared
+		}
 	}
 	if err := conn.WriteJSON(map[string]any{"msgType": "ack", "opcode": 1, "ack": 1, "code": code, "data": data}); err != nil {
-		return Catalog{}, err
+		return err
 	}
 	if code != 0 {
-		return Catalog{}, errors.New("游戏桥协议版本不匹配，需要版本 1")
+		return errors.New("游戏桥协议版本不匹配，需要版本 1")
 	}
-	*seq = 0
+
+	return nil
+}
+
+// fetchCatalog 职责：校验并汇总同一修订版的所有页；使用：首次握手和目录热刷新；边界：变更通知、分页过期或版本变化均从首页重试。
+func fetchCatalog(ctx context.Context, w *wire) (Catalog, error) {
 retry:
 	for attempt := 0; attempt < 3; attempt++ {
-		result := Catalog{Services: []map[string]any{}}
+		generation := w.changes.Load()
+		result := Catalog{generation: generation, Services: []map[string]any{}}
 		names, opcodes, cursors := map[string]bool{}, map[int32]bool{}, map[string]bool{}
-		data = map[string]any{}
+		data := map[string]any{}
 		for page := 0; page < 128; page++ {
-			*seq++
-			if err := conn.WriteJSON(map[string]any{"msgType": "seq", "opcode": 2, "seq": *seq, "data": data}); err != nil {
+			reply, err := w.exchange(ctx, 2, data, nil)
+			if err != nil {
 				return Catalog{}, err
 			}
-			var reply struct {
-				MsgType     string
-				Opcode, Ack int
-				Code        *int
-				Data        json.RawMessage
-			}
-			changed := false
-			for {
-				if err := readPacket(conn, &reply); err != nil {
-					return Catalog{}, err
-				}
-				if reply.MsgType != "push" {
-					break
-				}
-				changed = changed || reply.Opcode == 6
-				reply.MsgType = ""
-				reply.Opcode = 0
-				reply.Ack = 0
-				reply.Code = nil
-				reply.Data = nil
-			}
-			if reply.MsgType != "ack" || reply.Opcode != 2 || reply.Ack != *seq || reply.Code == nil {
-				return Catalog{}, errors.New("工具目录响应与请求不匹配")
-			}
-			if changed || *reply.Code == 6 {
+			if w.changes.Load() != generation || *reply.Code == 6 {
 				continue retry
 			}
 			if *reply.Code != 0 {

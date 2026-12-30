@@ -3,7 +3,7 @@
 // 使用：游戏设置页各分区调用；configuredGameDir 为模块级共享状态，BepInEx 分区据此刷新。
 // 边界：游戏目录校验以后端 DSPGAME.exe 检测为准；前端不直接访问文件系统。
 
-import {computed, ref} from 'vue'
+import {ref} from 'vue'
 import {SelectDysonSphereDirectory} from '../../../wailsjs/go/main/App'
 import {GetLatestVersion, GetStatus, InstallForGame, UninstallForGame} from '../../../wailsjs/go/modDependence/BepInExService'
 import type {contract, system} from '../../../wailsjs/go/models'
@@ -16,9 +16,9 @@ const GAME_CONFIG_KEY = 'StartupFilePath'
 
 export type BepInExStatus = contract.BepInExStatus
 export type BepInExPackage = contract.BepInExPackage
-export type GameLaunchResult = system.GameLaunchResult
+type GameLaunchResult = system.GameLaunchResult
 
-export type GameDirSelectResult =
+type GameDirSelectResult =
   | {readonly status: 'cancelled'}
   | {readonly status: 'saved', readonly path: string}
   | {readonly status: 'invalid', readonly path: string}

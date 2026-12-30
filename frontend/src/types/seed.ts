@@ -9,14 +9,14 @@ export type StarType = typeof STAR_TYPES[number]
 export const SPECTR_TYPES = ['M', 'K', 'G', 'F', 'A', 'B', 'O', 'X'] as const
 export type SpectrType = typeof SPECTR_TYPES[number]
 
-export const VEIN_TYPES = [
+const VEIN_TYPES = [
   'None', 'Iron', 'Copper', 'Silicium', 'Titanium', 'Stone', 'Coal', 'Oil',
   'Fireice', 'Diamond', 'Fractal', 'Crysrub', 'Grat', 'Bamboo', 'Mag',
 ] as const
 export type VeinType = typeof VEIN_TYPES[number]
 
-export const PLANET_TYPES = ['Vocano', 'Desert', 'Gas', 'Ocean', 'Ice', 'None'] as const
-export type PlanetType = typeof PLANET_TYPES[number]
+const PLANET_TYPES = ['Vocano', 'Desert', 'Gas', 'Ocean', 'Ice', 'None'] as const
+type PlanetType = typeof PLANET_TYPES[number]
 
 export const GAS_TYPES = {Fireice: 1011, Hydrogen: 1120, Deuterium: 1121} as const
 export type GasItemId = typeof GAS_TYPES[keyof typeof GAS_TYPES]
@@ -36,15 +36,15 @@ export interface SeedParams {
 
 // =============== 规则草稿与引擎规则 ===============
 // 说明：草稿中的阈值保持界面展示单位（原油为每秒产量），转换函数只在提交前转换一次。
-export type ScalarComparison = 'Eq' | 'Neq' | 'Lt' | 'Lte' | 'Gt' | 'Gte'
-export type RangeComparison = 'Between' | 'NotBetween'
+type ScalarComparison = 'Eq' | 'Neq' | 'Lt' | 'Lte' | 'Gt' | 'Gte'
+type RangeComparison = 'Between' | 'NotBetween'
 export type ConditionComparison = ScalarComparison | RangeComparison
 
 export type ConditionDraft =
   | {readonly type: ScalarComparison; value: number}
   | {readonly type: RangeComparison; min: number; max: number}
 
-export type RuleCombineMode = 'And' | 'Or'
+type RuleCombineMode = 'And' | 'Or'
 
 export type RuleDraftLeaf =
   | {readonly kind: 'Unselected'}
@@ -79,36 +79,9 @@ export type RuleDraftNode = RuleDraftLeaf | RuleDraftGroup
 
 export type RuleDraft = RuleDraftGroup
 
-export type EngineCondition =
-  | {readonly type: ScalarComparison; readonly value: number}
-  | {readonly type: RangeComparison; readonly value: readonly [number, number]}
-
-export type EngineRule =
-  | {readonly type: 'And'; readonly rules: readonly EngineRule[]}
-  | {readonly type: 'Or'; readonly rules: readonly EngineRule[]}
-  | {readonly type: 'StarType'; readonly starType: readonly StarType[]}
-  | {readonly type: 'Spectr'; readonly spectr: readonly SpectrType[]}
-  | {readonly type: 'Luminosity'; readonly condition: EngineCondition}
-  | {readonly type: 'DysonRadius'; readonly condition: EngineCondition}
-  | {readonly type: 'AverageVeinAmount'; readonly vein: Exclude<VeinType, 'None'>; readonly condition: EngineCondition}
-  | {readonly type: 'VeinAmount'; readonly vein: Exclude<VeinType, 'None'>; readonly useActual: boolean; readonly condition: EngineCondition}
-  | {readonly type: 'PlanetCount'; readonly excludeGiant: boolean; readonly condition: EngineCondition}
-  | {readonly type: 'SatelliteCount'; readonly condition: EngineCondition}
-  | {readonly type: 'TidalLockCount'; readonly condition: EngineCondition}
-  | {readonly type: 'PlanetInDysonCount'; readonly includeGiant: boolean; readonly condition: EngineCondition}
-  | {readonly type: 'GasCount'; readonly ice?: boolean; readonly condition: EngineCondition}
-  | {readonly type: 'GasRate'; readonly gasType: GasItemId; readonly condition: EngineCondition}
-  | {readonly type: 'OceanType'; readonly oceanType: OceanItemId}
-  | {readonly type: 'ThemeId'; readonly themeIds: readonly number[]; readonly negate?: boolean}
-  | {readonly type: 'Birth'}
-  | {readonly type: 'BirthDistance'; readonly condition: EngineCondition}
-  | {readonly type: 'XDistance'; readonly condition: EngineCondition; readonly all: boolean}
-  | {readonly type: 'SpectrDistance'; readonly spectr: SpectrType; readonly countCondition: EngineCondition; readonly distanceCondition: EngineCondition}
-  | {readonly type: 'HiveCount'; readonly initial: boolean; readonly condition: EngineCondition}
-
 // =============== 星系投影结果 ===============
 // 说明：精确投影同时携带估算区间供即时对照。
-export interface ThemeView {
+interface ThemeView {
   readonly id: number
   readonly name: string
   readonly wind: number
@@ -128,7 +101,7 @@ export interface VeinView {
   readonly avgTotal: number
 }
 
-export interface GasView {
+interface GasView {
   readonly gasType: number
   readonly rate: number
 }
@@ -156,7 +129,7 @@ export interface PlanetView {
   readonly gases: readonly GasView[]
 }
 
-export interface VeinSummary {
+interface VeinSummary {
   readonly veinType: Exclude<VeinType, 'None'>
   readonly min: number
   readonly avg: number

@@ -131,7 +131,7 @@ function fileBytes(file?: ForumSelectedLocalFile): number {
   return Math.max(0, file?.size ?? 0)
 }
 
-export function projectForumQuota(quota: ForumMyQuota | undefined, pendingBytes: number, removedBytes: number): ForumQuotaPreflight {
+function projectForumQuota(quota: ForumMyQuota | undefined, pendingBytes: number, removedBytes: number): ForumQuotaPreflight {
   const usedBytes = quota?.usedBytes ?? 0
   const limitBytes = quota?.limitBytes ?? 0
   const projectedBytes = Math.max(0, usedBytes - removedBytes) + pendingBytes

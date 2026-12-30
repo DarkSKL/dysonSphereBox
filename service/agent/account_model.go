@@ -9,8 +9,8 @@ import (
 	"errors"
 	"strings"
 
-	agentConstant "DysonSphereBox/constant/agent"
-	"DysonSphereBox/helper/agent/llm"
+	agentConstant "DysonSphereBox/agent/constant"
+	"DysonSphereBox/agent/llm"
 	"DysonSphereBox/helper/system/account"
 )
 

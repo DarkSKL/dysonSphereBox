@@ -1,6 +1,6 @@
 // =============== 图鉴只读数据契约 ===============
 // 说明：统一离线分片、实体属性与跨类别引用；数据不包含可执行 HTML 或游戏文件路径。
-export const encyclopediaKinds = ['building', 'item', 'recipe', 'technology', 'resource'] as const
+const encyclopediaKinds = ['building', 'item', 'recipe', 'technology', 'resource'] as const
 export type EncyclopediaKind = typeof encyclopediaKinds[number]
 export type EncyclopediaKey = `${EncyclopediaKind}:${string}`
 export type EncyclopediaCategory = 'building' | 'item' | 'technology' | 'combat' | 'achievement'

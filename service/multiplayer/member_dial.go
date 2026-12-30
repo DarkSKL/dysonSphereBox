@@ -95,11 +95,11 @@ func (l *memberLink) setDialErr(err error) {
 // maxDetailLines 职责：links[].detail 保留的记录条数；使用：recordDial；边界：只保留本轮尝试（直连 + 中继）的最近几条，每条可含多行地址。
 const maxDetailLines = 4
 
-// 职责：维护本轮拨号详情；使用：实际拨号或本地前置检查结束时，把诊断记录交给日志回调。
+// 职责：维护本轮拨号详情；使用：实际拨号或本地前置检查结束时，异步写入拨号日志。
 // 边界：detail 只进前端投影，不进 link.report；一轮尝试的失败逐条累积，新一轮的第一条失败替换旧内容；成功不改 detail；日志写入放到独立 goroutine，不阻塞状态机。
 func (l *memberLink) recordDial(record link.DialRecord) {
 	record.Role, record.RoomID, record.PeerUserID = link.DialRoleMember, l.roomID, l.hostUserID
-	go l.c.opts.logDial(record)
+	go link.RecordDial(record)
 	if record.OK {
 		return
 	}

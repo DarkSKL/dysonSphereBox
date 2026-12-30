@@ -38,7 +38,7 @@ const isPreviewBuilding = (value: unknown): boolean => {
 }
 
 /** 职责：识别单个渲染操作；使用：事件校验与协议测试；边界：对象身份不能为空，撤销不允许夹带建筑。 */
-export const isFactoryPreviewOperation = (value: unknown): value is FactoryPreviewOperation => {
+const isFactoryPreviewOperation = (value: unknown): value is FactoryPreviewOperation => {
   if (!isRecord(value) || typeof value.objectId !== 'string' || !value.objectId) return false
   if (value.type === 'remove') return value.building === undefined
   return (value.type === 'add' || value.type === 'replace') && isPreviewBuilding(value.building)

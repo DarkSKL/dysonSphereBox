@@ -31,8 +31,6 @@ type stationRoute struct {
 	tower int
 	// slot 职责：塔端口；使用：连接；边界：0..11。
 	slot int
-	// path 职责：外部路由；使用：装配；边界：只有成功路径可写出。
-	path []vector
 	// rate 职责：记录本行分配的每分钟流量；使用：塔端口容量核验；边界：不以额定机器余量扩大可信需求。
 	rate materialRate
 	// sprayRecycle 职责：标记净输入已抵消的自产供剂行；使用：同塔库存回送；边界：必须另行验证毛流与真实产物入塔链。

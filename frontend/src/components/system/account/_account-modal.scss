@@ -623,7 +623,6 @@
 }
 
 .account-input-action,
-.account-text-button,
 .account-switch-button,
 .account-forgot-button {
   padding: 0;
@@ -642,7 +641,6 @@
 }
 
 .account-input-action:hover,
-.account-text-button:hover,
 .account-switch-button:hover,
 .account-forgot-button:hover {
   color: var(--ds-brand);
@@ -906,14 +904,6 @@
   white-space: nowrap;
 }
 
-.account-text-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font: inherit;
-  font-size: 12px;
-}
-
 .account-avatar-editor {
   display: flex;
   align-items: center;
@@ -1109,22 +1099,6 @@
   gap: 12px;
   color: var(--ds-text-muted);
   font-size: 11px;
-  line-height: 1.45;
-}
-
-.account-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-}
-
-.account-check input {
-  accent-color: var(--ds-brand);
-}
-
-.account-terms {
-  max-width: 280px;
   line-height: 1.45;
 }
 

@@ -4,14 +4,15 @@
 
 Backend:
 
-- Wails v2 desktop application.
-- Go module root contains `main.go`, `app.go`, `go.mod`, `go.sum`, and `wails.json`.
-- Bound backend methods currently live on `App` and are exposed through generated frontend bindings in `frontend/wailsjs`.
+- Wails v2 desktop application (`develop/client` Go module root).
+- Go module root contains `main.go`, `app.go`, `enter.go`, `go.mod`, `go.sum`, and `wails.json`.
+- Bound backend methods live on registered service structs aggregated in `service/enter.go` (plus desktop lifecycle glue on `App` in `app.go`) and are exposed through generated frontend bindings in `frontend/wailsjs`.
+- The AI Agent subsystem is unified under the top-level `agent/` directory; see [Agent 与游戏桥架构规范](agent-architecture.md) for its full directory layout, Harness microkernel, plugin entry contract, `agent/toolkit` adapters, game bridge integration and permission rules, and dual-view `SurfaceHub` protocol.
 
 Frontend:
 
 - Vue 3 Composition API with TypeScript.
-- Vite 3.
+- Vite 8.
 - Naive UI, used through `unplugin-vue-components` and `NaiveUiResolver`.
 - Vue Router 4 with `unplugin-vue-router`.
 - Tailwind CSS 3 with `tailwind.config.cjs`.
@@ -109,6 +110,22 @@ src/components/user/avatar.vue -> <UserAvatar />
 
 Keep components page-agnostic. If a component only belongs to one page and is not reused, place it near the page only after creating a clear subdirectory pattern.
 
+## 共享状态与静默刷新
+
+### 前端状态归属
+
+- Go 或应用服务器返回的业务数据，以及跨页共享的业务状态，统一由 `frontend/src/services/*-repository.ts` 管理。使用 `services/query.ts` 的 `queryClient` 与 `scopedQueries`。沿用论坛、赞助、反馈与已安装模组仓库的模式，按 `accountSessionKey`、`serverEffectiveAddress` 或设备作用域隔离。切换作用域时作废旧结果与在途投影。
+- 页面、组件和局部 composable 订阅仓库数据并用 computed 派生视图。实体快照、分页列表、请求中和已加载状态均来自仓库查询，禁止在页面或局部 composable 另存副本或另设缓存标志。局部状态用于弹窗、筛选、页码、滚动、选中项、未提交表单和草稿、动画及交互定时器。账号会话、主题、更新、通知中心、服务器配置各由一个全局模块维护。
+- 同域的业务写入经对应仓库的 action 提交。成功后按接口和目标同步关联查询。composable 组织用户动作和生命周期信号，业务查询仍由仓库管理。下架后保留已打开正文等阅读保护，由仓库提供仅限当前阅读视图的保留投影，离开或切号即释放。
+
+### Go 请求状态与前端投影
+
+- Go 请求适配器与 `core/requestcache` 管理真实读取完成时间、重验冷却期、快照 TTL、在途请求合并、失败退避和标脏。接口在 `apiDefinition` 声明策略。`RevalidateAfter = 0` 沿用硬缓存，启用后在冷却期直接读快照。超过冷却期或收到标脏且快照仍有效时立即交付旧快照，并在原会话上下文后台重验。硬过期转入正常前台读取。SSE 仅标脏，成功写入按已声明的失效关系处理，原会话失效后丢弃旧结果。
+- 使用已校验业务数据的字节判断变化。协议包含采样时间时按实际界面内容和排期判断。内容相同只续期，后台临时失败保留快照，确认详情不可见时移除快照。`system:cacheUpdated` 只发布 `{ sessionKey, api, target, removed }`。事件消费者核对会话和查询目标，以 `force=false` 且仅快照模式回读。快照缺失时等待后续自然触发。手动刷新、明确写后失效和精确排期边界可绕过快照。
+- Go 托管的仓库查询使用 `staleTime: 0`。页面在激活、聚焦、重新可见、返回列表或低频前台心跳时请求 Go 裁决。非活跃、不可见或编辑中的视图暂停自动刷新。轮播按服务器时间、Go 快照年龄和本地单调时钟计算排期，渲染已过期条目时按排期过滤。
+- 静默更新保留现有内容、分页和滚动位置。列表顶部可自动应用，向下阅读时显示低干扰的更新入口，由用户应用并回到顶部。详情下架时保留已打开的正文和草稿，用非阻塞提示提供返回入口，并清理对应的最近打开记录。使用日夜主题语义颜色、4px 圆角，并遵守 `prefers-reduced-motion` 与 `.ds-page-animations-off`。
+- 纵向帖子列表使用带稳定行 ID 的 `<TransitionGroup>`。`:css` 和 FLIP 补位只在同一查询键的后台增量投影时启用。首读、切号、切筛选、搜索和翻页关闭过渡。退场行锁定当前位置并脱离文档流，关闭指针交互与括角悬停光效。进退场和补位仅过渡 `transform` 与 `opacity`。减少动态效果或全局关闭动画时直接更新。横向双行讨论流保持原有网格位置和滚动交互。
+
 ## Styling Rules
 
 Visual direction:
@@ -184,10 +201,11 @@ Backend service packages are the core business layer:
 
 All backend package directories should remain single-responsibility:
 
-- Apply directory-level single responsibility across `apiDefinition/`, `constant/`, `core/`, `model/`, `service/`, `helper/`, and `utils/`, not only inside helpers.
+- Apply directory-level single responsibility across `agent/`, `apiDefinition/`, `constant/`, `core/`, `model/`, `service/`, `helper/`, and `utils/`, not only inside helpers.
 - When any backend directory accumulates many files or clearly contains multiple concerns, split it into concern subdirectories instead of leaving a wide flat folder.
-- Examples: `helper/modDependence/audit/` for log/audit helpers, `helper/modDependence/installer/` for installer implementation details, `service/modDependence/marketplace/` for marketplace service workflows, `apiDefinition/modDependence/thunderstore/` for Thunderstore contracts, `model/modDependence/installed/` for installed-record models, `constant/modDependence/install/` for install state/stage constants, or `utils/path/` when generic path utilities grow into multiple files.
+- Examples: `agent/plugins/<name>/` for isolated plugins, `agent/tools/<domain>/` for domain-partitioned box tool adapters, `helper/modDependence/audit/` for log/audit helpers, `helper/modDependence/installer/` for installer implementation details, `service/modDependence/marketplace/` for marketplace service workflows, `apiDefinition/modDependence/thunderstore/` for Thunderstore contracts, `model/modDependence/installed/` for installed-record models, `constant/modDependence/install/` for install state/stage constants, or `utils/path/` when generic path utilities grow into multiple files.
 - A subdirectory must have one responsibility and one reason to change. If it grows into multiple concerns, split it one level deeper rather than adding broad catch-all files.
+- Keep newly written or refactored production Go files at **≤ 350 lines** (core state machines ≤ 450 lines). Maintain zero dead code, zero empty directories, and zero test-only struct fields or private test hooks in production code.
 
 API definitions:
 
@@ -255,20 +273,17 @@ package modDependence
 
 ## AI-Operable Features and MCP Tool Annotations
 
-Any backend capability that the built-in AI assistant may operate through MCP must be declared once with `@mcp:*` comments directly above its unexported handler method in `service/agent/tools_*.go`:
+Declare each box tool directly on its business function using `@MCP:*` annotations. The complete tag and input Schema rules live in [the registration guide](../../../../docs/添加MCP工具说明.md), and the full subsystem architecture lives in [Agent 与游戏桥架构规范](agent-architecture.md).
 
-- Handler signature is fixed: `func (s *AgentService) toolXxx(ctx context.Context, args json.RawMessage) (any, error)`; never export it.
-- Required tags: `@mcp:tool`, `@mcp:name` (unique snake_case), `@mcp:description` (Chinese capability and boundary, no secrets), `@mcp:domain` (`read`/`mod`/`blueprint`/`multiplayer`), `@mcp:access` (`read` requires domain `read`; `write` requires non-`read`), `@mcp:destructive` (required for write, `true`/`false`; read only `false` or omitted), `@mcp:schema` (package-level `json.RawMessage` variable in `service/agent/schemas.go`).
-- Keep annotations in the same comment group as the existing Chinese `职责`、`使用`、`边界` comments; `tool*` methods without `@mcp:tool` fail generation.
-- Never add manual registration entries in `tools.go` and never hand edit `service/agent/zz_mcp_tools.gen.go`. Run `go generate ./service/agent` and commit the regenerated file.
-- Schemas live in `service/agent/schemas.go` as commented package-level variables. Handlers still validate input with `agentToolkit.Decode` and enforce `allowDomain` for write tools.
-- Validation: `go generate ./service/agent` then `go test ./service/agent ./cmd/mcpgen`.
+- Bind `@MCP:handler toolXxx` to exactly one `func (s Tools) ToolXxx() toolkit.Handler` in `agent/tools/<domain>`. Use `agent/toolkit` (`Adapt` / `AdaptEmpty`, `validate.go`, `projection.go`, `Require`, `Authorized`) for validation, permission checks, and bounded output. Simple read-only zero-input queries support direct generation.
+- Keep adapters independent of `service/agent`. They receive business services and narrow host callbacks through `agent/tools/enter.go`. Game capabilities are discovered dynamically from the live bridge catalog without hardcoding capability names in client code.
+- Run `go generate ./agent/tools`, `go vet ./...`, and `go build ./...`. Never edit `agent/tools/zz_tools.gen.go` by hand.
 
 ## Verification Checklist
 
 Before finishing frontend work:
 
-- `npm run build` passes in `frontend`.
+- `npm run build` passes in `frontend` (including `pet-overlay.html` and `vue-tsc --noEmit`).
 - Tailwind utilities used in templates are visible in output or runtime.
 - Auto-generated `components.d.ts` and `typed-router.d.ts` are refreshed when relevant.
 - New pages are under `src/pages` and include appropriate route meta.
@@ -279,5 +294,6 @@ Before finishing backend/Wails work:
 - Exposed methods are exported and attached to a bound struct.
 - `wails generate module` is run when bindings change.
 - Frontend calls generated bindings through a service wrapper when reused.
-- AI-operable capabilities declare `@mcp:*` annotations on their unexported `*AgentService` handler and use package-level Schema variables.
-- `go generate ./service/agent` has been run after annotation changes, `service/agent/zz_mcp_tools.gen.go` is regenerated and committed, and `go test ./service/agent ./cmd/mcpgen` passes.
+- Box tool contracts are on the owning business functions and complex handlers use domain adapters under `agent/tools/<domain>` with `agent/toolkit` strict input checks.
+- `go generate ./agent/tools`, `go mod tidy -diff`, `go vet ./...`, and `go build ./...` all pass, with `agent/tools/zz_tools.gen.go` regenerated cleanly.
+- Production Go files follow the ≤ 350 LOC guideline, no dead code / empty directories / test-only production hooks remain, and temporary verification test files are cleaned up after phase sign-off.

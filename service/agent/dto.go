@@ -4,7 +4,7 @@ package agent
 // 使用：AgentService 的 Wails 方法返回这些结构，前端 services/agent.ts 消费。
 // 边界：不包含 API Key 明文、GORM 模型或持久化字段。
 
-import agentSettings "DysonSphereBox/helper/agent/settings"
+import agentSettings "DysonSphereBox/agent/settings"
 
 // StatusDTO 描述 AI 助手总体状态。
 // 使用：聊天页顶部状态与配置引导；边界：不包含密钥与完整配置。
@@ -21,8 +21,8 @@ type StatusDTO struct {
 	BaseURL string `json:"baseUrl"`
 	// AllowModWrite 职责：Mod 写入权限开关；使用：设置面板与权限展示；边界：仅后端校验为准。
 	AllowModWrite bool `json:"allowModWrite"`
-	// AllowGameWrite 控制游戏操作写入权限。
-	AllowGameWrite bool `json:"allowGameWrite"`
+	// GamePermissionStage 职责：显示或设置四档游戏权限；使用：主控设置；边界：不能授予盒子操作权限。
+	GamePermissionStage string `json:"gamePermissionStage"`
 	// AllowBlueprintWrite 职责：蓝图写入权限开关；使用：设置面板与权限展示；边界：仅后端校验为准。
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限开关；使用：设置面板与权限展示；边界：仅后端校验为准。
@@ -81,8 +81,8 @@ type SettingsDTO struct {
 	Profiles []ProviderProfileDTO `json:"profiles"`
 	// AllowModWrite 职责：Mod 写入权限；使用：设置开关；边界：默认 false。
 	AllowModWrite bool `json:"allowModWrite"`
-	// AllowGameWrite 控制游戏操作写入权限。
-	AllowGameWrite bool `json:"allowGameWrite"`
+	// GamePermissionStage 职责：显示或设置四档游戏权限；使用：主控设置；边界：不能授予盒子操作权限。
+	GamePermissionStage string `json:"gamePermissionStage"`
 	// AllowBlueprintWrite 职责：蓝图写入权限；使用：设置开关；边界：默认 false。
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限；使用：设置开关；边界：默认 false。
@@ -106,8 +106,8 @@ type SaveSettingsRequest struct {
 	APIKey string `json:"apiKey"`
 	// AllowModWrite 职责：Mod 写入权限；使用：保存开关；边界：默认 false。
 	AllowModWrite bool `json:"allowModWrite"`
-	// AllowGameWrite 控制游戏操作写入权限。
-	AllowGameWrite bool `json:"allowGameWrite"`
+	// GamePermissionStage 职责：显示或设置四档游戏权限；使用：主控设置；边界：不能授予盒子操作权限。
+	GamePermissionStage string `json:"gamePermissionStage"`
 	// AllowBlueprintWrite 职责：蓝图写入权限；使用：保存开关；边界：默认 false。
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限；使用：保存开关；边界：默认 false。
@@ -178,8 +178,12 @@ type ChatMessage struct {
 }
 
 // SessionDTO 描述完整会话快照。
-// 使用：GetSession 返回与事件刷新；边界：标题与消息已持久化，running/status 等运行态仅保留在内存。
+// 使用：GetSession 返回与事件刷新；边界：标题与消息异步写回，running/status 等运行态仅保留在内存。
 type SessionDTO struct {
+	// Generation 职责：隔离同标识不同会话实例；使用：增量同步；边界：旧代次不可回放。
+	Generation uint64 `json:"generation"`
+	// Revision 职责：描述当前快照版本；使用：检测丢帧；边界：只在同代次内比较。
+	Revision uint64 `json:"revision"`
 	// ID 职责：会话标识；使用：后续操作定位；边界：进程内唯一。
 	ID string `json:"id"`
 	// Title 职责：会话标题；使用：列表展示；边界：自动生成或用户指定。

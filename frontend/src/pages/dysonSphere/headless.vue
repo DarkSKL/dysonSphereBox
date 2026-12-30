@@ -276,9 +276,7 @@ h2 { margin: 0; font-size: 14px; line-height: 1.4; font-weight: 600; }
 .archive-control :deep(.archive-option-name) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .archive-control :deep(.archive-option-time) { flex: none; color: var(--ds-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .archive-empty { color: var(--ds-text-muted); font-size: 12px; }
-.saved-state { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 9px; color: var(--ds-success); font-size: 11px; white-space: nowrap; }
 .issues-section { padding: 11px 13px; border: 1px solid var(--ds-warning-border); background: var(--ds-warning-bg); }
-.issue-count { color: var(--ds-warning); font-size: 11px; }
 .issue-list { display: flex; flex-wrap: wrap; gap: 7px 22px; margin: 9px 0 0; padding-left: 17px; color: var(--ds-text-secondary); font-size: 11px; }
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 28px 32px; align-items: start; }
 .network-section, .dependency-section, .logs-section, .connections-section { min-width: 0; }
@@ -325,7 +323,6 @@ h2 { margin: 0; font-size: 14px; line-height: 1.4; font-weight: 600; }
 .unavailable-label { padding: 3px 7px; border: 1px solid var(--ds-border-subtle); color: var(--ds-text-muted); font-size: 10px; }
 .connection-empty { display: flex; flex: 1; min-height: 260px; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; margin-top: 10px; color: var(--ds-text-muted); text-align: center; }
 .connection-empty > svg { opacity: .7; }.connection-empty strong { color: var(--ds-text-secondary); font-size: 12px; font-weight: 500; }.connection-empty p { max-width: 245px; margin: 0; font-size: 10px; line-height: 1.6; }
-.connection-note { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--ds-text-muted); font-size: 10px; }
 .console-footer { justify-content: space-between; flex-wrap: wrap; gap: 7px 18px; margin-top: 24px; color: var(--ds-text-muted); font-size: 10px; }
 .console-footer > span:first-child { display: inline-flex; align-items: center; gap: 7px; }
 .console-footer code { max-width: min(56vw, 880px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
