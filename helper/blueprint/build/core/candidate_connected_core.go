@@ -35,6 +35,13 @@ type ConnectedObjectiveBound struct {
 
 // ConnectedCandidateSpec 职责：描述一个完整且可解释的直连空间策略；使用：单次求解；边界：只包含值，不持有实体、胜者或调度回调。
 type ConnectedCandidateSpec struct {
+	// IntermediateStacks 职责：在有余量的共享中间物主带上先试直通缓存。使用：直连旁路缓存。边界：一次候选，保留原先取放箱的完整后备。
+	IntermediateStacks bool `json:"intermediateStacks,omitempty" yaml:"intermediateStacks,omitempty"`
+
+	// EquatorialRows 职责：启用受控纬宽的连续机排。使用：赤道缓坡整厂。边界：只改变试装顺序和几何，不改变实际配方。
+	EquatorialRows bool `json:"equatorialRows,omitempty" yaml:"equatorialRows,omitempty"`
+	// IndependentCells 职责：指定产能与去向均独立的重复分区数。使用：大型密铺直连首试。边界：零仍按整厂装配，不允许改变设备总数。
+	IndependentCells int `json:"independentCells,omitempty" yaml:"independentCells,omitempty"`
 	// GroundRow 职责：给独立产线加入地面短带候选；使用：密铺直连；边界：保持请求的球面、供电和碰撞规则。
 	GroundRow bool `json:"groundRow,omitempty"`
 	// SerialInputs 职责：允许同料的独立机器行串联取料；使用：无回流的密铺直连；边界：不把两个消费者的配置毛流当作同一笔带宽。
@@ -92,6 +99,8 @@ type ConnectedCandidateSpec struct {
 	TranslateCompact bool `yaml:"translateCompact"`
 	// MaterialNetworks 职责：原生大厂物料网络；使用：当前候选；边界：资格来自实际输入。
 	MaterialNetworks bool `yaml:"materialNetworks"`
+	// DirectRails 职责：为独占机排预留平行进出料通道。使用：单工序密铺直连首试。边界：失败保留原生窗口内全部旧候选。
+	DirectRails bool `yaml:"directRails,omitempty" json:"directRails,omitempty"`
 }
 
 // InputGroup 职责：从显式入口策略导出稳定候选组；使用：引擎分组；边界：不改变候选。
@@ -250,23 +259,28 @@ func validateConnectedSearchOptions(options ConnectedSearchOptions, dense bool) 
 
 // connectedSerialInputsEligible 职责：确定能否增补整排外供候选；使用：密铺直连枚举及装配；边界：喷涂、回流、多目标和有额外边界约束的拓扑仍走原网络，多工序保留独立副产物出口。
 func connectedSerialInputsEligible(input *PreparedInput) bool {
+	return connectedSerialTargetCount(input) == 1
+}
+
+// connectedSerialTargetCount 职责：核对直连串供的物料及拓扑约束。使用：各候选独立检查允许的目标数量。边界：不支持的配置一律返回零。
+func connectedSerialTargetCount(input *PreparedInput) int {
 	if input == nil || input.policy == nil || input.graph == nil || input.dataset == nil {
-		return false
+		return 0
 	}
 	r := input.request
 	if r.Mode != 1 || r.Density != densityDense || len(r.productions) == 0 || r.Setting.UseMixed ||
 		r.Setting.EnableIntermediateBuffer || r.Setting.EnableFlowMonitor || input.policy.separateBelts {
-		return false
+		return 0
 	}
 	for _, p := range r.productions {
 		recipe, err := datasetRecipeForProduction(input.dataset, p)
 		if err != nil || p.IncreasePoints != 0 || (len(r.productions) == 1 && len(recipe.Results) != 1) || recipeHasMachineRecycle(recipe) {
-			return false
+			return 0
 		}
 	}
 	for _, component := range input.graph.Components {
 		if component.Cyclic {
-			return false
+			return 0
 		}
 	}
 	outputs := 0
@@ -276,15 +290,15 @@ func connectedSerialInputsEligible(input *PreparedInput) bool {
 		case "leftover":
 			// 多工序只允许修改纯外供边。副产物有独立的原始出口，不并入目标产品。
 			if len(r.productions) == 1 {
-				return false
+				return 0
 			}
 		case "target-output":
 			outputs++
 		default:
-			return false
+			return 0
 		}
 	}
-	return outputs == 1
+	return outputs
 }
 
 // connectedGroundRowEligible 职责：筛选地面短带有独立价值的产线；使用：单排收紧端口或多排共用进料；边界：各排均需独立入口时不额外展开长地面支线。
@@ -429,6 +443,8 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	input.prioritizeConnectedBranches(specs)
+	input.prioritizeBufferedMonitorRows(specs)
 	specs = cascadeCandidates(input.graph, specs, func(spec *ConnectedCandidateSpec) *int16 {
 		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 {
 			return nil
@@ -438,11 +454,45 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 	if options.BufferedShelfRecovery {
 		specs = append(specs, connectedBufferedShelfSpecs(ctx, input, options.InputGroups)...)
 	}
-	return input.firstDirectCapacityGrid(specs), nil
+	specs = input.firstTerminalSerialInputs(specs)
+	specs = input.firstIntermediateStacks(specs)
+	specs = input.firstEquatorialRows(specs)
+	specs = input.firstIndependentCells(specs, options)
+	return input.firstDirectCapacityGrid(input.firstCoproductSerialInputs(specs)), nil
 }
 
 // assembleConnectedCandidate 职责：只创建一个短时装配器并执行一次指定装配；使用：单次 Solve 的局部装配；边界：不读取全局胜者，不枚举、不编码，失败撤销该候选预览。
 func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec ConnectedCandidateSpec, preview *generationPreview) (*builder, error) {
+	if spec.IntermediateStacks {
+		if ok, _ := input.sharedBufferLoad(); !ok || !input.canUseIntermediateStacks(spec) {
+			return nil, fmt.Errorf("直通中间缓存与直连布局或物料余量不匹配")
+		}
+	}
+	if spec.EquatorialRows && !input.acceptsTerminalSerialInputs(spec) {
+		want := input.equatorialRowSeed(input.equatorialRowLimit())
+		want.ObjectiveBound = spec.ObjectiveBound
+		if want.Limit <= 0 || want != spec {
+			return nil, fmt.Errorf("赤道行阵与物料或选区资格不匹配")
+		}
+		// 本次装配只使用缓坡。局部副本使行分配和实际布线遵循同一限制，不把候选偏好写回科技设置。
+		if !input.request.Setting.DisableVerticalBelts {
+			local := *input
+			local.request.Setting.DisableVerticalBelts = true
+			candidate, err := assembleConnectedUnit(ctx, &local, spec, preview, nil)
+			if candidate != nil {
+				candidate.setting.DisableVerticalBelts = input.request.Setting.DisableVerticalBelts
+			}
+			return candidate, err
+		}
+	}
+	if spec.IndependentCells != 0 {
+		return assembleIndependentFactory(ctx, input, spec, preview)
+	}
+	return assembleConnectedUnit(ctx, input, spec, preview, nil)
+}
+
+// assembleConnectedUnit 职责：按一个已选的实际工况完成机器和物流接线。使用：整厂或候选内的独立厂区。边界：独立分区必须合并成全厂后方可补齐全局附件和冻结。
+func assembleConnectedUnit(ctx context.Context, input *PreparedInput, spec ConnectedCandidateSpec, preview *generationPreview, share materialRate) (*builder, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -470,9 +520,26 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 	if err != nil {
 		return nil, err
 	}
+	if spec.IndependentCells != 0 {
+		if err := candidate.configureIndependentCells(input, spec); err != nil {
+			return nil, err
+		}
+		// 重复单元优先用缓坡跨越，避免在每一区重复短升降。只约束本次装配，验收和原整厂候选使用请求原值。
+		candidate.independentShare = share
+		spec.SerialInputs = input.sharedCellFeeds(share)
+		candidate.setting.DisableVerticalBelts = true
+	}
 	if spec.MallCells.MachinesPerCell > 0 {
 		candidate.beginPreview()
 		if err := candidate.assembleMallCells(ctx, input, contract.StationConfig{}, spec.MallCells); err != nil {
+			candidate.rollbackPreview()
+			return candidate, &ConnectedPreparationError{Cause: err}
+		}
+		return candidate, nil
+	}
+	if spec.DirectRails {
+		candidate.beginPreview()
+		if err := candidate.assembleDirectRails(ctx, input); err != nil {
 			candidate.rollbackPreview()
 			return candidate, &ConnectedPreparationError{Cause: err}
 		}
@@ -488,6 +555,9 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 			return candidate, &ConnectedPreparationError{Cause: err}
 		}
 		return candidate, nil
+	}
+	if spec.IntermediateStacks {
+		candidate.configureIntermediateStacks()
 	}
 	if spec.ObjectiveBound.Enabled {
 		objective := spec.ObjectiveBound.Metrics
@@ -524,6 +594,9 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 		if spec.MaterialNetworks {
 			ctx = context.WithValue(ctx, denseMaterialNetworksKey{}, true)
 		}
+		if input.preferWholeInputRows(spec) {
+			ctx = context.WithValue(ctx, wholeInputRowsKey{}, true)
+		}
 		if spec.TranslateCompact {
 			ctx = context.WithValue(ctx, denseSpatialCompactKey{}, true)
 		}
@@ -543,11 +616,13 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 		}
 	}
 	if spec.GroundRow || spec.SerialInputs {
-		if !connectedSerialInputsEligible(input) || spec.GroundRow && len(input.request.productions) != 1 {
+		if (!connectedSerialInputsEligible(input) && !input.acceptsTerminalSerialInputs(spec)) || spec.GroundRow && len(input.request.productions) != 1 {
 			return nil, fmt.Errorf("整排串供需要无回流的密铺产线，地面短带还要求单工序")
 		}
 		policy := *candidate.policy
 		policy.connectedRows.serialInputs = spec.SerialInputs
+		policy.connectedRows.equatorialRows = spec.EquatorialRows
+		policy.connectedRows.shortExternalChains = spec.SerialInputs && input.usesCoproductSerialInputs()
 		policy.connectedRows.capacityGrid = spec.SerialInputs && !spec.GroundRow && spec.DenseSpan == 0 &&
 			input.geometry.Strategy == "native-window" && input.preferDirectCapacityGrid()
 		// 单工序原料只有一套边界，允许探测一格间距的低层槽。多工序保留原有升降接驳余量。
@@ -574,7 +649,16 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 		candidate.rollbackPreview()
 		return candidate, err
 	}
-	if err := candidate.completePreparedConnected(ctx, input.request); err != nil {
+	if err := candidate.routePreparedConnected(ctx, input.request); err != nil || candidate.independentCells > 1 {
+		return candidate, err
+	}
+	if spec.EquatorialRows {
+		if err := candidate.correctEquatorialSpacing(ctx); err != nil {
+			candidate.rollbackPreview()
+			return candidate, err
+		}
+	}
+	if err := candidate.fitConnectedServices(ctx, input.request); err != nil {
 		return candidate, err
 	}
 	if err := ctx.Err(); err != nil {

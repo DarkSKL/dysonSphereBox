@@ -89,7 +89,7 @@ func (b *builder) reserveDenseUnitPower(ctx context.Context, units []denseSpatia
 		local.generationCtx, local.preview = localContext, nil
 		local.all = append([]*placed(nil), units[i].entities...)
 		begin := len(local.all)
-		if err := local.completePowerBatch(localContext, nil, &storage); err != nil {
+		if err := local.completePowerBatch(localContext, distributorRailPowerBounds(ctx, local.all), &storage); err != nil {
 			return fmt.Errorf("球面单元%d预置供电失败：%w", i, err)
 		}
 		poles := local.all[begin:]

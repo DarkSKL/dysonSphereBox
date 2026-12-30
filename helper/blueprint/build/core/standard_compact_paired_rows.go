@@ -31,6 +31,8 @@ var standardCompactPairPrototypes sync.Map
 
 // standardCompactPair 职责：描述两个地面料带、两侧机器坐标与实际臂跨格；使用：按满载毛流接受独立布局；边界：机器仅用用户选择的臂和带。
 type standardCompactPair struct {
+	// stagger 为同轴普通大厂在节距内为北排预留的非负横移；其他装配保持原位。
+	stagger  float64
 	geometry standardCompactPairGeometry
 	railY    [2]float64
 	machineY [2]float64
@@ -98,6 +100,11 @@ func (b *builder) planStandardCompactPair(p productionLine, r quant.Recipe) (sta
 		p.IncreasePoints != 0 || len(r.Items) != 1 || len(r.Results) != 1 || recipeHasMachineRecycle(r) {
 		return standardCompactPair{}, false
 	}
+	return b.planPairedGroundRails(p, r)
+}
+
+// planPairedGroundRails 职责：从原型槽和单机毛流计算双面共轨。使用：普通双面行与原生平行机排。边界：密铺节距另按实际机型选取。
+func (b *builder) planPairedGroundRails(p productionLine, r quant.Recipe) (standardCompactPair, bool) {
 	geom, ok := b.standardCompactPairPrototype(p)
 	if !ok {
 		return standardCompactPair{}, false
@@ -136,6 +143,9 @@ func (b *builder) planStandardCompactPair(p productionLine, r quant.Recipe) (sta
 	return plan, true
 }
 
+// standardPairDivisions 职责：统一机槽和轨道的横坐标分辨率。使用：普通双面带。边界：实际分拣器端点仍按原型定位。
+const standardPairDivisions = 4
+
 // buildStandardCompactPair 职责：创建实际共享轨道及其两侧的独立原型槽；使用：普通候选的局部线装配；边界：真实对外带头保留给原布线路径，未使用密铺节点或臂标记。
 func (b *builder) buildStandardCompactPair(p productionLine, r quant.Recipe, count int, plan standardCompactPair) (*line, error) {
 	limit, err := productionBeltRowLimit(p, r, b.setting, count)
@@ -146,19 +156,23 @@ func (b *builder) buildStandardCompactPair(p productionLine, r quant.Recipe, cou
 		return nil, &blueprint.Error{Code: "GEN_E_OVERFLOW", Message: fmt.Sprintf("普通双面排的单带毛流只支持 %d 台，当前实际为 %d 台", limit, count)}
 	}
 	begin := len(b.all)
-	const divisions = 4
+	const divisions = standardPairDivisions
 	faces := [2][2]rackSlot{plan.geometry.south, plan.geometry.north}
 	left, right := 0., 0.
-	for _, face := range faces {
+	for side, face := range faces {
 		for _, socket := range face {
-			gridX := math.Round(socket.x*divisions) / divisions
+			gridX := float64(side)*plan.stagger + math.Round(socket.x*divisions)/divisions
 			left, right = min(left, gridX), max(right, gridX)
 		}
 	}
-	// 带头在 x=0 与 x=1 保持接驳切向，首个四分之一格取放点与 x=1 至少相隔半格。
+	// 带头在 x=0 与 x=1 保持接驳切向，对齐机排的首个取放点与 x=1 至少相隔半格。
 	first := max(2, 1.5-left)
+	// 错排的首个出料槽恰落在已有 x=1 接头上，保留 x=0 切向，两个接头共用原有完整带节。
+	if plan.stagger > 0 {
+		first = 1 - left
+	}
 	columns := (count + 1) / 2
-	machineX := func(i int) float64 { return first + float64(i/2)*plan.pitch }
+	machineX := func(i int) float64 { return first + float64(i/2)*plan.pitch + float64(i%2)*plan.stagger }
 	end := int(math.Ceil((first + float64(columns-1)*plan.pitch + max(2, right+1)) * divisions))
 	var tracks, anchors [2][]*placed
 	for track := range tracks {

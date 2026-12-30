@@ -48,6 +48,12 @@ func ValidateStationSearchOptions(options StationSearchOptions) error {
 
 // StationCandidateSpec 职责：保存一个塔候选实际消费的全部策略值；使用：跨步骤只读交接；边界：无建筑指针、回调或工作流身份，不携带旧编号。
 type StationCandidateSpec struct {
+	// BranchBuffers 在监测直段塔排中试用共享工序直通缓存，塔口仍按单层实物流量核验。
+	BranchBuffers bool `json:"branchBuffers,omitempty"`
+	// MonitorStems 在塔口原料带预留监测器所需的同高直段，外供头仍为真实塔口。
+	MonitorStems bool `json:"monitorStems,omitempty"`
+	// WideRampRows 在已授权的大型原生邻带试装中，正向和逆向接驳均须预先通过球面限坡。
+	WideRampRows bool `json:"wideRampRows,omitempty"`
 	// ProductionPacking 职责：选择黑盒内部接头和机排策略；使用：与同族塔布局比较；边界：塔数、供需槽和容量仍须按原规则验收。
 	ProductionPacking ProductionPackingOptions `json:"productionPacking,omitempty,omitzero"`
 	// CascadeModel 指定塔黑盒内多级净产出通道的真实分流模型；使用：同组评分；边界：零值保留原规格。
@@ -194,6 +200,8 @@ func (spec StationCandidateSpec) algorithmContext(ctx context.Context, req Reque
 		key     any
 		enabled bool
 	}{
+		{denseReversibleRampKey{}, spec.MonitorStems || spec.WideRampRows},
+		{sharedRampOutputsKey{}, spec.WideRampRows && spec.SharedOutputs},
 		{denseGroundTracksKey{}, spec.GroundTracks}, {independentStationPlacementKey{}, spec.IndependentStations},
 		{denseBentRowsKey{}, spec.BentRows}, {denseProducerSplittersKey{}, spec.ProducerSplits},
 		{denseShortPairedOutputsKey{}, spec.PairedOutputs}, {denseSpatialCompactKey{}, spec.Compact && spec.Kind != "field" || spec.HoleSpan > 0},
@@ -427,7 +435,10 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		if stationBankStackInputsEligible(input) {
 			result = append(result, StationCandidateSpec{Kind: stationBanksStackInputsKind})
 		}
-		if stationBanksEligible(input) {
+		if count, eligible := stationBanksPlan(input); eligible {
+			if count > 1 && singleBandStationField(input) {
+				result = append(result, StationCandidateSpec{Kind: stationBanksFieldKind})
+			}
 			result = append(result, StationCandidateSpec{Kind: stationBanksKind})
 		}
 		result = append(result, specs...)
@@ -609,7 +620,7 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 	}
 	if options.Family != "blackbox" && config.EnableLeftovers && productionRecoveryEligible(input) {
 		// 在跨厂分流求路之前先尝试局部闭合的供需组，原有选择仍作后备。
-		result = append([]StationCandidateSpec{{Kind: recoveryStationsKind}}, result...)
+		result = append(recoveryStationCandidates(req.Density), result...)
 	}
 	for i := range result {
 		result[i].InputFingerprint, result[i].Density, result[i].StationID = input.fingerprint, req.Density, config.StationID
@@ -635,7 +646,10 @@ func EnumerateStationCandidates(ctx context.Context, input *PreparedInput, optio
 		return nil, err
 	}
 	ordered = prioritizeStationHubs(ordered)
-	return ordered, nil
+	input.prioritizeMonitoredSupplyTowers(ordered)
+	input.prioritizeBufferedMonitorTowers(ordered)
+	ordered = input.prioritizeWideGradeRows(ordered)
+	return prioritizeStationMonitorStems(input, ordered), nil
 }
 
 // denseNarrowStationGroundRows 职责：为大型窄纬塔场选择地面机排。
@@ -692,7 +706,9 @@ func (spec StationCandidateSpec) ProductionTrialClass() string {
 			return "mall-alternate"
 		}
 		return "general"
-	case recoveryStationsKind, stationBanksKind, stationBanksStackInputsKind, stationProductionChainKind, stationCloseChainKind:
+	case recoverySkylineKind:
+		return "recovery-skyline"
+	case recoveryStationsKind, stationBanksKind, stationBanksFieldKind, stationBanksStackInputsKind, stationProductionChainKind, stationCloseChainKind:
 		return "fixed"
 	case stationPeriodicKind, stationPeriodicJoinedKind, stationPeriodicSeamKind:
 		return "periodic"
@@ -735,6 +751,15 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.InputFingerprint != input.fingerprint || spec.Density != input.request.Density || spec.StationID != config.StationID {
 		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "物流塔候选规格不属于此规范输入"}
 	}
+	if spec.WideRampRows && (spec.Kind != "blackbox" || !input.permitsWideGradeRows()) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "宽排双向限坡仅用于获准扩带的原生密铺塔厂"}
+	}
+	if spec.BranchBuffers && (!spec.MonitorStems || !spec.MaterialNetworks || !spec.LinearTowers || input.sharedBranchBuffers() == nil) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "共享缓存需要有监测直段和独立物料干线的原生密铺塔排"}
+	}
+	if spec.MonitorStems && (spec.Kind != "blackbox" || !input.permitsStationMonitorStems()) {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "塔口监测直段仅用于获准扩带的密铺缓存监测黑盒"}
+	}
 	if spec.SmallStationFit && (spec.SmallStationFitRank < 0 ||
 		(input.geometry.Strategy != "strict" && input.geometry.Strategy != "native-window") || !spec.permitsSmallStationFit(input.request)) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "就近塔试排需要小型单纬带塔黑盒"}
@@ -762,7 +787,7 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.MallCells != (MallCellSpec{}) {
 		return nil, mallUnsupported("该塔布局没有使用局部制造分组")
 	}
-	fixedTopology := spec.Kind == recoveryStationsKind || spec.Kind == stripBoardWeaveKind || spec.Kind == stripBoardFactoryKind || spec.Kind == stripFactoryKind || spec.Kind == directFoundryKind || spec.Kind == lowerColliderKind || spec.Kind == transferColliderKind || spec.Kind == sharedColliderKind || spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind || spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind || spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind || spec.Kind == stationPeriodicKind || spec.Kind == stationPeriodicJoinedKind || spec.Kind == stationPeriodicSeamKind
+	fixedTopology := spec.Kind == recoverySkylineKind || spec.Kind == recoveryStationsKind || spec.Kind == stripBoardWeaveKind || spec.Kind == stripBoardFactoryKind || spec.Kind == stripFactoryKind || spec.Kind == directFoundryKind || spec.Kind == lowerColliderKind || spec.Kind == transferColliderKind || spec.Kind == sharedColliderKind || spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind || spec.Kind == stationBanksKind || spec.Kind == stationBanksFieldKind || spec.Kind == stationBanksStackInputsKind || spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind || spec.Kind == stationPeriodicKind || spec.Kind == stationPeriodicJoinedKind || spec.Kind == stationPeriodicSeamKind
 	if spec.Kind != "blackbox" && spec.Kind != "field" && !fixedTopology && spec.Kind != colliderCorridorKind && spec.Kind != colliderBanksKind && spec.Kind != productionStationsKind && spec.Kind != productionStackFieldsKind && spec.Kind != refineryFactoryKind && spec.Kind != priorityFactoryKind && spec.Kind != refineryCellsKind {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知物流塔实体拓扑"}
 	}
@@ -1045,6 +1070,9 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if err := validateWarperStock(spec.WarperStock); err != nil {
 		return nil, err
 	}
+	if spec.BranchBuffers {
+		b.useBranchBuffers(input.sharedBranchBuffers())
+	}
 	b.warperStock = spec.WarperStock
 	b.beginPreview()
 	if spec.Kind == stripBoardFactoryKind || spec.Kind == stripBoardWeaveKind {
@@ -1100,8 +1128,8 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	if spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind {
 		return b, b.assembleStationProductionChain(ctx, input, config, spec.Kind == stationCloseChainKind)
 	}
-	if spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind {
-		return b, b.assembleStationBanks(ctx, input, config, spec.Kind == stationBanksStackInputsKind)
+	if spec.Kind == stationBanksKind || spec.Kind == stationBanksFieldKind || spec.Kind == stationBanksStackInputsKind {
+		return b, b.assembleStationBanks(ctx, input, config, spec.Kind)
 	}
 	if spec.Kind == productionStackFieldsKind {
 		if !stackFieldsEligible(input) {
@@ -1129,6 +1157,14 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 		ctx = context.WithValue(ctx, colliderBanksRouteKey{}, spec.Order)
 		b.generationCtx = ctx
 		return b, b.assembleProductionStations(ctx, input, config, spec)
+	}
+	if spec.Kind == recoverySkylineKind {
+		if spec.Density != densityStandard {
+			return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "回收塔轮廓回填只用于普通布局"}
+		}
+		// 供需、余料与端口均沿用工序塔。只有最终刚体装箱时才读取该候选标记。
+		ctx = context.WithValue(ctx, recoverySkylineKey{}, true)
+		spec.Kind = recoveryStationsKind
 	}
 	if spec.Kind == recoveryStationsKind {
 		if !config.EnableLeftovers || !productionRecoveryEligible(input) {

@@ -93,6 +93,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/dysonSphere/blueprint-builder': RouteRecordInfo<
+      '/dysonSphere/blueprint-builder',
+      '/dysonSphere/blueprint-builder',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/dysonSphere/blueprint-generator': RouteRecordInfo<
       '/dysonSphere/blueprint-generator',
       '/dysonSphere/blueprint-generator',
@@ -247,6 +254,12 @@ declare module 'vue-router/auto-routes' {
     'src/pages/dysonSphere/index.vue': {
       routes:
         | '/dysonSphere/'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/blueprint-builder.vue': {
+      routes:
+        | '/dysonSphere/blueprint-builder'
       views:
         | never
     }

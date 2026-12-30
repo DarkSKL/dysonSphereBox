@@ -78,7 +78,7 @@ const facilityToggles: FacilityToggle[] = [
   {key: 'needPower', label: '供电设施', icon: '电力感应塔'},
   {key: 'enableFlowMonitor', label: '流速监测器', icon: '流速监测器'},
   {key: 'requestStationWarpers', label: '请求翘曲器', icon: '空间翘曲器', mode: 4, hint: '有星际供应或需求的塔向外星补货，专用货槽上限 500 个。塔已有翘曲器业务时复用该货槽。'},
-  {key: 'enableIntermediateBuffer', label: '中转缓存', icon: '小型储物仓', hint: '在产物主带旁增加缓存箱/储液罐：箱子从同一主带取料、补回，主带保持直通；储液罐采用优先直行的溢流旁路。超密度布局会预留箱罐顶部扩建空间。缓存速度不限制主带运力，有限库存只缓解短时积压，持续过剩仍需外运。'},
+  {key: 'enableIntermediateBuffer', label: '中转缓存', icon: '小型储物仓', hint: '固体通常用箱子在同一主带取放。物流站的独立单带成品出口满足条件时会在分流器上叠放小箱，主带拥堵时暂存，空闲时补回。流体通过储液罐旁路缓存。超密度布局会预留箱罐顶部扩建空间。缓存速度不限制主带运力，有限库存只缓解短时积压，持续过剩仍需外运。'},
 ]
 const facilityDisabled = (facility: FacilityToggle): boolean => facility.mode !== undefined && props.w.mode !== facility.mode
 const facilityTitle = (facility: FacilityToggle): string => facilityDisabled(facility)

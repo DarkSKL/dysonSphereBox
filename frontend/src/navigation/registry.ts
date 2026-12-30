@@ -53,6 +53,7 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
       { key: 'mods', label: '模组', to: '/dysonSphere/mod', icon: gameNavigationIcons.mods },
       { key: 'resources', label: '资源', to: '/dysonSphere/environment', icon: gameNavigationIcons.resources },
       { key: 'factory', label: '量化与蓝图', to: '/dysonSphere/blueprint-generator', icon: gameNavigationIcons.factory },
+      { key: 'builder', label: '蓝图建造', to: '/dysonSphere/blueprint-builder', icon: gameNavigationIcons.builder },
       { key: 'encyclopedia', label: '图鉴', to: '/dysonSphere/encyclopedia', icon: gameNavigationIcons.encyclopedia },
       { key: 'headless', label: '开服', to: '/dysonSphere/headless', icon: gameNavigationIcons.headless },
       { key: 'settings', label: '游戏设置', to: '/dysonSphere/settings', icon: gameNavigationIcons.settings },

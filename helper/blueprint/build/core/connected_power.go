@@ -592,6 +592,13 @@ func (index *connectedPowerIndex) checkPoleShape(point vector, world placement.V
 					return false, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全局供电候选净空检查已取消或超时"}
 				}
 				obstacle := &index.obstacles[number]
+				if surfaceIsStation(obstacle.entity.record.ItemID) && index.builder != nil && index.builder.policy != nil && index.builder.policy.reserveStationCorners {
+					// 同带交错排有空出的电塔列，选址时再避开塔体四角的半格接口带，减少向极侧平移时的临界接触。
+					_, outer := footprint(obstacle.entity.record.ItemID)
+					if math.Abs(point.x-obstacle.entity.a.x) <= outer.x+.5 && math.Abs(point.y-obstacle.entity.a.y) <= outer.y+.5 {
+						return false, nil
+					}
+				}
 				if surfaceIsPowerNode(obstacle.entity.record.ItemID) {
 					other := index.poleWorlds[obstacle.entity]
 					delta := world.Sub(other)

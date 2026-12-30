@@ -94,7 +94,9 @@ async function loadDisplayScale(options?: { readonly force?: boolean }): Promise
   }
   if (!initialLoadPromise) {
     const startSeq = changeSequence;
-    initialLoadPromise = GetDisplayScaleState()
+    // 将桌面桥未就绪时的同步异常也交给回退分支，确保缩放状态完成初始化。
+    initialLoadPromise = Promise.resolve()
+      .then(() => GetDisplayScaleState())
       .then((state) => {
         if (startSeq === changeSequence) {
           applyDisplayState(state);

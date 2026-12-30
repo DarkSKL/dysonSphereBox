@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
+import { connectModelDecoder } from './model-decoder';
 import { GRID_METERS } from '../defaults';
 import { GenerationCache } from '../internal/generation-cache';
 import { HIDDEN_PARTS, NATIVE_COLORS } from './native-colors';
@@ -98,7 +98,7 @@ export class ModelLibrary {
   private readonly pending = new Map<ModelEntry, MergedModel>();
   private readonly discarded = new WeakSet<MergedModel>();
   private readonly loader: GLTFLoader;
-  private readonly ktx2: KTX2Loader;
+  private readonly releaseDecoder: () => void;
   private readonly waiting: string[] = [];
   private readonly listeners = new Set<(key: string) => void>();
   private readonly textures = new Set<THREE.Texture>();
@@ -115,13 +115,8 @@ export class ModelLibrary {
     transcoder?: TranscoderUrls,
     private readonly maskUrls: Readonly<Record<string, string>> = {},
   ) {
-    // 转码器文件经构建工具重命名后无法按目录拼接，用地址改写把固定文件名映射到实际地址
-    const manager = new THREE.LoadingManager();
-    if (transcoder) {
-      manager.setURLModifier((url) => (url.endsWith('basis_transcoder.js') ? transcoder.js : url.endsWith('basis_transcoder.wasm') ? transcoder.wasm : url));
-    }
-    this.ktx2 = new KTX2Loader(manager).detectSupport(renderer);
-    this.loader = new GLTFLoader().setKTX2Loader(this.ktx2);
+    this.loader = new GLTFLoader();
+    this.releaseDecoder = connectModelDecoder(this.loader, renderer, transcoder);
   }
 
   /** 是否提供了该模型的地址 */
@@ -185,20 +180,25 @@ export class ModelLibrary {
     return () => this.listeners.delete(listener);
   }
 
+  /** 上下文失效时解绑旧显存，保留已解码的模型、贴图与等待队列。 */
+  releaseGpu(): void {
+    for (const entry of this.entries.values()) entry.geometry?.dispose();
+    for (const texture of this.textures) texture.dispose();
+    for (const mask of this.masks.values()) mask.texture?.dispose();
+  }
+
   dispose(): void {
     this.disposed = true;
     this.listeners.clear();
     this.waiting.length = 0;
-    for (const entry of this.entries.values()) entry.geometry?.dispose();
+    this.releaseGpu();
     for (const merged of this.pending.values()) this.discard(merged);
     this.pending.clear();
-    for (const texture of this.textures) texture.dispose();
-    for (const mask of this.masks.values()) mask.texture?.dispose();
     this.textures.clear();
     this.masks.clear();
     this.entries.clear();
     this.usage.clear();
-    this.ktx2.dispose();
+    this.releaseDecoder();
   }
 
   private pump(): void {
@@ -349,11 +349,19 @@ interface MergedModel {
   parts: ModelPart[];
 }
 
+interface BucketNodeRange {
+  readonly name: string;
+  readonly pivot: [number, number, number];
+  readonly start: number;
+  readonly count: number;
+}
+
 interface Bucket {
   part: ModelPart;
   positions: number[];
   uvs: number[];
   indices: number[];
+  nodes: BucketNodeRange[];
 }
 
 /**
@@ -420,6 +428,7 @@ function mergeScene(gltf: GLTF, key: string): MergedModel | null {
         positions: [],
         uvs: [],
         indices: [],
+        nodes: [],
       };
       buckets.set(material, bucket);
       if (material.map) used.add(material.map);
@@ -429,6 +438,13 @@ function mergeScene(gltf: GLTF, key: string): MergedModel | null {
     }
     const uv = source.getAttribute('uv');
     const base = bucket.positions.length / 3;
+    const pivot = new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld);
+    bucket.nodes.push({
+      name: meshName,
+      pivot: [pivot.x * scale, pivot.y * scale, pivot.z * scale],
+      start: base,
+      count: position.count,
+    });
     for (let i = 0; i < position.count; i++) {
       v.set(position.getX(i), position.getY(i), position.getZ(i)).applyMatrix4(mesh.matrixWorld);
       bucket.positions.push(v.x * scale, v.y * scale, v.z * scale);
@@ -459,6 +475,7 @@ function mergeScene(gltf: GLTF, key: string): MergedModel | null {
   const uvs: number[] = [];
   const indices: number[] = [];
   const parts: ModelPart[] = [];
+  const nodeRanges: BucketNodeRange[] = [];
   const geometry = new THREE.BufferGeometry();
   for (const bucket of buckets.values()) {
     const offset = positions.length / 3;
@@ -466,9 +483,18 @@ function mergeScene(gltf: GLTF, key: string): MergedModel | null {
     for (const value of bucket.positions) positions.push(value);
     for (const value of bucket.uvs) uvs.push(value);
     for (const index of bucket.indices) indices.push(index + offset);
+    for (const node of bucket.nodes) {
+      nodeRanges.push({
+        name: node.name,
+        pivot: node.pivot,
+        start: node.start + offset,
+        count: node.count,
+      });
+    }
     geometry.addGroup(start, bucket.indices.length, parts.length);
     parts.push(bucket.part);
   }
+  geometry.userData.nodes = nodeRanges;
   // Unity 会在顶点 Shader 中展开这两种代理；GLB 只有很小的占位网格。
   // 以建筑局部坐标生成光环和光束，保留蓝图旋转并随实例一起绘制。
   if (key === 'lighthouse' || key === 'ray-receiver') {

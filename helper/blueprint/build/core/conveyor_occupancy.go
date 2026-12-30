@@ -21,13 +21,17 @@ type conveyorOccupancy struct {
 	edges              map[[2]*placed]bool
 	lines              []surfaceBeltSpan
 	bins               map[[3]int]*conveyorJunction
+	// planes 只加速厂内热格，links 以登记顺序存放每个桶的段号。
+	planes *conveyorPlanes
+	links  []conveyorLineLink
 	// lowLayer、highLayer 包含已有连续段触及的所有层桶，含垂向净距的宽相位留量。
 	lowLayer, highLayer int
 }
 
 // conveyorJunction 职责：索引一个闭单位立方体内可能相交的已有段。使用：按边的位置和坡向缓存邻接代价；边界：新增带段只使触及的桶失效。
 type conveyorJunction struct {
-	lines []int
+	// first 和 last 指向同一候选中按提交次序追加的段号链，零为空。
+	first, last uint32
 	// 同一格桶内有三种常规边、两种半层平路和八种斜坡，反向遍历共享同一槽位。
 	cost [13]uint8
 }
@@ -105,14 +109,7 @@ func (c *conveyorOccupancy) register(line surfaceBeltSpan) {
 	for x := low[0]; x <= high[0]; x++ {
 		for y := low[1]; y <= high[1]; y++ {
 			for z := low[2]; z <= high[2]; z++ {
-				key := [3]int{x, y, z}
-				bin := c.bins[key]
-				if bin == nil {
-					bin = &conveyorJunction{}
-					c.bins[key] = bin
-				}
-				bin.lines = append(bin.lines, id)
-				clear(bin.cost[:])
+				c.appendLine(c.openJunction(x, y, z), id)
 			}
 		}
 	}
@@ -149,7 +146,8 @@ func (c *conveyorOccupancy) closeApproach(a, b surfaceBeltSpan) bool {
 // local 职责：取新边与当前桶已有段的最大冲突。使用：每条边独立收取一次；边界：跨桶、跨多个重合片段不会重复收费。
 func (c *conveyorOccupancy) local(bin *conveyorJunction, line surfaceBeltSpan, avoidEnd bool) uint8 {
 	var penalty uint8
-	for _, index := range bin.lines {
+	for slot := bin.first; slot != 0; slot = c.links[slot-1].next {
+		index := int(c.links[slot-1].id)
 		other := c.lines[index]
 		contact := conveyorConflict(line, other)
 		if index < c.endRamp && index >= c.firstRamp {
@@ -158,9 +156,21 @@ func (c *conveyorOccupancy) local(bin *conveyorJunction, line surfaceBeltSpan, a
 			}
 			continue
 		}
-		if contact >= conveyorCrossCost && c.geometry != nil && c.geometry.disableVerticalBelts {
-			if gradeHeightsCross(line, other) || avoidEnd && (line.ends[0][2] != line.ends[1][2] || other.ends[0][2] != other.ends[1][2]) {
+		if c.geometry != nil {
+			// 临时坡道只有软占位。真实坡道遇到另一条同向轴上的带时，也要排除球面回写造成的微小错位。
+			if c.geometry.disableVerticalBelts {
+				if contact >= conveyorCrossCost {
+					if gradeHeightsCross(line, other) || avoidEnd && (line.ends[0][2] != line.ends[1][2] || other.ends[0][2] != other.ends[1][2]) {
+						return gradeExchange
+					}
+				} else if nearGradeExchange(line, other) {
+					return gradeExchange
+				}
+			} else if c.geometry.separateGrades && nearGradeExchange(line, other) {
 				return gradeExchange
+			} else if contact < conveyorOverlapCost && nearGradeExchange(line, other) {
+				// 已解锁垂直运输时允许受限端口走原接驳，但换层穿线的代价至少等于整段重合。
+				contact = conveyorOverlapCost
 			}
 		}
 		penalty = max(penalty, contact)
@@ -170,7 +180,7 @@ func (c *conveyorOccupancy) local(bin *conveyorJunction, line surfaceBeltSpan, a
 		if penalty < conveyorCloseCost && c.geometry != nil && c.closeApproach(line, other) {
 			penalty = conveyorCloseCost
 		}
-		if penalty == conveyorOverlapCost && (c.geometry == nil || !c.geometry.disableVerticalBelts) {
+		if penalty == conveyorOverlapCost && (c.geometry == nil || !c.geometry.disableVerticalBelts && !c.geometry.separateGrades) {
 			break
 		}
 	}
@@ -216,7 +226,7 @@ func (c *conveyorOccupancy) gridCost(a, b vector, axis int) float64 {
 	if z < c.lowLayer || z > c.highLayer {
 		return 0
 	}
-	bin := c.bins[[3]int{int(min(a.x, b.x)), int(min(a.y, b.y)), z}]
+	bin := c.junction(int(min(a.x, b.x)), int(min(a.y, b.y)), z)
 	if bin == nil {
 		return 0
 	}
@@ -245,7 +255,7 @@ func (c *conveyorOccupancy) spanCost(a, b vector, avoidEnd bool) float64 {
 	for x := int(math.Floor(min(a.x, b.x))); x <= int(math.Floor(max(a.x, b.x))); x++ {
 		for y := int(math.Floor(min(a.y, b.y))); y <= int(math.Floor(max(a.y, b.y))); y++ {
 			for z := low; z <= high; z++ {
-				if bin := c.bins[[3]int{x, y, z}]; bin != nil {
+				if bin := c.junction(x, y, z); bin != nil {
 					penalty = max(penalty, c.local(bin, line, avoidEnd))
 				}
 			}
@@ -273,6 +283,9 @@ func (c *conveyorOccupancy) coverage(line surfaceBeltSpan) (low, high [3]int) {
 
 	for i := range low {
 		pad := conveyorMotionEpsilon
+		if c.geometry != nil {
+			pad = gradeJoinTolerance
+		}
 		if c.gradeClearance {
 			pad = conveyorTightJoin
 		}
@@ -294,14 +307,7 @@ func (c *conveyorOccupancy) releaseJoin(id int) {
 	for x := low[0]; x <= high[0]; x++ {
 		for y := low[1]; y <= high[1]; y++ {
 			for z := low[2]; z <= high[2]; z++ {
-				bin := c.bins[[3]int{x, y, z}]
-				for i, n := range bin.lines {
-					if n == id {
-						bin.lines = append(bin.lines[:i], bin.lines[i+1:]...)
-						clear(bin.cost[:])
-						break
-					}
-				}
+				c.unlinkLine(c.junction(x, y, z), id)
 			}
 		}
 	}
@@ -315,6 +321,43 @@ const gradeExchange = 4 * conveyorCrossCost
 func gradeHeightsCross(a, b surfaceBeltSpan) bool {
 	u, v, r, s := a.ends[0][2], a.ends[1][2], b.ends[0][2], b.ends[1][2]
 	return max(u, v) > min(r, s)+conveyorMotionEpsilon && max(r, s) > min(u, v)+conveyorMotionEpsilon
+}
+
+// gradeJoinTolerance 职责：覆盖球面投影、局部接头与单精度回写的亚毫米错位。
+// 使用：格桶边界和换层检测采用同一误差带。边界：不改变原轴向、路长、坡度或正常分层规则。
+const gradeJoinTolerance = 1.0 / 4096
+
+// nearGradeExchange 职责：辨别重叠走廊里几乎相交且高度确实换序的两段带。
+// 使用：精确中心线比较无交点时检查；限坡场景作为净空，已解锁垂直带的场景作为代价。
+// 边界：同高、仅共端、竖井、近似垂直交叉或仍有独立高度的段不会触发。端口的分数坐标绝不吸附到格点。
+func nearGradeExchange(a, b surfaceBeltSpan) bool {
+	p, q, r, s := a.ends[0], a.ends[1], b.ends[0], b.ends[1]
+	if p[2] == q[2] && r[2] == s[2] || !gradeHeightsCross(a, b) {
+		return false
+	}
+	for axis := 0; axis < 2; axis++ {
+		if math.Abs(q[axis]-p[axis]) > gradeJoinTolerance || math.Abs(s[axis]-r[axis]) > gradeJoinTolerance ||
+			math.Abs(p[axis]-r[axis]) > gradeJoinTolerance {
+			continue
+		}
+		other := 1 - axis
+		l, h := min(p[other], q[other]), max(p[other], q[other])
+		u, v := min(r[other], s[other]), max(r[other], s[other])
+		start, end := max(l, u), min(h, v)
+		if end-start <= gradeJoinTolerance {
+			continue
+		}
+		gap := func(x float64) float64 {
+			y := p[2] + (q[2]-p[2])*(x-p[other])/(q[other]-p[other])
+			z := r[2] + (s[2]-r[2])*(x-r[other])/(s[other]-r[other])
+			return y - z
+		}
+		first, last := gap(start), gap(end)
+		if first > gradeJoinTolerance && last < -gradeJoinTolerance || last > gradeJoinTolerance && first < -gradeJoinTolerance {
+			return true
+		}
+	}
+	return false
 }
 
 // crossesGrade 职责：在候选静态净空缓存外核查动态带段。使用：分数接头和正反向主路共用。

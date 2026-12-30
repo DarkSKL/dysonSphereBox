@@ -1,82 +1,31 @@
-import { onBeforeUnmount, reactive, watch } from 'vue'
-import { observeFactoryGenerationEvents } from '../../pages/services/dysonSphere/factory-progress'
-import type { FactoryGenerationProgress, FactoryPreviewOperation } from '../../types/factory-progress'
-import type { QuantWorkspace } from './useQuantWorkspace'
+// 文件职责：把后端验证过的最佳候选交给立体预览。
+// 使用：量化页面在 setup 中注册，按任务和组件生命周期释放。边界：不重放施工差量，不修改正式蓝图。
 
-// =============== 蓝图候选缓存分发层 ===============
-// 职责：在预算内缓存生成期间的候选差量；在 preview-complete 时根据 winnerCandidateId 取出对应数据，
-//       重写对象身份后全量下发（Replay）给 viewer，发送完成后清理缓存。
-// 使用：量化与蓝图页面在 setup 中调用，退订随组件卸载；返回的状态供调试侧栏观测。
-// 边界：仅在立体预览可见时收集和回放 v4 差量，离开时放行正式蓝图结果。
+import {onBeforeUnmount, reactive, watch} from 'vue'
+import {observeFactoryGenerationEvents} from '../../pages/services/dysonSphere/factory-progress'
+import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../pages/services/dysonSphere/blueprint-preview-host'
+import type {BlueprintViewerBridgeApi} from '../../pages/services/dysonSphere/blueprint-editor-bridge'
+import type {FactoryGenerationProgress} from '../../types/factory-progress'
+import {BlueprintPreviewSnapshot} from '../../utils/blueprint-preview-snapshot'
+import type {QuantWorkspace} from './useQuantWorkspace'
 
-export interface BlueprintPreviewTarget {
-  applyPreviewDelta(event: FactoryGenerationProgress): boolean
-  getPreviewing(): boolean
-  beginPreviewReplay(): void
-  finishPreviewReplay(): void
-  finishPreviewClear(): boolean
-  getPreviewStats?(): unknown
-}
-
-export type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'replaying'
-
-export interface BlueprintPreviewStats {
-  events?: number
-  operations?: number
-  droppedEvents?: number
-  unknownRemoves?: number
-  unknownReplaces?: number
-  alive?: number
-  peakAlive?: number
-  filteredByThrash?: number
-  lastIngestMs?: number
-  maxIngestMs?: number
-  coordinateSystem?: string | null
-}
+type BlueprintPreviewTarget = Pick<BlueprintViewerBridgeApi, 'showPreviewScene' | 'getPreviewing'>
 
 export interface BlueprintPreviewFeedState {
-  phase: FeedPhase
-  /** 应用计数（重放阶段会批量增加） */
+  phase: 'idle' | 'wait-result' | 'buffering' | 'showing'
+  /** 当前已验证场景的建筑数，超出自动预览规模时仍显示进展。 */
+  buildings: number
+  /** 当前任务实际交付和放弃的快照数。 */
   applied: number
-  /** 放弃计数 */
   discarded: number
-  stats: BlueprintPreviewStats | null
+  /** 几何组装和同步提交耗时，不含后续 GPU 绘制。 */
+  lastMs: number
+  peakMs: number
 }
 
 export interface BlueprintPreviewFeed {
   state: BlueprintPreviewFeedState
-  refreshStats(): void
   finishTask(): void
-}
-
-/** 重写操作的 objectId 并同步内部引用 */
-const rewriteOperation = (prefix: string, operation: FactoryPreviewOperation): FactoryPreviewOperation => {
-  const objectId = prefix + operation.objectId
-  if (operation.type === 'remove') return { type: 'remove', objectId }
-  const building = operation.building
-  const reference = (value: string | undefined): string | undefined => (value ? prefix + value : value)
-  return {
-    type: operation.type,
-    objectId,
-    building: { ...building, inputObjectId: reference(building.inputObjectId), outputObjectId: reference(building.outputObjectId) }
-  }
-}
-
-/** 剥离候选维度，保留单场景 viewer 需要的差量字段 */
-const singleSceneDelta = (candidateId: string, event: FactoryGenerationProgress): FactoryGenerationProgress => {
-  const prefix = `${candidateId}:`
-  return {
-    kind: 'preview-delta',
-    sequence: event.sequence,
-    stage: event.stage,
-    message: event.message,
-    current: event.current,
-    total: event.total,
-    coordinateSystem: event.coordinateSystem,
-    areas: event.areas,
-    primaryAreaIndex: event.primaryAreaIndex,
-    operations: (event.operations ?? []).map(operation => rewriteOperation(prefix, operation)),
-  }
 }
 
 export const useBlueprintPreviewFeed = (
@@ -85,136 +34,107 @@ export const useBlueprintPreviewFeed = (
   visible: () => boolean,
 ): BlueprintPreviewFeed => {
   const state = reactive<BlueprintPreviewFeedState>({
-    phase: 'idle',
-    applied: 0,
-    discarded: 0,
-    stats: null
+    phase: 'idle', buildings: 0, applied: 0, discarded: 0, lastMs: 0, peakMs: 0,
   })
+  let receiving: BlueprintPreviewSnapshot | undefined
+  let panel: BlueprintPreviewTarget | null = null
+  let shown: string | undefined
 
-  // 缓存只用于获选方案的动画。超过预算时释放本轮缓存，仍由正式蓝图完成渲染。
-  const cachePool = new Map<string, FactoryGenerationProgress[]>()
-  const operationBudget = 50000
-  let bufferedOperations = 0
-  let timer: number | undefined
-  let replayTarget: BlueprintPreviewTarget | null = null
+  /** 只清理由本任务临时展示的几何。正式编码和失败恢复由工作区负责。 */
+  const withdraw = (): void => {
+    if (shown && state.phase === 'showing' && panel?.getPreviewing()) {
+      if (!panel.showPreviewScene(null)) throw new Error('候选撤销失败')
+    }
+    shown = undefined
+    state.buildings = 0
+    state.phase = 'buffering'
+  }
 
-  const refreshStats = (): void => {
-    state.stats = (target()?.getPreviewStats?.() ?? null) as BlueprintPreviewStats | null
-  }
-  const clearBuffer = (): void => {
-    cachePool.clear()
-    bufferedOperations = 0
-  }
-  const stopReplay = (): void => {
-    window.clearTimeout(timer)
-    timer = undefined
-    replayTarget?.finishPreviewReplay()
-    replayTarget = null
-    clearBuffer()
+  const finishTask = (): void => {
+    panel = null
+    shown = undefined
+    receiving = undefined
     state.phase = 'idle'
+    state.buildings = 0
   }
 
-  // 确认获选后释放缓存。立体标签可见时重放获选方案，切走后放行最终蓝图。
-  const replayWinner = (candidateId: string): void => {
-    const panel = replayTarget
-    const events = cachePool.get(candidateId)
-    if (!visible() || !panel?.getPreviewing() || !events?.length) {
-      stopReplay()
+  const withdrawAndFinish = (): void => {
+    try { withdraw() } catch { /* 渲染器可能已销毁，正式结果仍由工作区接管。 */ }
+    finishTask()
+  }
+
+  const abandon = (): void => {
+    state.discarded++
+    withdrawAndFinish()
+    state.phase = 'wait-result'
+  }
+
+  /** 单次替换会触发库的自动对焦。缺块、错区或悬空连线均只影响本次预览。 */
+  const present = (event: FactoryGenerationProgress): void => {
+    const snapshot = receiving
+    receiving = undefined
+    if ((event.buildingCount ?? 0) > BLUEPRINT_PREVIEW_BUILDING_LIMIT) {
+      withdraw()
+      shown = event.candidateId
+      state.buildings = event.buildingCount ?? 0
       state.phase = 'wait-result'
       return
     }
-    clearBuffer()
-    let index = 0
-    const advance = (): void => {
-      if (!visible() || target() !== panel || !panel.getPreviewing()) {
-        stopReplay()
-        return
-      }
-      try {
-        if (!panel.applyPreviewDelta(singleSceneDelta(candidateId, events[index++]))) {
-          state.discarded++
-          stopReplay()
-          return
-        }
-        state.applied++
-        if (index === events.length) {
-          refreshStats()
-          stopReplay()
-        } else {
-          timer = window.setTimeout(advance, Math.min(100, 3000 / events.length))
-        }
-      } catch {
-        state.discarded++
-        stopReplay()
-      }
-    }
-    try {
-      if (target() !== panel || !panel.finishPreviewClear()) {
-        stopReplay()
-        return
-      }
-      state.phase = 'replaying'
-      advance()
-    } catch {
-      state.discarded++
-      stopReplay()
-    }
+    const start = performance.now()
+    const scene = snapshot?.finish(event)
+    if (!scene || !panel?.showPreviewScene(scene)) { abandon(); return }
+    state.lastMs = performance.now() - start
+    state.peakMs = Math.max(state.peakMs, state.lastMs)
+    state.applied++
+    shown = event.candidateId
+    state.buildings = scene.buildings.length
+    state.phase = 'showing'
   }
 
   const onEvent = (event: FactoryGenerationProgress): void => {
     if (event.stage === 'preview-stream-incomplete' || event.kind === 'search-failed') {
-      stopReplay()
+      if (panel) abandon()
       return
     }
-    if (event.stage === 'preview-stream-end') {
-      if (state.phase === 'buffering') stopReplay()
-      return
-    }
+    if (event.stage === 'preview-stream-end') { finishTask(); return }
     if (event.protocolVersion !== 4) return
     if (event.kind === 'search-start') {
-      stopReplay()
-      if (visible() && target()?.getPreviewing()) state.phase = 'buffering'
+      finishTask()
+      const current = target()
+      if (visible() && current?.getPreviewing()) {
+        panel = current
+        state.phase = 'buffering'
+      }
       return
     }
-    if (state.phase !== 'buffering') return
-    if (!target()?.getPreviewing()) { stopReplay(); return }
-    const id = event.candidateId
-    if (event.kind === 'candidate-finish' && id && event.candidateStatus !== 'valid') {
-      const events = cachePool.get(id)
-      if (events) {
-        for (const item of events) bufferedOperations -= item.operations?.length ?? 0
-        cachePool.delete(id)
+    if (!panel) return
+    if (!visible() || !panel.getPreviewing() || target() !== panel) { withdrawAndFinish(); return }
+    try {
+      if (event.kind === 'preview-snapshot') {
+        // 同一事务的所有块与标记串行发布。最终编码通过另一入口交付，不重复渲染收尾快照。
+        if ((event.chunkIndex ?? 0) === 0) receiving = new BlueprintPreviewSnapshot(event, BLUEPRINT_PREVIEW_BUILDING_LIMIT)
+        if (receiving && !receiving.add(event)) receiving = undefined
+      } else if (event.kind === 'candidate-best') {
+        present(event)
+      } else if (event.kind === 'candidate-best-cleared'
+        || (event.kind === 'candidate-finish' && event.candidateStatus !== 'valid' && shown === event.candidateId)) {
+        withdraw()
+      } else if (event.kind === 'preview-complete') {
+        if (shown && shown !== event.winnerCandidateId) withdraw()
+        finishTask()
       }
-    } else if (event.kind === 'preview-delta' && id && event.operations?.length) {
-      bufferedOperations += event.operations.length
-      if (bufferedOperations > operationBudget) {
-        stopReplay()
-        state.discarded++
-        state.phase = 'wait-result'
-        return
-      }
-      if (!replayTarget) {
-        replayTarget = target()
-        replayTarget?.beginPreviewReplay()
-      }
-      let events = cachePool.get(id)
-      if (!events) {
-        events = []
-        cachePool.set(id, events)
-      }
-      events.push(event)
-    } else if (event.kind === 'preview-complete') {
-      replayWinner(event.winnerCandidateId ?? '')
-    }
+    } catch { abandon() }
   }
 
   const stop = observeFactoryGenerationEvents(onEvent, () => true, () => w.generationTaskId)
   watch(() => w.generationTaskId, () => {
-    stopReplay()
-    state.applied = state.discarded = 0
-    state.stats = null
+    finishTask()
+    state.applied = state.discarded = state.lastMs = state.peakMs = 0
   }, {flush: 'sync'})
-  watch([visible, () => w.generationFailed], ([shown, failed]) => { if (!shown || failed) stopReplay() })
-  onBeforeUnmount(() => { stop(); stopReplay() })
-  return {state, refreshStats, finishTask: stopReplay}
+  watch([visible, () => w.generationFailed, () => w.generating], ([active, failed, running]) => {
+    if (panel && (!active || failed)) withdrawAndFinish()
+    else if (!running) finishTask()
+  }, {flush: 'sync'})
+  onBeforeUnmount(() => { stop(); finishTask() })
+  return {state, finishTask}
 }

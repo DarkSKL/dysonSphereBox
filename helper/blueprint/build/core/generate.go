@@ -50,8 +50,8 @@ func (b *builder) coatSupply(lines []*line) error {
 				return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("配方 %d 的喷涂口横坐标不一致，当前局部供剂干线无法连接", l.recipe.ID)}
 			}
 		}
-		// 入口降到地面，再用一个水平格加一层的真实斜坡进入供剂轨；
-		// 各模式可以统一连接地面端点，不要求箱体臂跨层斜插。
+		// 入口保留地面接驳，限制垂直传送时在原有两格内连续抬升半层，
+		// 避免单格爬一整层在成图阶段被拒绝。两种科技的首尾位置及供剂轨一致。
 		startY := first.a.y - 1
 		for _, row := range append(append([][]*placed{}, l.inputs...), l.outputRows()...) {
 			if len(row) > 0 {
@@ -59,6 +59,9 @@ func (b *builder) coatSupply(lines []*line) error {
 			}
 		}
 		points := []vector{{first.a.x - 3, startY, 0}, {first.a.x - 2, startY, 0}}
+		if b.setting.DisableVerticalBelts {
+			points[1].z = .5
+		}
 		for y := startY; y <= last.a.y; y++ {
 			points = append(points, vector{first.a.x - 1, y, 1})
 		}

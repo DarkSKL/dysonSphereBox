@@ -183,7 +183,7 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 				return nil, err
 			}
 		}
-		return candidate.buildDenseStationBoundaries(ctx, config, spec.LinearTowers)
+		return candidate.buildDenseStationBoundaries(ctx, config, spec.LinearTowers, spec.MonitorStems)
 	}
 	ctx = candidate.prepareConveyorRows(ctx)
 	limits, err := candidate.stationLayoutHeightCandidates(ctx, req, dataset, spec)
@@ -224,7 +224,7 @@ func (candidate *builder) assembleStationBlackbox(ctx context.Context, req Reque
 }
 
 // buildDenseStationBoundaries 职责：创建真实塔与每条独立边界的短带口，再一起交给全场轮廓装箱；使用：机器行完成后的公共hook；边界：塔间固定相对距离是必要设施约束，空隙不作为独占矩形。
-func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contract.StationConfig, linearTowers bool) ([]denseSpatialUnit, error) {
+func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contract.StationConfig, linearTowers, monitorStems bool) ([]denseSpatialUnit, error) {
 	boundaryRoutes, err := b.planDenseStationSharedOutputs(ctx)
 	if err != nil {
 		return nil, err
@@ -326,7 +326,11 @@ func (b *builder) buildDenseStationBoundaries(ctx context.Context, config contra
 				owner = route.to.owner
 			}
 			b.stationLinks = append(b.stationLinks, stationTransportLink{item: route.edge.ItemID, output: output, tower: stock.tower, belt: last, slot: slot, head: head, path: append([]*placed(nil), belts[1:]...), owner: owner, rate: route.rate})
-			ports = append(ports, denseStreetPort{item: route.edge.ItemID, input: output, head: head, inner: belts[1]})
+			port := denseStreetPort{item: route.edge.ItemID, input: output, head: head, inner: belts[1]}
+			if monitorStems && !output && route.edge.FlowKind == "external-input" {
+				b.reserveStationMonitorStem(route, slot, &port)
+			}
+			ports = append(ports, port)
 		}
 		units = append(units, denseSpatialUnit{entities: append([]*placed(nil), b.all[unitBegin:]...), ports: append([]denseStreetPort(nil), ports[portBegin:]...)})
 	}

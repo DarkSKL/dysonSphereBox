@@ -22,6 +22,8 @@ type productionLine struct {
 	facts *quant.ProductionFacts
 	// netInputs、netOutputs 职责：保存跨节点实际分配的期望净流。使用：按行分配。边界：旧快照各字段独立投影，以重建规范边份额为准。
 	netInputs, netOutputs map[int]materialRate
+	// expectedMachineShare 职责：记录独立联产行中每台设备承担的整条工序计划份额。使用：分配、带标注和配送。边界：仅覆盖期望流量，不变更配置满载或生产快照，空值沿用均摊。
+	expectedMachineShare materialRate
 }
 
 // validatedLines 职责：为每条产线建立同索引事实。使用：构图前核验。边界：不改写任一兼容浮点或原始 Capacity。
@@ -148,7 +150,15 @@ func bindLegacyFlow(lines []productionLine, g *quant.FlowGraph) ([]productionLin
 	return out, nil
 }
 
-// rowNetRate 职责：将规范净输入或净输出按实体行台数分配。使用：配送端点和产线标注。边界：不使用局部毛回流扩大跨节点份额。
+// expectedRowShare 职责：将实际台数换算为本行承担的工序份额。使用：同一行所有输入与联产物共享该比例。边界：配置能力只按物理台数计算。
+func (p productionLine) expectedRowShare(count int) materialRate {
+	if p.expectedMachineShare != nil {
+		return exact.Mul(p.expectedMachineShare, exact.Int(int64(count)))
+	}
+	return exact.Frac(int64(count), int64(p.MachineCount))
+}
+
+// rowNetRate 职责：将规范净输入或净输出按实体行的计划份额分配。使用：配送端点和产线标注。边界：不使用局部毛回流扩大跨节点份额。
 func (p productionLine) rowNetRate(item, count int, input bool) materialRate {
 	if count <= 0 || p.MachineCount <= 0 {
 		return exact.Zero()
@@ -157,5 +167,5 @@ func (p productionLine) rowNetRate(item, count int, input bool) materialRate {
 	if input {
 		m = p.netInputs
 	}
-	return exact.Mul(m[item], exact.Frac(int64(count), int64(p.MachineCount)))
+	return exact.Mul(m[item], p.expectedRowShare(count))
 }

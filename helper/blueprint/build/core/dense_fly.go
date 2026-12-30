@@ -269,6 +269,9 @@ func (b *builder) assembleDenseFlyLayout(ctx context.Context, req Request, datas
 	if err := b.rejectDenseFlyFacilityDominance(ctx); err != nil {
 		return err
 	}
+	if err := b.checkDistributorFacilities(ctx); err != nil {
+		return err
+	}
 	if useStreet && streetOwners == 0 {
 		return &blueprint.Error{Code: "GEN_E_DENSITY_STREET_SCOPE", Message: "本配送候选没有可用的真实参考机器街道"}
 	}

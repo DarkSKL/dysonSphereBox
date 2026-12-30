@@ -25,10 +25,10 @@ func largeDistributorAssembly(ctx context.Context) (DistributorCandidateSpec, bo
 // largeDistributorField 职责：识别适用优先组的大型配送厂；使用：枚举及装配资格检查；边界：不插入极区或高纬小厂候选。
 func largeDistributorField(input *PreparedInput) bool {
 	req := input.request
-	if req.Mode != 2 || req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
+	if req.Mode != 2 || req.search == nil || req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
 		return false
 	}
-	if req.Plan.MachineCount < req.search.LargeLayoutThreshold && !input.preferDistributorSupplyCells() {
+	if req.Plan.MachineCount < req.search.LargeLayoutThreshold && !input.preferDistributorSupplyCells() && !input.preferDistributorRails() {
 		return false
 	}
 	if req.Density == densityStandard {
@@ -99,6 +99,16 @@ func distributorRecoverySpecs(input *PreparedInput, options DistributorSearchOpt
 	if err := validateDistributorSpec(input, spec); err != nil {
 		return nil, err
 	}
+	if input.preferDistributorRails() {
+		// 同一严格窗口内先核验闭合双轨，失败时仍允许原保险布局独立完成。
+		rail := distributorRailCandidate(largeDistributorSeed(DistributorStandardField))
+		rail.Recovery, rail.ID = true, distributorRailGroup+"/0"
+		if err := validateDistributorSpec(input, rail); err != nil {
+			return nil, err
+		}
+		spec.Fallback = afterDistributorLead(rail.GroupID)
+		return []DistributorCandidateSpec{rail, spec}, nil
+	}
 	return []DistributorCandidateSpec{spec}, nil
 }
 
@@ -110,7 +120,7 @@ const distributorSupplyGroup = "large-distributor-supply"
 // 使用：已有组紧跟新增的局部供给组时允许其任意真实失败触发。边界：旧组间的设施排除规则保持不变。
 func afterDistributorLead(group string) DistributorFallback {
 	fallback := distributorFallback([]string{group})
-	if group == distributorSupplyGroup || group == distributorDeliveryGroup {
+	if group == distributorSupplyGroup || group == distributorDeliveryGroup || group == distributorRailGroup {
 		fallback.ExcludedFailureCode = ""
 	}
 	return fallback
@@ -120,7 +130,24 @@ func afterDistributorLead(group string) DistributorFallback {
 // 使用：仅为原主组派生完整工序网。边界：不提升原本就有依赖的街道或地面备用组。
 func originalDistributorPrimary(spec DistributorCandidateSpec) bool {
 	after := spec.Fallback.AfterGroups
-	return len(after) == 0 || len(after) == 1 && after[0] == distributorSupplyGroup
+	return len(after) == 0 || len(after) == 1 && (after[0] == distributorSupplyGroup || after[0] == distributorRailGroup)
+}
+
+// largeDistributorSeed 职责：复用已有的大厂初始参数。使用：原优先组和同窗保险。边界：只适用于普通或密铺独立黑盒。
+func largeDistributorSeed(topology DistributorTopology) DistributorCandidateSpec {
+	lead := DistributorCandidateSpec{Topology: topology, GroupID: "large-distributor-field", LargeField: true, Scale: 1.2, Order: 3}
+	lead.Ground = topology == DistributorDenseBlackbox
+	if !lead.Ground {
+		lead.LatitudeFactor = .74
+	}
+	return lead
+}
+
+// distributorRailCandidate 职责：从同密度大厂策略派生双轨试装。使用：严格保险和常规候选。边界：不改变设备或许可纬度。
+func distributorRailCandidate(lead DistributorCandidateSpec) DistributorCandidateSpec {
+	lead.GroupID = distributorRailGroup
+	lead.ProductionPacking.LocalSupplyCells = true
+	return lead
 }
 
 // prioritizeLargeDistributor 职责：先试有限的大厂独立机排，失败时恢复原组；使用：候选规格验证前；边界：仅启用现有密度的黑盒，不覆盖显式禁用的拓扑。
@@ -132,12 +159,18 @@ func prioritizeLargeDistributor(input *PreparedInput, specs []DistributorCandida
 		if spec.Topology != DistributorStandardField && (spec.Topology != DistributorDenseBlackbox || spec.Street || spec.Ground) {
 			continue
 		}
-		lead := DistributorCandidateSpec{Topology: spec.Topology, GroupID: "large-distributor-field", LargeField: true, Scale: 1.2, Order: 3}
-		lead.Ground = spec.Topology == DistributorDenseBlackbox
-		if !lead.Ground {
-			lead.LatitudeFactor = .74
-		}
+		lead := largeDistributorSeed(spec.Topology)
 		front := largeDistributorLeadingSpecs(input, lead, specs)
+		if input.preferDistributorRails() {
+			rail := distributorRailCandidate(lead)
+			if input.request.Plan.MachineCount < input.request.search.LargeLayoutThreshold && !input.preferDistributorSupplyCells() {
+				// 只因双轨资格达到门槛时，失败应直接恢复原普通候选。
+				front = []DistributorCandidateSpec{rail}
+			} else {
+				front[0].Fallback = afterDistributorLead(rail.GroupID)
+				front = append([]DistributorCandidateSpec{rail}, front...)
+			}
+		}
 		for i := range specs {
 			if len(specs[i].Fallback.AfterGroups) == 0 {
 				specs[i].Fallback = afterDistributorLead(front[len(front)-1].GroupID)
@@ -196,6 +229,20 @@ func (input *PreparedInput) preferDeliveryDocks() bool {
 // largeDistributorLeadingSpecs 职责：为并行供料的密铺大厂派生局部单元，为普通监测产线派生消费端排序。
 // 使用：只在旧大厂优先组之前试装。边界：先过装配、全规则和形状校验，未通过仍使用原地面机排及其完整回退链。
 func largeDistributorLeadingSpecs(input *PreparedInput, lead DistributorCandidateSpec, specs []DistributorCandidateSpec) []DistributorCandidateSpec {
+	if lead.Topology == DistributorDenseBlackbox && input.preferNativeDistributorBoxes() {
+		if first, ok := nativeDistributorBoxSeed(specs); ok {
+			if input.request.Setting.DisableVerticalBelts {
+				short := first
+				short.GroupID = distributorShortBoxGroup
+				short.ProductionPacking.ShortBelts = true
+				short.Fallback = afterDistributorLead(first.GroupID)
+				lead.Fallback = afterDistributorLead(short.GroupID)
+				return []DistributorCandidateSpec{first, short, lead}
+			}
+			lead.Fallback = afterDistributorLead(first.GroupID)
+			return []DistributorCandidateSpec{first, lead}
+		}
+	}
 	if lead.Topology == DistributorDenseBlackbox && input.preferDistributorSupplyCells() {
 		local := lead
 		local.GroupID = distributorSupplyGroup

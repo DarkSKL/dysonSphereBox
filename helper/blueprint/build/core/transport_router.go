@@ -17,28 +17,33 @@ import (
 // transportSearchLimit 职责：限制每条路线的搜索展开；使用：三维 A*；边界：与生成 context 的四分钟上限共同生效。
 const transportSearchLimit = 300000
 
+// 若未来增大预算，编译期校验根节点及所有正向展开仍可由 length 无损表示。
+const _ int32 = transportSearchLimit + 1
+
 // transportMaxHeight 职责：限定已经过带距离预检的候选高度层；使用：三维路由；边界：失败不无限堆高规避规则。
 const transportMaxHeight = 32
 
 // transportPathNode 职责：保存三维 A* 候选；使用：稳定最小堆；边界：精确搜索不重开关闭节点，有界引导搜索允许更低代价重新打开。
 type transportPathNode struct {
-	point        vector
-	parent       *transportPathNode
-	distance     float64
-	score        float64
-	order, index int
-	closed       bool
-	discarded    bool
-	// bearing 和 peer 分别保存动作状态及同格前一节点的序号加一。零值仍适用于原坐标搜索。
-	bearing uint16
-	peer    uint32
-	// length 职责：保留真实路径节点数；使用：已有可行候选的安全上界剪枝；边界：不同于带高度代价的distance。
-	length int
-	// lengthEstimate 职责：保存多终点搜索的节点数下界；使用：同代价时优先较短完整带链；边界：普通单终点队列不读取。
+	parent *transportPathNode
+	// peer 职责：直接指向同格前一份历史。使用：松弛时立即读取热字段。边界：指针只在候选私有工作区的本轮搜索内有效。
+	peer *transportPathNode
+	// edges 职责：共享同格六个有向邻边的静态结果。使用：密铺整数主路的多来向松弛。边界：普通、单来向和半层搜索保持空值。
+	edges *transportDestinationEdges
+	// 排序与同格支配只访问这一组数值。把冷坐标放在其后，减少遍历开放队列和来向链时的间接访问。
+	distance, score float64
+	order, index    int
+	// lengthEstimate 职责：保存多终点搜索的节点数下界；使用：同代价时优先较短完整带链；边界：减去 length 可无损还原当前坐标固定的剩余节点数下界。
 	lengthEstimate int
-	// heuristicCost/heuristicLength 职责：缓存本次固定目标集的精确下界；使用：节点松弛时复用；边界：每轮搜索重置，旧单终点路径不读取。
-	heuristicCost   float64
-	heuristicLength int
+	// length 职责：记录根至当前点的节点数。使用：比较等价路径或已有实物解的上界。
+	// 边界：每出队至多增加一层，从根的 1 开始最多 transportSearchLimit+1；后缀和估算长度仍用 int。
+	length            int32
+	closed, discarded bool
+	// bearing 保存动作状态。零值仍适用于原坐标搜索。
+	bearing uint16
+	// heuristicCost 职责：缓存本次固定目标集的代价下界；使用：节点松弛时复用；边界：每轮搜索重置，旧单终点路径不读取。
+	heuristicCost float64
+	point         vector
 }
 
 // transportPathQueue 职责：稳定选择估价最低且同分时更接近终点的候选；使用：三维寻路；边界：最终同分按插入顺序而非 map 顺序。
@@ -104,7 +109,9 @@ type transportEnvironment struct {
 	retiredDistances []uint32
 	// marginalBelts 职责：按新增带段计算同料合流成本；使用：独立短带候选；边界：共享尾链的容量、方向和可达性仍按整条路线验证。
 	marginalBelts bool
-	compactSteps  []vector
+	// guidePortalTurns 职责：紧凑入口独立精修时按真实接头动作筛选短链。使用：分配每层接头名额；边界：不改变主路搜索和基准候选。
+	guidePortalTurns bool
+	compactSteps     []vector
 	// reservedSpans及索引保护未来接口的连续短段，生命周期限定当前候选。
 	reservedSpans     []transportReservedSpan
 	reservedSpanCells map[[3]int][]int
@@ -115,7 +122,9 @@ type transportEnvironment struct {
 	searchQueue transportPathQueue
 	// searchArena/searchIndex 职责：复用本候选串行搜索的节点内存；使用：每路开启新代次；边界：不跨环境或并发共享，返回路径只含坐标值。
 	searchArena transportNodeArena
-	searchIndex transportSearchIndex
+	// destinationQueue 职责：复用本候选的多终点堆。使用：每次搜索从空堆开始。边界：与单终点的普通堆分开保存。
+	destinationQueue transportDestinationQueue
+	searchIndex      transportSearchIndex
 	// goalProofMemo 职责：跨同一条路线的前缀试探复用可核对的反向证明；使用：整数多目标寻路；边界：离开当前固定占位阶段立即释放。
 	goalProofMemo    *transportGoalProofMemo
 	blocked          map[vector]bool
@@ -150,9 +159,11 @@ func (b *builder) routeTransport(ctx context.Context) error {
 		return b.routeTransportRoutes(ctx, local, true, routes)
 	}
 	minimum, maximum := bounds(b.all)
-	positions := transportInputPositions(b.transportRoutes, minimum, maximum, b.busFabric == nil && !b.connectedLegacyInputs)
+	var positions []vector
 	if b.denseSpatial && !b.connectedLegacyInputs {
 		positions = b.denseInputPositions(minimum, maximum)
+	} else {
+		positions = transportInputPositions(b.transportRoutes, minimum, maximum, b.busFabric == nil && !b.connectedLegacyInputs)
 	}
 	if len(positions) > 0 && len(b.all) > 0 && b.policy != nil && b.policy.mode == 1 {
 		ctx = context.WithValue(ctx, denseRouteStaticPreparationKey{}, &denseRouteStaticPreparation{owner: b})
@@ -302,6 +313,9 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		env.densePorts.integerEdges = newDenseIntegerEdgeCache(env.minimum, env.maximum)
 		env.densePorts.edges.acquire()
 		defer env.densePorts.edges.release()
+		// 主路由同步结束后只向上返回坐标副本。取消和失败也回收本候选独占的节点与邻边页。
+		env.searchArena.reusable = true
+		defer env.releasePages()
 	}
 	env.reserveDenseBoundaryEscapes(routes)
 	var rampAccess rampOpenings
@@ -389,6 +403,9 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	}
 
 	env.marginalBelts = shortProductionBelts(ctx)
+	// 只给独立入口压紧的精修方案比较接头动作。行簇、压带和合并首试仍保留单独的几何对照。
+	env.guidePortalTurns = b.policy != nil && b.policy.density == densityDense && b.policy.connectedRows.intermediateStacks &&
+		productionPackingOptions(ctx) == (ProductionPackingOptions{CompactPorts: true})
 	for _, p := range b.all {
 		if p.output != nil {
 			incomingCounts[p.output]++
@@ -561,7 +578,12 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 			}
 			tailIndex = -1
 			if len(tail) == 0 && mergeCounts[route.end] == 0 && cascadeOverflowFloor(route) == 0 {
-				if b.standardPairColumns {
+				if directRailPlanFrom(ctx) != nil {
+					points = env.tryDirectRail(route)
+					if len(points) == 0 {
+						return directRailFailure("同轴带无法在已预留通道内通过")
+					}
+				} else if b.standardPairColumns {
 					points = env.tryParallelProductionRail(route)
 				}
 				if len(points) == 0 {
@@ -993,7 +1015,7 @@ func (env *transportEnvironment) findTransportPathWithinBounds(ctx context.Conte
 				continue
 			}
 			length := current.length + 1
-			if !canImprove(v, length) {
+			if !canImprove(v, int(length)) {
 				continue
 			}
 			var old *transportPathNode

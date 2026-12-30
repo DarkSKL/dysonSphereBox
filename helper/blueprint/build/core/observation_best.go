@@ -110,10 +110,16 @@ func (p *generationPreview) publishSnapshotLocked(ctx context.Context, scene pre
 			building := object.Building
 			operations = append(operations, preview.Operation{Type: preview.Add, ObjectID: object.ID, Building: &building})
 		}
+		if p.snapshotsOnly {
+			p.root.snapshotBatches.Add(1)
+		}
 		p.publishLocked(Progress{Kind: "preview-snapshot", SnapshotRevision: p.revision, ChunkIndex: start / preview.BatchSize, ChunkCount: chunks, CoordinateSystem: scene.Frame.CoordinateSystem, Operations: operations, PreviewAreas: scene.Frame.Areas, PreviewPrimaryAreaIndex: scene.Frame.PrimaryAreaIndex}, false)
 	}
 	if err := ctx.Err(); err != nil {
 		return previewContextError(err)
+	}
+	if p.snapshotsOnly && marker.Kind == ProgressKindPreviewComplete {
+		marker.BatchCount = int(p.root.snapshotBatches.Load())
 	}
 	marker.SnapshotRevision, marker.ChunkCount, marker.BuildingCount = p.revision, chunks, len(scene.Objects)
 	marker.CoordinateSystem, marker.PreviewAreas, marker.PreviewPrimaryAreaIndex = scene.Frame.CoordinateSystem, scene.Frame.Areas, scene.Frame.PrimaryAreaIndex

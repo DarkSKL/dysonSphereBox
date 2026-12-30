@@ -90,6 +90,8 @@ type Request struct {
 	PreviewProtocolVersion int `json:"previewProtocolVersion,omitempty"`
 	// EmitPreviewDeltas 职责：启用生成期间的对象新增、撤销与替换事件；使用：支持实时增量的预览器；边界：缺省关闭，与旧最终建筑分块选项独立。
 	EmitPreviewDeltas bool `json:"emitPreviewDeltas,omitempty"`
+	// PreviewSnapshotsOnly 职责：只为立体预览传输完整候选快照。使用：需同时开启 v4 预览，仍发布任务阶段、当前最佳和最终确认。边界：默认保留逐步装配差量，旧协议不受影响。
+	PreviewSnapshotsOnly bool `json:"previewSnapshotsOnly,omitempty"`
 	// TaskID 职责：关联本次生成任务及其全部事件；使用：前端生成唯一标识并过滤旧任务；边界：可省略，不参与方案可信性或认证判断。
 	TaskID string `json:"taskId,omitempty"`
 	// EmitBlueprintProgress 职责：请求稳定建筑分块事件；使用：动画预览调用显式启用；边界：缺省关闭以避免大蓝图的额外解码与事件开销。

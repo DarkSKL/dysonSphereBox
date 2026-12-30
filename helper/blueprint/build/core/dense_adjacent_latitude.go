@@ -6,6 +6,7 @@ package build
 import (
 	"context"
 	"math"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 )
@@ -145,4 +146,52 @@ func maxDenseCenteredExtent(selection densityLatitudeSelection, bands []surfaceP
 	south, north := denseLatitudeReferenceRange(selection)
 	center := (south + north) / 2
 	return 2*min(center-bands[0].low, bands[len(bands)-1].high-center) + 1 - 4
+}
+
+// distinctDenseAdjacentGroups 职责：按真实许可纬带及完整有序窗口表归一等价深度。
+// 使用：同一冻结选区的扩带枚举轮转前。边界：只在整组物理区域与候选逐项相同时保留先到组，保留原深度、锚点和指纹。
+// 逻辑流：从所选环重建各深度的有效范围 => 比较所有子环和窗口 => 仅省去完全重复的装配。
+func distinctDenseAdjacentGroups(ctx context.Context, layout *SurfaceLayout, groups [][]SurfaceCandidateSpec) [][]SurfaceCandidateSpec {
+	selection, ok := densityLatitudeSelectionFor(layout.LatitudeZone)
+	if !ok {
+		return groups
+	}
+	unique := make([][]SurfaceCandidateSpec, 0, len(groups))
+	proposed, kept := 0, 0
+	for _, group := range groups {
+		proposed += len(group)
+		if slices.ContainsFunc(unique, func(prior []SurfaceCandidateSpec) bool {
+			return sameDenseAdjacentWindows(selection, prior, group)
+		}) {
+			continue
+		}
+		unique = append(unique, group)
+		kept += len(group)
+	}
+	if kept < proposed {
+		recordCandidatePlans(ctx, "dense-adjacent-windows", proposed, kept, 0)
+	}
+	return unique
+}
+
+// sameDenseAdjacentWindows 职责：核对两组单深度原生窗口表。使用：同选区多深度轮转。边界：编码原圈、镜像装箱的完整纬带以及除深度外的全部规格必须一致。
+func sameDenseAdjacentWindows(selection densityLatitudeSelection, a, b []SurfaceCandidateSpec) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	// 最小扩展和极点裁切可能使不同层数覆盖相同原生环。深度只通过这些环影响几何，不能只比较窗口高度或首尾行。
+	for _, area := range []densityLatitudeSelection{selection, densePolarMirrorSelection(selection, true)} {
+		left := denseLatitudeAllowedBands(area, true, a[0].AdjacentDepth)
+		right := denseLatitudeAllowedBands(area, true, b[0].AdjacentDepth)
+		if len(left) == 0 || !slices.Equal(left, right) {
+			return false
+		}
+	}
+	return slices.EqualFunc(a, b, func(x, y SurfaceCandidateSpec) bool {
+		if !x.ExpandAdjacent || x.Strategy != "native-window" || x.AdjacentDepth != a[0].AdjacentDepth || y.AdjacentDepth != b[0].AdjacentDepth {
+			return false
+		}
+		x.AdjacentDepth = y.AdjacentDepth
+		return x == y
+	})
 }

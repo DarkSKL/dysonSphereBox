@@ -124,7 +124,7 @@ func (c *circuit) flexible(ctx context.Context, list []device, allowChanges bool
 	}
 	relaxed := c.fork()
 	arcs, coarse, ok := relaxed.relaxed(ctx, list)
-	if !ok || (allowChanges && len(coarse.Changes) == 0) {
+	if !ok || (allowChanges && len(coarse.Changes) == 0 && !c.coupledArmShortfall(ctx, relaxed.flow, arcs)) {
 		return Estimate{}, false
 	}
 	if allowChanges {

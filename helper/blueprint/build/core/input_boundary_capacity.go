@@ -21,14 +21,20 @@ func parallelFactoryImports(req Request) bool {
 // parallelFactoryImportsAtLeast 职责：判定单种原料是否需要至少给定数量的并行入口。
 // 使用：大厂几何试装排序。边界：至少两带，整带等值不增加入口，不跨物料相加，也不调整运输等级。
 func parallelFactoryImportsAtLeast(req Request, lanes int) bool {
-	capacity, err := transport.BeltCapacityRat(req.Setting.BeltLv)
+	return parallelFactoryFlowsAtLeast(req.Setting.BeltLv, req.Plan.RawInputs, lanes)
+}
+
+// parallelFactoryFlowsAtLeast 职责：以逐物料精确流量计算并行带需求。
+// 使用：原料和余料分别核算。边界：不把不同品种、进口与出口的流量相加，也不变更运输配置。
+func parallelFactoryFlowsAtLeast(belt int, flows []quant.ItemRate, lanes int) bool {
+	capacity, err := transport.BeltCapacityRat(belt)
 	if err != nil {
 		return false
 	}
 	if lanes > 2 {
 		capacity = exact.Mul(capacity, exact.Int(int64(lanes-1)))
 	}
-	for _, item := range req.Plan.RawInputs {
+	for _, item := range flows {
 		amount, err := quant.ItemRateExact(item)
 		if err == nil && amount.Cmp(capacity) > 0 {
 			return true

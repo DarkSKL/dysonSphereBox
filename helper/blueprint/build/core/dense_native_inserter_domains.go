@@ -33,6 +33,17 @@ type nativeInserterDomain struct {
 
 // chooseNativeInserterEndpoints 职责：在最小合法域优先的有限回溯中选择互不碰撞的臂；使用：原生高纬适配；边界：成功前不提交，失败交由外层事务回滚。
 func (b *builder) chooseNativeInserterEndpoints(ctx context.Context, records []blueprint.Building, domains []nativeInserterDomain) (int, error) {
+	rankNativeInserterDomains(records, domains)
+	selected, err := solveNativeInserterDomains(ctx, records, domains)
+	if err != nil {
+		return 0, err
+	}
+	return b.applyNativeInserterChoices(records, domains, selected), nil
+}
+
+// rankNativeInserterDomains 职责：按端点改变量、跨度与候选数量进行稳定排序。
+// 使用：首选预检和完整求解。边界：同一位移优先保留旧有顺序，跨度增大的候选仍保留原代价。
+func rankNativeInserterDomains(records []blueprint.Building, domains []nativeInserterDomain) {
 	for i := range domains {
 		domain := &domains[i]
 		original := records[domain.index]
@@ -51,10 +62,11 @@ func (b *builder) chooseNativeInserterEndpoints(ctx context.Context, records []b
 		sort.SliceStable(domain.choices, func(i, j int) bool { return domain.choices[i].cost < domain.choices[j].cost })
 	}
 	sort.SliceStable(domains, func(i, j int) bool { return len(domains[i].choices) < len(domains[j].choices) })
-	selected, err := solveNativeInserterDomains(ctx, records, domains)
-	if err != nil {
-		return 0, err
-	}
+}
+
+// applyNativeInserterChoices 职责：发布整组已经验证的分拣器端点和真实跨度。
+// 使用：首选组合或完整回溯均确认无冲突之后。边界：预检期间不可调用，不更改宿主、槽号、货物偏移。
+func (b *builder) applyNativeInserterChoices(records []blueprint.Building, domains []nativeInserterDomain, selected []int) int {
 	adjusted := 0
 	for i, domain := range domains {
 		choice, original := domain.choices[selected[i]], records[domain.index]
@@ -80,5 +92,5 @@ func (b *builder) chooseNativeInserterEndpoints(ctx context.Context, records []b
 		arm.nativeInserterSpan = candidate.Parameters[0]
 		records[domain.index] = candidate
 	}
-	return adjusted, nil
+	return adjusted
 }

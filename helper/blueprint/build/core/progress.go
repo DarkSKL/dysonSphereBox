@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"DysonSphereBox/helper/blueprint/build/preview"
 )
@@ -83,6 +84,8 @@ type progressObserver struct {
 	callback func(Progress)
 	// sequence 职责：分配单请求递增序号；使用：发布阶段和预览分块；边界：只在同一观察者内有效。
 	sequence atomic.Uint64
+	// phaseAt 职责：记录上一次推送给立体预览的阶段文字。使用：持有 mu 时限频。边界：不合并候选、快照或终结事件。
+	phaseAt time.Time
 }
 
 // WithProgress 职责：为单次生成附加阶段观察者；使用：服务或测试包装父上下文；边界：回调同步执行，应快速返回且不可修改引擎状态。
@@ -93,6 +96,9 @@ func WithProgress(ctx context.Context, observer func(Progress)) context.Context 
 // reportProgress 职责：发布实际到达的工作阶段；使用：生成检查点；边界：取消后不再通知，未订阅时不影响生成。
 func reportProgress(ctx context.Context, stage, message string, current, total int) {
 	recordPerformanceStage(ctx, stage, total)
+	if !hasProgressObserver(ctx) {
+		return
+	}
 	text, detail := progressPresentation(stage, message)
 	publishProgress(ctx, Progress{Kind: ProgressKindPhase, Stage: stage, Message: text, Detail: detail, Current: current, Total: total})
 }
@@ -110,6 +116,16 @@ func publishProgress(ctx context.Context, progress Progress) {
 	defer observer.mu.Unlock()
 	if ctx.Err() != nil {
 		return
+	}
+	// 只对主动请求轻量预览的状态栏限频。序号在筛选后才分配，分页补发仍连续。
+	if progress.Kind == ProgressKindPhase {
+		if p := previewFromContext(ctx); p != nil && p.snapshotsOnly {
+			now := time.Now()
+			if now.Sub(observer.phaseAt) < 50*time.Millisecond {
+				return
+			}
+			observer.phaseAt = now
+		}
 	}
 	if progress.ProtocolVersion == 0 {
 		progress.ProtocolVersion = ProgressProtocolVersion

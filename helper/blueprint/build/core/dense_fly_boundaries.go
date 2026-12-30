@@ -6,6 +6,7 @@ package build
 import (
 	"context"
 	"math"
+	"slices"
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
@@ -28,6 +29,7 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, rows []*tran
 	if err := rememberFlyDoseHosts(rows); err != nil {
 		return nil, err
 	}
+	rails := distributorRailsActive(ctx)
 	groups := []*denseFlyBoundaryGroup{}
 	for _, route := range b.transportRoutes {
 		if route.from != nil && route.to != nil {
@@ -41,10 +43,14 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, rows []*tran
 		}
 		input := route.from == nil
 		var chosen *denseFlyBoundaryGroup
-		for _, group := range groups {
-			if group.item == route.edge.ItemID && group.input == input && exact.Cmp(exact.Add(group.rate, route.rate), b.directBoundaryLaneLimit) <= 0 {
-				chosen = group
-				break
+		if !rails {
+			// 先从可用容量减去当前份额，保留原先的首次适配顺序。只做一次有理数运算。
+			room := exact.Sub(b.directBoundaryLaneLimit, route.rate)
+			for _, group := range groups {
+				if group.item == route.edge.ItemID && group.input == input && exact.Cmp(group.rate, room) <= 0 {
+					chosen = group
+					break
+				}
 			}
 		}
 		if chosen == nil {
@@ -60,7 +66,7 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, rows []*tran
 		}
 		return groups[i].item < groups[j].item
 	})
-	if b.denseFlyBlackbox.localSupplyCells && !b.denseFlyBlackbox.placedSupplyCells {
+	if !rails && b.denseFlyBlackbox.localSupplyCells && !b.denseFlyBlackbox.placedSupplyCells {
 		pairFlySupplyFaces(groups)
 	}
 	b.owner = -1
@@ -71,10 +77,11 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, rows []*tran
 		}
 		begin := len(b.all)
 		var store *denseFlyBoundaryStore
-		for _, existing := range b.denseFlyBlackbox.stores {
-			if existing.item == group.item && existing.input == group.input && len(existing.ports) < 2 {
-				store = existing
-				break
+		// 组已按进出方向和物料稳定归并，连续两个相同箱面的前一个是唯一可用的半箱。
+		if n := len(b.denseFlyBlackbox.stores); n > 0 {
+			last := b.denseFlyBlackbox.stores[n-1]
+			if last.item == group.item && last.input == group.input && len(last.ports) < 2 {
+				store = last
 			}
 		}
 		var endpoint *flyTransportEndpoint
@@ -98,7 +105,7 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, rows []*tran
 		direction := math.Copysign(1, armHead.a.x-endpoint.box.a.x)
 		inner := armHead
 		localHead := b.denseFlyBlackbox.localSupplyCells &&
-			(!b.denseFlyBlackbox.placedSupplyCells || productionPackingOptions(ctx).GridWidth > 0) && group.input
+			(!b.denseFlyBlackbox.placedSupplyCells || productionPackingOptions(ctx).GridWidth > 0) && (group.input || rails)
 		if (root || !shortProductionBelts(ctx)) && !localHead || group.input && (b.setting.EnableFlowMonitor || len(group.routes) > 1) {
 			inner = b.make(2000+b.setting.BeltLv, armHead.a.x+direction, armHead.a.y, armHead.a.z)
 			if group.input {
@@ -166,7 +173,7 @@ func (b *builder) prepareDenseFlyBoundaryUnits(ctx context.Context, rows []*tran
 // makeDenseFlyOppositeFacility 职责：用同一箱体对侧的真实3/4/5槽建立第二条独立带；使用：同物料双面端口；边界：仅在同方向库存上复用箱体与配送器，不保留临时箱实体或相同槽重复臂。
 func (b *builder) makeDenseFlyOppositeFacility(store *denseFlyBoundaryStore, rate materialRate) (*flyTransportEndpoint, []*placed, error) {
 	begin := len(b.all)
-	endpoint, tail, entities, err := b.makeDenseFlyFacility(flyIndependentPort{item: store.item, input: store.input}, rate)
+	endpoint, tail, entities, err := b.makeDenseFlyFace(flyIndependentPort{item: store.item, input: store.input}, rate, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -182,13 +189,9 @@ func (b *builder) makeDenseFlyOppositeFacility(store *denseFlyBoundaryStore, rat
 			arm.record.OutputToSlot = (arm.record.OutputToSlot + 6) % 12
 		}
 	}
-	kept := append([]*placed{}, b.all[:begin]...)
-	for _, entity := range entities {
-		if entity != temporaryBox && entity != temporaryDelivery {
-			kept = append(kept, entity)
-		}
-	}
-	b.all = kept
+	// 只在当前箱面追加的局部尾段删除临时箱体。之前所有实体的序号和引用都保持不变。
+	kept := slices.DeleteFunc(entities, func(e *placed) bool { return e == temporaryBox || e == temporaryDelivery })
+	b.all = b.all[:begin+len(kept)]
 	endpoint.box, endpoint.delivery = store.box, store.delivery
 	return endpoint, tail, nil
 }

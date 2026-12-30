@@ -27,6 +27,9 @@ function restoreInteraction(element: Element): void {
     :mode="pageAnimationsEnabled && !fadeOnly ? 'out-in' : undefined"
     @before-leave="suspendInteraction"
     @before-enter="restoreInteraction"
+    @enter="restoreInteraction"
+    @after-enter="restoreInteraction"
+    @leave-cancelled="restoreInteraction"
   >
     <slot />
   </Transition>

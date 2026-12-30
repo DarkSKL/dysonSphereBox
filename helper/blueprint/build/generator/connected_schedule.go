@@ -36,7 +36,7 @@ func connectedSearchIndices(specs []core.ConnectedCandidateSpec) []candidateInde
 
 // regularConnectedSpec 职责：隔离需按原序执行的特殊规格。使用：切分直连搜索组。边界：不越过保底排布或独立的后处理候选。
 func regularConnectedSpec(s core.ConnectedCandidateSpec) bool {
-	return s.MachineDirect == nil && s.MallCells.MachinesPerCell == 0 && !s.GroundRow && !s.BufferedShelf && !s.TurnNativeRows && !s.PolarNorthAnchor && !s.BentRows && !s.TranslateCompact && !s.PairedOutputs
+	return !s.IntermediateStacks && !s.EquatorialRows && !s.DirectRails && s.IndependentCells == 0 && s.MachineDirect == nil && s.MallCells.MachinesPerCell == 0 && !s.GroundRow && !s.BufferedShelf && !s.TurnNativeRows && !s.PolarNorthAnchor && !s.BentRows && !s.TranslateCompact && !s.PairedOutputs
 }
 
 // scheduleConnectedGroup 职责：按走线家族轮换早期名额。使用：普通分流组至少跨十二个规格时，提前覆盖不同分流方向。
@@ -119,4 +119,66 @@ func connectedIndexProvider(key workflow.ArtifactKey[[]core.ConnectedCandidateSp
 		}
 		return connectedSearchIndices(specs), nil
 	}}
+}
+
+// connectedPasses 职责：独立分区、同轴机排、缓存直通和赤道行阵可先行验收。使用：把原区间切成连续的半开区间。边界：保留非零起点和限长，不为单个候选制造空的后备轮次。
+func connectedPasses(window candidateWindowArgs, n int, first core.ConnectedCandidateSpec, secondStack bool) []candidateWindowArgs {
+	if n < 2 || window.Start != 0 || window.Limit == 1 || (first.IndependentCells < 2 && !first.EquatorialRows && !first.DirectRails && !first.IntermediateStacks) {
+		return []candidateWindowArgs{window}
+	}
+	rest := candidateWindowArgs{Start: 1}
+	if window.Limit > 1 {
+		rest.Limit = window.Limit - 1
+	}
+	// 同一物料方案可有两种已配置的接驳方式。仅在第二项确为直通规格时独立试装，
+	// 原窗口从紧随其后的下标继续，用户的显式限长不变。
+	if first.IntermediateStacks && secondStack && n > 2 && window.Limit != 2 {
+		rest.Start++
+		if rest.Limit > 0 {
+			rest.Limit--
+		}
+		return []candidateWindowArgs{{Limit: 1}, {Start: 1, Limit: 1}, rest}
+	}
+	return []candidateWindowArgs{{Limit: 1}, rest}
+}
+
+// independentCellProvider 职责：读取表面窗口及起始规格，决定是否分轮。使用：原始列表只做长度与单项投影。边界：不提前复制规格全集或改动获准选区。
+func independentCellProvider(key workflow.ArtifactKey[[]core.ConnectedCandidateSpec], scope workflow.ArtifactKey[candidateWindowArgs]) workflow.StateProvider {
+	return workflow.StateProvider{Name: "connected.passes", Type: reflect.TypeFor[[]candidateWindowArgs](), Requires: []workflow.Artifact{key.Ref(), scope.Ref()}, Resolve: func(_ context.Context, s *workflow.StepContext) (any, error) {
+		window, err := workflow.Read(s, scope)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateCandidateWindow(window); err != nil {
+			return nil, err
+		}
+		n, err := workflow.ListLength(s, key)
+		if err != nil {
+			return nil, err
+		}
+		var first core.ConnectedCandidateSpec
+		if n > 1 && window.Start == 0 && window.Limit != 1 {
+			first, err = workflow.ReadItem(s, key, 0)
+			if err != nil {
+				return nil, err
+			}
+		}
+		secondStack := false
+		if first.IntermediateStacks && n > 2 && window.Limit != 2 {
+			second, err := workflow.ReadItem(s, key, 1)
+			if err != nil {
+				return nil, err
+			}
+			secondStack = second.IntermediateStacks
+		}
+		return connectedPasses(window, n, first, secondStack), nil
+	}}
+}
+
+// SelectConnectedPass 职责：选择本轮直连候选。使用：按表面窗口原始坐标直接截取。边界：不改写上层窗口，不改变候选预算。
+func (t *toolset) SelectConnectedPass(ctx context.Context, s *workflow.StepContext, args candidateWindowArgs) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return stageCandidateWindow(s, t.keys.connected, args)
 }

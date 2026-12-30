@@ -6,6 +6,7 @@ package build
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
@@ -26,7 +27,7 @@ type productionBuffer struct {
 	detached bool
 	// main,intake,outlet 职责：记录绕过库存的完整主通道及入口出口；使用：主路径证明；边界：主通道只允许带与已验证优先门。
 	main, intake, outlet []*placed
-	// storeIntake,storeOutlet,gates 职责：记录储液罐的溢流和回补支路；使用：罐口及优先参数检查；边界：固体缓存不使用分流门。
+	// storeIntake,storeOutlet,gates 职责：记录罐侧支路和主带分流门；使用：核对罐口、叠箱槽与优先参数；边界：叠箱只有一个门且无带外支路。
 	storeIntake, storeOutlet, gates []*placed
 	// inArms,outArms,entities 职责：记录固体取放臂及完整刚性模块；使用：随机器行移动；边界：臂速只决定缓存速度。
 	inArms, outArms, entities []*placed
@@ -55,6 +56,8 @@ func (b *builder) attachProductionBuffer(row *transportRow, item int, source *pl
 	var err error
 	if bufferFluid(item) {
 		err = b.buildTankSideBuffer(buffer)
+	} else if b.permitsStackedOutputBuffer(buffer) || b.permitsIntermediateStackedBuffer(buffer) {
+		err = b.buildStackedOutputBuffer(buffer)
 	} else {
 		err = b.buildBoxSideBuffer(buffer)
 	}
@@ -195,6 +198,7 @@ func (b *builder) validateProductionBuffers() error {
 			return fail("存在未缓存的净产物")
 		}
 	}
+	stacked := 0
 	for _, buffer := range b.productionBuffers {
 		if buffer.row.buffers[buffer.item] != buffer || !alive[buffer.store] || len(buffer.main) < 3 || len(buffer.intake) == 0 || len(buffer.outlet) == 0 || buffer.feed == nil || len(buffer.feed.path) < 2 || buffer.feed.path[0] != buffer.source || buffer.feed.path[len(buffer.feed.path)-1] != buffer.main[0] {
 			return fail("缺少主带或来源")
@@ -226,8 +230,8 @@ func (b *builder) validateProductionBuffers() error {
 				return fail("主带等级被缓存降档")
 			}
 			if node.record.ItemID == 2020 {
-				if len(buffer.gates) != 2 || (node != buffer.gates[0] && node != buffer.gates[1]) || i == 0 || i+1 == len(buffer.main) || buffer.main[i-1].record.OutputToSlot != 0 || buffer.main[i+1].record.InputFromSlot != 2 {
-					return fail("液体主通道没有使用已验证的直行槽")
+				if !slices.Contains(buffer.gates, node) || i == 0 || i+1 == len(buffer.main) || buffer.main[i-1].record.OutputToSlot != 0 || buffer.main[i+1].record.InputFromSlot != 2 {
+					return fail("主通道没有使用已登记的直行槽")
 				}
 			}
 		}
@@ -257,6 +261,11 @@ func (b *builder) validateProductionBuffers() error {
 			if buffer.intake[len(buffer.intake)-1].output != buffer.gates[0] || buffer.intake[len(buffer.intake)-1].record.OutputToSlot != 0 || buffer.outlet[0].input != buffer.gates[1] || buffer.outlet[0].record.InputFromSlot != 2 || buffer.storeIntake[0].input != buffer.gates[0] || buffer.storeIntake[0].record.InputFromSlot != 3 || buffer.storeOutlet[len(buffer.storeOutlet)-1].output != buffer.gates[1] || buffer.storeOutlet[len(buffer.storeOutlet)-1].record.OutputToSlot != 3 {
 				return fail("液体主带与旁路接错槽")
 			}
+		} else if len(buffer.gates) > 0 {
+			if !b.validStackedOutputBuffer(buffer) {
+				return fail("固体分流器、直通带或叠箱不符合独立单带约束")
+			}
+			stacked++
 		} else {
 			if buffer.store.record.ItemID != 2101 || len(buffer.store.record.Parameters) != 110 || buffer.store.record.Parameters[0] != 0 || len(buffer.inArms) != 1 || len(buffer.outArms) != 1 {
 				return fail("箱体或取放臂缺失")
@@ -291,12 +300,19 @@ func (b *builder) validateProductionBuffers() error {
 			return err
 		}
 	}
+	if b.policy != nil && b.policy.connectedRows.intermediateStacks && stacked == 0 {
+		return fail("没有满足单层额定运力的直通中间物缓存")
+	}
 	for _, check := range b.logistics.Checks {
 		if check.RuleID == "production-buffers" {
 			return nil
 		}
 	}
-	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "production-buffers", Status: "passed", Message: fmt.Sprintf("%d组旁路缓存均保留独立主通道：固体同带取放，液体优先直行、拥堵溢流、空隙回补；箱臂和库存不承担主带吞吐", len(b.productionBuffers))})
+	solid := "固体同带取放"
+	if stacked > 0 {
+		solid = fmt.Sprintf("固体中有%d组使用单带直通的分流器叠箱，其余同带取放", stacked)
+	}
+	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "production-buffers", Status: "passed", Message: fmt.Sprintf("%d组旁路缓存均保留独立主通道：%s，液体优先直行、拥堵溢流、空隙回补；箱臂和库存不承担主带吞吐", len(b.productionBuffers), solid)})
 	return nil
 }
 
@@ -322,10 +338,18 @@ func (b *builder) validateBufferIsolation(buffer *productionBuffer) error {
 		allowed[[2]*placed{buffer.gates[0], buffer.storeIntake[0]}] = true
 		allowed[[2]*placed{buffer.storeOutlet[len(buffer.storeOutlet)-1], buffer.gates[1]}] = true
 	}
+	var stackedGate *placed
+	if len(buffer.gates) == 1 {
+		stackedGate = buffer.gates[0]
+		allowed[[2]*placed{stackedGate, buffer.store}] = true
+	}
 	delete(protected, buffer.source)
 	for _, node := range b.all {
 		if protected[node.output] && !allowed[[2]*placed{node, node.output}] {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "缓存存在未登记的额外供给"}
+		}
+		if stackedGate != nil && node.input == stackedGate && !allowed[[2]*placed{stackedGate, node}] {
+			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "叠箱分流器存在未登记的额外出口或箱体"}
 		}
 		if node.input == buffer.store && !allowed[[2]*placed{buffer.store, node}] {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "缓存存在未登记的库存出货"}

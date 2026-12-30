@@ -39,6 +39,8 @@ type Service struct {
 	artifacts factoryHelper.Artifacts
 	// reportStitches 职责：管理原画工程报告分块流式 PNG 拼接会话；使用：Begin/Append/Finish/AbortReportStitch；边界：零值可用，异常自动清理临时文件。
 	reportStitches factoryHelper.ReportStitchStore
+	// blueprintSync 仅持有本次原生选定的游戏蓝图文件，切换工程或重启后需要重新选择。
+	blueprintSync factoryHelper.BlueprintSync
 }
 
 // ListDatasets 职责：返回原版游戏量化数据集；使用：页面初始化；边界：不暴露外部 Mod 数据，不运行联网发现。

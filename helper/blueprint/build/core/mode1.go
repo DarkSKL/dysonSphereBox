@@ -21,6 +21,14 @@ func betterTransportCandidate(a, b LayoutMetrics) bool { return BetterLayoutCand
 // completePreparedConnected 职责：在已完成排布的真实端口图上接线并补齐附件；使用：直连及复用该装配能力的模式。
 // 边界：不重新装箱；集中或就近入口的差异只在这一阶段生效，之后仍须完整几何与物理规则。
 func (b *builder) completePreparedConnected(ctx context.Context, req Request) error {
+	if err := b.routePreparedConnected(ctx, req); err != nil {
+		return err
+	}
+	return b.fitConnectedServices(ctx, req)
+}
+
+// routePreparedConnected 职责：在排布完毕的真实端口间完成物料路线。使用：普通整厂和独立分区共用。边界：不单独把局部产线当作可交付成图。
+func (b *builder) routePreparedConnected(ctx context.Context, req Request) error {
 	if _, casimir := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); casimir {
 		b.reorderCasimirTrackConnections()
 	}
@@ -49,6 +57,11 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 			return err
 		}
 	}
+	return ctx.Err()
+}
+
+// fitConnectedServices 职责：基于合并后的整图统一完成供电与监测。使用：仅在全部物流提交后调用。边界：地面、球面和高纬仍按原有授权处理。
+func (b *builder) fitConnectedServices(ctx context.Context, req Request) error {
 	if profile := foundryTrackProfile(ctx); profile == foundrySparseTracks || profile == foundrySharedTaps {
 		if err := b.compactFoundryStraightRuns(ctx); err != nil {
 			return err
@@ -597,6 +610,9 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 	if row.terminalShare != nil {
 		return nil
 	}
+	if row.terminalTrunk == nil {
+		row.terminalTrunk = b.equatorialTrunk(row)
+	}
 	if err := b.arrangeTerminalTrunk(row); err != nil {
 		return err
 	}
@@ -776,7 +792,7 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 				}
 				continue
 			}
-			capacity := inserterCapacityPerMinute(b.setting.InserterLv, 1)
+			capacity := b.equatorialTransportLimit(inserterCapacityPerMinute(b.setting.InserterLv, 1))
 			arms := rateCeilCount(exact.MustQuo(route.rate, capacity))
 			arms = max(1, arms)
 			// 每个过滤器有自己的抓取点；输入共享带的总流量另在拆行阶段核算。
@@ -837,7 +853,16 @@ func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, bl
 
 // connectedBlockWithCapacity 职责：构造真实实体的轮廓并为紧随其后的轮廓预留空间；使用：普通和密铺共用建造盒、分拣器、门和带校验；边界：估计长度只影响切片容量，不能截断任何模型或端口。
 func (b *builder) connectedBlockWithCapacity(ctx context.Context, row *transportRow, block []*placed, extension int) (packingContour, error) {
-	out := packingContour{shapes: make([]packingShape, 0, len(block)+len(block)/16+extension)}
+	return b.connectedBlockInto(ctx, row, block, extension, nil)
+}
+
+// connectedBlockInto 职责：以调用方独占的形状数组构建当前机器行的精确轮廓。
+// 使用：四朝向循环可以借空闲存储，其余调用传 nil。边界：不可覆盖仍被试位或已选轮廓引用的数组，额外形状仍允许扩容。
+func (b *builder) connectedBlockInto(ctx context.Context, row *transportRow, block []*placed, extension int, storage []packingShape) (packingContour, error) {
+	if size := len(block) + len(block)/16 + extension; cap(storage) < size {
+		storage = make([]packingShape, 0, size)
+	}
+	out := packingContour{shapes: storage[:0]}
 	catalog, err := placement.LoadCatalog()
 	if err != nil {
 		return out, err

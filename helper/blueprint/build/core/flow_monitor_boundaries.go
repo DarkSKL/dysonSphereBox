@@ -85,6 +85,7 @@ func (b *builder) completeBoundaryFlowMonitors(ctx context.Context, mode int) (e
 			items[host][route.edge.ItemID] = true
 		}
 	}
+	var probe flowMonitorProbe
 	lanes := 0
 	claimed := map[*placed]bool{}
 	for _, route := range routes {
@@ -138,7 +139,7 @@ func (b *builder) completeBoundaryFlowMonitors(ctx context.Context, mode int) (e
 				if err = b.checkGeneration("原料入口监测选点"); err != nil {
 					return err
 				}
-				if !b.flowMonitorNodeClear(host) {
+				if !probe.clear(b, host, b.all) {
 					continue
 				}
 				begin := len(b.all)

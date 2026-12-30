@@ -136,7 +136,16 @@ func (b *builder) buildStandardSharedTracks(p productionLine, recipe quant.Recip
 				anchors[x+stagger+slots.northSlot] = true
 			}
 		}
-		tracks[rail], lookups[rail] = b.standardTrackNodes(anchors, conf.Top+1+float64(rail), step)
+		y := conf.Top + 1 + float64(rail)
+		if distributorRailsActive(b.generationCtx) {
+			// 箱口已提供端部切线，轨道从首个机器槽起铺。机器槽仍以原整数坐标查表。
+			offset := int(conf.Start)
+			path, lookup := b.standardTrackNodes(anchors[offset:], y, step)
+			shift(path, float64(offset), 0, 0)
+			tracks[rail], lookups[rail] = path, append(make([]*placed, offset), lookup...)
+		} else {
+			tracks[rail], lookups[rail] = b.standardTrackNodes(anchors, y, step)
+		}
 	}
 	var northFeed, northLookup []*placed
 	if plan.outerFeed {

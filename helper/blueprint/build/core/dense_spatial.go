@@ -120,6 +120,12 @@ func denseSpatialConflict(a, c *packingShape) bool {
 
 // denseSpatialContour 职责：提取当前姿态的真实轮廓并仅预留端口接线柱；使用：四向候选；边界：不为整条产线保留走廊或独占外包矩形。
 func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit, turns int) (packingContour, error) {
+	return b.denseSpatialContourInto(ctx, unit, turns, nil)
+}
+
+// denseSpatialContourInto 职责：把完整朝向轮廓写进未占用的工作区。
+// 使用：各朝向重新计算实体、带段、端口及预留。边界：只借用数组，不延用旧形状、筛选或排序结果。
+func (b *builder) denseSpatialContourInto(ctx context.Context, unit denseSpatialUnit, turns int, storage []packingShape) (packingContour, error) {
 	ordinarySpacing := b.policy != nil && (b.policy.density == densityStandard || compactProcessActive(ctx)) && !b.policy.nodePacking
 	// 一个实体通常贡献一个轮廓。密铺还会为带节点、流量监测和进出端口追加独立的碰撞体。
 	extension := 2 * len(unit.ports)
@@ -133,7 +139,7 @@ func (b *builder) denseSpatialContour(ctx context.Context, unit denseSpatialUnit
 			}
 		}
 	}
-	contour, err := b.connectedBlockWithCapacity(ctx, &transportRow{}, unit.entities, extension)
+	contour, err := b.connectedBlockInto(ctx, &transportRow{}, unit.entities, extension, storage)
 	if err != nil {
 		return contour, err
 	}
@@ -358,6 +364,8 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 		totalShapes += len(u.entities)
 	}
 	packing.shapes = make([]packingShape, 0, min(totalShapes, 4096))
+	// 一轮装箱仅保留最佳朝向和当前试探朝向。register 按值写入全场索引，下一单元可继续使用两块存储。
+	var bestContour, trialContour packingContour
 	for number, unit := range ordered {
 		// 塔中心间距只依赖物流塔。保留实体指针，以便四次旋转和微调共享最新坐标。
 		var towers []*placed
@@ -383,14 +391,14 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 		bestX, bestY, bestTurns := 0., 0., -1
 		bestWest, bestSouth := west, south
 		bestHigh := vector{}
-		var bestContour packingContour
 		for turns := 0; turns < 4; turns++ {
 			var body productionPlacementBounds
 			if production != nil {
 				body = production.bodyBounds(unit)
 				production.prepareWireCosts(number, wires)
 			}
-			contour, err := b.denseSpatialContour(ctx, unit, turns)
+			contour, err := b.denseSpatialContourInto(ctx, unit, turns, trialContour.shapes)
+			trialContour = contour
 			if err != nil {
 				rotatePlacedQuarter(unit.entities, 4-turns)
 				return false, err
@@ -488,8 +496,12 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					bestScore = score
 					bestX, bestY, bestTurns = dx, dy, turns
 					bestWest, bestSouth = xLow, yLow
-					bestHigh, bestContour = vector{xHigh, yHigh, 0}, contour
+					bestHigh = vector{xHigh, yHigh, 0}
 				}
+			}
+			// 同朝向可能多次改进原点，只在本朝向结束时交换一次，避免下一轮覆盖最佳轮廓。
+			if bestTurns == turns {
+				bestContour, trialContour = trialContour, bestContour
 			}
 			rotatePlacedQuarter(unit.entities, 1)
 		}

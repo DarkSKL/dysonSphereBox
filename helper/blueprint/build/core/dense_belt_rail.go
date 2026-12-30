@@ -28,9 +28,9 @@ func railUpgradeAvailable(records []blueprint.Building) bool {
 }
 
 // clearancePairs 职责：一次遍历归并两套投影桶中的重复实体对。使用：为整体错位建立有限工作集。边界：中止或超过预算时放弃。
-func clearancePairs(ctx context.Context, records []blueprint.Building, lanes []TransportLane) ([][2]int, error) {
+func clearancePairs(ctx context.Context, records []blueprint.Building, summary *LogisticsSummary) ([][2]int, error) {
 	var pairs [][2]int
-	_, _, overflow, err := scanDenseLocalPairs(ctx, records, lanes, func(a, b int) bool {
+	_, _, overflow, err := scanDenseLocalPairs(ctx, records, summary, func(a, b int) bool {
 		key := [2]int{min(a, b), max(a, b)}
 		if !slices.Contains(pairs, key) {
 			pairs = append(pairs, key)
@@ -439,7 +439,7 @@ func internalRailIcon(doc blueprint.Document, summary *LogisticsSummary, i int) 
 // planRailClearance 职责：在私有副本上对全图受影响的区段联合试排。使用：所有节点同次提交给统一精修。边界：只列出重新校验的候选，不能直接改写已验收蓝图。
 // 逻辑流：1. 限定需要处理的异料近邻 => 2. 沿原轴选择可移动区段 => 3. 合并共用转角的两轴变化 => 4. 全图复核近邻后才提交候选。
 func planRailClearance(ctx context.Context, doc blueprint.Document, summary *LogisticsSummary, alternate bool) []beltAdjustment {
-	pairs, err := clearancePairs(ctx, doc.Buildings, summary.Lanes)
+	pairs, err := clearancePairs(ctx, doc.Buildings, summary)
 	if err != nil || len(pairs) == 0 {
 		return nil
 	}
@@ -501,7 +501,7 @@ func planRailClearance(ctx context.Context, doc blueprint.Document, summary *Log
 			s.points[i] = clearancePoint(m.after)
 		}
 	}
-	if _, _, risk, err := denseLocalBeltPair(ctx, s.records, summary.Lanes); err != nil || risk {
+	if _, _, risk, err := denseLocalBeltPair(ctx, s.records, summary); err != nil || risk {
 		return nil
 	}
 	return changes

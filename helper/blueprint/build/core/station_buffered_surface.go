@@ -1,16 +1,18 @@
 package build
 
-// 文件职责：排序带实体缓存及消费级联的高纬向极边缘密铺塔窗口。
+// 文件职责：按缓存支路、监测口和限坡所需的纬向空间排序密铺塔窗口。
 // 使用：球面窗口枚举完成后、探测窗口截取前；边界：保持原窗口集合和跨带授权，装配与规则仍逐项执行。
 
-// prioritizeBufferedStationEdgeWindow 职责：优先尝试已有的较宽镜像窗口，为缓存支路及优先门留出纬向空间。
-// 使用：密铺塔的邻带候选；边界：只有规范图声明消费级联、请求启用缓存且选中高纬向极边缘时调整顺序。
+// prioritizeBufferedStationEdgeWindow 职责：优先尝试已有的较宽窗口，为缓存支路及监测入口留出纬向空间。
+// 使用：密铺塔的邻带候选；边界：高纬向极级联仍保留镜像选择，其它候选只调整限坡监测星际塔的次序。
 func prioritizeBufferedStationEdgeWindow(input *PreparedInput, selection densityLatitudeSelection, specs []SurfaceCandidateSpec) {
 	req := input.request
 	poleward := selection.hemisphere < 0 && selection.position == "south" ||
 		selection.hemisphere > 0 && selection.position == "north"
-	if req.Mode < 3 || req.Mode > 4 || req.Density != densityDense || !req.Setting.EnableIntermediateBuffer ||
-		selection.tier < 4 || !poleward || !hasCascadeOutputs(input.graph) {
+	ramp := selection.tier <= 3 && req.Mode == 4 && monitoredStationRampRequest(req)
+	cascade := req.Mode >= 3 && req.Mode <= 4 && req.Density == densityDense && req.Setting.EnableIntermediateBuffer &&
+		selection.tier >= 4 && poleward && hasCascadeOutputs(input.graph)
+	if !ramp && !cascade {
 		return
 	}
 	// 复用邻带枚举中首个比理想窗口高一半的档位。半球旋转变换单元朝向与排布次序，
@@ -18,7 +20,7 @@ func prioritizeBufferedStationEdgeWindow(input *PreparedInput, selection density
 	preferredRows := denseAdjacentIdealRows(req.Plan.MachineCount) * 3 / 2
 	best := -1
 	for i, spec := range specs {
-		if spec.Strategy != "native-window" || !spec.ExpandAdjacent || !spec.Mirror || spec.OffsetWindow ||
+		if spec.Strategy != "native-window" || !spec.ExpandAdjacent || (cascade && !spec.Mirror) || spec.OffsetWindow ||
 			spec.ExtentRows < preferredRows || spec.LocalRectangleAspect != 0 || spec.TurnLongRows {
 			continue
 		}

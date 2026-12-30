@@ -19,7 +19,12 @@ type conveyorPosition struct {
 type conveyorLattice struct {
 	index     map[conveyorBearing]uint16
 	positions []conveyorPosition
-	excess    []uint8
+	// excess 职责：按待插入来向聚集所有历史标签的精确支配上界。使用：松弛同一格时顺序读取同一行。边界：仅保存整数网格状态，按八分格转为可精确表示的二进制小数。
+	excess [][]float64
+	// otherFloor 职责：按已有来向预取跨组比较所用上界的最小值。使用：排除不可能支配新标签的整组比较。边界：分数接头的保守上界也参与取小。
+	otherFloor []float64
+	// group 职责：把历史按平面方向划分为四组。使用：只缩小支配判定的扫描范围。边界：同组内仍要保留不同的升降和紧弯余量。
+	group []uint8
 }
 
 // buildConveyorLattice 职责：由零来向按与实际求路相同的几何推进求闭包。使用：与连续动作共用定义；边界：整数步每次至少消耗一格余量或仅改变升降符号。
@@ -38,10 +43,19 @@ func buildConveyorLattice() conveyorLattice {
 			grid.positions[i].moves[j] = conveyorMove{id, uint8(cost)}
 		}
 	}
-	for _, a := range grid.positions {
-		for _, b := range grid.positions {
-			grid.excess = append(grid.excess, conveyorMaxExcess(a.bearing, b.bearing))
+	for _, p := range grid.positions {
+		grid.group = append(grid.group, (p.bearing.heading>>1)&3)
+		grid.otherFloor = append(grid.otherFloor, conveyorFallbackExcess)
+	}
+	for j, candidate := range grid.positions {
+		bounds := make([]float64, len(grid.positions))
+		for i, prior := range grid.positions {
+			bounds[i] = float64(conveyorMaxExcess(prior.bearing, candidate.bearing)) / 8
+			if grid.group[i] != grid.group[j] {
+				grid.otherFloor[i] = min(grid.otherFloor[i], bounds[i])
+			}
 		}
+		grid.excess = append(grid.excess, bounds)
 	}
 	return grid
 }
@@ -127,35 +141,79 @@ func (states *conveyorStates) move(id uint16, direction int) conveyorMove {
 	return next
 }
 
-// excess 职责：读取未来动作差额上界；使用：旧来向已更便宜时尝试安全剪枝；边界：分数余量按最宽上界处理，避免在热循环重复枚举扇区。
-func (states *conveyorStates) excess(a, b uint16) float64 {
-	if int(a) < len(conveyorGrid.positions) && int(b) < len(conveyorGrid.positions) {
-		return float64(conveyorGrid.excess[int(a)*len(conveyorGrid.positions)+int(b)]) / 8
+// conveyorFallbackExcess 职责：为含分数余量的状态保留最宽支配界。使用：已知表外状态。边界：水平转弯最多 40，当前及下一弯各预留 12 和窄回头代价，起坡和反坡最多 12 加短促回升代价。
+const conveyorFallbackExcess = float64(40+2*12+2*conveyorReturnExtra+4+8+conveyorDipExtra) / 8
+
+// bounds 职责：按待插入来向取得同格各历史状态可能多付的最大代价。使用：同一格的所有比较复用。边界：分数接驳产生的额外状态均回退保守上界。
+func (states *conveyorStates) bounds(id uint16) []float64 {
+	if int(id) < len(conveyorGrid.excess) {
+		return conveyorGrid.excess[id]
 	}
-	// 水平转弯最多 40，当前及下一弯各预留 12 和窄回头代价，起坡和反坡最多 12 加短促回升代价。
-	return float64(40+2*12+2*conveyorReturnExtra+4+8+conveyorDipExtra) / 8
+	return nil
+}
+
+// excess 职责：读取未来动作差额上界。使用：比较旧来向相对新来向的额外代价。边界：不会对分数余量取整。
+func (states *conveyorStates) excess(a, b uint16) float64 {
+	bounds := states.bounds(b)
+	if int(a) < len(bounds) {
+		return bounds[a]
+	}
+	return conveyorFallbackExcess
 }
 
 // alternative 职责：定位同坐标的可松弛来向。使用：相同历史比较真实已行代价，跨来向只有全部后续都不能改善时才跳过；边界：同价仍比较节点数，权重搜索允许重开。
-func (states *conveyorStates) alternative(arena *transportNodeArena, head *transportPathNode, id uint16, cost float64, length int, exact bool) (*transportPathNode, bool) {
+func (states *conveyorStates) alternative(head *transportPathNode, id uint16, cost float64, length int32, exact bool) (*transportPathNode, bool) {
+	bounds := states.bounds(id)
+	edges := head.edges
+	if edges == nil {
+		return scanAlternatives(head, id, cost, length, exact, bounds)
+	}
+	group := conveyorHeadingGroup(id)
+	same, ok := scanAlternatives(edges.groups[group], id, cost, length, exact, bounds)
+	// crossFloor 是所有跨组比较项的下界。严格大于才可跳过其它组，同价还需比较实际节点数。
+	if !ok || edges.crossFloor > cost {
+		return same, ok
+	}
+	for i, other := range edges.groups {
+		if uint8(i) == group || other == nil {
+			continue
+		}
+		if _, improve := scanAlternatives(other, id, cost, length, exact, bounds); !improve {
+			return nil, false
+		}
+	}
+	return same, true
+}
+
+// conveyorHeadingGroup 职责：确定一个完整历史所在的扫描组。使用：插入和松弛时统一取组。
+// 边界：表外余量保留在第零组，依然按原编号和保守支配上界逐项比较。
+func conveyorHeadingGroup(id uint16) uint8 {
+	if int(id) < len(conveyorGrid.group) {
+		return conveyorGrid.group[id]
+	}
+	return 0
+}
+
+// scanAlternatives 职责：逐个检查一条同格来向链。使用：普通搜索扫描全部来向，多来向整格按组扫描。
+// 边界：每一状态只属于一组，组内从新到旧。重复重开时保留最早的同编号匹配项。
+func scanAlternatives(head *transportPathNode, id uint16, cost float64, length int32, exact bool, bounds []float64) (*transportPathNode, bool) {
 	var same *transportPathNode
-	for old := head; old != nil; {
+	for old := head; old != nil; old = old.peer {
 		if old.bearing == id {
 			if old.closed && exact || old.distance < cost || old.distance == cost && old.length <= length {
 				return nil, false
 			}
 			same = old
 		} else if old.distance <= cost {
-			limit := old.distance + states.excess(old.bearing, id)
+			extra := conveyorFallbackExcess
+			if int(old.bearing) < len(bounds) {
+				extra = bounds[old.bearing]
+			}
+			limit := old.distance + extra
 			if limit < cost || limit == cost && old.length <= length {
 				return nil, false
 			}
 		}
-		if old.peer == 0 {
-			break
-		}
-		slot := old.peer - 1
-		old = &arena.blocks[slot>>8][slot&255]
 	}
 	return same, true
 }
@@ -197,20 +255,18 @@ func conveyorMotionFloor(s conveyorBearing, point, low, high vector) float64 {
 
 // gradeFrontier 职责：有界引导搜索按来向保留最便宜的连续进线。使用：坡道同时有十二个方向。
 // 边界：仍按真实运动代价更新，已展开的父链不改写，后续各步仍核对全部净空限制。
-func (states *conveyorStates) gradeFrontier(arena *transportNodeArena, head *transportPathNode, id uint16, cost float64, length int) (*transportPathNode, bool) {
+func (states *conveyorStates) gradeFrontier(head *transportPathNode, id uint16, cost float64, length int32) (*transportPathNode, bool) {
 	h := states.position(id).bearing.heading
-	for old := head; old != nil; {
+	if head.edges != nil {
+		head = head.edges.groups[gradeHeadingGroup(h)]
+	}
+	for old := head; old != nil; old = old.peer {
 		if old.bearing == id || states.position(old.bearing).bearing.heading == h {
 			if old.distance < cost || old.distance == cost && old.length <= length {
 				return nil, false
 			}
 			return old, true
 		}
-		if old.peer == 0 {
-			break
-		}
-		slot := old.peer - 1
-		old = &arena.blocks[slot>>8][slot&255]
 	}
 	return nil, true
 }

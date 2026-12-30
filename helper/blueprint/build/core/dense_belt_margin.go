@@ -38,13 +38,91 @@ func denseBeltMaterials(size int, lanes []TransportLane) []int {
 	return out
 }
 
+// denseFeedMaterials 职责：将已经核实的来料身份补到机器行内的独立接入段。
+// 使用：局部近邻判定首次遇到同桶时。边界：只沿同区、无其他供给的单向链核实，不把图标当作单独证据，也不改写实际物流记录。
+// 逻辑流：登记真实物流路线和生产用量标记 => 从有确定来料的图标向下游检查 => 仅在到达同料进料用量标记后归属中间带节。
+func denseFeedMaterials(records []blueprint.Building, links *surfaceRecordLinks, summary *LogisticsSummary) []int {
+	if summary == nil {
+		return make([]int, len(records))
+	}
+	items := denseBeltMaterials(len(records), summary.Lanes)
+	if len(summary.RateAnnotations) == 0 || len(summary.Lanes) == 0 {
+		return items
+	}
+	// 独立统计全部供给，分拣器补料或带汇流均终止证据链。原生记录的预览前驱只会保留其中一条。
+	incoming := make([]int, len(records))
+	for i := range records {
+		if next, ok := links.Lookup(records[i].OutputObjIdx); ok {
+			incoming[next]++
+		}
+	}
+	marks := map[int]int{}
+	for _, m := range summary.RateAnnotations {
+		if m.BuildingIndex < 0 || m.BuildingIndex >= len(records) {
+			continue
+		}
+		mark := records[m.BuildingIndex].Parameters
+		if _, ok := marks[m.BuildingIndex]; ok || m.Direction != "input" || m.ItemID <= 0 || m.DisplayedRatePerMinute <= 0 || len(mark) != 2 || int(mark[1]) != m.DisplayedRatePerMinute {
+			marks[m.BuildingIndex] = -1
+		} else {
+			marks[m.BuildingIndex] = m.ItemID
+		}
+	}
+	for _, p := range summary.ExternalPorts {
+		marks[p.BuildingIndex] = -1
+	}
+	var extra []int
+	for i := range records {
+		b := &records[i]
+		if !surfaceIsBelt(b.ItemID) || len(b.Parameters) != 2 || b.Parameters[0] <= 0 || b.Parameters[1] != 0 || b.InputObjIdx >= 0 || b.FilterID != 0 || incoming[i] != 1 || marks[i] != 0 {
+			continue
+		}
+		item := int(b.Parameters[0])
+		prev, ok := links.Lookup(links.incoming[i])
+		if !ok || items[prev] != item || !surfaceIsBelt(records[prev].ItemID) || records[prev].AreaIndex != b.AreaIndex || items[i] != 0 && items[i] != item {
+			continue
+		}
+		// 与机排图标错位共用十六节核查上限。推导身份只在全部核实后写入，不允许从一个推断结果继续外推。
+		path := [17]int{i}
+		for k := 1; k < len(path); k++ {
+			j, ok := links.Lookup(records[path[k-1]].OutputObjIdx)
+			if !ok || j == i || incoming[j] != 1 || items[j] != 0 && items[j] != item {
+				break
+			}
+			next := &records[j]
+			if !surfaceIsBelt(next.ItemID) || next.AreaIndex != b.AreaIndex || next.InputObjIdx >= 0 || next.FilterID != 0 {
+				break
+			}
+			path[k] = j
+			if len(next.Parameters) == 0 && marks[j] == 0 {
+				continue
+			}
+			if len(next.Parameters) == 2 && int(next.Parameters[0]) == item && next.Parameters[1] > 0 && marks[j] == item {
+				if extra == nil {
+					extra = make([]int, len(records))
+				}
+				for _, idx := range path[:k+1] {
+					extra[idx] = item
+				}
+			}
+			break
+		}
+	}
+	for i, v := range extra {
+		if items[i] == 0 {
+			items[i] = v
+		}
+	}
+	return items
+}
+
 // denseLocalBeltPair 职责：找出第一对平面投影相邻且未证明同料的带；使用：给出原始编号及排序提示；边界：先按邻接平滑再分桶，和球面硬校验分开，不修改点位、连接或实际占地。
-func denseLocalBeltPair(ctx context.Context, records []blueprint.Building, lanes []TransportLane) (int32, int32, bool, error) {
-	return scanDenseLocalPairs(ctx, records, lanes, nil)
+func denseLocalBeltPair(ctx context.Context, records []blueprint.Building, summary *LogisticsSummary) (int32, int32, bool, error) {
+	return scanDenseLocalPairs(ctx, records, summary, nil)
 }
 
 // scanDenseLocalPairs 职责：用同一邻接与投影规则扫描异料近邻。使用：择优取第一对，错位候选一次取完所需的有限对。边界：不改变接头、物料判定或球面校验。
-func scanDenseLocalPairs(ctx context.Context, records []blueprint.Building, lanes []TransportLane, visit func(int, int) bool) (int32, int32, bool, error) {
+func scanDenseLocalPairs(ctx context.Context, records []blueprint.Building, summary *LogisticsSummary, visit func(int, int) bool) (int32, int32, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, false, err
 	}
@@ -83,7 +161,7 @@ func scanDenseLocalPairs(ctx context.Context, records []blueprint.Building, lane
 				continue
 			}
 			if items == nil {
-				items = denseBeltMaterials(len(records), lanes)
+				items = denseFeedMaterials(records, links, summary)
 			}
 			if items[i] > 0 && items[i] == items[first] {
 				continue
@@ -119,7 +197,7 @@ func scanDenseLocalPairs(ctx context.Context, records []blueprint.Building, lane
 				continue
 			}
 			if items == nil {
-				items = denseBeltMaterials(len(records), lanes)
+				items = denseFeedMaterials(records, links, summary)
 			}
 			if items[j] > 0 && items[j] == items[other] {
 				continue

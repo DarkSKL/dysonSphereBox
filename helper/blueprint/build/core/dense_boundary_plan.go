@@ -54,6 +54,10 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	// 实体原点外仍有模型盒；在盒外结束三层接口，留下厂内接驳升降空间，不能将低层接口硬贴到机器侧面。
 	handoff := math.Floor(low.x) - 4
 	left = min(left, handoff-3)
+	if directRailPlanFrom(ctx) != nil {
+		left = math.Floor(low.x) - directRailWestMargin(ctx)
+		handoff = left + 1
+	}
 	// 分栏的交付带头止于交接列以东一格。组件完整供需已经逐行核实，紧排只需保留共同西界至带头的两节水平接线。
 	// 输入端仍按原槽位和高度错开，后续坡道接入的起点不变。未通过真实分栏时不得使用这条边界。
 	if options := productionPackingOptions(ctx); b.standardPairColumns && options.RefineStandardColumns && options.CompactPorts {
@@ -70,6 +74,9 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	}
 	if top < bottom {
 		return nil, &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "生产实体范围内没有独立的输入输出槽"}
+	}
+	if directRailPlanFrom(ctx) != nil {
+		return b.planDirectRailBoundary(ctx, groups, plan, positions, low.x, bottom, top)
 	}
 	pitch := 2.
 	rows := int((top-bottom)/pitch) + 1
@@ -127,24 +134,9 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 		plan.outputs[group.members[0]] = vector{left, bottom + float64(chosen)*pitch, 0}
 	}
 	parallel := b.standardPairColumns && pitch == 1 && len(positions) == len(groups)
-	desired := append([]vector(nil), positions...)
-	index := 0
-	for _, route := range b.transportRoutes {
-		if route.from != nil {
-			continue
-		}
-		if index >= len(desired) {
-			return nil, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "原料接口草案与真实路线数量不一致"}
-		}
-		parallel = parallel && route.end != nil && route.end.a.y >= bottom && route.end.a.y <= top
-		desired[index].x = left
-		if route.end != nil {
-			desired[index].y = min(top, max(bottom, route.end.a.y))
-		}
-		index++
-	}
-	if index != len(desired) {
-		return nil, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "原料接口草案与真实路线数量不一致"}
+	desired, parallel, err := b.consumerBoundaryPositions(positions, left, bottom, top, parallel)
+	if err != nil {
+		return nil, err
 	}
 	if parallel && standardPairInputRows(desired) {
 		// 独立进料与交付带相差半格，若把二者都取整会使每条原料线全长偏斜。保留实际进料纬线，交付继续走地面。
@@ -160,6 +152,31 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 		return nil, err
 	}
 	return b.bindDenseBoundary(ctx, plan, result, low.x)
+}
+
+// consumerBoundaryPositions 职责：用真实消费端重建西界的独立原料槽需求。使用：输入法等价判断和最终分层分槽。
+// 边界：仅没有消费端的穿厂直通保留初始纵坐标。数量必须逐端口匹配，原草案不变。
+func (b *builder) consumerBoundaryPositions(positions []vector, left, bottom, top float64, parallel bool) ([]vector, bool, error) {
+	desired := append([]vector(nil), positions...)
+	index := 0
+	for _, route := range b.transportRoutes {
+		if route.from != nil {
+			continue
+		}
+		if index >= len(desired) {
+			return nil, false, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "原料接口草案与真实路线数量不一致"}
+		}
+		parallel = parallel && route.end != nil && route.end.a.y >= bottom && route.end.a.y <= top
+		desired[index].x = left
+		if route.end != nil {
+			desired[index].y = min(top, max(bottom, route.end.a.y))
+		}
+		index++
+	}
+	if index != len(desired) {
+		return nil, false, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "原料接口草案与真实路线数量不一致"}
+	}
+	return desired, parallel, nil
 }
 
 // bindDenseBoundary 职责：登记地面短带或分层接驳。使用：全部位置确定后。边界：继续使用原有物理占位和最终带段校验。
@@ -230,8 +247,7 @@ func (b *builder) compactDenseGroundBoundary(ctx context.Context, plan *denseBou
 			return err
 		}
 		if ok {
-			plan.moveDenseGroundBoundary(left, inputs)
-			plan.maximumX = max(plan.maximumX, plan.levelLimitX)
+			b.moveDenseGroundBoundary(plan, left, inputs)
 			return nil
 		}
 	}
@@ -261,13 +277,24 @@ func (b *builder) compactDenseGroundBoundary(ctx context.Context, plan *denseBou
 			previous = next
 		}
 	}
-	plan.moveDenseGroundBoundary(left, inputs)
+	b.moveDenseGroundBoundary(plan, left, inputs)
 	return nil
 }
 
+// setGroundBoundaryHandoff 职责：使预检的监测直段和正式接入传送带保留相同的宿主点。
+// 使用：地面列试排和实排共用。边界：只有密铺直通缓存的监测入口需固定三点，复用已核对的第三格，不向外伸长接口。
+func (b *builder) setGroundBoundaryHandoff(plan *denseBoundaryLayout, left float64) {
+	plan.minimumX, plan.handoffX = left, left+1
+	if b.setting.EnableFlowMonitor && b.policy != nil && b.policy.density == densityDense && b.policy.connectedRows.intermediateStacks {
+		plan.handoffX++
+	}
+	plan.levelLimitX = plan.handoffX + .5
+	plan.maximumX = max(plan.maximumX, plan.levelLimitX)
+}
+
 // moveDenseGroundBoundary 职责：提交已验证的地面列及其真实短带交接列；使用：两种地面边界规划；边界：不移动已有生产实体或改变槽位高度。
-func (plan *denseBoundaryLayout) moveDenseGroundBoundary(left float64, inputs []vector) {
-	plan.minimumX, plan.handoffX, plan.levelLimitX = left, left+1, left+1.5
+func (b *builder) moveDenseGroundBoundary(plan *denseBoundaryLayout, left float64, inputs []vector) {
+	b.setGroundBoundaryHandoff(plan, left)
 	for i := range inputs {
 		inputs[i].x = left
 	}
@@ -290,8 +317,7 @@ func (b *builder) findDenseGroundBoundaryColumn(ctx context.Context, plan *dense
 			return 0, false, err
 		}
 		trial := *plan
-		trial.minimumX, trial.handoffX, trial.levelLimitX = x, x+1, x+1.5
-		trial.maximumX = max(trial.maximumX, trial.levelLimitX)
+		b.setGroundBoundaryHandoff(&trial, x)
 		index, err := b.newDenseRoutePortIndex(ctx)
 		if err != nil {
 			return 0, false, err
@@ -363,8 +389,9 @@ func (b *builder) fitsDenseGroundBoundary(ctx context.Context, index *denseRoute
 	}
 	if b.setting.EnableFlowMonitor {
 		all := append(append([]*placed(nil), b.all...), trialNodes...)
+		var probe flowMonitorProbe
 		for _, host := range monitorHosts {
-			if !b.flowMonitorNodeClearAmong(host, all) {
+			if !probe.clear(b, host, all) {
 				return false
 			}
 		}

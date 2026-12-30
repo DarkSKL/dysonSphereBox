@@ -9,6 +9,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build/internal/throughput"
 	"DysonSphereBox/helper/blueprint/internal/recordindex"
 	"DysonSphereBox/helper/transport"
 )
@@ -74,6 +75,12 @@ func (encoding *surfaceEncoding) validateSurfaceStationSpacing(ctx context.Conte
 
 // validateStationPorts 职责：复核连接到塔的真实带端口、方向及筛选槽；使用：最终编号后；边界：未用端口不冒充供货，网络运输仍需外界机队与电力。
 func validateStationPorts(ctx context.Context, records []blueprint.Building, warperStock int) error {
+	return validateStationPortRecords(ctx, records, warperStock, nil)
+}
+
+// validateStationPortRecords 职责：核实塔槽和物理带路，按需登记仓储槽上的全部带。
+// 使用：同一端口索引同时给几何验证和规范守恒证明。边界：只记录双向均真实接带的本地仓储，不将其当作一般供需角色。
+func validateStationPortRecords(ctx context.Context, records []blueprint.Building, warperStock int, pending stationStockPorts) error {
 	done := ctx.Done()
 	var byIndex recordindex.Index
 	for i := range records {
@@ -113,6 +120,7 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 		}
 	}
 	used := map[[2]int32]bool{}
+	stock := map[[2]int32]uint8{}
 	for i := range records {
 		record := &records[i]
 		if generationCancelled(done) {
@@ -163,9 +171,24 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 					}
 				}
 			}
+			if !itemMatches && len(record.Parameters) > 0 {
+				item := record.Parameters[0]
+				if slot := throughput.LocalStockSlot(&tower, int(item)); slot > 0 && (end == 0 && int(filter) == slot || end == 1 && filter == 0) {
+					stock[[2]int32{tower.Index, item}] |= 1 << end
+					if pending != nil {
+						pending[stockPort{tower.Index, record.Index, int(item), end == 1}] = true
+					}
+					itemMatches = true
+				}
+			}
 			if tower.Parameters[base] != direction || !itemMatches {
 				return &blueprint.Error{Code: "GEN_E_STATION_PORT", Message: fmt.Sprintf("传送带 %d 与物流塔 %d 端口 %d 的方向或物品筛选不一致", record.Index, tower.Index, slot)}
 			}
+		}
+	}
+	for _, mask := range stock {
+		if mask != 3 {
+			return stockError("仓储物品缺少同塔真实进带或出带")
 		}
 	}
 	return nil

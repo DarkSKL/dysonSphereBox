@@ -83,6 +83,8 @@ type circuit struct {
 	prior map[int]*big.Rat
 	// reporting 职责：仅成图说明可读取原版配方。使用：回流工艺重新核实毛流，普通仓罐只作收支平衡点。边界：不为调档建议放宽准入。
 	reporting *loadReview
+	// localStock 职责：按成品站点和物品登记同塔进出带。使用：外口拒绝及闭合检查。边界：无此类槽时不分配。
+	localStock map[[2]int]uint8
 }
 
 // Evaluate 职责：寻找在给定利用率上限内可行的一组同位置升档。使用：输入必须已通过端口和计划核对。边界：不覆盖混带、增产、自循环和额外缓存设备。
@@ -120,6 +122,15 @@ func evaluate(ctx context.Context, records []blueprint.Building, plan quant.Resu
 	}
 	if len(before) > 0 && !c.bindTransfers(before, percent) {
 		return Estimate{}, false
+	}
+	if c.reporting != nil {
+		c.reporting.result.LocalStockSlots = len(c.localStock)
+	}
+	if trial := c.stockLoad(); trial != nil {
+		if estimate, ok := trial.evaluate(ctx, percent, false); ok {
+			c.describeSplit(trial)
+			return estimate, true
+		}
 	}
 	if !allowChanges || len(plan.Leftovers) != 0 {
 		return c.evaluate(ctx, percent, allowChanges)
@@ -338,6 +349,9 @@ func (c *circuit) inventory() bool {
 			}
 			for k := 0; k < stationSlots(b.ItemID); k++ {
 				it, role := int(b.Parameters[6*k]), b.Parameters[6*k+1]
+				if c.reporting != nil && role == 0 && LocalStockSlot(&b, it) != 0 && !c.addLocalStock(i, it) {
+					return false
+				}
 				if it > 0 && role > 0 && !c.depot(i, it, role, hubs) {
 					return false
 				}

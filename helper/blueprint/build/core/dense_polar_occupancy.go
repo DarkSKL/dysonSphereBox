@@ -144,6 +144,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		return nil, err
 	}
 	encoding := &surfaceEncoding{}
+	exactArms, _ := ctx.Value(distributorBoxKey{}).(bool)
 	strictBelts := b.policy != nil && b.policy.density == densityStandard
 	hasSelections := false
 	for _, entity := range b.all {
@@ -165,8 +166,10 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 	// 均衡原生方案也须保留这个起点，不能无条件丢弃第一次装箱结果，重复从零压缩整个工厂。
 	localFlyCells := b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells && !b.denseFlyBlackbox.placedSupplyCells
 	seedFirst := flexibleLatitude && (len(units) >= 64 || localFlyCells) && b.policy != nil && b.polarFrame.position != ""
-	makePart := func(unit denseSpatialUnit, dynamic bool) (polarUnitOccupancy, error) {
-		part := polarUnitOccupancy{unit: unit}
+	// 成员表只在构建当前单元时用于判定邻接，不随投影存活。
+	var members map[*placed]bool
+	makePart := func(unit denseSpatialUnit, dynamic bool, part polarUnitOccupancy) (polarUnitOccupancy, error) {
+		part.unit = unit
 		part.low, part.high = bounds(unit.entities)
 		if fixedPositions {
 			if err := ctx.Err(); err != nil {
@@ -178,8 +181,12 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				return part, &blueprint.Error{Code: "GEN_E_DENSITY_LAYOUT", Message: "固定落点的球面单元超出原生经纬窗口"}
 			}
 		}
-		members := make(map[*placed]bool, len(unit.entities))
 		if preciseNodes || strictBelts || hasSelections {
+			if members == nil {
+				members = make(map[*placed]bool, len(unit.entities))
+			} else {
+				clear(members)
+			}
 			for _, entity := range unit.entities {
 				members[entity] = true
 			}
@@ -256,7 +263,8 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				return part, err
 			}
 		}
-		if (preciseNodes || hasSelections) && dynamic {
+		// 配送臂会与跨带转接臂竞争空间。闭合的两侧都用真实动态盒，避免中心线通过后再移动箱臂取放点。
+		if (preciseNodes || hasSelections || exactArms) && dynamic {
 			part.armBoxes, part.verifiedArms, err = b.polarUnitInserterBoxes(ctx, unit)
 			if err != nil {
 				return part, err
@@ -276,7 +284,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		if fixedPositions && len(unit.entities) == 0 {
 			continue
 		}
-		part, err := makePart(unit, fixedPositions)
+		part, err := makePart(unit, fixedPositions, polarUnitOccupancy{})
 		if err != nil {
 			return nil, err
 		}
@@ -291,7 +299,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				dx = limit - part.high.x - .001
 			}
 			shift(unit.entities, dx, 0, 0)
-			part, err = makePart(unit, true)
+			part, err = makePart(unit, true, reusePolarProjection(part))
 			if err != nil {
 				return &unit, err
 			}
@@ -350,6 +358,9 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		guides = b.directCapacityOrigins(parts)
 	}
 
+	// 两套工作区只属于本次装箱。待提交纬度的闭包持有切片，后续试位必须使用另一套。
+	var active, frozen polarPackingScratch
+	var snapshot []polarPlacedSnapshot
 	for partNumber, seed := range parts {
 		found := false
 		northAnchor := northEdgeSeed && partNumber == 0
@@ -451,7 +462,8 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					continue
 				}
 				shift(seed.unit.entities, -low.x, 0, 0)
-				part, err = makePart(seed.unit, true)
+				part, err = makePart(seed.unit, true, reusePolarProjection(active.projected))
+				active.projected = part
 				if err != nil {
 					if ctx.Err() == nil && denseNativeGeometryFailure(err) {
 						continue
@@ -459,12 +471,11 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					return nil, err
 				}
 			}
-			rotatedBoxes := make([]placement.Box, len(part.boxes))
-			rotatedNodes := make([]surfaceBeltNodeProbe, len(part.nodes))
-			rotatedBelts := make([]surfaceBeltSpan, len(part.belts))
-			rotatedSelectionBelts := make([]surfaceBeltSpan, len(part.selectionBelts))
-			rotatedArms := make([]surfaceBeltSpan, len(part.arms))
-			rotatedArmBoxes := make([]placement.Box, len(part.armBoxes))
+			active.prepareRotation(&part)
+			// 按值保存每个切片头。遍历结束后，commit 才能把所有已写入的元素追加到全场索引。
+			rotatedBoxes, rotatedNodes := active.rotated.boxes, active.rotated.nodes
+			rotatedBelts, rotatedSelectionBelts := active.rotated.belts, active.rotated.selectionBelts
+			rotatedArms, rotatedArmBoxes := active.rotated.arms, active.rotated.armBoxes
 			attemptLimit := b.polarFrame.segments * 40
 			if fixedPositions {
 				attemptLimit = 0
@@ -700,16 +711,18 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				}
 				if flexibleLatitude && b.polarFrame.compactLongitude && !seedAttempt && !fixedPositions {
 					bestRight = part.high.x + dx
-					snapshot := map[*placed]placed{}
-					for _, p := range part.unit.entities {
-						snapshot[p] = *p
+					// 新最佳解完全替换前次快照，旧闭包此后不会再执行。
+					snapshot = resizePolarBuffer(snapshot, len(part.unit.entities))
+					for j, p := range part.unit.entities {
+						snapshot[j] = polarPlacedSnapshot{p, *p}
 					}
 					bestCommit = func() {
-						for p, old := range snapshot {
-							*p = old
+						for j := range snapshot {
+							*snapshot[j].target = snapshot[j].value
 						}
 						commit()
 					}
+					active, frozen = frozen, active
 				} else {
 					commit()
 				}

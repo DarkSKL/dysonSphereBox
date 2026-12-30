@@ -414,7 +414,7 @@ func (b *builder) assembleMallCells(ctx context.Context, input *PreparedInput, c
 		return mallUnsupported("整数比例组需要独立的四机地面候选")
 	}
 	paired := spec.SharedFurnaceRows && profile > 0
-	plan, groups, err := b.planMallRows(ctx, input, limit, paired)
+	plan, groups, err := b.planMallRows(ctx, input, spec, paired)
 	if err != nil {
 		return err
 	}

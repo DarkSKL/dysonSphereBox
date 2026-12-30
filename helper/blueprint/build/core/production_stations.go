@@ -41,6 +41,7 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 			return err
 		}
 	}
+	stock := planLocalStationStock(ctx, req, &prepared)
 	plan, err := stationlayout.PlanField(ctx, prepared, config)
 	if err != nil {
 		return err
@@ -50,6 +51,10 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 	}
 	b.denseSpatial = true
 	rows, routes, err := b.assembleDenseStationRows(ctx, prepared, req.productions, plan, config, spec.MaxSpan, false)
+	if err != nil {
+		return err
+	}
+	rows, localStart, err := stock.prepare(rows, routes)
 	if err != nil {
 		return err
 	}
@@ -92,9 +97,18 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 			// 无独立回收引线时，限坡需为跨面的长坡保留每面一个转向口。
 			limit -= 4
 		}
-		for last < len(rows) && rows[last].line.machines[0].owner == owner && ports+recoveryStationPorts(rows[last], routes) <= limit {
+		for last < localStart && rows[last].line.machines[0].owner == owner && ports+recoveryStationPorts(rows[last], routes) <= limit {
 			ports += recoveryStationPorts(rows[last], routes)
 			last++
+		}
+		localCtx := ctx
+		if begin == localStart {
+			last = len(rows)
+			localCtx = context.WithValue(ctx, stockLocalKey{}, stock.item)
+			returning = true
+		}
+		if last-begin > 12 {
+			return stockError("排过多")
 		}
 		key := moduleKey{owner: owner}
 		for i, row := range rows[begin:last] {
@@ -106,7 +120,7 @@ func (b *builder) assembleProductionStations(ctx context.Context, input *Prepare
 			// 同一配方、容量组及策略下的局部端口和带路相同。每个实例重新绑定整张实体关系图。
 			module = lastModule.validationView(newFinalizationCloner())
 		} else {
-			module, err = b.buildProductionStationBlock(ctx, rows[begin:last], routes, config)
+			module, err = b.buildProductionStationBlock(localCtx, rows[begin:last], routes, config)
 			if err != nil {
 				return err
 			}
@@ -187,7 +201,14 @@ func (b *builder) buildProductionStationBlock(ctx context.Context, group []*dens
 		local.all = append(local.all, row.entities...)
 		local.machineLines = append(local.machineLines, row.line)
 	}
-	towers, err := planDenseStationTowers(ctx, rows, routes, stationInventory{config.ItemSlots, b.warperStock})
+	var towers []denseStationTower
+	item, _ := ctx.Value(stockLocalKey{}).(int)
+	inventory := stationInventory{config.ItemSlots, b.warperStock}
+	if item > 0 {
+		towers, err = stationStockTower(item, routes, inventory)
+	} else {
+		towers, err = planDenseStationTowers(ctx, rows, routes, inventory)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -229,12 +250,13 @@ func (b *builder) placeProductionStationRows(ctx context.Context, rows []*denseS
 	if recovery {
 		gap = 1
 	}
+	item, _ := ctx.Value(stockLocalKey{}).(int)
 	frames := make([]bankRow, len(rows))
 	heights := [2]float64{}
 	for i, row := range rows {
 		side := 0
-		// 奇数排集中在同一面，避免缺少配对的末排在另一面留下整段空地。
-		if !(recovery && len(rows)%2 == 1) && !stackFieldColumns(ctx) && !colliderBankSide(ctx) && heights[1] < heights[0] {
+		// 单配方奇数排集中在同一面。跨配方的闭环塔需同时放下两类机器，以两面高度平衡降低纬向跨度。
+		if !(recovery && item == 0 && len(rows)%2 == 1) && !stackFieldColumns(ctx) && !colliderBankSide(ctx) && heights[1] < heights[0] {
 			side = 1
 		}
 		if side == 1 {
@@ -249,6 +271,14 @@ func (b *builder) placeProductionStationRows(ctx context.Context, rows []*denseS
 	b.owner = -1
 	tower := b.createStation(vector{}, towers[0].items, config)
 	towers[0].tower = tower
+	if item > 0 {
+		// 同一实物塔只有唯一仓储槽。生成入口和过滤出口之前撤掉塔间供需，端口方向由实际带路决定。
+		for i, k := range towers[0].items {
+			if k.id == item {
+				tower.record.Parameters[i*6+1] = 0
+			}
+		}
+	}
 	for slot := 0; slot < 12; slot++ {
 		tower.record.Parameters[192+slot*4], tower.record.Parameters[193+slot*4] = 0, 0
 	}

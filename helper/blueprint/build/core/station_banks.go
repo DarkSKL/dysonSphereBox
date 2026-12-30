@@ -17,6 +17,19 @@ import (
 // stationBanksKind 职责：标识固定容量组候选；使用：塔候选枚举及装配；边界：不参与其它候选的精修。
 const stationBanksKind = "station-banks"
 
+// stationBanksFieldKind 职责：按两侧可用宽度分配机器。使用：大型单工序熔炉。边界：和等长整塔分别验证，失败保留等长候选。
+const stationBanksFieldKind = "station-banks-field"
+
+// stationBankLayout 职责：绑定一座塔的进料类型、列距和分组。使用：单塔装配一次读取。边界：叠层进料不参与错位整排。
+type stationBankLayout struct {
+	// stacked 表示使用已验证的叠层进料端口。
+	stacked bool
+	// compact 表示采用相向的内收式机排。
+	compact bool
+	// fixedSides 保留已经按方向分配好的四条独立供料带。
+	fixedSides bool
+}
+
 // stationBankRow 职责：绑定真实生产行的独立供料与出货份额；使用：组合与装配；边界：保留配置毛流的出货上限。
 type stationBankRow struct {
 	// row 绑定已拆分的机器数和配方槽。
@@ -27,17 +40,14 @@ type stationBankRow struct {
 	maximum materialRate
 }
 
-// stationBanksEligible 职责：在规范输入上过滤有明确适用范围的短候选；使用：枚举及单规格校验；边界：实际可建性仍交最终规则。
-func stationBanksEligible(input *PreparedInput) bool {
-	_, ok := stationBanksPlan(input)
-	return ok
-}
-
 // stationBanksPlan 职责：区分单塔与独立整塔候选。使用：枚举和实际建造共用资格。边界：旧单塔资格优先保留。
 func stationBanksPlan(input *PreparedInput) (int, bool) {
 	req := input.request
-	if input.graph == nil || input.policy.separateBelts || !stationCellSurfaceAvailable(input) || len(req.productions) != 1 || len(input.graph.Edges) != 2 ||
+	if input.graph == nil || input.policy.separateBelts || len(req.productions) != 1 || len(input.graph.Edges) != 2 ||
 		req.Setting.UseMixed || req.Setting.EnableIntermediateBuffer || req.Setting.EnableFlowMonitor {
+		return 0, false
+	}
+	if !stationCellSurfaceAvailable(input) && !singleBandStationField(input) {
 		return 0, false
 	}
 	p := req.productions[0]
@@ -51,6 +61,9 @@ func stationBanksPlan(input *PreparedInput) (int, bool) {
 	}
 	if len(counts) > 4 {
 		return repeatedStationCount(input, recipe, len(counts))
+	}
+	if !stationCellSurfaceAvailable(input) {
+		return 0, false
 	}
 	fullOutput := p.facts.ConfiguredGrossOutputs[recipe.Results[0]]
 	if !exact.IsPositive(fullOutput) || p.MachineCount <= 0 {
@@ -83,28 +96,34 @@ func pairStationBanks(rows []stationBankRow, capacity materialRate) [][]stationB
 }
 
 // assembleStationBanks 职责：挂接专用普通塔几何并保留公共黑盒终检；使用：单候选装配入口；边界：失败由既有候选接续。
-func (b *builder) assembleStationBanks(ctx context.Context, input *PreparedInput, config contract.StationConfig, stacked bool) error {
+func (b *builder) assembleStationBanks(ctx context.Context, input *PreparedInput, config contract.StationConfig, kind string) error {
+	stacked, field := kind == stationBanksStackInputsKind, kind == stationBanksFieldKind
 	towers, eligible := 0, false
 	if stacked {
 		eligible = stationBankStackInputsEligible(input)
 	} else {
 		towers, eligible = stationBanksPlan(input)
 	}
-	if !eligible {
+	if !eligible || field && (towers < 2 || !singleBandStationField(input)) {
 		return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "当前请求不具备物流塔独立容量组资格"}
 	}
 	policy := *b.policy
 	policy.groundRowGeometry = true
+	policy.reserveStationCorners = field && input.request.Density == densityDense
 	policy.records = recordStationBlackbox
 	policy.logistics = logisticsFinalization{validateConnectedRoutes: true, validateSelfSprays: true, validateEdgeConservation: true}
 	b.policy = &policy
 	b.denseSpatial = true // 独立带可直达真实塔带头，碰撞规则仍按普通密度选择。
 	// 固定端口终检按真实供需路线逐排验收。多塔依次提交各自的完整份额，跨塔不得借用料带。
+	layout := stationBankLayout{stacked: stacked, compact: field || towers > 1 && b.policy.density == densityDense, fixedSides: field}
 	routeBegin := 0
 	b.directBoundaryUnits = func(ctx context.Context, rows []*transportRow) ([]denseSpatialUnit, error) {
 		routes := b.transportRoutes[routeBegin:]
 		routeBegin = len(b.transportRoutes)
-		return b.buildStationBanks(ctx, rows, routes, config, stacked)
+		return b.buildStationBanks(ctx, rows, routes, config, layout)
+	}
+	if field {
+		return b.assembleFittedBanks(ctx, input, config, towers)
 	}
 	if towers > 1 {
 		return b.assembleRepeatedStation(ctx, input, config, towers)
@@ -127,7 +146,8 @@ func (b *builder) assembleStationBanks(ctx context.Context, input *PreparedInput
 }
 
 // buildStationBanks 职责：把已有分行和规范份额装成一个固定塔块；使用：普通单工序直连接驳；边界：不改变任何份额或机器数。
-func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, routes []*transportRoute, config contract.StationConfig, stacked bool) ([]denseSpatialUnit, error) {
+func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, routes []*transportRoute, config contract.StationConfig, layout stationBankLayout) ([]denseSpatialUnit, error) {
+	stacked, compact := layout.stacked, layout.compact
 	capacity := b.logistics.beltCapacity
 	if len(rows) == 0 || !stacked && len(rows) < 2 || len(rows) > 4 || len(routes) != 2*len(rows) {
 		return nil, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "固定塔容量组仅接受每排独立的一进一出份额"}
@@ -159,7 +179,15 @@ func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, r
 		}
 		groups = append(groups, stationBankRow{row, in, out, maximum})
 	}
-	banks := pairStationBanks(groups, capacity)
+	var banks [][]stationBankRow
+	if layout.fixedSides {
+		if len(groups) != 4 || exact.Cmp(exact.Add(groups[0].maximum, groups[1].maximum), capacity) > 0 || exact.Cmp(exact.Add(groups[2].maximum, groups[3].maximum), capacity) > 0 {
+			return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "外缘缩排后的同侧满负荷出料超过单带能力"}
+		}
+		banks = [][]stationBankRow{groups[:2], groups[2:]}
+	} else {
+		banks = pairStationBanks(groups, capacity)
+	}
 	if len(banks) > 2 {
 		return nil, &blueprint.Error{Code: "GEN_I_DENSITY_EQUIVALENT", Message: "独立出口多于两面，保留通用塔候选"}
 	}
@@ -178,7 +206,7 @@ func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, r
 		tower.record.Parameters[328] = int32(b.setting.StationInputPilerLevel)
 	}
 	for i, bank := range banks {
-		if err := b.buildStationBank(bank, tower, conf, i*2, stacked); err != nil {
+		if err := b.buildStationBank(bank, tower, conf, i*2, stacked, compact); err != nil {
 			return nil, err
 		}
 	}
@@ -186,33 +214,26 @@ func (b *builder) buildStationBanks(ctx context.Context, rows []*transportRow, r
 }
 
 // buildStationBank 职责：装一侧同料生产排及其向塔的短接；使用：单侧一排或共用中间出货带的两排；边界：北侧、南侧原料永远物理分离。
-func (b *builder) buildStationBank(bank []stationBankRow, tower *placed, conf geometry, turns int, stacked bool) error {
+func (b *builder) buildStationBank(bank []stationBankRow, tower *placed, conf geometry, turns int, stacked, compact bool) error {
 	begin := len(b.all)
 	row := bank[0].row
-	pitch := machineSpacing(row.info.MachineType, conf, b.setting.extraSpace(row.info.MachineType))
+	rail, err := b.stationRailGeometry(row.info.MachineType, conf, compact)
+	if err != nil {
+		return err
+	}
 	outer := denseStationOuter(vector{}, 10)
 	step := b.standardTrackStep()
-	track := func(y float64, slots []int, counts []int) ([]*placed, []*placed) {
-		end := 1
-		for side, count := range counts {
-			end = max(end, (count-1)*int(pitch)+int(conf.Start)+slots[side])
-		}
-		anchors := make([]bool, end+1)
-		for side, count := range counts {
-			for i := 0; i < count; i++ {
-				anchors[i*int(pitch)+int(conf.Start)+slots[side]] = true
-			}
-		}
-		path, lookup := b.standardTrackNodes(anchors, y, step)
-		shift(path, outer.x, 0, 0)
-		return path, lookup
-	}
 	outputSlots, counts := []int{0}, []int{row.count}
 	if len(bank) == 2 {
-		outputSlots, counts = append(outputSlots, 2), append(counts, bank[1].row.count)
+		slot := 2
+		if rail.halfGrid {
+			// 半格机距下采用相邻的两个真实出口，避免相邻两列在同一带点交叠。
+			slot = 1
+		}
+		outputSlots, counts = append(outputSlots, slot), append(counts, bank[1].row.count)
 	}
 	b.owner = -1
-	product, productAnchors := track(0, outputSlots, counts)
+	product, productAnchors := rail.track(b, int(conf.Start), outer.x, 0, step, outputSlots, counts)
 	reverse(product)
 	for side, group := range bank {
 		r := group.row
@@ -221,12 +242,14 @@ func (b *builder) buildStationBank(bank []stationBankRow, tower *placed, conf ge
 		if north {
 			machineY, feedY, slot = conf.Bottom+1, conf.Bottom+conf.Top+2, 11
 		}
-		feed, feedAnchors := track(feedY, []int{1}, []int{r.count})
+		machineY -= math.Copysign(rail.inset, machineY)
+		feedY -= math.Copysign(2*rail.inset, feedY)
+		feed, feedAnchors := rail.track(b, int(conf.Start), outer.x, feedY, step, []int{1}, []int{r.count})
 		machineStart := len(b.all)
 		b.owner = r.owner
 		l := &line{recipe: r.recipe, info: r.info, inputs: [][]*placed{feed}, outputs: [][]*placed{product}, output: product}
 		for i := 0; i < r.count; i++ {
-			machine := b.make(r.info.MachineID, outer.x+math.Floor(conf.Left+conf.Start)+float64(i)*pitch, machineY, 0)
+			machine := b.make(r.info.MachineID, outer.x+math.Floor(conf.Left+conf.Start)+rail.column(i), machineY, 0)
 			if len(bank) == 2 {
 				machine.densityPattern = "paired-rows"
 			} else if r.count == 1 {
@@ -238,12 +261,10 @@ func (b *builder) buildStationBank(bank []stationBankRow, tower *placed, conf ge
 			machine.record.InputToSlot = 0
 			machine.record.Parameters = []int32{int32(max(0, r.info.ProductionMode))}
 			l.machines = append(l.machines, machine)
-			if err := b.buildMachineInserterPort(machine, feedAnchors, machineInserterPort{top: north, reach: 1, slots: []int{1}}, conf, i, pitch, 0, false, 0); err != nil {
-				return err
-			}
-			if err := b.buildMachineInserterPort(machine, productAnchors, machineInserterPort{top: !north, reach: 1, slots: []int{outputSlots[side]}}, conf, i, pitch, 0, true, 0); err != nil {
-				return err
-			}
+			input := b.addMachineInserterArm(machine, feedAnchors[0][i], machineInserterPort{top: north, reach: 1}, conf, 1, false, 0)
+			output := b.addMachineInserterArm(machine, productAnchors[side][i], machineInserterPort{top: !north, reach: 1}, conf, outputSlots[side], true, 0)
+			// 产生带点时已按半格内收，分拣器外端必须落在对应真实带点的中心线上。
+			input.a.y, output.b.y = feedAnchors[0][i].a.y, productAnchors[side][i].a.y
 		}
 		l.all = append([]*placed(nil), b.all[machineStart:]...)
 		if err := validateLineMachineInserters(l, b.setting); err != nil {
@@ -253,7 +274,7 @@ func (b *builder) buildStationBank(bank []stationBankRow, tower *placed, conf ge
 		b.machineLines = append(b.machineLines, l)
 		b.owner = -1
 		slotOuter := denseStationOuter(vector{}, slot)
-		points := manhattan(slotOuter, feed[0].a, false)
+		points := rail.lead(slotOuter, feed[0].a, step)
 		lead := b.byPath(points[:len(points)-1])
 		connect(lead[len(lead)-1], feed[0])
 		group.input.start, group.input.end, group.input.boundary = lead[0], feed[0], tower

@@ -1,6 +1,6 @@
 package build
 
-// 文件职责：为大型单工序密铺直连工厂提供完整容量组的原生球面布局。
+// 文件职责：为大型单工序直连工厂提供完整容量组的球面布局。
 // 使用：先把无需多口分流的排作为刚体放入同一个许可窗口，再由通用寻路器接通。
 // 边界：保留用户的排长、科技、带宽及相邻纬带设置，初值不替代碰撞、供电和整图复核。
 
@@ -53,6 +53,15 @@ func (input *PreparedInput) firstDirectCapacityGrid(specs []ConnectedCandidateSp
 	if input == nil || len(specs) == 0 {
 		return specs
 	}
+	if !specs[0].DirectRails && input.standardRailsEligible() {
+		// 只复用已有的共享行、全局供电和普通窗口许可，原列表不能删减。
+		for _, s := range specs {
+			if s.SpatialRows && s.GlobalPower && s.Limit > 0 {
+				seed := ConnectedCandidateSpec{Limit: s.Limit, GlobalPower: true, DirectRails: true, LegacyInputs: s.LegacyInputs}
+				return append([]ConnectedCandidateSpec{seed}, specs...)
+			}
+		}
+	}
 	if input.request.search.largeDenseLane(input.request.Plan.MachineCount) && input.eligibleDirectCapacityRows() {
 		// 优先试装现有串接规格中跨度最长的一组，按生产设备聚合机排，保留其原有带宽与工序约束。
 		var seed ConnectedCandidateSpec
@@ -79,6 +88,19 @@ func (input *PreparedInput) firstDirectCapacityGrid(specs []ConnectedCandidateSp
 	if input.geometry.Strategy != "native-window" || !input.preferDirectCapacityGrid() {
 		return specs
 	}
+	if specs[0].DirectRails {
+		return specs
+	}
+	specs = input.originalDirectCapacityGrid(specs)
+	if input.directRailsEligible() && specs[0].Limit > 0 {
+		seed := ConnectedCandidateSpec{Limit: specs[0].Limit, GlobalPower: true, DirectRails: true, LegacyInputs: specs[0].LegacyInputs}
+		return append([]ConnectedCandidateSpec{seed}, specs...)
+	}
+	return specs
+}
+
+// originalDirectCapacityGrid 职责：保留原先的原生整排候选。使用：平行进出料不能装箱时。边界：不改变原规格或排序。
+func (input *PreparedInput) originalDirectCapacityGrid(specs []ConnectedCandidateSpec) []ConnectedCandidateSpec {
 	for _, s := range specs {
 		if s.Street || s.ProducerSplits || s.BentRows || s.SerialInputs || s.SplitterModel != 0 || s.MallCells.MachinesPerCell != 0 || s.MachineDirect != nil || s.Limit < 1 {
 			continue

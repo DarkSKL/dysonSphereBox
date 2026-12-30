@@ -31,6 +31,13 @@ export interface EnvSelectionHooks {
   canEnterSelection: (tab: 'mods' | 'blueprints' | 'saves') => boolean
 }
 
+export interface EnvBlueprintLaunchHooks {
+  /** 在「蓝图建造」中打开工厂蓝图副本进行编辑 */
+  openInBuilder: (blueprint: environment.EnvironmentBlueprintItem) => void
+  /** 在「量化与蓝图」生成器中反算并预览工厂蓝图 */
+  openInGenerator: (blueprint: environment.EnvironmentBlueprintItem) => void
+}
+
 type EnvironmentState = ReturnType<typeof useEnvironmentState>
 type EnvironmentDialogs = ReturnType<typeof useEnvironmentDialogs>
 type InstalledModState = ReturnType<typeof useInstalledModState>
@@ -51,6 +58,7 @@ export const useEnvironmentContextMenu = (
   installed: InstalledModState,
   syncMods?: () => Promise<void>,
   selectionHooks?: EnvSelectionHooks,
+  blueprintLaunchHooks?: EnvBlueprintLaunchHooks,
 ) => {
   const menu = ref<{visible: boolean, x: number, y: number, target: EnvContextMenuTarget | null}>({
     visible: false,
@@ -161,9 +169,14 @@ export const useEnvironmentContextMenu = (
           {type: 'divider', key: 'blueprint-folder-danger-divider'},
           {label: '删除文件夹', key: 'blueprint-delete'},
         ]
-      case 'blueprint-file':
+      case 'blueprint-file': {
+        const isFactoryBlueprint = target.blueprint?.blueprintKind !== 'sphere'
         return [
           {label: '查看详情', key: 'blueprint-detail'},
+          ...(blueprintLaunchHooks && isFactoryBlueprint ? [
+            {label: '在蓝图建造中打开', key: 'blueprint-open-builder'},
+            {label: '在生成器中打开', key: 'blueprint-open-generator'},
+          ] : []),
           {label: '重命名', key: 'blueprint-rename'},
           {label: '导出蓝图', key: 'blueprint-export'},
           ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
@@ -172,6 +185,7 @@ export const useEnvironmentContextMenu = (
           {type: 'divider', key: 'blueprint-file-danger-divider'},
           {label: '删除蓝图', key: 'blueprint-delete'},
         ]
+      }
       case 'save-space':
         return [
           {label: '导入存档', key: 'save-import'},
@@ -396,6 +410,12 @@ export const useEnvironmentContextMenu = (
       switch (action) {
         case 'blueprint-detail':
           return env.loadBlueprintDetail(blueprint.id, blueprint)
+        case 'blueprint-open-builder':
+          blueprintLaunchHooks?.openInBuilder(blueprint)
+          return
+        case 'blueprint-open-generator':
+          blueprintLaunchHooks?.openInGenerator(blueprint)
+          return
         case 'blueprint-enter-folder':
           return env.enterBlueprintFolder(blueprint.id)
         case 'blueprint-export':

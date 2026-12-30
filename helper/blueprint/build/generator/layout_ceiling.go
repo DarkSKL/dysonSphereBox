@@ -18,6 +18,8 @@ type layoutCeilingKey struct{}
 type layoutCeilings struct {
 	mu     sync.Mutex
 	groups map[*workflow.ComparisonScope]core.LayoutCeiling
+	// distributor 只在同一配送归约内保留先行主组的完整验收上界。
+	distributor map[distributorCeilingKey]core.LayoutCeiling
 }
 
 // remember 职责：提取不含恢复条件的同组上界；使用：候选 succeeded 后调用；边界：不从未完成、旁支和可恢复失败推导上界。
@@ -31,6 +33,9 @@ func (c *layoutCeilings) remember(event workflow.CandidateEvent, r *runtime, sna
 		return
 	}
 	candidate := snapshot.LayoutCeiling()
+	if choice.Family == "distributor" {
+		c.rememberDistributorCeiling(event, r, choice.Distributor, candidate)
+	}
 	c.mu.Lock()
 	if candidate.TighterThan(c.groups[group]) {
 		c.groups[group] = candidate

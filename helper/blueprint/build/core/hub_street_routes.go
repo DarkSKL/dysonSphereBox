@@ -68,7 +68,8 @@ func (env *transportEnvironment) tryConveyorAisle(route *transportRoute) []vecto
 		if !allowStart && dotStart < -conveyorMotionEpsilon || !allowEnd && dotEnd < -conveyorMotionEpsilon || boundary && dotEnd < 1-conveyorMotionEpsilon {
 			return
 		}
-		for _, height := range [...]float64{0, .5, 1, 2, 3, 4} {
+		levels, count := conveyorAisleLevels(breaks[:n], env.disableVerticalBelts, env.densePorts.polarFrame)
+		for _, height := range levels[:count] {
 			if height > env.maximum.z || distance+3*height > bestCost {
 				break
 			}
@@ -162,12 +163,73 @@ func (env *transportEnvironment) tryConveyorAisle(route *transportRoute) []vecto
 			}
 		}
 	}
+	// 同向机排沿真实带口的坐标试连。入口和中点被挡时，分数带口换到整数网格容易越过目标后再折返。
+	if route.from != nil && route.to != nil && (!denseIntegerNode(a) || !denseIntegerNode(c)) {
+		if alongX, ok := env.parallelAisleAxis(source, target); ok && (len(best) == 0 || env.compareConveyorPaths(source, target, best)) {
+			lo, hi := min(a.x, c.x), max(a.x, c.x)
+			if alongX {
+				lo, hi = min(a.y, c.y), max(a.y, c.y)
+			}
+			// 中线、距入口和出口各一格及两格已试过。只补两端之间未覆盖的整格断面，在首组改进处结束。
+			ceiling := bestCost
+			for inset := 3.; inset < (hi-lo)/2; inset++ {
+				for _, pivot := range [...]float64{lo + inset, hi - inset} {
+					if alongX {
+						attempt(vector{x: a.x, y: pivot}, vector{x: c.x, y: pivot})
+					} else {
+						attempt(vector{x: pivot, y: a.y}, vector{x: pivot, y: c.y})
+					}
+				}
+				if bestCost < ceiling {
+					break
+				}
+			}
+		}
+	}
 	if env.densePorts.boundary != nil && env.densePorts.boundary.rampCrossing && !env.disableVerticalBelts {
 		if path := env.aisleRampAlternative(source, target, best, trial[:0], intent, bestCost); len(path) > 0 {
 			return path
 		}
 	}
 	return best
+}
+
+// parallelAisleAxis 职责：判断两条机排能否沿实际带口所在的坐标轴同向接通。
+// 使用：可见走廊的补充断面。边界：须有唯一的进出方向，两折之间至少两格，沿来向回退或换向不适用。
+func (env *transportEnvironment) parallelAisleAxis(source, target *placed) (alongX, ok bool) {
+	from, into, known := env.conveyorPortAxes(source, target)
+	if !known {
+		return false, false
+	}
+	dx, dy := target.a.x-source.a.x, target.a.y-source.a.y
+	if from.y == 0 && into.y == 0 && from.x*into.x < 0 {
+		return true, dx*from.x > 0 && math.Abs(dx) >= 2 && math.Abs(dy) > 6
+	}
+	return false, from.x == 0 && into.x == 0 && from.y*into.y < 0 && dy*from.y > 0 && math.Abs(dy) >= 2 && math.Abs(dx) > 6
+}
+
+// conveyorAisleLevels 职责：按实际可用经向坡长，为两端同高的直桥补一个对称缓坡高度。
+// 使用：两端各用一半的横向距离，每格至多爬升半层，已知球面时先扣除经向收缩。
+// 边界：原六档不变，不提高上限；多折线路仍由转角分配坡长。所有候选继续走同一净空、带距和球面复核。
+func conveyorAisleLevels(way []vector, limited bool, frame *densePolarFrame) ([7]float64, int) {
+	levels := [7]float64{0, .5, 1, 2, 3, 4}
+	count := len(levels) - 1
+	if !limited || len(way) != 2 || way[0].x == way[1].x || way[0].y != way[1].y || way[0].z != 0 || way[1].z != 0 {
+		return levels, count
+	}
+	crest := conveyorGradeRun(frame, way[0], way[1]) / 4
+	for i, level := range levels[:count] {
+		if math.Abs(crest-level) <= conveyorMotionEpsilon {
+			break
+		}
+		if crest < level {
+			copy(levels[i+1:], levels[i:count])
+			levels[i] = crest
+			count++
+			break
+		}
+	}
+	return levels, count
 }
 
 // appendRailSegment 职责：按物理跨度等距铺设一个轴段；使用：每个转点恰好一次；边界：精确保留端点与平面的固定轴。

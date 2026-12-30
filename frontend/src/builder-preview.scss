@@ -1,0 +1,47 @@
+// =============== 独立预览的最小基础样式 ===============
+// 不引入盒子的全局样式与两套完整中日韩字体，跟随所在操作系统的中文显示字体。
+:root {
+  color-scheme: dark;
+  --ds-font-ui: 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --ds-font-display: 'Bahnschrift', 'DIN Alternate', var(--ds-font-ui);
+  --ds-font-mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+}
+body {
+  font: 14px / 1.5 var(--ds-font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+p,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+figure,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+}
+* {
+  border: 0 solid currentColor;
+}
+canvas,
+img,
+svg {
+  display: block;
+}
+svg {
+  vertical-align: middle;
+}

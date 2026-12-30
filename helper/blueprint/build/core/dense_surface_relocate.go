@@ -23,9 +23,11 @@ type denseSurfaceRelocation struct {
 	safeAnchors                    []int
 	// orthogonal 职责：沿纬线补偿横向格距并保持正交排向；使用：前三档；边界：变形后必须重新通过全部几何和能力校验。
 	orthogonal bool
-	centerX    float64
-	height     float64
-	halfTurn   bool
+	// parallelScale 在同一选区内固定东西向比例，防止经线在迁移后被剪切。零值保留逐纬线格距补偿。
+	parallelScale float64
+	centerX       float64
+	height        float64
+	halfTurn      bool
 	// meridians 按闭合工艺组分配经线。无分组和对应关系不可靠时，实物与采样点共用全图坐标。
 	meridians *stripMeridians
 }
@@ -86,6 +88,9 @@ func (b *builder) relocatedSurfaceRecords(source *surfaceEncoding, records []blu
 		encoding.areas = append([]blueprint.Area(nil), source.areas...)
 		encoding.plan, encoding.relocation, encoding.anchorCandidates = &plan, move, nil
 		return &encoding, append([]blueprint.Building(nil), records...), nil
+	}
+	if orthogonal && move.shearsMeridian(source, records) {
+		move.parallelScale = move.parallelLongitudeScale()
 	}
 	transformed := append([]blueprint.Building(nil), records...)
 	view := make([]*placed, len(records))
@@ -228,6 +233,7 @@ func (b *builder) relocateDenseSurface(ctx context.Context, req Request, source 
 		target, direction = band.low, 1
 	}
 	var last error
+	// 每组纬度和朝向都单独判断经向剪切，避免较早的斜线投影挤掉后续同轴候选。
 	for attempt := 0; attempt < 5*len(orientations); attempt++ {
 		adjustment, halfTurn := attempt/len(orientations), orientations[attempt%len(orientations)]
 		if ctx.Err() != nil {
@@ -489,6 +495,9 @@ func (b *builder) finalizeDenseRelocationRange(ctx context.Context, req Request,
 		rule, method := "dense-surface-rigid-relocation", "刚体迁移"
 		if encoding.relocation == nil || encoding.relocation.orthogonal {
 			rule, method = "dense-surface-orthogonal", "保持建筑朝向并补偿横向格距"
+			if encoding.relocation != nil && encoding.relocation.parallelScale > 0 {
+				method = "保持建筑朝向和南北线列，按整区统一补偿横向格距"
+			}
 		}
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: rule, Status: "passed", Message: fmt.Sprintf("球面几何从纬圈%d到%d，%s；逐起点复核机器、经槽位修正拉伸的臂盒、分流器完整选择净空、塔距及真实线路；%d个带侧端点的固定offset及完整取货窗口、跨度能力和供电已核验连续起点%d..%d，范围外不承诺可用", nativeSourceAnchor(encoding), anchor, method, len(topology.scopes), safe[0], safe[len(safe)-1])})
 	}

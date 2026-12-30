@@ -21,7 +21,7 @@ import {
 import {type DropdownOption, useMessage} from 'naive-ui'
 import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
-import {consumeLibraryRequest} from '../services/dysonSphere/blueprint-navigation'
+import {consumeLibraryRequest, requestBlueprintBuilderLibraryItem} from '../services/dysonSphere/blueprint-navigation'
 import {contract, environment, type r2modman} from '../../../wailsjs/go/models'
 import {subscribeWailsFileDrop} from '../../services/wails-file-drop'
 import SpherePreviewPanel from '../../components/dysonSphere/blueprint/sphere-preview-panel.vue'
@@ -610,6 +610,9 @@ watch(currentBlueprintParentId, () => {
 const contextMenu = useEnvironmentContextMenu(env, dialogs, installed, openModSync, {
   enterSelection: enterSelectionMode,
   canEnterSelection: (tab) => selectableIdsForTab(tab).length > 0,
+}, {
+  openInBuilder: (blueprint) => openBlueprintInBuilder(blueprint),
+  openInGenerator: (blueprint) => openBlueprintInGenerator(blueprint),
 })
 const {menu: envContextMenu, options: envContextMenuOptions} = contextMenu
 
@@ -1260,11 +1263,29 @@ const refreshCurrentView = async (initial: boolean): Promise<void> => {
   if (initial && isCurrent() && activeTab.value === 'blueprints') await env.loadBlueprints()
 }
 
-const openBlueprintInGenerator = (): void => {
-  const itemId = selectedBlueprintDetail.value?.item.id
-  if (!itemId) return
+const openBlueprintInGenerator = (target?: environment.EnvironmentBlueprintItem): void => {
+  const item = target ?? selectedBlueprintDetail.value?.item
+  if (!item?.id || item.blueprintKind === 'sphere') return
   env.closeBlueprintDetail()
-  void router.push({path: '/dysonSphere/blueprint-generator', query: {itemId}})
+  void router.push({path: '/dysonSphere/blueprint-generator', query: {itemId: item.id}})
+}
+
+// 将本机资源库中的地面工厂蓝图交接给「蓝图建造」打开编辑；仅传递短标识，保留来源目录信息。
+const openBlueprintInBuilder = (target?: environment.EnvironmentBlueprintItem): void => {
+  const item = target ?? selectedBlueprintDetail.value?.item
+  if (!item?.id) return
+  if (item.blueprintKind === 'sphere') {
+    message.warning('戴森球球壳蓝图暂不支持在蓝图建造中打开')
+    return
+  }
+  env.closeBlueprintDetail()
+  requestBlueprintBuilderLibraryItem({
+    itemId: item.id,
+    name: item.name,
+    parentId: item.parentId,
+    source: 'environment',
+  })
+  void router.push('/dysonSphere/blueprint-builder')
 }
 const acceptLibraryNavigation = (): void => {
   const tab = consumeLibraryRequest()
@@ -2320,8 +2341,17 @@ watch(activeTab, (tab) => {
         <n-button
           v-if="selectedBlueprintDetail && !isSphereBlueprintDetail"
           size="tiny"
+          type="primary"
           secondary
-          @click="openBlueprintInGenerator"
+          @click="openBlueprintInBuilder()"
+        >
+          在蓝图建造中打开
+        </n-button>
+        <n-button
+          v-if="selectedBlueprintDetail && !isSphereBlueprintDetail"
+          size="tiny"
+          secondary
+          @click="openBlueprintInGenerator()"
         >
           在生成器中打开
         </n-button>

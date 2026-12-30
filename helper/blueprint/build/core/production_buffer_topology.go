@@ -46,8 +46,8 @@ func (b *builder) buildBoxSideBuffer(buffer *productionBuffer) error {
 	return nil
 }
 
-// buildTankBufferGatePort 职责：为紧凑液体缓存的分流器建立可留出球面缩放余量的短接头；使用：两个旁路门的进出槽；边界：保留第三个离壳带头、实际槽位和流向，普通缓存沿用原接头。
-func (b *builder) buildTankBufferGatePort(gate *placed, slot int8, input bool) ([]*placed, error) {
+// buildBufferGatePort 职责：为紧凑缓存的分流器建立可留出球面缩放余量的短接头；使用：叠箱及储液罐的进出槽；边界：保留第三个离壳带头、实际槽位和流向，普通缓存沿用原接头。
+func (b *builder) buildBufferGatePort(gate *placed, slot int8, input bool) ([]*placed, error) {
 	path, err := b.buildRecyclePort(gate, slot, input)
 	if err != nil || !b.compactBufferLayout() {
 		return path, err
@@ -75,27 +75,27 @@ func (b *builder) buildTankSideBuffer(buffer *productionBuffer) error {
 	}
 	second := b.recycleGate(-gap, 0, 0, buffer.item)
 	buffer.gates = []*placed{first, second}
-	input, err := b.buildTankBufferGatePort(first, 0, true)
+	input, err := b.buildBufferGatePort(first, 0, true)
 	if err != nil {
 		return err
 	}
-	straight, err := b.buildTankBufferGatePort(first, 2, false)
+	straight, err := b.buildBufferGatePort(first, 2, false)
 	if err != nil {
 		return err
 	}
-	overflow, err := b.buildTankBufferGatePort(first, 3, false)
+	overflow, err := b.buildBufferGatePort(first, 3, false)
 	if err != nil {
 		return err
 	}
-	merge, err := b.buildTankBufferGatePort(second, 0, true)
+	merge, err := b.buildBufferGatePort(second, 0, true)
 	if err != nil {
 		return err
 	}
-	output, err := b.buildTankBufferGatePort(second, 2, false)
+	output, err := b.buildBufferGatePort(second, 2, false)
 	if err != nil {
 		return err
 	}
-	returned, err := b.buildTankBufferGatePort(second, 3, true)
+	returned, err := b.buildBufferGatePort(second, 3, true)
 	if err != nil {
 		return err
 	}

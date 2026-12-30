@@ -76,7 +76,7 @@ func (b *builder) attachDensePairedOutputs(row *transportRow, belts []*placed, r
 	if trunk.a.y < row.line.machines[0].a.y {
 		direction = -1
 	}
-	capacity := inserterCapacityPerMinute(b.setting.InserterLv, 1)
+	capacity := b.equatorialTransportLimit(inserterCapacityPerMinute(b.setting.InserterLv, 1))
 	if !exact.IsPositive(capacity) {
 		return cursor, &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: "双侧过滤缺少所选分拣器已验证能力"}
 	}

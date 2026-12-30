@@ -86,6 +86,9 @@ func (b *builder) alignNativeTankPorts(ctx context.Context, encoding *surfaceEnc
 				target := port.position.Add(port.axes[2].Scale(along))
 				local := nativeSingleAreaPoint(encoding, target, float64(records[node].LocalOffset.X))
 				local.z = float64(records[node].LocalOffset.Z)
+				if step > 0 {
+					local = nativeTankStraightPoint(records[i].LocalOffset, records[node].LocalOffset, proposals[i], local)
+				}
 				if other, exists := proposals[node]; exists && (math.Abs(other.x-local.x) > .02 || math.Abs(other.y-local.y) > .02) {
 					return fmt.Errorf("设施短带%d同时要求不一致的端口校正", records[node].Index)
 				}
@@ -120,4 +123,14 @@ func (b *builder) alignNativeTankPorts(ctx context.Context, encoding *surfaceEnc
 		}
 	}
 	return nil
+}
+
+// nativeTankStraightPoint 职责：将正交的罐侧直带随已对准真实槽位的首节平移。
+// 使用：只处理已通过罐口距离和朝向检查的后两节。边界：不改变沿轴间距、层高或非共轴段。不逐点投影切线，避免在高纬短带上形成折角。
+func nativeTankStraightPoint(first, original blueprint.Point, root, projected vector) vector {
+	dx, dy := float64(original.X)-float64(first.X), float64(original.Y)-float64(first.Y)
+	if dy == 0 && dx*(projected.x-root.x) > 0 || dx == 0 && dy*(projected.y-root.y) > 0 {
+		return vector{x: root.x + dx, y: root.y + dy, z: projected.z}
+	}
+	return projected
 }

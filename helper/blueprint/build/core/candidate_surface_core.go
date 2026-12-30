@@ -43,7 +43,7 @@ type SurfaceCandidateSpec struct {
 type SurfaceSearchOptions struct {
 	// FirstWindowOnly 只发布最先枚举的合法窗口供试装；后继完整搜索仍可使用同一枚举器。
 	FirstWindowOnly bool `json:"firstWindowOnly"`
-	// NativeEdgeFirst 允许赤道环边缘的大型直连厂先在原生窗口内布置机排，以减少平面紧排后重定位造成的碰撞。
+	// NativeEdgeFirst 允许边缘直连厂、多路进料监测的配送厂和并行进料限坡塔厂先在原生窗口内布置机排。
 	NativeEdgeFirst bool `json:"nativeEdgeFirst"`
 	// LargestOffsetFirst 职责：先尝试当前许可内最大的偏移窗口；使用：跨带大厂容量策略；边界：默认false，只重排已有窗口，不增加范围或省略单带验证。
 	LargestOffsetFirst bool `json:"largestOffsetFirst"`
@@ -231,8 +231,17 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 	}
 	if !options.ExpandAdjacent || options.Strategy == "strict" {
 		specs, err := enumerateSurfaceCandidatesAtDepth(ctx, input, options)
-		if err == nil && options.NativeEdgeFirst && options.Strategy == "strict" && input.preferNativeEdgeWindow() {
+		// 监测直段及进料坡道需要真实的纬向格距。先试同一带的一份现有窗口，
+		// 保留原严格投影、普通原生及精确备用组，不覆盖原输入的地域授权。
+		first := err == nil && options.NativeEdgeFirst && options.Strategy == "strict"
+		measured := first && input.request.Mode == 2 && input.preferMeasuredSupplyWindow()
+		station, precise := false, false
+		if first {
+			station, precise = input.stationGradeProbe()
+		}
+		if first && (measured || station || input.preferNativeEdgeWindow()) {
 			native := options
+			native.PreciseFootprint = native.PreciseFootprint || measured || precise
 			native.Strategy, native.ExpandAdjacent, native.IncludeBandFallback = "native", false, false
 			windows, err := enumerateSurfaceCandidatesAtDepth(ctx, input, native)
 			if err != nil {
@@ -270,6 +279,9 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 		}
 		groups = append(groups, values)
 	}
+	if len(groups) > 1 && input.request.Density == densityDense {
+		groups = distinctDenseAdjacentGroups(ctx, input.request.SurfaceLayout, groups)
+	}
 	result := []SurfaceCandidateSpec{}
 	for i := 0; ; i++ {
 		added := false
@@ -289,6 +301,10 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 // preferNativeEdgeWindow 职责：识别足以占用原生窗口的大型赤道环边缘直连厂。使用：单带首轮在真实球面步距上同时落机与供电。边界：仍保留严格投影及完整备用组，不改变建造纬度。
 func (input *PreparedInput) preferNativeEdgeWindow() bool {
 	req := input.request
+	// 限坡余料厂在所选纬带内能容纳机排时，先用真实格距为入口和监测点留坡道。
+	if req.Setting.DisableVerticalBelts && input.bufferedMonitorNeedsRoom() || input.preferIntermediateStackWindow() {
+		return true
+	}
 	if req.Mode != 1 || req.Density != densityDense || req.SurfaceLayout == nil || len(req.search.NativeWindowRows) == 0 {
 		return false
 	}
@@ -410,4 +426,24 @@ func (input *PreparedInput) algorithmContext(ctx context.Context) context.Contex
 		}
 	}
 	return ctx
+}
+
+// preferIntermediateStackWindow 职责：在共享缓存与厂界监测无关时按同一行数预算试用原生格距。
+// 使用：直连单纬带可以容纳机排，但不足以完整摆下预估缓存直段时。边界：保留原窗口及所有扩带授权，不启用额外坡度。
+func (input *PreparedInput) preferIntermediateStackWindow() bool {
+	r := input.request
+	if r.Mode != 1 || r.Density != densityDense || !r.Setting.EnableIntermediateBuffer || r.SurfaceLayout == nil || r.SurfaceLayout.Mode != "explicitTropic" || r.search == nil || r.Plan.MachineCount >= r.search.LargeLayoutThreshold {
+		return false
+	}
+	sel, ok := densityLatitudeSelectionFor(r.SurfaceLayout.LatitudeZone)
+	if !ok || sel.tier < 2 || sel.tier > 3 {
+		return false
+	}
+	band, _, err := densityLatitudeBand(r.SurfaceLayout.LatitudeZone, r.SurfaceLayout.GridSegment)
+	rows, ideal := band.high-band.low+1, denseAdjacentIdealRows(r.Plan.MachineCount)
+	if err != nil || ideal > rows || ideal*3/2 <= rows {
+		return false
+	}
+	shared, _ := input.sharedBufferLoad()
+	return shared
 }

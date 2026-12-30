@@ -29,6 +29,8 @@ func recycleRecipe(id int) bool { return id == 58 || id == 121 }
 type CapacityReport struct {
 	// Feasible 职责：记录给定运输比例下是否有完整可行流。使用：作为其余字段的前提。边界：否仅表示未确认。
 	Feasible bool
+	// LocalStockSlots 职责：记录本次余量证明覆盖的同塔仓储槽数。使用：区分实物闭环与机队配送。边界：没有有效解时为零。
+	LocalStockSlots int
 	// SplitLines 职责：不同机组需按不同负荷运行的工序数。使用：区分均匀与非均匀的分配样例。边界：同工序多物料算一次。
 	SplitLines int
 	// Production 职责：记录示例工序索引。使用：界面显示时加一。边界：仅在存在非均匀分配时有效。

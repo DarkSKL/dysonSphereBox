@@ -129,6 +129,9 @@ func (b *builder) buildFlySupplyCells(ctx context.Context, units []denseSpatialU
 			}
 		}
 	}
+	if distributorRailsActive(ctx) {
+		return b.buildDistributorRails(ctx, units)
+	}
 	predecessor := make(map[*placed]*placed)
 	incoming, outgoing := make(map[*placed]int), make(map[*placed]int)
 	feeds := make(map[*placed][]*transportRoute)

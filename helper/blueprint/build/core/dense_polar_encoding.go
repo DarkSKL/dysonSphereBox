@@ -34,8 +34,8 @@ func (b *builder) preparePolarRootEncoding(ctx context.Context, layout *SurfaceL
 		b.polarFrame.height = last + 1
 		b.polarFrame.flipHemisphere = false
 	}
-	minimum, _ := bounds(b.all)
-	if rows := int(math.Floor(minimum.y)); rows > 0 {
+	minimum, maximum := bounds(b.all)
+	if rows := b.polarRootEnvelopeRows(minimum.y, maximum.y, bands[0].low, layout.ExpandAdjacent); rows != 0 {
 		// 起点必须贴合真实实体包络；不能留下空纬行来假装贴近所选边界。
 		shift(b.all, 0, -float64(rows), 0)
 		b.polarFrame.start += rows
@@ -102,6 +102,29 @@ func (b *builder) preparePolarRootEncoding(ctx context.Context, layout *SurfaceL
 	encoding.plan.Bands[0].BuildingCount = len(b.all)
 	b.nativeLatitudeScaled = true
 	return encoding, ctx.Err()
+}
+
+// polarRootEnvelopeRows 职责：以实体占地的南界定位主区原点，不改变实体实际纬度。
+// 使用：正值去掉空白行。扩带已授权且仍在同一原生纬带内时，容纳中心在线内、占地越过起点不足一格的设施。
+// 边界：拒绝用平移掩盖实体端点越线或突破允许纬度。最终仍复核整厂包络与实际球面碰撞。
+func (b *builder) polarRootEnvelopeRows(low, high float64, allowedLow int, expanded bool) int {
+	if low >= 0 {
+		return int(math.Floor(low))
+	}
+	start := b.polarFrame.start
+	if !expanded || low <= -1 || start <= allowedLow || longitudeSegmentCount(start-1, 200) != longitudeSegmentCount(start, 200) {
+		return 0
+	}
+	low, _ = normalizeDenseLatitudeRoundoff(b.all, low, high)
+	if low >= 0 {
+		return 0
+	}
+	for _, p := range b.all {
+		if p.a.y < 0 || p.b.y < 0 {
+			return 0
+		}
+	}
+	return -1
 }
 
 // rotatePolarRecycleRows 职责：同步半周旋转后回流机排的局部方向；使用：原生编码翻转半球时。

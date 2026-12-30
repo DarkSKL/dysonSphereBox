@@ -1,5 +1,6 @@
 import { MeshoptSimplifier } from 'three/examples/jsm/libs/meshopt_simplifier.module.js';
 import type { DetailRequest, DetailResult } from './model-detail';
+import { occlusion, type OcclusionRequest } from './model-occlusion';
 
 /** 按材质单独减面，UV 参与误差计算。保留小部件，简化失败或收益过小时沿用原始索引。 */
 async function simplify({id, indices, positions, uv, groups}: DetailRequest): Promise<DetailResult> {
@@ -25,9 +26,10 @@ async function simplify({id, indices, positions, uv, groups}: DetailRequest): Pr
   return {id, indices: output.slice(0, offset), groups: distant};
 }
 
-self.onmessage = async ({data}: MessageEvent<DetailRequest>) => {
+self.onmessage = async ({data}: MessageEvent<DetailRequest | OcclusionRequest>) => {
   try {
-    self.postMessage(await simplify(data));
+    if ('normals' in data) self.postMessage({id: data.id, cavity: occlusion(data)});
+    else self.postMessage(await simplify(data));
   } catch {
     self.postMessage({id: data.id});
   }

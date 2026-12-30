@@ -1,18 +1,29 @@
 package build
 
-import "DysonSphereBox/utils/exact"
-
-import "DysonSphereBox/helper/blueprint"
-
 // 文件职责：创建可独立选址的配送箱、配送器、并联臂和最短实体尾带。
 // 使用：超密度配送装配；边界：所需臂数由真实计划流量和所选等级决定，机器侧尚未接线时不能单独发布。
 
+import (
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
+)
+
 // makeDenseFlyFacility 职责：创建真实独立设施集合；使用：全场占位前；边界：不附加固定长度机器接驳长尾。
 func (b *builder) makeDenseFlyFacility(port flyIndependentPort, rate materialRate) (*flyTransportEndpoint, []*placed, []*placed, error) {
+	return b.makeDenseFlyFace(port, rate, false)
+}
+
+// makeDenseFlyFace 职责：根据双侧计划选择原型侧槽顺序。使用：同一真实库存两个接口分别装配。边界：只有双轨闭合组保留装配余量并改变起始端，原方案沿用原槽。
+func (b *builder) makeDenseFlyFace(port flyIndependentPort, rate materialRate, opposite bool) (*flyTransportEndpoint, []*placed, []*placed, error) {
 	begin := len(b.all)
 	planningRate := rate
 	if b.nativeCapacityReserve {
 		planningRate = exact.Mul(planningRate, exact.MustQuo(inserterCapacityPerMinute(b.setting.InserterLv, 1), inserterCapacityPerMinute(b.setting.InserterLv, 3)))
+	}
+	rails := distributorRailsActive(b.generationCtx)
+	if rails {
+		// 与拆排共用 95% 运力目标，避免总箱臂容量有余但实际创建的单臂正好满载。
+		planningRate = exact.Mul(planningRate, exact.Frac(reserveDenominator, reserveNumerator))
 	}
 	storage, err := planFlyStorageArms(planningRate, b.setting.InserterLv)
 	if err != nil {
@@ -20,6 +31,9 @@ func (b *builder) makeDenseFlyFacility(port flyIndependentPort, rate materialRat
 	}
 	if exact.Cmp(rate, exact.Mul(exact.Int(int64(len(storage.slots))), inserterCapacityPerMinute(b.setting.InserterLv, storage.reach))) > 0 {
 		return nil, nil, nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "密铺配送箱的真实并联臂能力不足，应继续拆分机器行"}
+	}
+	if rails {
+		storage.slots = distributorRailSlots(len(storage.slots), port.input, opposite)
 	}
 	box := b.make(2101, 2, 0, 0)
 	box.record.Yaw, box.record.Yaw2 = 0, 0

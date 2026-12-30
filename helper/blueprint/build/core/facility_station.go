@@ -22,12 +22,17 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 	if b.flowGraph == nil || b.logistics == nil {
 		return &blueprint.Error{Code: "GEN_E_FLOW", Message: "物流塔诊断缺少规范流图"}
 	}
-	if err := validateStationPorts(ctx, records, b.warperStock); err != nil {
+	pending := stationStockPorts{}
+	if err := validateStationPortRecords(ctx, records, b.warperStock, pending); err != nil {
 		return err
 	}
 	indices := make(map[*placed]int, len(b.all))
 	for i, p := range b.all {
 		indices[p] = i
+	}
+	local, err := b.proveStationStock(indices, records, pending)
+	if err != nil {
+		return err
 	}
 	packed, err := b.verifyStackFieldLinks(records, indices)
 	if err != nil {
@@ -57,7 +62,7 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 		if link.item <= 0 || link.slot < 0 || link.slot >= 12 || !exact.IsPositive(link.rate) && !(link.sprayRecycle != nil && exact.Sign(link.rate) == 0) {
 			return &blueprint.Error{Code: "GEN_E_STATION_PORT", Message: fmt.Sprintf("产线 %d 的物流塔路线物品 %d、端口 %d 或计划流量 %.9g/min 无效", link.owner, link.item, link.slot, exact.Float64(link.rate))}
 		}
-		if err := validateStationLink(link, indices, records); err != nil {
+		if err := validateStationLinkRole(link, indices, records, local[link]); err != nil {
 			return err
 		}
 		if link.sprayRecycle != nil {
@@ -89,6 +94,10 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 		sourceProduction := nodeKinds[edge.SourceNodeID] == "production"
 		targetProduction := nodeKinds[edge.TargetNodeID] == "production"
 		sources, targets := findStationLinks(edge, linksByNode, true), findStationLinks(edge, linksByNode, false)
+		sources, err = local.match(sources, targets)
+		if err != nil {
+			return err
+		}
 		if sourceProduction && len(sources) == 0 {
 			return stationEdgeError(edge, "生产供给边没有对应的物品供货塔槽（副产物不得漏出）")
 		}
@@ -122,6 +131,9 @@ func (b *builder) validateStationTransport(ctx context.Context, records []bluepr
 		return err
 	}
 	b.stationLeftoverCheck()
+	if len(local) > 0 {
+		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "station-local-stock", Status: "passed", Message: fmt.Sprintf("%d 条仓储带在同一座行星内物流站完成交接。进出带计划量相等，未计入初始库存或塔间配送。", len(local))})
+	}
 	if len(packed) > 0 {
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "station-stack-fields", Status: "passed", Message: fmt.Sprintf("%d个专用塔口的多列纯料带以真实科技场景、实际带级和逐机毛流证明货包容量。机出、供剂、其它塔口不借用额度", len(packed))})
 	}
@@ -324,6 +336,11 @@ func stationLinkBuildingIndices(links []*stationTransportLink, indices map[*plac
 
 // validateStationLink 核对塔槽方向、物品槽、末端带指针与全程有向带链。
 func validateStationLink(link *stationTransportLink, indices map[*placed]int, records []blueprint.Building) error {
+	return validateStationLinkRole(link, indices, records, false)
+}
+
+// validateStationLinkRole 职责：共用实际端口、物品和有向带链证明。使用：仓储取料另需同塔守恒证明。边界：普通需求槽、喷涂槽和仓储槽不得混用。
+func validateStationLinkRole(link *stationTransportLink, indices map[*placed]int, records []blueprint.Building, local bool) error {
 	towerIndex, towerExists := indices[link.tower]
 	beltIndex, beltExists := indices[link.belt]
 	if !towerExists || !beltExists {
@@ -353,6 +370,9 @@ func validateStationLink(link *stationTransportLink, indices map[*placed]int, re
 	}
 	itemSlot := int(tower.Parameters[base+1])
 	role := int32(2)
+	if local {
+		role = 0
+	}
 	if link.sprayRecycle != nil {
 		role = 1
 	}

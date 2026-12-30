@@ -150,6 +150,10 @@ func (t *toolset) PreparePacking(ctx context.Context, step *workflow.StepContext
 	var specs []packingSpecArgs
 	switch choice.Family {
 	case "connected":
+		// 同轴通道、赤道行阵和独立分区使用各自的定型排布，通用短带或机排交换不适用。
+		if choice.Connected.DirectRails || choice.Connected.EquatorialRows || choice.Connected.IndependentCells > 0 {
+			break
+		}
 		base, err := workflow.Read(step, t.keys.connected)
 		if err != nil {
 			return err
@@ -192,6 +196,11 @@ func (t *toolset) PreparePacking(ctx context.Context, step *workflow.StepContext
 			specs = append(specs, packingSpecArgs{Specification: packingSpec{Family: choice.Family, Index: index, Options: options}})
 		}
 	case "distributor":
+		// 每个进出料箱已按真实机排直连。两个带端均是相邻格，无空余接口可重新指派，
+		// 拆开后重做全场接线会失去端点的相邻约束。
+		if choice.Distributor.ClosedDistributorRails() {
+			break
+		}
 		base, err := workflow.Read(step, t.keys.distributor)
 		if err != nil {
 			return err
@@ -215,6 +224,7 @@ func (t *toolset) PreparePacking(ctx context.Context, step *workflow.StepContext
 					variants = append(variants, variant)
 				}
 			}
+			variants = choice.Distributor.PrioritizeBoxRefinements(variants)
 		} else {
 			variants = core.DistributorProductionPackingVariants(input, &choice.Distributor, base)
 		}

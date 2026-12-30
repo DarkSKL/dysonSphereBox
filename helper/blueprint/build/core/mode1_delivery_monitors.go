@@ -24,6 +24,7 @@ func (b *builder) completeMode1DeliveryMonitors(ctx context.Context, footprint *
 	if p == nil || !b.setting.EnableFlowMonitor {
 		return nil
 	}
+	var probe flowMonitorProbe
 	for _, group := range p.groups {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -36,7 +37,7 @@ func (b *builder) completeMode1DeliveryMonitors(ctx context.Context, footprint *
 		}
 		selected := false
 		for _, host := range []*placed{group.end, group.head} {
-			if !b.flowMonitorNodeClear(host) {
+			if !probe.clear(b, host, b.all) {
 				continue
 			}
 			begin := len(b.all)

@@ -1907,6 +1907,7 @@ func cloneMaterialRate(v materialRate) materialRate {
 
 // cloneProductionLine 职责：独立复制工作视图与精确事实。使用：冻结候选。边界：同一视图内可复用已复制的只读事实。
 func (c *finalizationCloner) cloneProductionLine(v productionLine) productionLine {
+	v.expectedMachineShare = c.cloneRate(v.expectedMachineShare)
 	v.Production = c.quantProduction(v.Production)
 	if v.facts != nil {
 		if existing, ok := c.pointers[v.facts]; ok {

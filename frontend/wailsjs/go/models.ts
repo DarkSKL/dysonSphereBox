@@ -1492,6 +1492,7 @@ export namespace build {
 	    candidateConcurrency?: number;
 	    previewProtocolVersion?: number;
 	    emitPreviewDeltas?: boolean;
+	    previewSnapshotsOnly?: boolean;
 	    taskId?: string;
 	    emitBlueprintProgress?: boolean;
 	    collectPerformance?: boolean;
@@ -1511,6 +1512,7 @@ export namespace build {
 	        this.candidateConcurrency = source["candidateConcurrency"];
 	        this.previewProtocolVersion = source["previewProtocolVersion"];
 	        this.emitPreviewDeltas = source["emitPreviewDeltas"];
+	        this.previewSnapshotsOnly = source["previewSnapshotsOnly"];
 	        this.taskId = source["taskId"];
 	        this.emitBlueprintProgress = source["emitBlueprintProgress"];
 	        this.collectPerformance = source["collectPerformance"];
@@ -5546,6 +5548,22 @@ export namespace exact {
 
 export namespace factorycontract {
 	
+	export class BlueprintSyncTarget {
+	    token: string;
+	    path: string;
+	    original: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BlueprintSyncTarget(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.token = source["token"];
+	        this.path = source["path"];
+	        this.original = source["original"];
+	    }
+	}
 	export class ChunkRequest {
 	    token: string;
 	    offset: number;

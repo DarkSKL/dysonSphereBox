@@ -14,23 +14,37 @@ func partitionEdge(edge quant.FlowEdge, copies int) (quant.FlowEdge, error) {
 	if copies <= 0 {
 		return quant.FlowEdge{}, fmt.Errorf("物料分区数量必须为正")
 	}
+	return scalePartitionEdge(edge, exact.Frac(1, int64(copies)))
+}
+
+// scalePartitionEdge 职责：按指定比例缩放规范物料量，保留端点和边身份。使用：各生产区独立副本。边界：不改写全厂精确边。
+func scalePartitionEdge(edge quant.FlowEdge, share materialRate) (quant.FlowEdge, error) {
+	if !exact.IsPositive(share) || exact.Cmp(share, exact.Int(1)) > 0 {
+		return quant.FlowEdge{}, fmt.Errorf("分区边份额超出全图")
+	}
 	rate, err := quant.FlowEdgeExactRate(edge)
 	if err != nil {
 		return quant.FlowEdge{}, err
 	}
-	edge.Exact, edge.RatePerMinute, err = quant.ToExactNumberChecked(exact.MustQuo(rate, exact.Int(int64(copies))))
+	edge.Exact, edge.RatePerMinute, err = quant.ToExactNumberChecked(exact.Mul(rate, share))
 	return edge, err
 }
 
 // singleMachineLine 职责：按本机执行份额重新建立完整产能事实。使用：不等负荷商城单元。边界：独立验证满负荷上限，绝不借用整线 DTO 作本机能力。
 func singleMachineLine(dataset *quant.Dataset, line productionLine, share materialRate) (productionLine, error) {
+	return partitionProductionLine(dataset, line, share, 1)
+}
+
+// partitionProductionLine 职责：依照精确执行份额和整数设备数重算局部工况。
+// 使用：单机商城和重复直连分区共用。边界：全部输入输出、取整余量和功率一起重算，重新校验产能事实。
+func partitionProductionLine(dataset *quant.Dataset, line productionLine, share materialRate, count int) (productionLine, error) {
 	f := line.facts
 	m := exact.Mul(f.ExactMachineCount, share)
-	if !exact.IsPositive(m) || exact.Cmp(m, exact.One()) > 0 {
-		return productionLine{}, machineMaterialFlowError(line.RecipeID, "单机份额超出满负荷")
+	if !exact.IsPositive(m) || count < 1 || count > line.MachineCount || exact.Cmp(m, exact.Int(int64(count))) > 0 {
+		return productionLine{}, machineMaterialFlowError(line.RecipeID, "生产份额超出配置机器的满负荷")
 	}
 	p := line.Production
-	p.MachineCount, p.Capacity = 1, nil
+	p.MachineCount, p.Capacity = count, nil
 	var err error
 	p.OutputExact, p.OutputCount, err = quant.ToExactNumberChecked(exact.Mul(f.OutputPerMinute, share))
 	if err != nil {
@@ -40,7 +54,7 @@ func singleMachineLine(dataset *quant.Dataset, line productionLine, share materi
 	if err != nil {
 		return productionLine{}, err
 	}
-	p.RoundingMarginExact, p.RoundingMargin, err = quant.ToExactNumberChecked(exact.Sub(exact.One(), m))
+	p.RoundingMarginExact, p.RoundingMargin, err = quant.ToExactNumberChecked(exact.Sub(exact.Int(int64(count)), m))
 	if err != nil {
 		return productionLine{}, err
 	}

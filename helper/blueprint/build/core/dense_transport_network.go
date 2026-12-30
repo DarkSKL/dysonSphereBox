@@ -149,8 +149,13 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 	street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan)
 	byItem := map[int][]demand{}
 	capacity := b.logistics.beltCapacity
+	shortLimit := 0
+	if b.policy.connectedRows.shortExternalChains {
+		shortLimit = coproductChainLimit(rows, capacity)
+	}
 	var headroom materialRate
-	if !wideband && preferDirectLayoutMargin(b.policy, b.setting) {
+	// 普通单塔有余口、或已按跨塔负荷均衡分组时，合流也采用同一条余量线。
+	if !wideband && (preferDirectLayoutMargin(b.policy, b.setting) || (b.stationPressure && sharedStationInputs) || b.reserveStationInputCapacity(sharedStationInputs, rows) || hasCoproductAssignments(rows)) {
 		headroom = directReserveCapacity(capacity)
 	}
 	for order, row := range rows {
@@ -175,6 +180,11 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 				continue
 			}
 			for _, route := range flows {
+				// 同一额定出货行已整分给单一消费工序，重新共轨会恢复原来的跨工序竞争。
+				if route.from != nil && route.from.committedItem == item {
+					valid = false
+					break
+				}
 				if external {
 					if b.policy.mode != 1 && !sharedStationInputs || route.from != nil || route.edge.FlowKind != "external-input" || b.policy.mode != 1 && productionSprayItem(row.info) != 0 && !stationHubCoated(ctx) {
 						valid = false
@@ -217,7 +227,9 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 		}
 	}
 	plan := &denseMaterialNetworkPlan{canonical: append([]*transportRoute{}, b.transportRoutes...), bindings: map[*transportRoute]denseMaterialNetworkBinding{}, members: map[*transportRoute][]*transportRoute{}, originalOutputs: map[*transportRow][]*transportRoute{}, physicalOutputs: map[*transportRow][]*transportRoute{}}
-	if b.policy.mode == 1 && !serialSupply {
+	// 独立厂区和整排外供保留各自原料入口，不再把相邻机排切成竞争同一入口的分片。
+	whole, _ := ctx.Value(wholeInputRowsKey{}).(bool)
+	if b.policy.mode == 1 && !serialSupply && !whole && b.independentCells == 0 && !b.monitorWholeInputs(rows) {
 		if err := b.planDenseInputSlices(plan, rows, incoming); err != nil {
 			return err
 		}
@@ -253,6 +265,9 @@ func (b *builder) planDenseMaterialNetworks(ctx context.Context, rows []*transpo
 			}
 			if chosen[0].external {
 				maximumGroup = 32
+				if shortLimit > 0 {
+					maximumGroup = shortLimit
+				}
 			}
 			fillSpan, _ := ctx.Value(denseSpatialHolesKey{}).(float64)
 			shortConsumer := fillSpan > 0 && !chosen[0].external && !referenceLowRecipe(chosen[0].row.info, chosen[0].row.recipe)
@@ -385,4 +400,19 @@ func (b *builder) denseMaterialNetworkRoutes() []*transportRoute {
 		return nil
 	}
 	return b.denseMaterialNetworks.joins
+}
+
+// monitorWholeInputs 职责：多工序监测的就近入口直接绑定到消费行，避免同一分流头被多个入口复用。
+// 使用：原料网络探针和实装用同一条件。边界：集中入口保留切片回退，机排独立走带时仍需保留监测头。
+func (b *builder) monitorWholeInputs(rows []*transportRow) bool {
+	if !b.setting.EnableFlowMonitor || b.setting.EnableIntermediateBuffer || b.setting.UseMixed || b.connectedLegacyInputs ||
+		b.policy == nil || len(rows) < 2 {
+		return false
+	}
+	for _, r := range rows[1:] {
+		if r.owner != rows[0].owner {
+			return true
+		}
+	}
+	return false
 }

@@ -51,6 +51,9 @@ func (v *ResultTransportUpgrade) addTransportCapacity(ctx context.Context, input
 					sealed.Message = "按原计划各口流量，单层运输在额定容量内可行，未确认能留出 5% 余量。可提高带爪档位后重试。"
 				}
 			}
+			if assessment.Feasible && assessment.LocalStockSlots > 0 {
+				sealed.Message += fmt.Sprintf(" 其中 %d 个同塔仓储槽仅按实体进出带的等量交接核算，未计入初始库存或跨塔供给。", assessment.LocalStockSlots)
+			}
 			if assessment.Feasible && assessment.SplitLines > 0 {
 				sealed.Message += fmt.Sprintf(" 这组分流中有 %d 条产线的机组负荷不同。先检查产线 #%d 的建筑 #%d 和 #%d，预计分别使用约 %.1f%% 和 %.1f%% 的产能。", assessment.SplitLines, assessment.Production+1, assessment.Light, assessment.Heavy, assessment.Minimum*100, assessment.Maximum*100)
 			}

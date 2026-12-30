@@ -55,7 +55,7 @@ func stationTrialOrder(specs []core.StationCandidateSpec, limited bool) []statio
 	}
 	sets := make([]stationTrialSet, 0, len(found))
 	var deferred []stationTrialSet
-	for _, kind := range []string{"fixed", "periodic", "foundry-overflow", "mall", "mall-alternate", "collider", "refinery-cells", "refinery", "regional-priority", "native-output-ratios", "terminal-supply-shares", "coproduct-overflow", "terminal-seams", "production-street", "whole-row-supply", "priority", "general"} {
+	for _, kind := range []string{"recovery-skyline", "fixed", "periodic", "foundry-overflow", "mall", "mall-alternate", "collider", "refinery-cells", "refinery", "regional-priority", "native-output-ratios", "terminal-supply-shares", "coproduct-overflow", "terminal-seams", "production-street", "whole-row-supply", "priority", "general"} {
 		if found[kind] {
 			window := "settled"
 			if kind == "mall" || kind == "priority" || kind == "native-output-ratios" {

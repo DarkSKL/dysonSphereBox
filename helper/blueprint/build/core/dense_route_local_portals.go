@@ -78,8 +78,21 @@ func denseLocalPortalKeyLess(a, b denseLocalPortalKey) bool {
 }
 
 // denseLocalPortalOffsets 职责：给半格格点提供固定邻接；使用：两端同一局部图；边界：整格轴步也必须逐段通过原2.15米和自距检查。
-func denseLocalPortalOffsets() []denseLocalPortalCell {
-	out := []denseLocalPortalCell{}
+func denseLocalPortalOffsets(limited bool) []denseLocalPortalCell {
+	out := make([]denseLocalPortalCell, 0, 56)
+	// 限坡主路以半层为单位。原地升降和横向半格升半层都无法通过坡度检查，
+	// 改为每半层同时推进一格或一格半，再逐边核实球面长度、净空和占位。
+	if limited {
+		for step := 1; step <= 8; step++ {
+			out = append(out, denseLocalPortalCell{0, -step, 0}, denseLocalPortalCell{0, step, 0}, denseLocalPortalCell{-step, 0, 0}, denseLocalPortalCell{step, 0, 0})
+			if step == 2 || step == 3 {
+				for _, z := range [...]int{1, -1} {
+					out = append(out, denseLocalPortalCell{0, -step, z}, denseLocalPortalCell{0, step, z}, denseLocalPortalCell{-step, 0, z}, denseLocalPortalCell{step, 0, z})
+				}
+			}
+		}
+		return out
+	}
 	// 局部箱直径至多八个半格；由同一world和原guard筛去过短或超过2.15m的轴步，不能把固定半格等同真实最小带距。
 	for step := 1; step <= 8; step++ {
 		out = append(out, denseLocalPortalCell{0, 0, step}, denseLocalPortalCell{0, -step, 0}, denseLocalPortalCell{0, step, 0}, denseLocalPortalCell{-step, 0, 0}, denseLocalPortalCell{step, 0, 0}, denseLocalPortalCell{0, 0, -step})
@@ -109,7 +122,8 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 	base := denseLocalPortalState{key: denseLocalPortalKey{count: 1}}
 	base.key.points[0] = endpoint.a
 	origin := base.key.points[base.key.count-1]
-	offsets := denseLocalPortalOffsets()
+	offsets := denseLocalPortalOffsets(env.disableVerticalBelts)
+	alignment := planDenseLocalAlignment(origin, env.disableVerticalBelts)
 	frontier := make([]denseLocalPortalState, 1, denseLocalPortalFrontier)
 	frontier[0] = base
 	expanded := map[[denseLocalPortalNodes]uint32]bool{}
@@ -195,6 +209,10 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 		if last == p || conveyorSkew(last, p) > 0 {
 			return 0
 		}
+		// 上下层同轴折返会挡住自身通道，不能作为爬坡捷径。
+		if env.disableVerticalBelts && len(path) > 1 && gradeJoinReturns(path[len(path)-2], last, p) {
+			return 0
+		}
 		id, known := pointIDs[p]
 		if !known {
 			if env.densePortalNodeClear(p, source, target) {
@@ -251,11 +269,19 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 			stats.Expanded++
 			visits[s.cell]++
 			last := s.key.points[s.key.count-1]
-			if s.key.count > base.key.count && denseIntegerNode(last) {
+			if s.key.count > base.key.count && env.routeGridPoint(last) {
 				keep(s)
 			}
-			if s.key.count < denseLocalPortalNodes {
-				for z := math.Floor(last.z); z <= min(float64(transportMaxHeight), math.Ceil(last.z)+1); z++ {
+			if alignment != nil {
+				alignment.offer(&s, clear, extend, keep)
+			} else if s.key.count < denseLocalPortalNodes {
+				// 接回主路时同样允许半层。只增加受限线路的对齐点，不扩大局部状态或试探预算。
+				step, lower := 1., math.Floor(last.z)
+				if env.disableVerticalBelts {
+					step = .5
+					lower = max(0., math.Ceil(2*last.z-1)*.5)
+				}
+				for z := lower; z <= min(float64(transportMaxHeight), math.Ceil(last.z)+1); z += step {
 					for dx := -1.; dx <= 1; dx++ {
 						for dy := -1.; dy <= 1; dy++ {
 							if generationCancelled(done) {
@@ -270,6 +296,10 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 					}
 				}
 			}
+		}
+		// 双轴对齐只取首个有真实接入点的整层前沿，避免为消除相位误差再追加绕行。
+		if alignment != nil && len(selected) > 0 {
+			break
 		}
 		for _, d := range offsets {
 			for _, s := range frontier {

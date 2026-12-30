@@ -10,7 +10,9 @@ let appVersionPromise: Promise<void> | null = null
 export const useAppVersion = () => {
   const loadAppVersion = async (): Promise<void> => {
     if (!appVersionPromise) {
-      appVersionPromise = GetAppVersion()
+      // 浏览器预览缺少桌面桥时会同步抛错，沿用下方的版本兜底。
+      appVersionPromise = Promise.resolve()
+        .then(() => GetAppVersion())
         .then((version) => {
           appVersion.value = version || '0.0.0-dev'
         })

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
@@ -16,6 +17,8 @@ import (
 
 // transportRow 职责：保存一组机器与其明确物料端口；使用：流量分配和装配；边界：同一量化产线可以拆行但不复制机器。
 type transportRow struct {
+	// committedItem 职责：标记已按整机交给独立消费工序的产物。使用：阻止后续共轨重新混合。边界：不影响该行输入及其他产物。
+	committedItem int
 	terminalShare *terminalShareFactory
 	terminalTrunk *transportRoute
 	nativeRatio   bool
@@ -119,6 +122,9 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 	if plan, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok {
 		wide, wideband = widebandRailsPlan{regions: plan.regions, rowLimit: b.setting.MaxMachineInALine}, true
 	}
+	// 多工序仅对大厂启用联动分排，避免把小型装配扩展为多个接驳区。
+	linkedPressure := len(req.productions) == 1 || req.search != nil && req.Plan.MachineCount >= req.search.LargeLayoutThreshold
+	b.stationPressure = linkedPressure && !wideband && (req.Mode == 3 || req.Mode == 4) && !usesStationProcessCells(ctx) && b.stationRequiresMultipleTowers(req.productions)
 	verified := b.verifiedRowSource(ctx, req, dataset)
 	for _, owner := range b.flowGraph.ProductionOrder {
 		if ctx.Err() != nil {
@@ -168,12 +174,29 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			}
 			continue
 		}
+		// 先还原分区工况，再由真实带宽和给定行长拆排。全厂平均排长并不是单区的行长上限。
+		if b.independentCells > 1 {
+			var err error
+			p, err = partitionProductionLine(dataset, p, b.independentShare, cellMachineCount(p, b.independentShare))
+			if err != nil {
+				return nil, err
+			}
+		}
 		counts, err := b.connectedCapacityGroups(p, r, rowDensity, capacityFill)
 		if err != nil {
 			return nil, err
 		}
+		if b.stationPressure {
+			counts = b.balanceStationGroups(p, r, counts)
+		}
 		if !capacityFill && !wideband && req.Mode == 1 {
 			counts = b.preferDirectBeltGroups(p, r, counts)
+		}
+		if b.independentCells > 1 {
+			if len(counts) == 0 || slices.Max(counts) < 1 {
+				return nil, independentCellError("生产行无法分配到独立厂区")
+			}
+			counts = independentGroupCounts(p.MachineCount, slices.Max(counts), b.equalOutputDestinations(owner))
 		}
 		capacityGroups := counts
 		if wideband {
@@ -298,6 +321,14 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			if err != nil {
 				return nil, err
 			}
+		}
+	}
+	// 在原有容量和整行策略之后辨别物料竞争，不改变专用产线、既有工序分区或优先路线。
+	if b.independentCells == 0 && !usesStationProcessCells(ctx) && !wideband && len(priority) == 0 && supply == nil &&
+		ctx.Value(quadrantPlanKey{}) == nil && ctx.Value(refineryCellsKey{}) == nil && ctx.Value(casimirLayoutKey{}) == nil {
+		rows, allocations = b.alignConsumerSupply(ctx, req, dataset, rows, allocations)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 	allocations = supply.prioritizeIntakes(rows, allocations, b.flowGraph)

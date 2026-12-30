@@ -109,7 +109,7 @@ export const useBlueprintViewer = (options: UseBlueprintViewerOptions, emit: Use
   watch(themeMode, mode => bridge.setTheme(mode))
 
   // =============== 公开面 ===============
-  // 说明：把桥接方法逐项转发，保证组件 defineExpose 的签名与拆分前完全一致。
+  // 说明：把桥接方法逐项转发，保持组件和桥接的预览事务一致。
   const api: BlueprintViewerBridgeApi = {
     selectBuildings: indices => bridge.selectBuildings(indices),
     focusBuilding: index => bridge.focusBuilding(index),
@@ -117,15 +117,11 @@ export const useBlueprintViewer = (options: UseBlueprintViewerOptions, emit: Use
     captureImage: () => bridge.captureImage(),
     setRenderSettings: (showRealModels, maxInstancesPerModel) => bridge.setRenderSettings(showRealModels, maxInstancesPerModel),
     beginPreview: () => bridge.beginPreview(),
-    applyPreviewDelta: event => bridge.applyPreviewDelta(event),
+    showPreviewScene: scene => bridge.showPreviewScene(scene),
     commitPreview: blueprint => bridge.commitPreview(blueprint),
-    beginPreviewReplay: () => bridge.beginPreviewReplay(),
-    finishPreviewReplay: () => bridge.finishPreviewReplay(),
-    finishPreviewClear: () => bridge.finishPreviewClear(),
     discardPreview: () => bridge.discardPreview(),
     isReady: () => bridge.isReady(),
     getPreviewing: () => bridge.getPreviewing(),
-    getPreviewStats: () => bridge.getPreviewStats(),
   }
 
   return {

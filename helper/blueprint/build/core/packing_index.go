@@ -49,7 +49,9 @@ func (packing *packingIndex) register(contour packingContour, dx, dy float64) {
 // packingIndex 职责：维护已放置产线的真实几何空间哈希；使用：有界轮廓靠拢；边界：最终物流路由和球面规则仍由统一出口验证。
 type packingIndex struct {
 	// staticShapeIDs 和 forbiddenOrigins 在同一装箱候选内复用；使用：排除已证明与静态实体重叠的整格原点；边界：未标记的格仍做全套轮廓检查。
-	staticShapeIDs   []int
+	staticShapeIDs []int
+	// staticBoxCores 职责：缓存已登记静态形状在原姿态下的轴向内盒。使用：整格差分预筛按需追加。边界：与 staticShapeIDs 前缀一一对应，索引只登记、从不原地移动形状。
+	staticBoxCores   []placement.Vector
 	forbiddenOrigins []int32
 	// dense 职责：使用同次密铺带间规则及节点净距；使用：全场密铺索引；边界：普通轮廓检查不改变。
 	dense  bool

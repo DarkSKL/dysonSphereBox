@@ -57,6 +57,14 @@ func connectedExecutionRows(ctx context.Context, input *PreparedInput, span floa
 			encoded = strconv.AppendInt(encoded, int64(value), 10)
 			encoded = append(encoded, ',')
 		}
+		// 同样的行宽如有独立供料约束，共轨规划的输入不同，不能跳过完整候选。
+		if row.committedItem != 0 {
+			encoded = strconv.AppendInt(encoded, int64(row.committedItem), 10)
+			if row.info.expectedMachineShare != nil {
+				encoded = append(encoded, '/')
+				encoded = append(encoded, row.info.expectedMachineShare.RatString()...)
+			}
+		}
 		encoded = append(encoded, ';')
 	}
 	result.rows = string(encoded)

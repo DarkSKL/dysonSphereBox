@@ -73,7 +73,9 @@ export function normalizeServerAddress(raw: string): string {
 export async function loadServerAddress(force = false): Promise<boolean> {
   if (!force && loadServerAddressPromise) return loadServerAddressPromise
   const sequence = ++serverAddressLoadSequence
-  const request = GetConfig(SERVER_CONFIG_GROUP, SERVER_CONFIG_KEY)
+  // 桌面桥缺失时调用可同步失败，保持读取失败后允许重试。
+  const request = Promise.resolve()
+    .then(() => GetConfig(SERVER_CONFIG_GROUP, SERVER_CONFIG_KEY))
     .then((stored) => {
       if (sequence === serverAddressLoadSequence) {
         // 后端会话快照已给出当前生效地址时以快照为准；配置读取晚到不能把公告作用域切回默认地址。

@@ -140,6 +140,14 @@ func (b *builder) packProductionStations(ctx context.Context, units []denseSpati
 	if best == nil {
 		return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "工序塔模块在当前纬圈不能形成合格行阵"}
 	}
+	if skyline, _ := ctx.Value(recoverySkylineKey{}).(bool); compact && skyline {
+		// 基准货架保持原塔距。回填阶段以允许纬带内最窄经向格距预留塔间距，避免贴边塔挤占相邻模块。
+		gridMetres = recoverySkylineGrid(ctx, gridMetres)
+		best = packRecoverySkyline(ctx, best, sizes, b.policy.shape, start, step, fits)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	for i, x := range blocks {
 		p := best.blocks[i]
 		shift(x.unit.entities, float64(p.x)-x.low.x, float64(p.y)-x.low.y, 0)

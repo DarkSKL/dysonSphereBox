@@ -171,7 +171,7 @@ func (b *builder) buildJoinedSmelterUnit(ctx context.Context, config contract.St
 		valid := true
 		for i, bank := range banks {
 			begin := len(module.stationLinks)
-			if err = module.buildStationBank(bank, tower, facts.geometry[bank[0].row.info.MachineType], order[i], false); err != nil {
+			if err = module.buildStationBank(bank, tower, facts.geometry[bank[0].row.info.MachineType], order[i], false, false); err != nil {
 				valid = false
 				break
 			}

@@ -49,6 +49,9 @@ func (c *circuit) boundary(p Port) bool {
 		return false
 	}
 	i := c.sites[p.Index].origin
+	if _, internal := c.localStock[[2]int{i, p.Item}]; internal {
+		return false
+	}
 	// 挂配送器的仓按库存供需校验，普通箱只在成图复核时按显式端口进出，不补充隐含库存。
 	if station(c.records[i].ItemID) || c.records[i].ItemID == 2101 && (c.reporting == nil || len(c.sites[i].slots) != 0) {
 		found := false
@@ -200,5 +203,5 @@ func (c *circuit) connect(ports []Port) bool {
 			return false
 		}
 	}
-	return true
+	return c.bindLocalStock()
 }

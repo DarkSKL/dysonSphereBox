@@ -28,6 +28,13 @@ func (b *builder) annotateLineProductionRatesForDirect(l *line, direct productio
 		return err
 	}
 	machines := len(l.machines)
+	share, err := p.facts.ScaleShare(machines)
+	if err != nil {
+		return err
+	}
+	if p.expectedMachineShare != nil {
+		share = p.expectedRowShare(machines)
+	}
 	for _, side := range []struct {
 		output bool
 		items  []int
@@ -39,20 +46,19 @@ func (b *builder) annotateLineProductionRatesForDirect(l *line, direct productio
 			}
 			f := p.facts
 			configured := f.RowConfiguredGrossOutput(item, machines)
-			plannedGross := f.RowExpectedGrossOutput(item, machines)
+			plannedGross := exact.Mul(f.ExpectedGrossOutputs[item], share)
 			plannedNet := p.rowNetRate(item, machines, false)
 			if !side.output {
 				configured = f.RowConfiguredRecipeInput(item, machines)
-				plannedGross = f.RowExpectedRecipeInput(item, machines)
+				plannedGross = exact.Mul(f.ExpectedRecipeInputs[item], share)
 				role, err := productionRoleInputRate(p, l.recipe, item, recipeInputRole)
 				if err != nil {
 					return err
 				}
-				share, err := f.ScaleShare(machines)
-				if err != nil {
-					return err
-				}
 				plannedNet = exact.Mul(role, share)
+			}
+			if p.expectedMachineShare != nil && (exact.Cmp(plannedGross, configured) > 0 || exact.Cmp(plannedNet, plannedGross) > 0) {
+				return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "联产计划份额超出机器行的实际配置能力"}
 			}
 			limit := capacity
 			if !side.output && l.packedInput == item && b.policy != nil && b.policy.packedCollider {

@@ -59,20 +59,11 @@ func (b *builder) addStationLeftover(ctx context.Context, use stationLeftoverUse
 		}
 	}
 	if err := b.validateFlyPathCandidate(prefix, tower, nil, withoutTower); err != nil {
-		return stationLeftoverFailure(route, fmt.Sprintf("塔口 %d 固定接驳：%v", slot, err))
+		return stationLeftoverRouteFailure(route, "固定", err)
 	}
 	points, err := b.stationLeftoverPath(ctx, outer, targets, existing, future, b.stationLeftoverApproach(slot))
 	if err != nil {
-		// 仅当前布局的外部通路失败可由下一候选重试。取消必须透传，真实槽位与绑定错误仍终止。
-		if failure, ok := err.(*blueprint.Error); ok {
-			switch failure.Code {
-			case "GEN_E_TIMEOUT":
-				return err
-			case "GEN_E_LAYOUT":
-				return &blueprint.Error{Code: failure.Code, Message: fmt.Sprintf("物品 %d、边 %s、副产物真实塔出带 %.6f/min、塔口 %d 外部接驳：%s", route.edge.ItemID, route.edge.ID, exact.Float64(route.rate), slot, failure.Message)}
-			}
-		}
-		return stationLeftoverFailure(route, fmt.Sprintf("塔口 %d 外部接驳：%v", slot, err))
+		return stationLeftoverRouteFailure(route, "外部", err)
 	}
 	points = append(prefix, points[1:]...)
 	route.path = b.byPath(points)
@@ -85,6 +76,21 @@ func (b *builder) addStationLeftover(ctx context.Context, use stationLeftoverUse
 	route.offset = vector{last.a.x - rawHead.a.x, last.a.y - rawHead.a.y, last.a.z - rawHead.a.z}
 	b.stationLeftovers = append(b.stationLeftovers, route)
 	return nil
+}
+
+// stationLeftoverRouteFailure 职责：区分本布局的通路阻塞与未核实的塔口契约。
+// 使用：固定出塔段和外侧路径采用相同的错误语义，保留塔口和物料边诊断。
+// 边界：仅路由与布局失败允许上层换候选。取消原样传递，未知错误仍按端口未核实处理。
+func stationLeftoverRouteFailure(route stationLeftoverReturn, section string, err error) error {
+	if failure, ok := err.(*blueprint.Error); ok {
+		switch failure.Code {
+		case "GEN_E_TIMEOUT":
+			return err
+		case "GEN_E_ROUTE", "GEN_E_LAYOUT":
+			return &blueprint.Error{Code: failure.Code, Message: fmt.Sprintf("物品 %d、边 %s、副产物真实塔出带 %.6f/min、塔口 %d %s接驳：%s", route.edge.ItemID, route.edge.ID, exact.Float64(route.rate), route.slot, section, failure.Message)}
+		}
+	}
+	return stationLeftoverFailure(route, fmt.Sprintf("塔口 %d %s接驳：%v", route.slot, section, err))
 }
 
 // stationLeftoverApproach 职责：按短塔口真实朝向返回回收带出塔的第一步；使用：普通塔预留和回收寻路共用；边界：旧阶梯塔口沿用其不同的接线偏移。

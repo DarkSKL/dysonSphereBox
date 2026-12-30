@@ -131,16 +131,17 @@ func nativeInserterConflictGraph(ctx context.Context, domains []nativeInserterDo
 	return graph, nil
 }
 
-// solveNativeInserterDomains 职责：分组件执行带前向检查的有限回溯；使用：保留最小改动候选优先顺序；边界：所有组件共享原20000次预算，任一无解则整体失败。
-func solveNativeInserterDomains(ctx context.Context, records []blueprint.Building, domains []nativeInserterDomain) ([]int, error) {
+// nativeInserterPreferredFits 职责：按求解器首选组合的实际动态盒验证整组无冲突。
+// 使用：首选端点试验与完整约束求解。边界：仅同一根臂可忽略自相交，缺少可建端点、取消等错误保持原行为。
+func nativeInserterPreferredFits(ctx context.Context, domains []nativeInserterDomain) (bool, error) {
 	// 首选组合已无冲突时不必构造备选约束图；空间索引仍执行同一OBB检查。
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return false, err
 	}
 	preferred := []placement.OwnedBox{}
 	for index, domain := range domains {
 		if len(domain.choices) == 0 {
-			return nil, &blueprint.Error{Code: "GEN_E_COLLISION", Message: "原生分拣器缺少合法端点候选"}
+			return false, &blueprint.Error{Code: "GEN_E_COLLISION", Message: "原生分拣器缺少合法端点候选"}
 		}
 		for _, box := range domain.choices[0].boxes {
 			box.Owner = index
@@ -149,11 +150,29 @@ func solveNativeInserterDomains(ctx context.Context, records []blueprint.Buildin
 	}
 	left, _, err := placement.FirstConflict(ctx, preferred)
 	if err != nil {
+		return false, err
+	}
+	return left < 0, nil
+}
+
+// solveNativeInserterDomains 职责：分组件执行带前向检查的有限回溯；使用：保留最小改动候选优先顺序；边界：所有组件共享原20000次预算，任一无解则整体失败。
+func solveNativeInserterDomains(ctx context.Context, records []blueprint.Building, domains []nativeInserterDomain) ([]int, error) {
+	fits, err := nativeInserterPreferredFits(ctx, domains)
+	if err != nil {
 		return nil, err
 	}
-	if left < 0 {
+	if fits {
 		return make([]int, len(domains)), nil
 	}
+	if selected, err := orderedNativeInserters(ctx, domains); err != nil || selected != nil {
+		return selected, err
+	}
+	return solveNativeInserterGraph(ctx, records, domains)
+}
+
+// solveNativeInserterGraph 职责：建立全部必要约束并按连通分量回溯。
+// 使用：首选冲突且顺排未能直接给出完整赋值。边界：始终读取未经试排改动的完整域，保持原搜索次序与总预算。
+func solveNativeInserterGraph(ctx context.Context, records []blueprint.Building, domains []nativeInserterDomain) ([]int, error) {
 	graph, err := nativeInserterConflictGraph(ctx, domains)
 	if err != nil {
 		return nil, err
@@ -208,12 +227,12 @@ func solveNativeInserterDomains(ctx context.Context, records []blueprint.Buildin
 			if depth == len(component) {
 				return true
 			}
-			if ctx.Err() != nil || nodes >= 20000 {
+			if ctx.Err() != nil || nodes >= nativeInserterAssignmentLimit {
 				return false
 			}
 			domain := component[depth]
 			for choice := range domains[domain].choices {
-				if ctx.Err() != nil || nodes >= 20000 {
+				if ctx.Err() != nil || nodes >= nativeInserterAssignmentLimit {
 					return false
 				}
 				nodes++
@@ -244,7 +263,7 @@ func solveNativeInserterDomains(ctx context.Context, records []blueprint.Buildin
 					return true
 				}
 				selected[domain] = -1
-				if nodes >= 20000 || ctx.Err() != nil {
+				if nodes >= nativeInserterAssignmentLimit || ctx.Err() != nil {
 					return false
 				}
 			}

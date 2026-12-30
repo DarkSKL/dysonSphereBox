@@ -37,6 +37,8 @@ type assemblyPolicy struct {
 	// mode/density 职责：标识可信拓扑与物理密度；使用：共享设备算法；边界：不决定工作流或候选调度。
 	mode    int
 	density string
+	// branchBuffers 为本次装配记录带余量的共享产物及其上游，仅在真实流量复核通过的行使用。
+	branchBuffers *branchBufferPlan
 	// separateBelts 保留独立行、独立取料支路的备用装配，和共带布局分别经过同一终检。
 	separateBelts bool
 	// sharedSupply 允许在普通布局中把同料消费轨串供，合并后仍按各行配置满载流量核对带宽。
@@ -45,6 +47,8 @@ type assemblyPolicy struct {
 	neighborPacking bool
 	// groundRowGeometry 选择整数地面轨的实际分行及抓取锚点，球面密度与碰撞规则仍采用请求设置。
 	groundRowGeometry bool
+	// reserveStationCorners 为错位塔排的十字接驳口保留半格调节空间，只用于本候选布电。
+	reserveStationCorners bool
 	// records 职责：选择具名记录证明；使用：冻结前记录绑定；边界：不是可执行回调。
 	records recordStrategy
 	// foldSurfaceBus/connectedSurfaceAnchor 职责：声明单次几何适配能力；使用：定稿阶段明确函数调用；边界：不另起生产候选。
@@ -90,8 +94,15 @@ const (
 
 // connectedRowsCapabilities 职责：声明通用机器行装配需要的模式特有行为；使用：直连带和共享总线装配；边界：不包含几何计算和路线搜索策略。
 type connectedRowsCapabilities struct {
-	// serialInputs 职责：同一单工序不同排共享连续原料带；使用：密铺直连的独立候选；边界：只串联配置毛流之和不超单带的完整机器行。
+	// intermediateStacks 职责：让有余量中间物的固体直通旁路使用独立叠箱。使用：装配与实物终检。边界：仅当前直连候选，不能改变主带容量。
+	intermediateStacks bool
+
+	// serialInputs 职责：同物料不同排共享连续原料带；使用：密铺直连的独立候选；边界：只串联配置毛流之和不超单带的完整机器行。
 	serialInputs bool
+	// shortExternalChains 职责：对带独立余料出口的大厂缩短每条外供链。使用：原生窗口中的串供候选。边界：不改变内部物料网络与普通候选。
+	shortExternalChains bool
+	// equatorialRows 职责：标明同带连续机排的厂界。使用：缓坡联产行单独核对余料去向。边界：不启用原生窗口的外供短链。
+	equatorialRows bool
 	// capacityGrid 职责：标记大型整排候选。使用：限定本次装配的容量、朝向和地面接驳。边界：回退不继承。
 	capacityGrid bool
 	// preferGroundSlots 职责：允许独立产线先按一格间隔安排地面接口；使用：地面短带候选；边界：监测器与输出邻格仍按原规则预留。

@@ -152,7 +152,13 @@ type flyTransportEndpoint struct {
 
 // builder 职责：收集单次装配；使用：六种模式；边界：不做文件写入。
 type builder struct {
-	stripBoundary *stripBoundaryWitness
+	// independentCells 职责：在重复厂区装配阶段绑定规范流份额。使用：只在单候选上设置。边界：零为整图，最终核验总是使用整图。
+	independentCells int
+	// independentShare 是正在装配的单区占整厂的精确份额，主区和尾区分别校验。
+	independentShare materialRate
+	// independentCheckStart 职责：区分局部装配和整厂诊断。使用：记录初始检查数。边界：只修正展示范围。
+	independentCheckStart int
+	stripBoundary         *stripBoundaryWitness
 	// warperStock 是当前塔候选的船用库存上限，零表示关闭。
 	warperStock int
 	// productionBuffers 职责：保存本候选全部产物缓存及进出链；使用：统一终检；边界：不跨候选复用，不作为物流消耗。
@@ -171,6 +177,8 @@ type builder struct {
 	standardPairColumns bool
 	// denseProducerSplits 职责：保存单产物出货树及规范份额身份；使用：独立密铺候选；边界：不跨候选共享，不替代机器取放臂或原回流结构。
 	denseProducerSplits *denseProducerSplitPlan
+	// stationPressure 职责：标记本次分行有跨塔毛流。使用：同一候选的共轨进出料。边界：重新计算行时清空，不是额定能力。
+	stationPressure bool
 	// denseStationOutputs 职责：保存独立候选的共享输出塔口及规范成员；使用：构造和终检；边界：不跨builder共享。
 	denseStationOutputs *denseStationOutputPlan
 	// preview 职责：共享任务内旁路通知器；使用：真实提交和回退；边界：普通生成为空，不参与算法决策。

@@ -62,6 +62,11 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 	cells, _ := ctx.Value(quadrantOutputPairsKey{}).(map[*transportRow]int)
 	regions, _ := ctx.Value(casimirRowRegionsKey{}).(map[*transportRow]int)
 	_, bulk := stationBulkProcessPlanFrom(ctx)
+	// 初始分组留有余量的多塔厂不把两条独立回站带重新合成满载带。验收仍按额定值。
+	mergeLimit := b.logistics.beltCapacity
+	if b.stationPressure {
+		mergeLimit = directReserveCapacity(mergeLimit)
+	}
 	merged := false
 	for _, route := range b.transportRoutes {
 		if err := ctx.Err(); err != nil {
@@ -101,7 +106,7 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 			if group.sources[route.from] {
 				extra = exact.Zero()
 			}
-			if group.item == route.edge.ItemID && exact.Cmp(exact.Add(group.maximum, extra), b.logistics.beltCapacity) <= 0 && exact.Cmp(exact.Add(group.planned, route.rate), b.logistics.beltCapacity) <= 0 {
+			if group.item == route.edge.ItemID && exact.Cmp(exact.Add(group.maximum, extra), mergeLimit) <= 0 && exact.Cmp(exact.Add(group.planned, route.rate), b.logistics.beltCapacity) <= 0 {
 				selected = group
 				break
 			}

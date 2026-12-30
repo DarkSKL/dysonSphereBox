@@ -1,4 +1,5 @@
 import {Icon, type IconifyIcon} from '@iconify/vue'
+import factory from '@iconify-icons/game-icons/factory'
 import blueprint from '@iconify-icons/game-icons/armor-blueprint'
 import cargoCrate from '@iconify-icons/game-icons/cargo-crate'
 import openBook from '@iconify-icons/game-icons/open-book'
@@ -33,6 +34,7 @@ export const gameNavigationIcons = {
   mods: createNavigationIcon('GameModsIcon', processor),
   resources: createNavigationIcon('GameResourcesIcon', cargoCrate),
   factory: createNavigationIcon('GameFactoryIcon', blueprint),
+  builder: createNavigationIcon('GameBlueprintBuilderIcon', factory),
   encyclopedia: createNavigationIcon('GameEncyclopediaIcon', openBook),
   settings: createNavigationIcon('GameSettingsIcon', cog),
 } as const

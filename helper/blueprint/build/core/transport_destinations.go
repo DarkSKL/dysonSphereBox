@@ -11,27 +11,6 @@ import (
 // transportNeighborOffsets 职责：统一整数主路的六个有向邻格；使用：目标入边预检与A*展开；边界：顺序沿用原搜索，不能用于分数端口内部插值。
 var transportNeighborOffsets = [...]vector{{-1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 
-// transportDestinationQueue 职责：按代价估计和节点数下界字典序展开；使用：精确及有界多终点搜索；边界：启发权重由调用方设置，停止条件另行核验。
-type transportDestinationQueue struct{ transportPathQueue }
-
-// destinationBefore 按代价估计、长度下界、已行代价和插入顺序进行共同的严格排序。
-func destinationBefore(a, b *transportPathNode) bool {
-	if a.score != b.score {
-		return a.score < b.score
-	}
-	if a.lengthEstimate != b.lengthEstimate {
-		return a.lengthEstimate < b.lengthEstimate
-	}
-	if a.distance != b.distance {
-		return a.distance > b.distance
-	}
-	return a.order < b.order
-}
-
-func (q transportDestinationQueue) Less(i, j int) bool {
-	return destinationBefore(q.transportPathQueue[i], q.transportPathQueue[j])
-}
-
 // transportDestination 职责：把整数接驳点与其真实后缀代价绑定；使用：完整端口及合流路线比较；边界：length只计接驳点之后的节点，reused只允许在目标处复用已有带。
 type transportDestination struct {
 	// point 职责：指定整数接驳点；使用：主路搜索目标；边界：不替代真实端口。
@@ -312,10 +291,18 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		return nil, -1, steps
 	}
 	arena := &env.searchArena
-	arena.used = 0
-	first := arena.add(transportPathNode{point: start, bearing: entry, score: weight * initial, length: 1, lengthEstimate: 1 + length, heuristicCost: cost, heuristicLength: length})
-	queue := &transportDestinationQueue{append(env.searchQueue[:0], first)}
-	defer func() { env.searchQueue = queue.transportPathQueue[:0] }()
+	arena.used, arena.edgesUsed = 0, 0
+	cacheEdges := gridStart && intent != nil && env.densePorts != nil && !singleFrontier
+	gradeLabels := env.disableVerticalBelts && weight > 1
+	first := arena.add(transportPathNode{point: start, bearing: entry, score: weight * initial, length: 1, lengthEstimate: 1 + length, heuristicCost: cost})
+	if cacheEdges {
+		first.edges = arena.newDestinationEdges()
+		states.addHistory(first, gradeLabels)
+	}
+	queue := &env.destinationQueue
+	queue.nodes = queue.nodes[:0]
+	queue.pushDestination(first)
+
 	seen := &env.searchIndex
 	env.resetRouteSearch(start)
 	_, startSlot := seen.lookup(start)
@@ -333,26 +320,30 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		// ceiling 来自同一轮另一条已贯通的路径。只压缩换接头的追加尝试，首次求解仍可使用全部预算。
 		budget = min(budget, (1+length)*48+transportReverseTrigger)
 	}
+	connected := false
 	for queue.Len() > 0 && steps < budget {
 		if generationCancelled(done) {
 			return nil, -1, steps
 		}
 		// 常见短路沿用原队列。长时间仍未触及任一出口时，合并所有目标做一次有界反向可达性证明。
 		if steps == transportReverseTrigger && best == nil && gridStart && env.densePorts != nil {
-			if env.transportGoalsDisconnected(ctx, goals, source, target, allowed, seen, intent) || generationCancelled(done) {
+			// 先按反向分量的同一套格点与边规则，核验目标列高处能否抵达已发现前沿。
+			// 一条合法见证足以证明本轮反查不会封闭，不作为可交付路径或最优性依据。
+			connected = env.transportReverseWitness(ctx, queue.nodes[0].node.point, goals, source, target, allowed, seen, intent)
+			if !connected && env.transportGoalsDisconnected(ctx, goals, source, target, allowed, seen, intent) || generationCancelled(done) {
 				return nil, -1, steps
 			}
 		}
 		// 几何目标不是虚拟汇点。权重为一时按剩余队列下界停止，加权时使用同一顺序做有界比较。
-		if steps == transportReverseRetry && best == nil && gridStart && env.densePorts != nil {
+		if steps == transportReverseRetry && best == nil && gridStart && env.densePorts != nil && !connected {
 			if env.wideTransportGoalsDisconnected(ctx, goals, source, target, allowed, seen, intent) || generationCancelled(done) {
 				return nil, -1, steps
 			}
 		}
-		if queue.transportPathQueue[0].score > ceiling {
+		if queue.nodes[0].score > ceiling {
 			break
 		}
-		if best != nil && (queue.transportPathQueue[0].score > bestCost || queue.transportPathQueue[0].score == bestCost && queue.transportPathQueue[0].lengthEstimate >= bestLength) {
+		if best != nil && (queue.nodes[0].score > bestCost || queue.nodes[0].score == bestCost && queue.nodes[0].node.lengthEstimate >= bestLength) {
 			break
 		}
 		current := queue.popDestination()
@@ -367,7 +358,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 					return
 				}
 				suffix := candidates[index]
-				cost, length := current.distance+suffix.cost, current.length+suffix.length
+				cost, length := current.distance+suffix.cost, int(current.length)+suffix.length
 				if intent != nil {
 					cost += intent.arrival(states.position(current.bearing).bearing, current.point, index)
 				} else if ports != nil {
@@ -388,7 +379,12 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 				continue
 			}
 		}
+		edges := current.edges
 		for direction, delta := range env.conveyorRouteSteps() {
+			mask := uint16(1) << direction
+			if edges != nil && edges.blocked&mask != 0 {
+				continue
+			}
 			point := vector{current.point.x + delta.x, current.point.y + delta.y, current.point.z + delta.z}
 			// 精确分支不会重新打开已关闭节点；先读状态，避免为这些邻格重复查询占位、整段净空和软代价。
 			if env.disableVerticalBelts && current.parent == nil && intent != nil && intent.gradeStartReturns(current.point, point) {
@@ -422,12 +418,29 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 				if head != nil && head.bearing == bearing && head.closed && weight == 1 {
 					continue
 				}
-				distance = current.distance + env.destinationStepCost(current.point, point, integerStart, denseCost) + float64(move.eighths)/8
-				if intent.occupancy != nil {
-					if gridStart && env.disableVerticalBelts {
-						distance += intent.occupancy.gradeStep(current.point, point, direction)
-					} else {
-						distance += intent.occupancy.step(current.point, point, direction, integerStart)
+				if edges != nil {
+					// 保持原有浮点累加次序。转向及升降历史逐次推进，只共享与来向无关的成本。
+					step := edges.step[direction]
+					if step == 0 {
+						step = env.destinationStepCost(current.point, point, integerStart, denseCost)
+						edges.step[direction] = step
+						if intent.occupancy != nil {
+							if env.disableVerticalBelts {
+								edges.conflict[direction] = uint8(intent.occupancy.gradeStep(current.point, point, direction))
+							} else {
+								edges.conflict[direction] = uint8(intent.occupancy.step(current.point, point, direction, true))
+							}
+						}
+					}
+					distance = current.distance + step + float64(move.eighths)/8 + float64(edges.conflict[direction])
+				} else {
+					distance = current.distance + env.destinationStepCost(current.point, point, integerStart, denseCost) + float64(move.eighths)/8
+					if intent.occupancy != nil {
+						if gridStart && env.disableVerticalBelts {
+							distance += intent.occupancy.gradeStep(current.point, point, direction)
+						} else {
+							distance += intent.occupancy.step(current.point, point, direction, integerStart)
+						}
 					}
 				}
 				if head != nil {
@@ -438,13 +451,13 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 					if singleFrontier {
 						old = head
 						improve = distance < head.distance || distance == head.distance && length < head.length
-					} else if env.disableVerticalBelts && weight > 1 {
-						old, improve = states.gradeFrontier(arena, head, bearing, distance, length)
+					} else if gradeLabels {
+						old, improve = states.gradeFrontier(head, bearing, distance, length)
 						if heavy && old != nil && old.closed {
 							continue
 						}
 					} else {
-						old, improve = states.alternative(arena, head, bearing, distance, length, weight == 1)
+						old, improve = states.alternative(head, bearing, distance, length, weight == 1)
 					}
 					if !improve {
 						continue
@@ -474,18 +487,27 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 					continue
 				}
 			}
-			// 新边须与本次已选物理接头可见，不能穿越前缀或单目标私有后缀。
-			if intent.crossesPort(current.point, point) {
-				continue
-			}
-			// 已发现节点通过了相同格点判定，从新方向进入的带段仍须独立核对。
-			if !env.denseTransportStepClear(current.point, point) || !env.reservedSpanClear(current.point, point, source, target) {
-				continue
+			// 同一有向边的端口可见性、整段净空和预留条件固定。只有实际执行过检查才登记结果。
+			if edges == nil || edges.tested&mask == 0 {
+				clear := !intent.crossesPort(current.point, point) && env.denseTransportStepClear(current.point, point) && env.reservedSpanClear(current.point, point, source, target)
+				if edges != nil {
+					edges.tested |= mask
+					if !clear {
+						edges.blocked |= mask
+					}
+				}
+				if !clear {
+					continue
+				}
 			}
 			if old != nil {
 				old.bearing = bearing
+				if old.edges != nil && !gradeLabels {
+					old.edges.relaxFloor(bearing, distance)
+				}
+				old.lengthEstimate += int(length - old.length)
 				old.parent, old.distance, old.length = current, distance, length
-				old.score, old.lengthEstimate = distance+weight*estimate(old.heuristicCost, point, bearing), length+old.heuristicLength
+				old.score = distance + weight*estimate(old.heuristicCost, point, bearing)
 				if old.closed {
 					old.closed = false
 					queue.pushDestination(old)
@@ -500,7 +522,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 			var remainingCost float64
 			var remainingLength int
 			if head != nil {
-				remainingCost, remainingLength = head.heuristicCost, head.heuristicLength
+				remainingCost, remainingLength = head.heuristicCost, head.lengthEstimate-int(head.length)
 			} else {
 				remainingCost, remainingLength = heuristic(point)
 			}
@@ -509,10 +531,17 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 				continue
 			}
 			serial++
-			node := arena.add(transportPathNode{point: point, parent: current, distance: distance, score: score, order: serial, length: length, lengthEstimate: length + remainingLength, heuristicCost: remainingCost, heuristicLength: remainingLength})
+			node := arena.add(transportPathNode{point: point, parent: current, distance: distance, score: score, order: serial, length: length, lengthEstimate: int(length) + remainingLength, heuristicCost: remainingCost})
 			node.bearing = bearing
 			if head != nil {
-				node.peer = uint32(head.order) + 1
+				node.edges = head.edges
+			} else if cacheEdges {
+				node.edges = arena.newDestinationEdges()
+			}
+			if node.edges != nil {
+				states.addHistory(node, gradeLabels)
+			} else {
+				node.peer = head
 			}
 			seen.store(point, slot, node)
 			queue.pushDestination(node)
@@ -521,7 +550,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 	if generationCancelled(done) || best == nil {
 		return nil, -1, steps
 	}
-	if weight > 1 && queue.Len() > 0 && bestCost > queue.transportPathQueue[0].score {
+	if weight > 1 && queue.Len() > 0 && bestCost > queue.nodes[0].score {
 		return nil, -1, steps
 	}
 	path := make([]vector, best.length)

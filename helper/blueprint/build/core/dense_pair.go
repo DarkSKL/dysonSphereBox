@@ -135,7 +135,12 @@ func (b *builder) completeDensePair(l *line, count int, conf geometry, ports mac
 // densePairOutletBridge 职责：以真实低架带跨过双排西侧的地面回弯；使用：直连与星际塔的双排出货；边界：按从外向内的顺序返回，流向由调用方接定。
 func (b *builder) densePairOutletBridge(head *placed) []*placed {
 	x, y := head.a.x, head.a.y
-	return b.byPath([]vector{{x - 5, y, 0}, {x - 4, y, 0}, {x - 3, y, 1}, {x - 2, y, 1}, {x - 1, y, 1}})
+	// 受限时每侧一格只升降半层。桥顶三个节点等高，跨过回弯处的 2/3 米层差大于双带包络直径 0.46 米。
+	height := 1.
+	if b.setting.DisableVerticalBelts {
+		height = .5
+	}
+	return b.byPath([]vector{{x - 5, y, 0}, {x - 4, y, 0}, {x - 3, y, height}, {x - 2, y, height}, {x - 1, y, height}})
 }
 
 // extendDensePairFilteredOutlet 职责：把已反向的双排共用出货轨延至回弯外侧；使用：星际塔本地过滤装配前；边界：保留输入回弯、机器臂宿主和原出货轨，仅登记新增桥带。

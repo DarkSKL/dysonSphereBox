@@ -181,6 +181,23 @@ func preferredLabTowerConsumers(index *connectedPowerIndex, consumers []connecte
 
 // findConnectedPower 职责：在固定索引上搜索一套候选塔组；使用：物理塔位偏好与实际覆盖共享；边界：只查询静态占位，不添加实体。
 func findConnectedPower(index *connectedPowerIndex, consumers []connectedPowerConsumer, offsets []vector) (*connectedPowerSolver, error) {
+	if plan := directRailPlanFrom(index.ctx); plan != nil && index.units == nil && len(consumers) > 0 {
+		// 初试只枚举双面排外缘中线的塔位。全部消费者照常参与覆盖、净距和约束求解。
+		points := []vector{{y: -plan.poleOffset}, {y: plan.poleOffset}}
+		probe, err := connectedPowerDomains(index, consumers, points, true)
+		if err == nil {
+			var complete bool
+			complete, err = probe.search()
+			if err == nil && complete {
+				return probe, nil
+			}
+		}
+		var cause *blueprint.Error
+		if err != nil && (!errors.As(err, &cause) || cause.Code != "GEN_E_POWER_COVERAGE") {
+			return nil, err
+		}
+		// 排间缝无法供全场时保留完整采样与搜索，临时塔位尚未写入实体或占位索引。
+	}
 	solver, err := newConnectedPowerSolver(index, consumers, offsets)
 	if err != nil {
 		return nil, err
@@ -197,6 +214,12 @@ func findConnectedPower(index *connectedPowerIndex, consumers []connectedPowerCo
 
 // newConnectedPowerSolver 职责：以固定几何一次性枚举有限合法域并合并相同耗电中心；使用：搜索前；边界：不截断稀少消费者的合法塔位，不在动态试探中污染静态拒绝缓存。
 func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPowerConsumer, offsets []vector) (*connectedPowerSolver, error) {
+	return connectedPowerDomains(index, consumers, offsets, false)
+}
+
+// connectedPowerDomains 职责：按指定采样方式建立完整耗电域。使用：全域求解或独立机排的间隙首试。
+// 边界：间隙首试只改变地面候选来源，全部实际耗电中心仍经共享阶段逐个验算；无解时回退全域。
+func connectedPowerDomains(index *connectedPowerIndex, consumers []connectedPowerConsumer, offsets []vector, railGaps bool) (*connectedPowerSolver, error) {
 	minimumSpacing := math.Sqrt(float64(surfacePowerDistanceLimit(2201, 2201))) + 1e-4
 	solver := &connectedPowerSolver{index: index, choiceCells: map[[2]int][]int{}, conflictRadius: minimumSpacing, spacingSquared: minimumSpacing * minimumSpacing}
 	// 只预留首批容量。不同消费者共享塔位时照常按实际几何增减，不限定枚举域。
@@ -222,9 +245,17 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 		}
 		centers[consumer.world] = true
 		domain := connectedPowerDomain{consumer: consumer}
+		if railGaps && consumer.entity.record.RecipeID == 0 {
+			// 分拣器不生成排间塔位，但它自己的耗电域仍须被合法候选覆盖。
+			solver.domains = append(solver.domains, domain)
+			continue
+		}
 		domainSerial := len(solver.domains) + 1
 		// 所有消费者共用同一半格格网，避免以各自小数中心重复生成大量相邻塔位。
 		origin := vector{math.Round(consumer.center.x*2) / 2, math.Round(consumer.center.y*2) / 2, 0}
+		if railGaps {
+			origin = vector{consumer.center.x, consumer.center.y, 0}
+		}
 		add := func(point vector) error {
 			if point.z != 0 {
 				return nil
@@ -285,7 +316,7 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 				return nil, err
 			}
 		}
-		if domain.remaining < 8 && (!index.encoding.planar || usesStripBoard(index.ctx)) {
+		if !railGaps && domain.remaining < 8 && (!index.encoding.planar || usesStripBoard(index.ctx)) {
 			// 球面补偿后的窄缝可能位于任意小数坐标。先保留共享格网，仍稀缺时再沿真实耗电中心的相对格网采样。
 			// 后者恢复原始局部几何的平移相位；所有候选继续通过同一个米制覆盖和原生净空检查。
 			limit := int(math.Ceil(index.coverRadius / planarGridLength * 4))

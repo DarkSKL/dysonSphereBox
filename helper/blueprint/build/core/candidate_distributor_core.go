@@ -42,6 +42,8 @@ type DistributorFallback struct {
 
 // DistributorCandidateSpec 职责：完整解释一个配送候选；使用：外部隔离候选及单次求解；边界：纯值参数，不保存实体、Builder 或已有获胜者。
 type DistributorCandidateSpec struct {
+	// BranchBuffers 在原生预留装配中试用共享工序的直通缓存，真实分支及整排单层带宽由规范图和行流量复核。
+	BranchBuffers bool `json:"branchBuffers,omitempty"`
 	// ProductionPacking 职责：选择接头与机排的几何优化；使用：配送黑盒内部；边界：配送设施仍使用原有端口与库存规则。
 	ProductionPacking ProductionPackingOptions `json:"productionPacking,omitempty,omitzero"`
 	// CascadeModel 指定黑盒内多级净产出通道的分流模型；使用：独立模型比较；边界：零值沿用原配送候选。
@@ -170,7 +172,7 @@ func ValidateDistributorSearchOptions(options DistributorSearchOptions) error {
 			if err := validateDistributorTopologyFields(topology); err != nil {
 				return distributorSpecError(fmt.Sprintf("%s[%d]: %v", group.name, index, err))
 			}
-			if topology.ID != "" || topology.GroupID != "" || topology.Scale != 0 || topology.Order != 0 || topology.LatitudeFactor != 0 || topology.RowSpan != 0 || topology.RowPacking || topology.MaterialOrder || topology.ConsumerFirst || topology.NativeReserve || topology.HeightLimit != 0 || topology.GroupRows || topology.Compact || topology.SurfacePairs || len(topology.Fallback.AfterGroups) != 0 || topology.Fallback.RequireNoSuccess || topology.Fallback.RequireFailure || topology.Fallback.ExcludedFailureCode != "" {
+			if topology.BranchBuffers || topology.ID != "" || topology.GroupID != "" || topology.Scale != 0 || topology.Order != 0 || topology.LatitudeFactor != 0 || topology.RowSpan != 0 || topology.RowPacking || topology.MaterialOrder || topology.ConsumerFirst || topology.NativeReserve || topology.HeightLimit != 0 || topology.GroupRows || topology.Compact || topology.SurfacePairs || len(topology.Fallback.AfterGroups) != 0 || topology.Fallback.RequireNoSuccess || topology.Fallback.RequireFailure || topology.Fallback.ExcludedFailureCode != "" {
 				return distributorSpecError(fmt.Sprintf("%s[%d] 只消费 topology/ground/street/groups/clearance，其余字段不能配置", group.name, index))
 			}
 			if group.backup && (topology.Topology != DistributorDenseDetached || !topology.Street || topology.Ground || topology.Groups <= 0) {
@@ -399,6 +401,7 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 	}
 	if req.Mode == 2 {
 		specs = planDistributorConveyors(input, specs)
+		specs = distributorBranchSeed(input, specs)
 		specs = cascadeCandidates(input.graph, specs, func(spec *DistributorCandidateSpec) *int16 {
 			if spec.Topology != DistributorDenseBlackbox && spec.Topology != DistributorStandardField {
 				return nil
@@ -526,6 +529,15 @@ func validateDistributorSpec(input *PreparedInput, spec DistributorCandidateSpec
 	if err := validateDistributorCandidateParameters(spec); err != nil {
 		return err
 	}
+	if spec.BranchBuffers && (spec.Topology != DistributorDenseBlackbox || !spec.NativeReserve || spec.Ground || spec.LargeField || spec.Street || input.sharedBranchBuffers() == nil) {
+		return distributorSpecError("直通共享缓存需要带原生预留的多工序密铺配送黑盒")
+	}
+	if spec.nativeBoxAssembly() && (spec.GroupID == distributorShortBoxGroup && !input.request.Setting.DisableVerticalBelts || !spec.LargeField || spec.Topology != DistributorDenseBlackbox || spec.Ground || spec.Order != 2 || !input.preferNativeDistributorBoxes()) {
+		return distributorSpecError("原生箱组必须使用多工序密铺大厂的原生机排")
+	}
+	if spec.GroupID == distributorRailGroup && (!spec.ClosedDistributorRails() || !input.preferDistributorRails()) {
+		return distributorSpecError("地面双轨配送需要可独占进出带的大厂单工序")
+	}
 	if spec.LargeField && (!largeDistributorField(input) || spec.Street || (spec.Topology != DistributorStandardField && spec.Topology != DistributorDenseBlackbox)) {
 		return distributorSpecError("大厂候选需要适用的球面黑盒")
 	}
@@ -568,7 +580,9 @@ func newDistributorAssembly(ctx context.Context, input *PreparedInput, spec Dist
 	}
 	ctx = spec.ProductionPacking.apply(ctx)
 	ctx = context.WithValue(ctx, denseFlyFacilityPruneDisabledKey{}, true)
-	if spec.LargeField {
+	if spec.nativeBoxAssembly() {
+		ctx = context.WithValue(ctx, distributorBoxKey{}, true)
+	} else if spec.LargeField {
 		ctx = context.WithValue(ctx, largeDistributorFieldKey{}, spec)
 	}
 	if spec.RowPacking {
@@ -595,6 +609,9 @@ func newDistributorAssembly(ctx context.Context, input *PreparedInput, spec Dist
 	b.denseSpatial, b.denseSpatialOrder, b.flyCompact = true, spec.Order, true
 	if spec.RowSpan > 0 {
 		ctx = context.WithValue(ctx, standardRowSpanKey{}, spec.RowSpan)
+	}
+	if spec.BranchBuffers {
+		b.useBranchBuffers(input.sharedBranchBuffers())
 	}
 	b.nativeCapacityReserve, b.denseStreetGroupLimit = spec.NativeReserve, spec.Groups
 	if spec.LatitudeFactor > 0 {

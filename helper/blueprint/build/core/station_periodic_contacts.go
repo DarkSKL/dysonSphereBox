@@ -18,13 +18,18 @@ func (c *conveyorOccupancy) periodicContactCost(a, b vector) float64 {
 	}
 	// 每个已有段已登记进所有触及的闭格，单位步全段位于以下单一格内，含边界相交。
 	cell := [3]int{int(min(a.x, b.x)), int(min(a.y, b.y)), int(min(a.z, b.z))}
-	bin := c.bins[cell]
+	bin := c.junction(cell[0], cell[1], cell[2])
 	if bin == nil {
 		return 0
 	}
 	line := conveyorLine(a, b)
 	var peak uint8
-	for _, i := range bin.lines {
+	for slot := bin.first; slot != 0; slot = c.links[slot-1].next {
+		i := c.links[slot-1].id
+		// 分数接驳与周期步集共用相同的换层穿线规则，竖井及真正分层的段不改变代价。
+		if c.geometry != nil && !c.geometry.disableVerticalBelts && nearGradeExchange(line, c.lines[i]) {
+			return conveyorOverlapCost
+		}
 		peak = max(peak, conveyorConflict(line, c.lines[i]))
 		if peak == conveyorOverlapCost {
 			break

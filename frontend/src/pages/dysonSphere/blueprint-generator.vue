@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, onBeforeUnmount, onDeactivated, reactive, ref, watch} from 'vue'
-import {Calculator, Copy, Download, FileImage, FileInput, FolderOpen, Layers, Pause, Play, RotateCcw, Save, Share2, Sparkles} from '@lucide/vue'
+import {Calculator, Copy, Download, FileImage, FileInput, FolderOpen, Hammer, Layers, Pause, Play, RotateCcw, Save, Share2, Sparkles} from '@lucide/vue'
 import BlueprintViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import OrbitalLoader from '../../components/common/orbital-loader.vue'
 import AlgorithmHeatmap from '../../components/dysonSphere/factory/algorithm-heatmap.vue'
@@ -13,6 +13,7 @@ import {useQuantWorkspace, type FactoryPreviewApi, type PreviewState} from '../.
 import {useBlueprintPreviewFeed} from '../../composables/dysonSphere/useBlueprintPreviewFeed'
 import {useBlueprintPreviewTabs} from '../../composables/dysonSphere/useBlueprintPreviewTabs'
 import {generationDebugOptions} from '../../composables/dysonSphere/useGenerationTimeline'
+import type {BlueprintViewerBridgeApi} from '../services/dysonSphere/blueprint-editor-bridge'
 import {isWorkspacePlanCode} from '../services/dysonSphere/factory'
 import {defineResilientAsyncComponent} from '../../utils/async-component'
 
@@ -23,29 +24,10 @@ const loadAnalysisStage = () => import('../../components/dysonSphere/factory/ana
 const EventTimeline = defineResilientAsyncComponent(() => import('../../components/dysonSphere/factory/event-timeline.vue'))
 const BlueprintReportModal = defineResilientAsyncComponent(() => import('../../components/dysonSphere/factory/blueprint-report-modal.vue'))
 
-// 说明：BlueprintViewerPanel defineExpose 暴露的完整方法签名；页面只需要 resetCamera 和预览四动作，其余为类型完整性。
-interface ViewerPanelExpose {
-  resetCamera(): void
-  selectBuildings(indices: number[]): void
-  focusBuilding(index: number | null): void
-  captureImage(): string | null
-  setRenderSettings(showRealModels: boolean, maxInstancesPerModel: number): void
-  beginPreview(): void
-  applyPreviewDelta(event: unknown): boolean
-  commitPreview(blueprint: string): unknown
-  beginPreviewReplay(): void
-  finishPreviewClear(): boolean
-  discardPreview(): void
-  isReady(): boolean
-  finishPreviewReplay(): void
-  getPreviewing(): boolean
-  getPreviewStats(): unknown | null
-}
-
 definePage({meta: {layout: 'main', title: '量化与蓝图', keepAlive: true, pageTransition: 'fade'}})
 const w = reactive(useQuantWorkspace())
 const fileInput = ref<HTMLInputElement | null>(null)
-const viewer = ref<ViewerPanelExpose | null>(null)
+const viewer = ref<BlueprintViewerBridgeApi | null>(null)
 // 空白星球首次就绪时，工作区仍等待真实生成结果。
 const onPreviewerReady = (value: {buildingCount: number; blank?: boolean}): void => {
   if (!value.blank) w.onPreviewReady(value)
@@ -73,14 +55,12 @@ const previewAvailable = (): boolean => w.active && showBlueprintRegion.value &&
 const previewFeed = useBlueprintPreviewFeed(w, () => viewer.value, previewAvailable)
 
 // =============== 预览协调 ===============
-// 说明：把 Viewer 暴露的 beginPreview/applyPreviewDelta/commitPreview/discardPreview 注册给 workspace，
-// workspace 在生成时自动编排四步生命周期（begin → 提交生成 → 边收边 apply → commit / discard）。
+// 工作区管理任务的开始、正式提交与取消。单场景订阅只在该任务期间展示已验证候选。
 // 边界：viewer 未挂载时 workspace 自动走旧的静态预览链路，不阻塞生成。
 watch(viewer, (panel) => {
   if (panel) {
     const api: FactoryPreviewApi = {
       beginPreview: () => panel.beginPreview(),
-      applyPreviewDelta: (event) => panel.applyPreviewDelta(event),
       commitPreview: (blueprint) => panel.commitPreview(blueprint),
       discardPreview: () => {
         try { panel.discardPreview() } finally { previewFeed.finishTask() }
@@ -98,6 +78,8 @@ watch(viewer, (panel) => {
 const previewLabels: Record<PreviewState, string> = {idle: '等待生成', loading: '正在加载预览模型', ready: '实时预览', stale: '等待刷新', error: '预览不可用', empty: '没有建筑'}
 // 预览失效期间共享空选择数组，避免分栏或其它界面更新触发预览重复选中。
 const previewSelectedBuildings = computed(() => w.previewStale ? [] : w.selectedBuildings)
+// 预览只展示后端已核验的场景，状态标签与可复制的正式结果分开。
+const interimPreview = computed(() => w.generating && previewAvailable() && previewFeed.state.buildings > 0)
 const previewStatus = computed(() => {
   if (w.generating) return {state: 'loading', text: w.generationProgress || '正在准备生成'}
   if (w.error?.source === 'generation') return {state: 'error', text: '蓝图生成失败'}
@@ -276,6 +258,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" aria-label="复制蓝图" @click="w.copy"><template #icon><Copy :size="14" /></template></n-button></template>复制蓝图编码</n-tooltip>
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" aria-label="导出文本" @click="w.download"><template #icon><Download :size="14" /></template></n-button></template>导出文本</n-tooltip>
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" :loading="w.saving" aria-label="存入蓝图库" @click="w.save"><template #icon><Save :size="14" /></template></n-button></template>存入蓝图库</n-tooltip>
+          <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code || w.generating" aria-label="送入蓝图建造" @click="w.openInBuilder"><template #icon><Hammer :size="14" /></template></n-button></template>送入蓝图建造（独立副本编辑）</n-tooltip>
           <n-tooltip><template #trigger><n-button size="tiny" quaternary :disabled="!w.code" aria-label="重置视角" @click="viewer?.resetCamera()"><template #icon><RotateCcw :size="14" /></template></n-button></template>重置视角</n-tooltip>
         </div>
         <div v-if="w.generating" class="preview-progress" role="progressbar" aria-label="蓝图生成进度" :aria-valuetext="w.generationProgress || '正在准备生成'" />
@@ -283,7 +266,10 @@ const resizeByKey = (event: KeyboardEvent): void => {
       <div class="preview-body">
         <div id="preview-panel-preview" class="preview-stage" :class="{'is-hidden': previewTab !== 'preview'}" role="tabpanel" aria-labelledby="preview-tab-preview" :aria-hidden="previewTab !== 'preview'">
           <BlueprintViewerPanel v-if="viewerMounted" ref="viewer" :visible="showBlueprintRegion && previewTab === 'preview'" :code="w.code" :revision="w.previewRevision" interactive retain-on-deactivate :selected-buildings="previewSelectedBuildings" :focus-index="w.focusIndex" :focus-revision="w.focusRevision" @ready="onPreviewerReady" @select="w.onBuildingSelect" @error="w.onPreviewError" />
-          <div v-if="!w.code || !w.showPreview" class="preview-empty">
+          <div v-if="interimPreview" class="preview-overlay" role="status">
+            <OrbitalLoader size="xs" inline :label="previewFeed.state.phase === 'showing' ? `已验证 ${previewFeed.state.buildings} 个建筑，正在继续优化` : `已找到 ${previewFeed.state.buildings} 个建筑的方案，完成后可按需预览`" />
+          </div>
+          <div v-else-if="!w.code || !w.showPreview" class="preview-empty">
             <OrbitalLoader v-if="!w.code && w.generating" size="lg" />
             <Sparkles v-else :size="22" />
             <p v-if="w.code && !w.showPreview">{{ w.previewNotice || '预览已折叠' }}</p>
@@ -291,7 +277,7 @@ const resizeByKey = (event: KeyboardEvent): void => {
             <p v-else>{{ previewActionHint }}</p>
             <n-button v-if="w.code && !w.showPreview" size="tiny" @click="w.showPreview = true">仍然打开预览</n-button>
           </div>
-          <div v-if="w.previewStale && w.code" class="preview-overlay">
+          <div v-if="!interimPreview && w.previewStale && w.code" class="preview-overlay">
             <OrbitalLoader v-if="w.generating || autoPreviewRefreshing" size="xs" inline :label="w.generating ? '正在生成，当前显示上次成功结果' : '参数已改变，正在刷新预览…'" />
             <template v-else>{{ previewActionHint }}</template>
           </div>

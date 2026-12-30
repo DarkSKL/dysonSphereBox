@@ -44,7 +44,9 @@ func CompleteValidatedObservation(ctx context.Context, verified VerifiedSnapshot
 		}
 		session.observedValid = true
 		session.stage = "rules"
-		session.notifier.Sync(verified.geometry.data.previewScene.scene)
+		if !session.snapshotsOnly {
+			session.notifier.Sync(verified.geometry.data.previewScene.scene)
+		}
 		state.offerBestLocked(ctx, verified, false)
 		session.finishLocked("valid")
 	}

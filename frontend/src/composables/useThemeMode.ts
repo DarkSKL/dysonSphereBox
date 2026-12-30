@@ -62,7 +62,9 @@ export const useThemeMode = () => {
 
   const loadThemeMode = async (): Promise<void> => {
     if (!loadThemeModePromise) {
-      loadThemeModePromise = GetConfig(THEME_CONFIG_GROUP, THEME_CONFIG_KEY)
+      // 在普通浏览器打开工作区时也能进入默认主题和就绪分支。
+      loadThemeModePromise = Promise.resolve()
+        .then(() => GetConfig(THEME_CONFIG_GROUP, THEME_CONFIG_KEY))
         .then((storedTheme) => {
           if (themeChangeSequence === 0) {
             themeMode.value = normalizeThemeMode(storedTheme);

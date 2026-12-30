@@ -105,10 +105,15 @@ func (tool *candidateWindowTool[T]) Window(ctx context.Context, step *workflow.S
 	if err != nil {
 		return err
 	}
+	return stageCandidateWindow(step, tool.list, args)
+}
+
+// stageCandidateWindow 职责：按最终选定的原始下标截一次窗口。使用：表面枚举和直连分轮共用。边界：不原地修改父级列表，不把上轮的相对下标用于下一轮。
+func stageCandidateWindow[T any](step *workflow.StepContext, key workflow.ArtifactKey[[]T], args candidateWindowArgs) error {
 	if err := validateCandidateWindow(args); err != nil {
 		return err
 	}
-	values, err := workflow.Read(step, tool.list)
+	values, err := workflow.Read(step, key)
 	if err != nil {
 		return err
 	}
@@ -120,7 +125,7 @@ func (tool *candidateWindowTool[T]) Window(ctx context.Context, step *workflow.S
 	if err := step.Diagnostic(fmt.Sprintf("candidate-window:start=%d limit=%d total=%d selected=%d", args.Start, args.Limit, len(values), end-start)); err != nil {
 		return err
 	}
-	return workflow.Stage(step, tool.list, values[start:end])
+	return workflow.Stage(step, key, values[start:end])
 }
 
 // candidateWindowSpec 职责：为每个列表绑定最小读写权限；使用：目录初始化；边界：同键变换由引擎保留来源依赖。

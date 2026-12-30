@@ -238,3 +238,59 @@ func (env *transportEnvironment) checkReverseDomain(ctx context.Context, goals [
 	}
 	return true
 }
+
+// transportReverseWitness 职责：用一条真实逐边可达的逆向折线排除目标域封闭。
+// 使用：普通整层主路的高位接驳点常可直达已发现前沿。只在首次反向探测时尝试，未证实仍进行两轮原有穷举。
+// 边界：与 checkReverseDomain 逐点共用权限、定向净空、端口和临时占位。仅证明反查可遇到正向节点，不把见证加入搜索结果。
+// 逻辑流：选取最高目标，按横、纵、高顺序向前沿折行。每次沿正向真实边检查，遇到已发现节点即完成证明。
+func (env *transportEnvironment) transportReverseWitness(ctx context.Context, anchor vector, goals []vector, source, target *placed, allowed func(vector) bool, forward *transportSearchIndex, intent *conveyorIntent) bool {
+	if env.disableVerticalBelts || len(goals) == 0 {
+		return false
+	}
+	current := goals[0]
+	for _, p := range goals[1:] {
+		if p.z > current.z {
+			current = p
+		}
+	}
+	if current.z < 4 || !env.routeGridPoint(current) || !env.routeGridPoint(anchor) {
+		return false
+	}
+	span := math.Abs(current.x-anchor.x) + math.Abs(current.y-anchor.y) + math.Abs(current.z-anchor.z)
+	if span > transportReverseLimit/2 {
+		return false
+	}
+	done := ctx.Done()
+	expanded := 0
+	defer func() {
+		env.searchCalls++
+		env.totalExpanded += expanded
+		env.maxExpanded = max(env.maxExpanded, expanded)
+		recordPerformanceSearch(ctx, expanded, false)
+	}()
+	for {
+		if generationCancelled(done) {
+			return false
+		}
+		if head, _ := forward.lookup(current); head != nil && head != &unavailableTransportPoint {
+			return true
+		}
+		if current == anchor || expanded >= transportReverseLimit/2 {
+			return false
+		}
+		previous := current
+		switch {
+		case current.x != anchor.x:
+			previous.x += math.Copysign(1, anchor.x-current.x)
+		case current.y != anchor.y:
+			previous.y += math.Copysign(1, anchor.y-current.y)
+		default:
+			previous.z += math.Copysign(1, anchor.z-current.z)
+		}
+		expanded++
+		if !allowed(previous) || !env.denseTransportStepClear(previous, current) || !env.reservedSpanClear(previous, current, source, target) || intent.crossesPort(previous, current) {
+			return false
+		}
+		current = previous
+	}
+}

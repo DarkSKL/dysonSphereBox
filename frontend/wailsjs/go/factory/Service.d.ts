@@ -13,6 +13,8 @@ export function AppendReportTile(arg1:string,arg2:number,arg3:number,arg4:string
 
 export function BeginReportStitch(arg1:string,arg2:number,arg3:number):Promise<factorycontract.ReportStitchSession>;
 
+export function CloseBlueprintSyncFile(arg1:string):Promise<void>;
+
 export function Decode(arg1:factorycontract.DecodeRequest):Promise<factorycontract.DecodeResponse>;
 
 export function DecodeWorkspaceCode(arg1:factorycontract.WorkspaceCodeDecodeRequest):Promise<factorycontract.WorkspaceCodeDecodeResponse>;
@@ -49,4 +51,8 @@ export function ReadGenerationProgress(arg1:string,arg2:number):Promise<progress
 
 export function ReadWorkflowEvents(arg1:string,arg2:number,arg3:number):Promise<workflowjournal.Page>;
 
+export function SelectBlueprintSyncFile(arg1:string):Promise<factorycontract.BlueprintSyncTarget>;
+
 export function Solve(arg1:quant.Request):Promise<factorycontract.QuantResponse>;
+
+export function WriteBlueprintSyncFile(arg1:string,arg2:string):Promise<void>;

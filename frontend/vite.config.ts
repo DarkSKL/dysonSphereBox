@@ -5,10 +5,12 @@ import VueRouter from 'unplugin-vue-router/vite'
 import vue from '@vitejs/plugin-vue'
 import Components from 'unplugin-vue-components/vite'
 import {NaiveUiResolver} from 'unplugin-vue-components/resolvers'
+import {builderFacts, builderDataPlugin} from './tools/blueprint-codec/facts.mjs'
+import {blueprintDevCodec} from './tools/blueprint-codec/plugin.mjs'
 import {modelCompressionPlugin} from './tools/model-compression/vite-plugin.mjs'
 import {barrelImportOptimizerPlugin} from './tools/vite-barrel-optimizer/plugin.mjs'
 
-// 默认头像位于 frontend 外的 client/resources，开发服务器只额外允许读取该目录；
+// 默认头像位于 resources。建造页只额外读取下列三份构建数据，不能放开整个 Go 工程。
 // 显式设置 allow 会覆盖默认值，因此同时保留 frontend 根目录。
 const frontendDir = fileURLToPath(new URL('.', import.meta.url))
 const resourcesDir = fileURLToPath(new URL('../resources', import.meta.url))
@@ -31,7 +33,7 @@ function vuePlugins(command: 'build' | 'serve') {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig(({command}) => ({
+export default defineConfig(({command, mode}) => ({
   build: {
     // 关闭仅用于终端展示的逐文件 gzip 统计，减少数百个产物文件的压缩开销。
     reportCompressedSize: false,
@@ -96,10 +98,11 @@ export default defineConfig(({command}) => ({
   },
   server: {
     fs: {
-      allow: [frontendDir, resourcesDir],
+      allow: [frontendDir, resourcesDir, ...builderFacts],
     },
   },
   plugins: [
+    blueprintDevCodec(),
     {
       name: 'blueprint-dev-models',
       configureServer(server) {
@@ -122,7 +125,8 @@ export default defineConfig(({command}) => ({
         return {code, map: {mappings: ''}}
       },
     },
-    modelCompressionPlugin(),
+    builderDataPlugin(),
+    mode !== 'builder-preview' && modelCompressionPlugin(),
     ...vuePlugins(command),
     barrelImportOptimizerPlugin(),
   ]

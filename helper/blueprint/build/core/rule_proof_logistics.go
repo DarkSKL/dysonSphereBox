@@ -376,7 +376,7 @@ func (e *ruleEnvironment) measureLayout() error {
 		metrics.coProductMargin = pressure
 	}
 	if e.request.Density == densityDense && LayoutShapeAccepted(*metrics) {
-		first, second, risk, err := denseLocalBeltPair(e.ctx, e.document.Buildings, b.logistics.Lanes)
+		first, second, risk, err := denseLocalBeltPair(e.ctx, e.document.Buildings, b.logistics)
 		if err != nil {
 			return err
 		}

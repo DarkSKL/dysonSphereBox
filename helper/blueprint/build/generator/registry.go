@@ -127,7 +127,8 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 		spec("surface.prepare@1", "ApplySurface", []workflow.Artifact{a.transport.Ref(), a.surfaceSpecs.Ref()}, one(a.input.Ref()), indexArgs{}, workflow.Transform),
 		spec("surface.prepare-expanded@1", "ApplyExpandedSurface", []workflow.Artifact{a.transport.Ref(), a.surfaceSpecs.Ref(), a.searchWindow.Ref(), a.packingFallback.Ref(), a.searchPassProbe.Ref()}, one(a.input.Ref()), indexArgs{}, workflow.Transform),
 		spec("connected.enumerate@1", "PlanConnected", []workflow.Artifact{a.input.Ref(), a.packingFallback.Ref()}, one(a.connected.Ref()), core.DefaultConnectedSearchOptions(), workflow.Transform),
-		spec("connected.concentrate-inputs@1", "ConcentrateInputs", one(a.connected.Ref()), one(a.connected.Ref()), emptyArgs{}, workflow.Transform),
+		spec("connected.pass@1", "SelectConnectedPass", one(a.connected.Ref()), one(a.connected.Ref()), candidateWindowArgs{}, workflow.Transform),
+		spec("connected.concentrate-inputs@1", "ConcentrateInputs", []workflow.Artifact{a.input.Ref(), a.connected.Ref()}, one(a.connected.Ref()), emptyArgs{}, workflow.Transform),
 		spec("connected.assemble@1", "AssembleConnected", []workflow.Artifact{a.input.Ref(), a.connected.Ref()}, []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, indexArgs{}, workflow.Transform),
 		spec("station.enumerate@1", "PlanStation", []workflow.Artifact{a.input.Ref(), a.packingFallback.Ref()}, one(a.station.Ref()), core.DefaultStationSearchOptions(), workflow.Transform),
 		spec("station.assemble@1", "AssembleStation", []workflow.Artifact{a.input.Ref(), a.station.Ref()}, []workflow.Artifact{a.choice.Ref(), a.geometryStages.assembly.Ref()}, indexArgs{}, workflow.Transform),
@@ -214,7 +215,7 @@ func newRegistry(a artifacts) (*workflow.Registry, error) {
 		}),
 		transportReserveProvider(a), transportReserveCandidates(a),
 		packingAvailableProvider(a.packingSpecs),
-		indexProvider("transport.candidates", a.transportSpecs), indexProvider("surface.candidates", a.surfaceSpecs), connectedIndexProvider(a.connected), indexProvider("station.candidates", a.station), indexProvider("distributor.candidates", a.distributor), indexProvider("bus.candidates", a.bus),
+		indexProvider("transport.candidates", a.transportSpecs), indexProvider("surface.candidates", a.surfaceSpecs), independentCellProvider(a.connected, a.searchWindow), connectedIndexProvider(a.connected), indexProvider("station.candidates", a.station), indexProvider("distributor.candidates", a.distributor), indexProvider("bus.candidates", a.bus),
 		inputProvider("factory.production-belt-options", a.input, func(v *core.PreparedInput) ([]lineLayoutArgs, error) {
 			separate, err := v.PreferSeparateRecycleBelts()
 			if err != nil {

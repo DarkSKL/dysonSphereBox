@@ -3,7 +3,10 @@ package build
 // 文件职责：为一次运输搜索提供无碰撞整数键及通用坐标后备索引。
 // 使用：多终点 A* 的已访问节点表；边界：不缓存占位或端口权限，不跨搜索复用动态状态。
 
-import "math"
+import (
+	"math"
+	"sync"
+)
 
 // unavailableTransportPoint 标记本次搜索中对任一入边均不可用的格点，不进入堆，边段净空失败不会写入此标记。
 var unavailableTransportPoint transportPathNode
@@ -109,15 +112,20 @@ func (index *transportSearchIndex) store(point vector, slot int, node *transport
 
 // transportNodeArena 职责：成块保存当前搜索节点；使用：串行调用间复用内存；边界：每轮重置状态，搜索结束前节点地址稳定。
 type transportNodeArena struct {
-	blocks []*[256]transportPathNode
-	used   int
+	// reusable 职责：标识持有独占页的主路由。使用：有完整生命周期的调用才借还。边界：其它暂存环境沿用私有按需分配。
+	reusable bool
+	blocks   []*[256]transportPathNode
+	used     int
+	// edgeBlocks/edgesUsed 职责：复用候选私有的有向边数据。使用：每个整格的所有动作历史共享一份。边界：各轮按需清空，不能复用上一轮端口和占位判定。
+	edgeBlocks []*[256]transportDestinationEdges
+	edgesUsed  int
 }
 
 // add 职责：分配稳定节点地址并写入全部初始状态；使用：开放队列创建节点；边界：单轮内不覆盖已有节点，下一轮须同步切换访问索引代次。
 func (arena *transportNodeArena) add(value transportPathNode) *transportPathNode {
 	block, offset := arena.used>>8, arena.used&255
 	if block == len(arena.blocks) {
-		arena.blocks = append(arena.blocks, new([256]transportPathNode))
+		arena.growNodes()
 	}
 	node := &arena.blocks[block][offset]
 	*node = value
@@ -147,4 +155,58 @@ func (index *transportSearchIndex) resetGrid(start, low, high vector, half bool)
 		return
 	}
 	*index = newTransportSearchGrid(start, low, high, half)
+}
+
+// idleTransportNodes 和 idleTransportEdges 职责：复用密铺主路由的定长工作页。使用：按需独占一页。边界：不持有搜索结果、端口指针或候选图，缓存未命中时重新分配。
+var idleTransportNodes, idleTransportEdges sync.Pool
+
+// transportRetainedNodePages 和 transportRetainedEdgePages 职责：限制一次主路由可复用的定长页数。
+// 使用：按热点网格每格约四份来向预留。边界：只限制退还缓存的工作区，不影响候选数、主路长度和展开预算。
+const (
+	transportRetainedNodePages = 128
+	transportRetainedEdgePages = 32
+)
+
+// growNodes 职责：补充一页节点。使用：只在地址稳定的节点块用尽时调用。边界：每个候选只借用上限以内的页，额外容量随候选释放。
+func (arena *transportNodeArena) growNodes() {
+	var page *[256]transportPathNode
+	if arena.reusable && len(arena.blocks) < transportRetainedNodePages {
+		page, _ = idleTransportNodes.Get().(*[256]transportPathNode)
+	}
+	if page == nil {
+		page = new([256]transportPathNode)
+	}
+	arena.blocks = append(arena.blocks, page)
+}
+
+// growEdges 职责：补充一页整格的有向邻边。使用：同格多来向共享。边界：按需初始化其中每条记录，超过保留页数后独立分配。
+func (arena *transportNodeArena) growEdges() {
+	var page *[256]transportDestinationEdges
+	if arena.reusable && len(arena.edgeBlocks) < transportRetainedEdgePages {
+		page, _ = idleTransportEdges.Get().(*[256]transportDestinationEdges)
+	}
+	if page == nil {
+		page = new([256]transportDestinationEdges)
+	}
+	arena.edgeBlocks = append(arena.edgeBlocks, page)
+}
+
+// releasePages 职责：归还主路由的定长工作页。使用：全部同步搜索结束后释放一次。
+// 边界：先切断所有节点对父链、同格历史和邻边的引用，再交还页。过大的尾部交由运行时回收。
+func (env *transportEnvironment) releasePages() {
+	// 关闭引用这些页的三个索引，不把上一次搜索的队列项留给其他候选。
+	env.destinationQueue = transportDestinationQueue{}
+	env.searchIndex = transportSearchIndex{}
+	env.searchQueue = nil
+	arena := &env.searchArena
+	nodes, edges := arena.blocks, arena.edgeBlocks
+	*arena = transportNodeArena{}
+	for _, block := range nodes[:min(len(nodes), transportRetainedNodePages)] {
+		clear(block[:])
+		idleTransportNodes.Put(block)
+	}
+	for _, block := range edges[:min(len(edges), transportRetainedEdgePages)] {
+		clear(block[:])
+		idleTransportEdges.Put(block)
+	}
 }

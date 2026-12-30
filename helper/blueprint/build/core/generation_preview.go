@@ -7,6 +7,7 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/preview"
@@ -23,6 +24,10 @@ type generationPreview struct {
 	root *generationPreview
 	// protocol 职责：固定当前公开协议；使用：兼容v3/v4；边界：开始后不切换。
 	protocol int
+	// snapshotsOnly 职责：停用临时几何镜像。使用：仅对主动选择快照的单场景预览生效。边界：保留完整候选生命周期、最终场景及撤销事件。
+	snapshotsOnly bool
+	// snapshotBatches 职责：累计轻量预览实际发布的完整场景块。使用：根会话统一计数。边界：不计阶段文字或候选起止标记。
+	snapshotBatches atomic.Int64
 	// candidateID 职责：保存完整路径摘要身份；使用：平台和正式结果匹配；边界：不依赖完成次序。
 	candidateID string
 	// ordinal 职责：保存路径确定的平台顺序；使用：稳定排布；边界：嵌套作用域允许稀疏。
@@ -75,6 +80,7 @@ func withGenerationPreview(ctx context.Context, request Request) context.Context
 	session.root = session
 	if request.PreviewProtocolVersion == 4 {
 		session.protocol = 4
+		session.snapshotsOnly = request.PreviewSnapshotsOnly
 		session.root = session
 		publishProgress(ctx, Progress{ProtocolVersion: 4, Kind: "search-start", Stage: "preview", Message: "开始候选方案搜索"})
 	}
@@ -99,7 +105,7 @@ func (p *generationPreview) fork() *generationPreview {
 
 // newObservationPreview 职责：按已确定身份构造旁路子会话；使用：引擎固定路径绑定；边界：不启动平台，不读取实体。
 func newObservationPreview(root *generationPreview, id string, ordinal uint64, path string) *generationPreview {
-	p := &generationPreview{root: root, ctx: root.ctx, protocol: root.protocol, candidateID: id, ordinal: ordinal, path: path, bound: true, stage: "preview"}
+	p := &generationPreview{root: root, ctx: root.ctx, protocol: root.protocol, snapshotsOnly: root.snapshotsOnly, candidateID: id, ordinal: ordinal, path: path, bound: true, stage: "preview"}
 	if root.protocol == 4 {
 		p.notifier = preview.New(func(frame preview.Frame, ops []preview.Operation) {
 			p.publishLocked(Progress{Kind: preview.Kind, CoordinateSystem: frame.CoordinateSystem, Operations: ops, PreviewAreas: frame.Areas, PreviewPrimaryAreaIndex: frame.PrimaryAreaIndex}, false)
@@ -266,7 +272,7 @@ func (b *builder) beginPreview() {
 
 // previewCheckpoint 职责：在实体提交或平移边界发布变化；使用：真实装配和路线提交；边界：不发送 A* 节点、不调用 records 修改索引或触发正式校验。
 func (b *builder) previewCheckpoint(stage string) {
-	if b.preview == nil || !b.previewActive || b.preview.ctx.Err() != nil {
+	if b.preview == nil || b.preview.snapshotsOnly || !b.previewActive || b.preview.ctx.Err() != nil {
 		return
 	}
 	if b.preview.protocol == 4 {
@@ -300,7 +306,7 @@ func (b *builder) previewCheckpoint(stage string) {
 // previewLocalCheckpoint 职责：只投影本次机器行及其局部附件，避免每行重复扫描已完成的整厂。
 // 使用：调用方保证start之前实体未变；边界：索引或坐标语义不匹配回退完整检查点，原始实体和最终规则不变。
 func (b *builder) previewLocalCheckpoint(stage string, start int) {
-	if b.preview == nil || !b.previewActive || b.preview.ctx.Err() != nil {
+	if b.preview == nil || b.preview.snapshotsOnly || !b.previewActive || b.preview.ctx.Err() != nil {
 		return
 	}
 	if start < 0 || start > len(b.all) || start > len(b.previewOrder) || len(b.previewEntities) != len(b.previewOrder) {
@@ -364,7 +370,7 @@ func (b *builder) previewObject(entity *placed) preview.Object {
 
 // previewRouteAppend 职责：发布一条已提交路线的新带节点及起点连线；使用：routeTransportWithStrategy 的追加事务末端；边界：必须先完整同步全部端口，裁剪、平移和其它更新继续使用完整检查点。
 func (b *builder) previewRouteAppend(base int, source *placed) {
-	if b.preview == nil || !b.previewActive || b.preview.ctx.Err() != nil {
+	if b.preview == nil || b.preview.snapshotsOnly || !b.previewActive || b.preview.ctx.Err() != nil {
 		return
 	}
 	if base < 0 || base > len(b.all) || len(b.previewEntities) != base || b.previewEntities[source] == "" {

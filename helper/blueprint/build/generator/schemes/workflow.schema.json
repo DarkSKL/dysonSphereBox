@@ -861,6 +861,60 @@
               "type": "string"
             },
             "tool": {
+              "const": "connected.pass@1"
+            },
+            "with": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "limit": {
+                      "anyOf": [
+                        {
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    },
+                    "start": {
+                      "anyOf": [
+                        {
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        {
+                          "$ref": "#/$defs/reference"
+                        }
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "$ref": "#/$defs/reference"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool": {
               "const": "connected.window@1"
             },
             "with": {
@@ -1065,6 +1119,16 @@
                               {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "branchBuffers": {
+                                    "anyOf": [
+                                      {
+                                        "type": "boolean"
+                                      },
+                                      {
+                                        "$ref": "#/$defs/reference"
+                                      }
+                                    ]
+                                  },
                                   "cascadeModel": {
                                     "anyOf": [
                                       {
@@ -2080,6 +2144,16 @@
                               {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "branchBuffers": {
+                                    "anyOf": [
+                                      {
+                                        "type": "boolean"
+                                      },
+                                      {
+                                        "$ref": "#/$defs/reference"
+                                      }
+                                    ]
+                                  },
                                   "cascadeModel": {
                                     "anyOf": [
                                       {
@@ -4770,6 +4844,16 @@
                                         }
                                       ]
                                     },
+                                    "branchBuffers": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
                                     "branchChains": {
                                       "anyOf": [
                                         {
@@ -5298,6 +5382,16 @@
                                         }
                                       ]
                                     },
+                                    "monitorStems": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
                                     "nativeOutputRatios": {
                                       "anyOf": [
                                         {
@@ -5748,6 +5842,16 @@
                                       ]
                                     },
                                     "wholeRowSupply": {
+                                      "anyOf": [
+                                        {
+                                          "type": "boolean"
+                                        },
+                                        {
+                                          "$ref": "#/$defs/reference"
+                                        }
+                                      ]
+                                    },
+                                    "wideRampRows": {
                                       "anyOf": [
                                         {
                                           "type": "boolean"
@@ -7196,6 +7300,16 @@
                                 }
                               ]
                             },
+                            "branchBuffers": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "$ref": "#/$defs/reference"
+                                }
+                              ]
+                            },
                             "branchChains": {
                               "anyOf": [
                                 {
@@ -7724,6 +7838,16 @@
                                 }
                               ]
                             },
+                            "monitorStems": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "$ref": "#/$defs/reference"
+                                }
+                              ]
+                            },
                             "nativeOutputRatios": {
                               "anyOf": [
                                 {
@@ -8174,6 +8298,16 @@
                               ]
                             },
                             "wholeRowSupply": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "$ref": "#/$defs/reference"
+                                }
+                              ]
+                            },
+                            "wideRampRows": {
                               "anyOf": [
                                 {
                                   "type": "boolean"

@@ -576,6 +576,7 @@ func (b *builder) addLineFlowMonitors(l *line, begin int) error {
 	}
 	rows := append(append([][]*placed{}, l.inputs...), l.outputRows()...)
 	seen := map[*placed]bool{}
+	var probe flowMonitorProbe
 	for _, row := range rows {
 		if len(row) == 0 {
 			continue
@@ -583,8 +584,12 @@ func (b *builder) addLineFlowMonitors(l *line, begin int) error {
 		mid := len(row) / 2
 		var selected *placed
 		for distance := 0; distance < len(row); distance++ {
-			for _, index := range []int{mid - distance, mid + distance} {
-				if index < 0 || index >= len(row) || seen[row[index]] || !b.flowMonitorNodeClearAmong(row[index], b.all[begin:]) {
+			for side, index := range [2]int{mid - distance, mid + distance} {
+				if side == 1 && distance == 0 {
+					continue
+				}
+				// 距离为零时左、右指向同一带节，无需重复检测失败的中点。
+				if index < 0 || index >= len(row) || seen[row[index]] || !probe.clear(b, row[index], b.all[begin:]) {
 					continue
 				}
 				selected = row[index]
@@ -615,21 +620,20 @@ func (b *builder) flowMonitorNodeClear(belt *placed) bool {
 
 // flowMonitorNodeClearAmong 职责：在同一坐标阶段的实体集合内审计监测器选点；使用：本地移块前及全局路由后；边界：调用方不能混用尚未独立平移的块，最终完整碰撞审计仍保留。
 func (b *builder) flowMonitorNodeClearAmong(belt *placed, existing []*placed) bool {
-	incoming := map[*placed]*placed{}
-	incomingCount := map[*placed]int{}
-	hosts := map[vector][]*placed{}
-	for _, entity := range existing {
-		if surfaceIsBelt(entity.record.ItemID) {
-			hosts[entity.a] = append(hosts[entity.a], entity)
-		}
-		if surfaceIsBelt(entity.record.ItemID) && entity.output != nil && surfaceIsBelt(entity.output.record.ItemID) {
-			incoming[entity.output] = entity
-			incomingCount[entity.output]++
-		}
+	var probe flowMonitorProbe
+	return probe.clear(b, belt, existing)
+}
+
+// clear 职责：用同一段带链的来向和宿主查找表检查候选监测点。
+// 使用：选点每次读取完整最新实体切片。边界：新装监测器与电塔立即参与碰撞，任一传送带移动、追加或改连都需重新建表。
+func (probe *flowMonitorProbe) clear(b *builder, belt *placed, existing []*placed) bool {
+	if probe.incoming == nil {
+		probe.prepare(existing)
 	}
 	if b.policy != nil && b.policy.density == densityDense {
-		before, after := incoming[belt], belt.output
-		if before == nil || incomingCount[belt] != 1 || after == nil || !surfaceIsBelt(after.record.ItemID) || math.Abs(before.a.z-belt.a.z) > 1e-6 || math.Abs(after.a.z-belt.a.z) > 1e-6 {
+		link := probe.incoming[belt]
+		before, after := link.last, belt.output
+		if before == nil || link.multiple || after == nil || !surfaceIsBelt(after.record.ItemID) || math.Abs(before.a.z-belt.a.z) > 1e-6 || math.Abs(after.a.z-belt.a.z) > 1e-6 {
 			return false
 		}
 		a, c := vector{belt.a.x - before.a.x, belt.a.y - before.a.y, 0}, vector{after.a.x - belt.a.x, after.a.y - belt.a.y, 0}
@@ -660,7 +664,8 @@ func (b *builder) flowMonitorNodeClearAmong(belt *placed, existing []*placed) bo
 		}
 		point := toWorld(host.a)
 		direction := placement.Vector{}
-		if before := incoming[host]; before != nil && incomingCount[host] == 1 {
+		if link := probe.incoming[host]; link.last != nil && !link.multiple {
+			before := link.last
 			direction = direction.Add(surfaceUnit(point.Sub(toWorld(before.a))))
 		}
 		if after := host.output; after != nil && surfaceIsBelt(after.record.ItemID) {
@@ -703,7 +708,7 @@ func (b *builder) flowMonitorNodeClearAmong(belt *placed, existing []*placed) bo
 			lift := encoding.localUp(point).Scale(.2)
 			center := point.Add(lift)
 			first, second := center, center
-			if before, after := incoming[other], other.output; before != nil && after != nil && surfaceIsBelt(after.record.ItemID) {
+			if before, after := probe.incoming[other].last, other.output; before != nil && after != nil && surfaceIsBelt(after.record.ItemID) {
 				first = point.Add(toWorld(before.a).Sub(point).Scale(.65))
 				second = point.Add(toWorld(after.a).Sub(point).Scale(.65))
 				delta := second.Sub(first).Scale(.45)
@@ -733,8 +738,8 @@ func (b *builder) flowMonitorNodeClearAmong(belt *placed, existing []*placed) bo
 		otherYaw := other.record.Yaw
 		if other.record.ItemID == 2030 {
 			host := other.flowMonitorHost
-			if host == nil && len(hosts[other.a]) == 1 {
-				host = hosts[other.a][0]
+			if host == nil {
+				host = probe.uniqueHost(other.a, existing)
 			}
 			var valid bool
 			otherYaw, valid = yawFor(host)

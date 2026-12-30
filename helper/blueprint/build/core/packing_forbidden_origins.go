@@ -26,7 +26,15 @@ func (g originGrid) blocks(x, y int) bool {
 func (p *packingIndex) forbiddenPackingOrigins(ctx context.Context, contour packingContour, low vector, minX, maxX, minY, maxY int) originGrid {
 	width, height := maxX-minX+1, maxY-minY+1
 	const maxCells = 128 * 1024
-	if width <= 0 || height <= 0 || width+1 > maxCells/(height+1) || width*height < 128 || len(p.staticShapeIDs) == 0 {
+	if width <= 0 || height <= 0 || width+1 > maxCells/(height+1) || width*height < 128 || len(p.staticShapeIDs) == 0 || len(p.staticShapeIDs) > maxCells {
+		return originGrid{}
+	}
+	// 未绑定静态盒的传送带和端口轮廓不会产生任何差分项，不必分配或重置原点表。
+	first := 0
+	for first < len(contour.shapes) && (contour.shapes[first].kind != "static" || contour.shapes[first].gridPort) {
+		first++
+	}
+	if first == len(contour.shapes) {
 		return originGrid{}
 	}
 	stride := width + 1
@@ -42,11 +50,11 @@ func (p *packingIndex) forbiddenPackingOrigins(ctx context.Context, contour pack
 	// 最大生成规模也保持有界；少看盒对只会遗漏预筛机会。
 	pairs := 0
 	// 常见整角机排的轴向内盒能直接证明整片冲突；异形或有转角的实体仍走四角窄相位。
-	fixedCores := make([]placement.Vector, len(p.staticShapeIDs))
-	for i, id := range p.staticShapeIDs {
-		fixedCores[i] = packingBoxAxialCore(p.shapes[id].box)
+	// 固定盒只随 addShape 追加，同朝向和后续朝向共享不变的内盒。移动盒每次仍按实际姿态重算。
+	for _, id := range p.staticShapeIDs[len(p.staticBoxCores):] {
+		p.staticBoxCores = append(p.staticBoxCores, packingBoxAxialCore(p.shapes[id].box))
 	}
-	for _, moving := range contour.shapes {
+	for _, moving := range contour.shapes[first:] {
 		if moving.kind != "static" || moving.gridPort {
 			continue
 		}
@@ -84,7 +92,7 @@ func (p *packingIndex) forbiddenPackingOrigins(ctx context.Context, contour pack
 				box.Center[2] += float64(y-originY) * planarGridLength
 				return placement.BoxesOverlap(&box, &fixed.box)
 			}
-			fixedCore := fixedCores[k]
+			fixedCore := p.staticBoxCores[k]
 			if !packingCoresIntersectThroughout(moving.box.Center, fixed.box.Center, movingCore, fixedCore, l-originX, r-originX, b-originY, t-originY) &&
 				(!intersects(l, b) || !intersects(l, t) || !intersects(r, b) || !intersects(r, t)) {
 				continue

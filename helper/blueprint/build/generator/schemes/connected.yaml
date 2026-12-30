@@ -76,36 +76,24 @@ subflows:
         tool: connected.enumerate@1
         # nearby 先尝试就近供料。下方 fallback 中的 concentrated 使用集中入口，触发条件由 fallbackOn 决定。
         with: {inputGroups: [nearby]}
-      - id: nearby-window
-        tool: connected.window@1
-      - id: nearby-or-concentrated
+      # 直接按表面原始下标分轮，未命中专用机排时仍用原窗口，规格仅截取一次。
+      - id: independent-then-whole
         candidates:
-          # 入口策略只影响排布后的布线。全部候选尚未完成共同排布时，换入口不能修复它，直接让上层尝试其它表面。
-          fallbackOn: [GEN_E_SHAPE, GEN_E_LAYOUT, GEN_E_COLLISION, GEN_E_SURFACE_ROUTING, GEN_E_SURFACE_CAPACITY, GEN_E_DENSITY_LAYOUT, GEN_E_DENSITY_STREET_SEAM, GEN_E_INSERTER_CAPACITY, GEN_E_BELT_CAPACITY, GEN_E_PORT_CAPACITY, GEN_E_OVERFLOW, GEN_E_FLOW, GEN_E_STATION_PORT, GEN_E_DENSITY_CARGO, GEN_E_SPRAY_ORDER, GEN_E_POWER_NETWORK, GEN_E_POWER_COVERAGE, GEN_E_MONITOR, GEN_E_MACHINE_INTEGRITY, GEN_I_DENSITY_DOMINATED, GEN_I_DENSITY_EQUIVALENT, GEN_E_SURFACE, GEN_E_CONNECTIVITY, GEN_E_ROUTE, GEN_E_STORAGE_CLEARANCE, GEN_E_FLOW_MONITOR, GEN_E_DENSITY_FACILITIES, GEN_E_DENSITY_MERGE, GEN_E_DENSITY_PORT, GEN_E_DENSITY_STREET_CARGO, GEN_E_DENSITY_STREET_PARITY, GEN_E_DENSITY_STREET_PHASE, GEN_E_DENSITY_STREET_SCOPE]
-          # layout 在完整候选间比较形状、设施和线路等指标。parallel 是本组并发上限，实际并发还受任务限制。
-          comparator: layout
-          parallel: 10
-          # 第一个通过验证的结果出现后，继续择优的宽限时间（毫秒）。0 表示沿用上层截止时间。
-          settleMs: 5000
-          items: {$state: connected.candidates}
+          selection: first
+          parallel: 1
+          # 只有存在独立分区、同轴机排或赤道行阵时才拆成两轮，首轮无解仍搜索全部原规格。每轮都走相同的几何和终检。
+          items: {$state: connected.passes}
           inputs:
-            index: {type: integer, required: true}
+            start: {type: integer, required: true}
+            limit: {type: integer, required: true}
           flow:
-            - id: solve
-              tool: connected.assemble@1
-              with: {index: {$input: index}}
-            - id: finalize-geometry
-              call: geometry/finalize
-            - id: validate
-              call: rules/validate
-            - id: validate-shape
-              tool: factory.check-candidate-shape@1
-          fallback:
-            - id: concentrated-specs
-              # 入口位置到布线才生效，直接沿用就近组同一表面和窗口的布局规格。
-              tool: connected.concentrate-inputs@1
-            - id: concentrated-attempts
+            - id: select-connected-pass
+              tool: connected.pass@1
+              with: {start: {$input: start}, limit: {$input: limit}}
+            - id: nearby-or-concentrated
               candidates:
+                # 入口策略只影响排布后的布线。全部候选尚未完成共同排布时，换入口不能修复它，直接让上层尝试其它表面。
+                fallbackOn: [GEN_E_SHAPE, GEN_E_LAYOUT, GEN_E_COLLISION, GEN_E_SURFACE_ROUTING, GEN_E_SURFACE_CAPACITY, GEN_E_DENSITY_LAYOUT, GEN_E_DENSITY_STREET_SEAM, GEN_E_INSERTER_CAPACITY, GEN_E_BELT_CAPACITY, GEN_E_PORT_CAPACITY, GEN_E_OVERFLOW, GEN_E_FLOW, GEN_E_STATION_PORT, GEN_E_DENSITY_CARGO, GEN_E_SPRAY_ORDER, GEN_E_POWER_NETWORK, GEN_E_POWER_COVERAGE, GEN_E_MONITOR, GEN_E_MACHINE_INTEGRITY, GEN_I_DENSITY_DOMINATED, GEN_I_DENSITY_EQUIVALENT, GEN_E_SURFACE, GEN_E_CONNECTIVITY, GEN_E_ROUTE, GEN_E_STORAGE_CLEARANCE, GEN_E_FLOW_MONITOR, GEN_E_DENSITY_FACILITIES, GEN_E_DENSITY_MERGE, GEN_E_DENSITY_PORT, GEN_E_DENSITY_STREET_CARGO, GEN_E_DENSITY_STREET_PARITY, GEN_E_DENSITY_STREET_PHASE, GEN_E_DENSITY_STREET_SCOPE]
                 # layout 在完整候选间比较形状、设施和线路等指标。parallel 是本组并发上限，实际并发还受任务限制。
                 comparator: layout
                 parallel: 10
@@ -124,5 +112,29 @@ subflows:
                     call: rules/validate
                   - id: validate-shape
                     tool: factory.check-candidate-shape@1
+                fallback:
+                  - id: concentrated-specs
+                    # 入口草案影响实际位置时才派生集中入口。西界按真实消费端定位的规格不重复装配。
+                    tool: connected.concentrate-inputs@1
+                  - id: concentrated-attempts
+                    candidates:
+                      # layout 在完整候选间比较形状、设施和线路等指标。parallel 是本组并发上限，实际并发还受任务限制。
+                      comparator: layout
+                      parallel: 10
+                      # 第一个通过验证的结果出现后，继续择优的宽限时间（毫秒）。0 表示沿用上层截止时间。
+                      settleMs: 5000
+                      items: {$state: connected.candidates}
+                      inputs:
+                        index: {type: integer, required: true}
+                      flow:
+                        - id: solve
+                          tool: connected.assemble@1
+                          with: {index: {$input: index}}
+                        - id: finalize-geometry
+                          call: geometry/finalize
+                        - id: validate
+                          call: rules/validate
+                        - id: validate-shape
+                          tool: factory.check-candidate-shape@1
       - id: select-final
         tool: factory.select@1

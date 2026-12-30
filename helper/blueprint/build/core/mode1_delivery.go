@@ -66,6 +66,14 @@ func (b *builder) mode1DeliveryGroup(route *transportRoute) *mode1DeliveryGroup 
 // planMode1DeliveryGroups 职责：按物品、生产行毛能力及净份额计算最终交付组；使用：原料口预留与交付实体创建共用；边界：不创建实体、不登记builder计划、不修改路线或要求边界已创建。
 func (b *builder) planMode1DeliveryGroups(ctx context.Context) ([]*mode1DeliveryGroup, error) {
 	groups := []*mode1DeliveryGroup{}
+	// 同轴机排已按双向满载的保留余量选择栏数。交付侧合流与原料侧串供共用同一标准，
+	// 避免两个独立出口在厂界合并后吃掉原定余量。原有候选仍按额定容量分组。
+	capacity := b.logistics.beltCapacity
+	if directRailPlanFrom(ctx) != nil {
+		capacity = directReserveCapacity(capacity)
+	} else {
+		capacity = b.equatorialTransportLimit(capacity)
+	}
 	for _, route := range b.transportRoutes {
 		if e := ctx.Err(); e != nil {
 			return nil, e
@@ -83,7 +91,7 @@ func (b *builder) planMode1DeliveryGroups(ctx context.Context) ([]*mode1Delivery
 			if _, known := g.sources[source]; known {
 				extra = exact.Zero()
 			}
-			if g.item == route.edge.ItemID && exact.Cmp(exact.Add(g.maximum, extra), b.logistics.beltCapacity) <= 0 && exact.Cmp(exact.Add(g.planned, route.rate), b.logistics.beltCapacity) <= 0 {
+			if g.item == route.edge.ItemID && exact.Cmp(exact.Add(g.maximum, extra), capacity) <= 0 && exact.Cmp(exact.Add(g.planned, route.rate), capacity) <= 0 {
 				chosen = g
 				break
 			}

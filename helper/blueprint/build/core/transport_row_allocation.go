@@ -40,6 +40,9 @@ type transportRowAllocation struct {
 // allocateTransportRows 在等价分行上复用完整的份额及容量证明。物料网络、实体、端口预留和布线在各自的候选内建立。
 func (b *builder) allocateTransportRows(ctx context.Context, req Request, dataset *quant.Dataset, rows []*transportRow) ([]transportRowAllocation, error) {
 	capacity := b.logistics.beltCapacity
+	if b.independentCells > 1 {
+		return b.allocateIndependentCell(ctx, rows)
+	}
 	if plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan); plan != nil {
 		return plan.allocate(ctx, b.flowGraph, rows, capacity)
 	}
@@ -48,7 +51,8 @@ func (b *builder) allocateTransportRows(ctx context.Context, req Request, datase
 		boundary = exact.Min(boundary, b.directBoundaryLaneLimit)
 	}
 	splitRoles := req.Mode == 1 || b.directBoundaryUnits != nil
-	if usesStationProcessCells(ctx) {
+	// 专用份额不复用均摊行的缓存，也不在同样的行宽上重排整行，避免跨工序分流。
+	if usesStationProcessCells(ctx) || hasCoproductAssignments(rows) {
 		return planTransportAllocations(ctx, b.flowGraph, rows, capacity, boundary, splitRoles, false)
 	}
 	if plan, ok := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); ok {
@@ -102,6 +106,7 @@ func (b *builder) allocateTransportRows(ctx context.Context, req Request, datase
 		key = binary.AppendUvarint(key, uint64(row.count))
 		key = binary.AppendUvarint(key, uint64(row.info.MachineCount))
 		key = appendRateKey(key, row.info.facts.RunsPerMinute)
+
 	}
 	return registry.rowAllocations.DoRetaining(ctx, sha256.Sum256(key), compute, func(parts []transportRowAllocation) bool {
 		// 按底层数组容量限制驻留内存，每任务最多16份；超大工厂仍可使用本次计算。
@@ -162,7 +167,7 @@ func planTransportAllocationsInOrder(ctx context.Context, graph *quant.FlowGraph
 			if row.count < 1 || row.info.MachineCount < row.count || row.info.facts == nil {
 				return nil, inputStageError("物理行台数或已验证事实无效")
 			}
-			share := exact.Frac(int64(row.count), int64(row.info.MachineCount))
+			share := row.info.expectedRowShare(row.count)
 			for _, rate := range row.info.Outputs {
 				outputs[rate.ItemID] = append(outputs[rate.ItemID], rowFlow{row: i, remaining: exact.Mul(row.info.netOutputs[rate.ItemID], share)})
 			}

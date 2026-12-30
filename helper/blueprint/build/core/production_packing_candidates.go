@@ -307,7 +307,7 @@ func ConnectedProductionPackingVariants(input *PreparedInput, winner *ConnectedC
 	}
 
 	return productionPackingVariants(input, winner, base, func(spec *ConnectedCandidateSpec) (productionPackingSeed, *ProductionPackingOptions) {
-		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 || spec.Street || spec.ProducerSplits || spec.BentRows {
+		if spec.EquatorialRows || spec.IndependentCells > 0 || spec.DirectRails || spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 || spec.Street || spec.ProducerSplits || spec.BentRows {
 			return productionPackingSeed{}, nil
 		}
 		return productionPackingSeed{family: string(spec.InputGroup()), model: spec.CascadeModel, shelf: spec.SpatialRows}, &spec.ProductionPacking

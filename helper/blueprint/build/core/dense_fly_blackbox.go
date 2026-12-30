@@ -142,7 +142,7 @@ func (b *builder) assembleDenseFlyBlackbox(ctx context.Context, req Request, dat
 		// 大轮廓供给单元先占位，相同轮廓继续按实物连接排序。
 		b.denseSpatialOrder = 2
 	}
-	if b.denseFlyBlackbox.localSupplyCells && req.Density == densityStandard &&
+	if b.denseFlyBlackbox.localSupplyCells && req.Density == densityStandard && !distributorRailsActive(ctx) &&
 		req.SurfaceLayout != nil && req.SurfaceLayout.Mode != "planar" {
 		// 装配与阵列都使用已有的大厂球面余量，配方和拆排仍按前面确定的原规格。
 		ctx = context.WithValue(ctx, largeDistributorFieldKey{}, DistributorCandidateSpec{LargeField: true})
@@ -183,6 +183,10 @@ func (b *builder) assembleDenseFlyBlackbox(ctx context.Context, req Request, dat
 	}
 	b.surfaceBlocks, b.zoneRanges = nil, nil
 	if req.SurfaceLayout != nil && req.SurfaceLayout.Mode != "planar" {
+		// 普通双轨的长排也需要为最终球面投影预留覆盖余量。最终仍按原型半径复检并裁去冗余电塔。
+		if distributorRailsActive(ctx) && b.policy.density == densityStandard {
+			ctx = context.WithValue(ctx, denseUnitPowerReserveKey{}, true)
+		}
 		return b.completeConnectedSurfacePower(ctx, req)
 	}
 	if err := b.completeMonitorsBeforeGlobalPower(ctx, req.Mode); err != nil {

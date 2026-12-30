@@ -235,7 +235,7 @@ func planStraightClearance(ctx context.Context, doc blueprint.Document, summary 
 	}
 	var moves []beltAdjustment
 	for {
-		a, b, found, err := denseLocalBeltPair(ctx, s.records, summary.Lanes)
+		a, b, found, err := denseLocalBeltPair(ctx, s.records, summary)
 		if err != nil {
 			return nil
 		}

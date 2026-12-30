@@ -145,17 +145,23 @@ func (input *PreparedInput) RequiresNativeSurface() bool {
 	return ok && (selection.tier >= 4 || input.nativeWorkload >= input.request.search.LargeLayoutThreshold)
 }
 
-// PreferAdjacentWindow 职责：识别需要先试装原锚点邻带窗口的工厂。使用：塔厂和大型配送厂比较单带形状预算，直连识别整排工厂与极区边缘条件。边界：仅影响获准邻带的搜索顺序。
+// PreferAdjacentWindow 职责：识别需要先试装原锚点邻带窗口的工厂。使用：塔厂和大型配送厂比较单带形状预算，直连识别整排工厂、极区边缘和原料分支的布线需求。边界：仅影响获准邻带的搜索顺序。
 func (input *PreparedInput) PreferAdjacentWindow() bool {
 	req := input.request
 	if req.Density != densityDense || req.SurfaceLayout == nil || !req.SurfaceLayout.ExpandAdjacent {
 		return false
 	}
+	if !req.Setting.DisableVerticalBelts && input.bufferedMonitorNeedsRoom() {
+		return true
+	}
 	switch req.Mode {
 	case 1:
-		return input.preferDirectCapacityGrid() || input.PreferAdjacentConnectedPolarWindow()
+		if input.equatorialRowBudget() > 0 {
+			return false
+		}
+		return input.preferDirectCapacityGrid() || input.PreferAdjacentConnectedPolarWindow() || input.preferSplitMaterialWindow() || input.preferCoproductSerialWindow()
 	case 2:
-		if input.preferDistributorSupplyCells() {
+		if input.preferDistributorSupplyCells() || input.preferDistributorRails() {
 			return true
 		}
 		selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
@@ -169,6 +175,16 @@ func (input *PreparedInput) PreferAdjacentWindow() bool {
 			return false
 		}
 	case 3, 4:
+		switch input.preferredStationGradeWindow() {
+		case stationGradeWide:
+			return true
+		case stationGradePrecise, stationGradeSingle:
+			// 首个单带已使用真实格距，扩带仍作为单带失败时的完整备用组。
+			return false
+		}
+		if input.preferMeasuredSupplyWindow() {
+			return true
+		}
 	default:
 		return false
 	}

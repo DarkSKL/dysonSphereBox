@@ -116,7 +116,8 @@ func mallMachineShares(machineCount int, fullPerMachine, total materialRate, dem
 }
 
 // planMallRows 先在既有规范图上取得真实机器份额，再按流向和连接权重组成局部单元。
-func (b *builder) planMallRows(ctx context.Context, input *PreparedInput, limit int, fullRows bool) (periodicPlan, [][]int, error) {
+func (b *builder) planMallRows(ctx context.Context, input *PreparedInput, spec MallCellSpec, fullRows bool) (periodicPlan, [][]int, error) {
+	limit := spec.MachinesPerCell
 	if !mallCellsEligible(input) || limit < 2 || limit > machineDirectMaxRows {
 		return periodicPlan{}, nil, mallUnsupported("请求的设备、附件、纬带或单元容量超出范围")
 	}
@@ -150,6 +151,12 @@ func (b *builder) planMallRows(ctx context.Context, input *PreparedInput, limit 
 			return periodicPlan{}, nil, mallUnsupported("计划产物不能分配给已声明的整数设备")
 		}
 		shares := mallMachineShares(p.MachineCount, full, rate, byOwner[owner])
+		// 共轨炉组的首种装配保留实际余量；满载配对与独立设备候选仍按原工序分配。
+		if spec.SharedFurnaceRows && !spec.RatioCells && !fullRows && input.request.Mode == 1 && input.request.Density == densityDense &&
+			b.setting.DisableVerticalBelts && p.MachineType == 1 && len(shares) == 2 && len(byOwner[owner]) == 2 && !exact.Equal(shares[0], shares[1]) &&
+			mallSplitSaturatedSource(owner, input.request.productions, nodeOwner, b.flowGraph, full, rate) {
+			shares[0], shares[1] = exact.Frac(1, 2), exact.Frac(1, 2)
+		}
 		if fullRows {
 			// 可独立供料的整机先领满载份额，剩余一台领实际尾数。未受支持的取整方案沿用原分配。
 			remaining := exact.Sub(rate, exact.Mul(full, exact.Int(int64(p.MachineCount-1))))

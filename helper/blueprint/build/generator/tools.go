@@ -151,9 +151,17 @@ func (t *toolset) ConcentrateInputs(ctx context.Context, s *workflow.StepContext
 	if err != nil {
 		return err
 	}
+	input, err := workflow.Read(s, t.keys.input)
+	if err != nil {
+		return err
+	}
+	if len(specs) > 0 && input.ConsumerBoundInputs(specs) {
+		// 西界以实际消费端定槽，重排入口草案不会改变物理端口，保留上一步的真实失败原因。
+		return &workflow.Failure{Code: "GEN_I_DENSITY_EQUIVALENT", Message: "原料入口均已按真实消费端定位，跳过同一组接线"}
+	}
 	concentrated := specs[:0]
 	for _, spec := range specs {
-		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 {
+		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 || spec.IndependentCells > 0 || spec.EquatorialRows || spec.DirectRails {
 			// 局部原料头及方向已由单机规格给出，集中入口不会生成新的物理候选。
 			continue
 		}
@@ -162,6 +170,9 @@ func (t *toolset) ConcentrateInputs(ctx context.Context, s *workflow.StepContext
 		}
 		spec.LegacyInputs = true
 		concentrated = append(concentrated, spec)
+	}
+	if len(specs) > 0 && len(concentrated) == 0 {
+		return &workflow.Failure{Code: "GEN_E_LAYOUT", Message: "本组候选使用固定进料口，无独立集中进料规格"}
 	}
 	return workflow.Stage(s, t.keys.connected, concentrated)
 }
@@ -294,6 +305,7 @@ func (t *toolset) AssembleDistributor(ctx context.Context, s *workflow.StepConte
 	if !spec.Recovery {
 		ctx = core.WithSealedConveyorLimit(ctx, currentLayoutCeiling(ctx))
 	}
+	ctx = priorDistributorCeiling(ctx, s.Node(), input, spec)
 	geometry, err := core.AssembleDistributorCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)

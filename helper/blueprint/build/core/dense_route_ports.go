@@ -33,14 +33,22 @@ type denseRouteNodeWorld struct {
 	world placement.Vector
 }
 
+// denseReversibleRampKey 职责：在独立试装中预检双向可行的原生坡道。
+// 使用：含塔口监测直段的新候选。边界：已有布局仍按原方向寻路与逐边核验。
+type denseReversibleRampKey struct{}
+
 // denseRoutePortIndex 职责：索引当前真实静态盒和带节点；使用：分数接驳及整数边检查；边界：普通模式额外检查带段交叉，超密度保留原路由规则。
 type denseRoutePortIndex struct {
 	// disableVerticalBelts 在判定整数或分数接驳的静态净空前检查坡度。
 	disableVerticalBelts bool
+	// reversibleRamps 标记接驳与主路需共用双向均符合球面限坡的静态边。
+	reversibleRamps bool
 	// planned 标记当前候选启用有向规划，供无上下文的端口几何试排使用。
 	planned bool
 	// largeWorkload 职责：读取本次布局策略中大厂的实际设备阈值。使用：全厂接线时评估搜索格数。边界：只调整探索次序，未启用的手工局部索引保持零值。
 	largeWorkload bool
+	// separateGrades 职责：在已保留跨塔余量的大厂拒绝同轨坡道换位。使用：动态相邻边。边界：不限制合法的垂直升降。
+	separateGrades bool
 	// crossings 保存厂内已提交的连续带段，严格带宽规则继续由原几何索引执行。
 	crossings *conveyorOccupancy
 	// portals 职责：复用该索引独占的临时升降前缀及查询缓冲；使用：同候选依次尝试端口；边界：每次重新核验碰撞，返回路径脱离工作区。
@@ -71,7 +79,8 @@ type denseRoutePortIndex struct {
 	integerEdges *denseIntegerEdgeCache
 	// beltSpanCache 职责：跨追加复用有向整数边的带段净空；使用：全局路由的严格带段区；边界：带段、框架和整数边槽同属一个索引，重建时不交接。
 	beltSpanCache *denseBeltSpanCache
-	registered    map[*placed]bool
+	// singles 保存初始节点桶和前驱表的独立首项，容量受初始带节数限制。发生汇流时按原顺序追加。
+	singles []*placed
 	// staticQuery/beltQuery 职责：分别去重静态盒与动态带段的宽相位结果；使用：串行路由查询；边界：两阶段独立，不缓存动态碰撞结论。
 	staticQuery, beltQuery collisionQueryMarks
 }
@@ -92,9 +101,14 @@ func (b *builder) buildDenseRoutePortIndex(ctx context.Context, prepare bool) (*
 	if err != nil {
 		return nil, err
 	}
-	index := &denseRoutePortIndex{disableVerticalBelts: b.setting.DisableVerticalBelts, planned: conveyorPlanning(ctx), strictBelts: b.policy != nil && (b.policy.density == densityStandard || foundryTrackProfile(ctx) == foundrySharedTaps), nodes: map[[3]int][]*placed{}, previous: map[*placed][]*placed{}, registered: map[*placed]bool{}, beltCells: map[[3]int][]int{}, beltEdges: map[[2]*placed]bool{}}
+	index := &denseRoutePortIndex{disableVerticalBelts: b.setting.DisableVerticalBelts, planned: conveyorPlanning(ctx), strictBelts: b.policy != nil && (b.policy.density == densityStandard || foundryTrackProfile(ctx) == foundrySharedTaps), nodes: map[[3]int][]*placed{}, previous: map[*placed][]*placed{}, beltCells: map[[3]int][]int{}, beltEdges: map[[2]*placed]bool{}}
 	if machines, ok := ctx.Value(generationWorkloadKey{}).(int); ok && b.policy != nil {
 		index.largeWorkload = !recoveryStationField(ctx) && b.policy.search.LargeLayoutThreshold > 0 && machines >= b.policy.search.LargeLayoutThreshold && b.flowGraph != nil && len(b.flowGraph.ProductionOrder) > 1
+	}
+	index.separateGrades = index.largeWorkload && b.stationPressure
+	if directRailPlanFrom(ctx) != nil {
+		// 跨栏固定通道必须同时排除与已提交带段的独立交叉。
+		index.strictBelts = true
 	}
 	if !index.strictBelts && !prepare {
 		index.crossings = &conveyorOccupancy{geometry: index, gradeClearance: b.setting.DisableVerticalBelts && b.directCapacityGrid()}
@@ -106,6 +120,7 @@ func (b *builder) buildDenseRoutePortIndex(ctx context.Context, prepare bool) (*
 	if b.polarFrame != nil {
 		frame := *b.polarFrame
 		index.polarFrame = &frame
+		index.reversibleRamps, _ = ctx.Value(denseReversibleRampKey{}).(bool)
 	}
 	roof := b.policy != nil && b.policy.density == densityDense
 	preparation, _ := ctx.Value(denseRouteStaticPreparationKey{}).(*denseRouteStaticPreparation)
@@ -129,16 +144,56 @@ func (b *builder) buildDenseRoutePortIndex(ctx context.Context, prepare bool) (*
 			return nil, err
 		}
 	}
-	for _, p := range b.all {
-		index.addNode(p)
-		if surfaceIsBelt(p.record.ItemID) && p.output != nil && surfaceIsBelt(p.output.record.ItemID) {
-			index.previous[p.output] = append(index.previous[p.output], p)
-		}
-	}
+	index.registerBelts(b.all)
 	if signatures != nil && ctx.Err() == nil {
 		preparation.geometry = &denseRouteStaticGeometry{index: index.denseRouteStaticIndex, entities: *signatures, frame: index.polarFrame, roofs: roof}
 	}
 	return index, nil
+}
+
+// registerBelts 职责：按候选实际带节数建立空间桶、前驱表和连续段索引。
+// 使用：固定建筑登记完毕后调用一次。边界：预分配只服务已有实体，后续连接仍可扩容，不跨候选共享。
+func (index *denseRoutePortIndex) registerBelts(all []*placed) {
+	if len(all) >= 64 {
+		belts := 0
+		for _, node := range all {
+			if surfaceIsBelt(node.record.ItemID) {
+				belts++
+			}
+		}
+		if index.crossings != nil {
+			index.crossings.prepareBuckets(belts)
+		}
+		if belts >= 64 {
+			index.nodes = make(map[[3]int][]*placed, belts)
+			index.previous = make(map[*placed][]*placed, belts)
+			index.nodeWorld = make(map[*placed]denseRouteNodeWorld, belts)
+			index.singles = make([]*placed, 2*belts)
+			if index.strictBelts {
+				index.beltEdges = make(map[[2]*placed]bool, belts)
+				index.belts = make([]surfaceBeltSpan, 0, belts)
+				index.beltBounds = make([]denseRouteBeltBounds, 0, belts)
+			}
+		}
+	}
+	for _, p := range all {
+		index.addNode(p)
+		if surfaceIsBelt(p.record.ItemID) && p.output != nil && surfaceIsBelt(p.output.record.ItemID) {
+			index.previous[p.output] = index.appendNode(index.previous[p.output], p)
+		}
+	}
+	index.singles = nil
+}
+
+// appendNode 职责：为初始登记中大量只有一个元素的桶分配互不重叠的槽。
+// 使用：节点空间桶与前驱列表共用连续存储。边界：每个首项的容量固定为一，追加第二项必须分开，不能覆盖邻桶。
+func (index *denseRoutePortIndex) appendNode(group []*placed, node *placed) []*placed {
+	if len(group) == 0 && len(index.singles) > 0 {
+		group, index.singles = index.singles[:1:1], index.singles[1:]
+		group[0] = node
+		return group
+	}
+	return append(group, node)
 }
 
 // buildStatic 职责：建立精确静态盒及对应桶；使用：几何准备或失效后的重建；边界：每个建筑仍按原版模型、姿态及取消顺序核对。
@@ -218,17 +273,22 @@ func (index *denseRoutePortIndex) addNode(p *placed) {
 	if index.crossings != nil {
 		index.crossings.add(p)
 	}
-	if index.registered[p] {
+	if _, exists := index.nodeWorld[p]; exists {
 		return
 	}
-	index.registered[p] = true
-	world := index.world(p.a)
+	// 首次登记的密铺带节点已由 nodeWorld 持有。非严格模式不再复制整厂投影到主路的查询缓存。
+	var world placement.Vector
+	if !index.strictBelts && index.polarFrame != nil && len(index.singles) > 0 {
+		world = index.polarFrame.world(p.a, .2)
+	} else {
+		world = index.world(p.a)
+	}
 	if index.nodeWorld == nil {
 		index.nodeWorld = make(map[*placed]denseRouteNodeWorld)
 	}
 	index.nodeWorld[p] = denseRouteNodeWorld{point: p.a, world: world}
 	cell := denseRouteNodeCell(world)
-	index.nodes[cell] = append(index.nodes[cell], p)
+	index.nodes[cell] = index.appendNode(index.nodes[cell], p)
 }
 
 // addBeltSpan 职责：增量登记真实有向带段；使用：普通全场与密铺外部接口寻路；边界：仅供带段避碰，不改变实体连接或厂内密铺规则。
@@ -338,7 +398,7 @@ func (index *denseRoutePortIndex) spanClear(first, second vector) bool {
 
 // spanClearWithLinks 职责：只为真实原生端口的有限连接跳数应用逐端点豁免；使用：portal端部；边界：无端口身份时仍按完整静态带段检查，许可不进入无权限缓存。
 func (index *denseRoutePortIndex) spanClearWithLinks(first, second vector, links map[*placed][2]bool) bool {
-	if (index.disableVerticalBelts && (!conveyorGradeOK(first, second) || index.crossings.crossesGrade(first, second))) || !index.boundarySpanAllowed(first, second) {
+	if (index.disableVerticalBelts && !conveyorGradeOK(first, second)) || ((index.disableVerticalBelts || index.separateGrades) && index.crossings.crossesGrade(first, second)) || !index.boundarySpanAllowed(first, second) {
 		return false
 	}
 	slot, shift := -1, uint(0)
@@ -368,6 +428,13 @@ func (index *denseRoutePortIndex) spanClearWithLinks(first, second vector, links
 	delta := a.Sub(c)
 	lengthSquared := delta.Dot(delta)
 	clear := denseSpanLengthAllowed(lengthSquared)
+	if clear && index.reversibleRamps && index.disableVerticalBelts && index.polarFrame != nil && first.z != second.z {
+		// 静态缓存的边是无向的，接驳搜索也可能逆向展开。带中心比原生建筑根点高 .2 米；
+		// 退回终检使用的根点后再分别计算两个来向，避免高纬经向收缩让网格半层坡过陡。
+		rootA, rootC := a.Sub(surfaceUnit(a).Scale(.2)), c.Sub(surfaceUnit(c).Scale(.2))
+		from, to := vector{rootA[0], rootA[1], rootA[2]}, vector{rootC[0], rootC[1], rootC[2]}
+		clear = surfaceGradeOK(from, to, false) && surfaceGradeOK(to, from, false)
+	}
 	if clear && len(index.boxes) != 0 {
 		// 这里只读取外包，不构造整套装箱轮廓。曲率复核所用端点保持原值。
 		low, high := beltPackingBounds(a, c)
@@ -561,12 +628,28 @@ func (env *transportEnvironment) densePortalsInto(batch *densePortalBatch, endpo
 	var ceilings [transportMaxHeight + 1]densePortalCeiling
 	// 同一层只能保留两个出口。在限额生效前比较整条前缀的相交代价，避免两个最近的冲突出口挤掉畅通的邻格。
 	// 该值只影响候选保留，进入主路后按实际带链重新计价，不给接驳重复收费。
-	placementCost := func(path []vector, end vector) float64 {
-		c := index.crossings
-		if c == nil {
-			return 0
+	// 接头按从现有带链朝外的顺序试排，两端都从内侧读取真实来向，不推测分支入向。
+	var portState conveyorBearing
+	if env.guidePortalTurns {
+		var buf [8]vector
+		chain := env.conveyorPortChain(endpoint, sourceSide, buf[:0])
+		for i := len(chain) - 1; i > 0; i-- {
+			portState.advance(chain[i], chain[i-1], nil)
 		}
-		return c.cost(path) + c.segment(path[len(path)-1], end)
+	}
+	placementCost := func(path []vector, end vector) float64 {
+		cost := 0.
+		if env.guidePortalTurns {
+			state := portState
+			eighths := state.follow(path)
+			eighths += state.advance(path[len(path)-1], end, nil)
+			cost = float64(eighths) * planarGridLength / 8
+		}
+		c := index.crossings
+		if c != nil {
+			cost += c.cost(path) + c.segment(path[len(path)-1], end)
+		}
+		return cost
 	}
 	store := func(candidate densePortalChoice) {
 		byExit[candidate.end] = candidate

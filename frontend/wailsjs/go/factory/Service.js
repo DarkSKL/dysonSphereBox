@@ -14,6 +14,10 @@ export function BeginReportStitch(arg1, arg2, arg3) {
   return window['go']['factory']['Service']['BeginReportStitch'](arg1, arg2, arg3);
 }
 
+export function CloseBlueprintSyncFile(arg1) {
+  return window['go']['factory']['Service']['CloseBlueprintSyncFile'](arg1);
+}
+
 export function Decode(arg1) {
   return window['go']['factory']['Service']['Decode'](arg1);
 }
@@ -86,6 +90,14 @@ export function ReadWorkflowEvents(arg1, arg2, arg3) {
   return window['go']['factory']['Service']['ReadWorkflowEvents'](arg1, arg2, arg3);
 }
 
+export function SelectBlueprintSyncFile(arg1) {
+  return window['go']['factory']['Service']['SelectBlueprintSyncFile'](arg1);
+}
+
 export function Solve(arg1) {
   return window['go']['factory']['Service']['Solve'](arg1);
+}
+
+export function WriteBlueprintSyncFile(arg1, arg2) {
+  return window['go']['factory']['Service']['WriteBlueprintSyncFile'](arg1, arg2);
 }
