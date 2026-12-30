@@ -1532,12 +1532,64 @@
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "assemblerLevel": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "工作台档位：1 制造台 Mk.I、2 Mk.II、3 Mk.III、4 重组式制造台",
+          "default": 1
+        },
+        "chemicalLevel": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "description": "化工厂档位：1 化工厂、2 量子化工厂",
+          "default": 1
+        },
         "dataset": {
           "default": "Vanilla",
           "enum": [
             "Vanilla"
           ],
           "type": "string"
+        },
+        "increasePoints": {
+          "type": "integer",
+          "enum": [
+            0,
+            1,
+            2,
+            4
+          ],
+          "description": "增产剂点数：0 不喷涂、1 Mk.I、2 Mk.II、4 Mk.III；加速/额外产出时省略默认 4，不喷涂时必须为 0"
+        },
+        "labLevel": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "description": "研究站档位：1 矩阵研究站、2 自演化研究站",
+          "default": 1
+        },
+        "maxLays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15,
+          "description": "研究站堆叠层数，同时用于后续蓝图生成，默认 3",
+          "default": 3
+        },
+        "productionMode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2,
+          "description": "全局喷涂模式：0 不喷、1 加速、2 额外产出；仅对支持相应模式的配方生效",
+          "default": 0
+        },
+        "smelterLevel": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "description": "熔炉档位：1 电弧熔炉、2 位面熔炉、3 负熵熔炉",
+          "default": 1
         },
         "targets": {
           "items": {
@@ -1583,24 +1635,114 @@
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "beltLv": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "description": "传送带等级：1 普通、2 高速、3 极速",
+          "default": 1
+        },
+        "blockWidthLimit": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 500,
+          "description": "街区宽度，仅普通旧平面模式",
+          "default": 50
+        },
         "density": {
           "default": "standard",
           "enum": [
             "standard",
             "dense"
           ],
-          "type": "string"
+          "type": "string",
+          "description": "布局密度：standard 普通，dense 超密度"
+        },
+        "enableFlowMonitor": {
+          "type": "boolean",
+          "description": "独立物料带流速监测器",
+          "default": false
+        },
+        "enableIntermediateBuffer": {
+          "type": "boolean",
+          "description": "产物带中转缓存箱或储液罐",
+          "default": false
+        },
+        "expandAdjacent": {
+          "type": "boolean",
+          "description": "允许向相邻纬带扩展，默认开启",
+          "default": true
+        },
+        "inserterLv": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "分拣器等级：1 普通、2 高速、3 极速、4 集装分拣器",
+          "default": 1
+        },
+        "latitudeZone": {
+          "type": "string",
+          "enum": [
+            "equator",
+            "equator-south",
+            "equator-north",
+            "ring2-north-center",
+            "ring2-north-south",
+            "north-mid",
+            "ring2-south-center",
+            "south-mid",
+            "ring2-south-north",
+            "ring3-north-center",
+            "ring3-north-south",
+            "north-high",
+            "ring3-south-center",
+            "south-high",
+            "ring3-south-north",
+            "ring4-north-center",
+            "ring4-north-south",
+            "ring4-north-north",
+            "ring4-south-center",
+            "ring4-south-south",
+            "ring4-south-north",
+            "ring5-north-center",
+            "ring5-north-south",
+            "ring5-north-north",
+            "ring5-south-center",
+            "ring5-south-south",
+            "ring5-south-north"
+          ],
+          "description": "超密度建造纬带：equator 赤道中心；南北边缘 equator-south/equator-north；ring2～5 为第2～5档纬带，north/south 表示半球，center/south/north 表示中心/南边缘/北边缘；north-mid/south-mid 第2档外侧边缘，north-high/south-high 第3档外侧边缘，默认赤道"
+        },
+        "maxMachineInALine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "单列机器上限，仅普通旧平面模式",
+          "default": 15
+        },
+        "mergeType": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "description": "排列方式：1 纵向单列，2 按宽度换列，仅普通旧平面模式",
+          "default": 2
         },
         "mode": {
           "default": 1,
           "maximum": 4,
           "minimum": 1,
-          "type": "integer"
+          "type": "integer",
+          "description": "物流模式：1 机器直连带，2 物流配送器，3 行星内物流塔，4 星际物流塔"
         },
         "name": {
           "default": "",
           "maxLength": 60,
           "type": "string"
+        },
+        "needPower": {
+          "type": "boolean",
+          "description": "生成供电设施",
+          "default": true
         },
         "parentId": {
           "default": "",
@@ -1612,10 +1754,31 @@
           "minLength": 1,
           "type": "string"
         },
+        "requestStationWarpers": {
+          "type": "boolean",
+          "description": "仅星际塔模式可请求翘曲器",
+          "default": false
+        },
         "saveName": {
           "default": "",
           "maxLength": 100,
           "type": "string"
+        },
+        "stationInputPilerLevel": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "物流站输出集装层数，仅行星内/星际物流塔；1 未升级，2～4 对应科技 1～3 级",
+          "default": 1
+        },
+        "surfaceMode": {
+          "type": "string",
+          "enum": [
+            "autoTropic",
+            "planar",
+            "explicitTropic"
+          ],
+          "description": "普通密度默认 autoTropic 自动球面，可选 planar 旧平面；超密度固定 explicitTropic"
         }
       },
       "required": [

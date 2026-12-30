@@ -76,13 +76,20 @@ func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 // @MCP:description 按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成
 // @MCP:displayName 生产量化求解
 // @MCP:prompt 适用场景：当用户需要「生产量化求解」相关能力时使用。
-// @MCP:prompt 使用规则：先确认目标物品与每分钟产量，物品歧义时列出候选继续澄清；结果中的 planId 仅用于后续蓝图生成，不得编造生产方案。
+// @MCP:prompt 使用规则：先确认目标物品与每分钟产量，物品歧义时列出候选继续澄清；结果中的 planId 仅用于后续蓝图生成，不得编造生产方案。建筑等级、喷涂模式/点数和研究站层数必须在此工具传入，修改后需重新求解；用户未指定时使用默认值。
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false
 // @MCP:handler toolSolveProduction
 // @MCP:param dataset {"default":"Vanilla","enum":["Vanilla"],"type":"string"}
 // @MCP:param targets {"items":{"additionalProperties":false,"properties":{"item":{"maxLength":60,"type":"string"},"itemId":{"minimum":0,"type":"integer"},"rateExact":{"maxLength":256,"type":"string"},"ratePerMinute":{"exclusiveMinimum":0,"type":"number"}},"type":"object"},"maxItems":20,"minItems":1,"type":"array"}
+// @MCP:param smelterLevel {"type":"integer","minimum":1,"maximum":3,"description":"熔炉档位：1 电弧熔炉、2 位面熔炉、3 负熵熔炉","default":1}
+// @MCP:param assemblerLevel {"type":"integer","minimum":1,"maximum":4,"description":"工作台档位：1 制造台 Mk.I、2 Mk.II、3 Mk.III、4 重组式制造台","default":1}
+// @MCP:param labLevel {"type":"integer","minimum":1,"maximum":2,"description":"研究站档位：1 矩阵研究站、2 自演化研究站","default":1}
+// @MCP:param chemicalLevel {"type":"integer","minimum":1,"maximum":2,"description":"化工厂档位：1 化工厂、2 量子化工厂","default":1}
+// @MCP:param productionMode {"type":"integer","minimum":0,"maximum":2,"description":"全局喷涂模式：0 不喷、1 加速、2 额外产出；仅对支持相应模式的配方生效","default":0}
+// @MCP:param maxLays {"type":"integer","minimum":1,"maximum":15,"description":"研究站堆叠层数，同时用于后续蓝图生成，默认 3","default":3}
+// @MCP:param increasePoints {"type":"integer","enum":[0,1,2,4],"description":"增产剂点数：0 不喷涂、1 Mk.I、2 Mk.II、4 Mk.III；加速/额外产出时省略默认 4，不喷涂时必须为 0"}
 // @MCP:required targets
 func (s *Service) Solve(req quant.Request) contract.QuantResponse {
 	if !quant.IsVanillaDatasetKey(req.Dataset) {
@@ -195,18 +202,31 @@ func (s *Service) Generate(req build.Request) (response contract.GenerateRespons
 // @MCP:description 启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint
 // @MCP:displayName 启动蓝图生成
 // @MCP:prompt 适用场景：当用户需要「启动蓝图生成」相关能力时使用。
-// @MCP:prompt 使用规则：必须先完成量化求解并取得有效 planId；启动后等待系统任务通知，不要反复轮询进度；未收到成功回执不得宣称蓝图已生成。
+// @MCP:prompt 使用规则：必须先完成量化求解并取得有效 planId（建筑、喷涂、研究站层数继承求解方案）；根据用户要求传入物流模式、密度、传送带/分拣器等级、生成设施和地理布局参数，未指定项采用默认值。普通旧平面模式才能设置单列机器、宽度和排列方式；启动后等待系统任务通知，不要反复轮询进度；未收到成功回执不得宣称蓝图已生成。
 // @MCP:depends solve_production
 // @MCP:domain blueprint
 // @MCP:access write
 // @MCP:destructive false
 // @MCP:handler toolStartBlueprintGeneration
-// @MCP:param density {"default":"standard","enum":["standard","dense"],"type":"string"}
-// @MCP:param mode {"default":1,"maximum":4,"minimum":1,"type":"integer"}
+// @MCP:param density {"default":"standard","enum":["standard","dense"],"type":"string","description":"布局密度：standard 普通，dense 超密度"}
+// @MCP:param mode {"default":1,"maximum":4,"minimum":1,"type":"integer","description":"物流模式：1 机器直连带，2 物流配送器，3 行星内物流塔，4 星际物流塔"}
 // @MCP:param name {"default":"","maxLength":60,"type":"string"}
 // @MCP:param parentId {"default":"","maxLength":200,"type":"string"}
 // @MCP:param planId {"maxLength":120,"minLength":1,"type":"string"}
 // @MCP:param saveName {"default":"","maxLength":100,"type":"string"}
+// @MCP:param beltLv {"type":"integer","minimum":1,"maximum":3,"description":"传送带等级：1 普通、2 高速、3 极速","default":1}
+// @MCP:param inserterLv {"type":"integer","minimum":1,"maximum":4,"description":"分拣器等级：1 普通、2 高速、3 极速、4 集装分拣器","default":1}
+// @MCP:param stationInputPilerLevel {"type":"integer","minimum":1,"maximum":4,"description":"物流站输出集装层数，仅行星内/星际物流塔；1 未升级，2～4 对应科技 1～3 级","default":1}
+// @MCP:param maxMachineInALine {"type":"integer","minimum":1,"maximum":200,"description":"单列机器上限，仅普通旧平面模式","default":15}
+// @MCP:param blockWidthLimit {"type":"integer","minimum":10,"maximum":500,"description":"街区宽度，仅普通旧平面模式","default":50}
+// @MCP:param mergeType {"type":"integer","minimum":1,"maximum":2,"description":"排列方式：1 纵向单列，2 按宽度换列，仅普通旧平面模式","default":2}
+// @MCP:param surfaceMode {"type":"string","enum":["autoTropic","planar","explicitTropic"],"description":"普通密度默认 autoTropic 自动球面，可选 planar 旧平面；超密度固定 explicitTropic"}
+// @MCP:param latitudeZone {"type":"string","enum":["equator","equator-south","equator-north","ring2-north-center","ring2-north-south","north-mid","ring2-south-center","south-mid","ring2-south-north","ring3-north-center","ring3-north-south","north-high","ring3-south-center","south-high","ring3-south-north","ring4-north-center","ring4-north-south","ring4-north-north","ring4-south-center","ring4-south-south","ring4-south-north","ring5-north-center","ring5-north-south","ring5-north-north","ring5-south-center","ring5-south-south","ring5-south-north"],"description":"超密度建造纬带：equator 赤道中心；南北边缘 equator-south/equator-north；ring2～5 为第2～5档纬带，north/south 表示半球，center/south/north 表示中心/南边缘/北边缘；north-mid/south-mid 第2档外侧边缘，north-high/south-high 第3档外侧边缘，默认赤道"}
+// @MCP:param needPower {"type":"boolean","description":"生成供电设施","default":true}
+// @MCP:param enableFlowMonitor {"type":"boolean","description":"独立物料带流速监测器","default":false}
+// @MCP:param enableIntermediateBuffer {"type":"boolean","description":"产物带中转缓存箱或储液罐","default":false}
+// @MCP:param requestStationWarpers {"type":"boolean","description":"仅星际塔模式可请求翘曲器","default":false}
+// @MCP:param expandAdjacent {"type":"boolean","description":"允许向相邻纬带扩展，默认开启","default":true}
 // @MCP:required planId
 func (s *Service) GenerateObserved(parent context.Context, req build.Request, taskID string, observer func(build.Progress)) (response contract.GenerateResponse) {
 	if parent == nil {

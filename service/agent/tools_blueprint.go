@@ -41,6 +41,16 @@ type solveProductionArgs struct {
 	Targets []blueprintTargetArg `json:"targets"`
 	// Dataset 职责：数据集键；使用：校验原版；边界：仅支持 Vanilla。
 	Dataset string `json:"dataset"`
+	// SmelterLevel、AssemblerLevel、LabLevel、ChemicalLevel 按设施档位选择同类型配方，缺省为一级。
+	SmelterLevel   *int `json:"smelterLevel"`
+	AssemblerLevel *int `json:"assemblerLevel"`
+	LabLevel       *int `json:"labLevel"`
+	ChemicalLevel  *int `json:"chemicalLevel"`
+	// ProductionMode 和 IncreasePoints 控制全局喷涂；不支持该模式的配方不喷涂。
+	ProductionMode *int `json:"productionMode"`
+	IncreasePoints *int `json:"increasePoints"`
+	// MaxLays 同时控制量化研究站堆叠及后续蓝图布局，缺省为三层。
+	MaxLays *int `json:"maxLays"`
 }
 
 // startBlueprintGenerationArgs 职责：start_blueprint_generation 参数；使用：创建异步生成任务；边界：planId 来自 solve_production。
@@ -57,6 +67,22 @@ type startBlueprintGenerationArgs struct {
 	SaveName string `json:"saveName"`
 	// ParentID 职责：蓝图库目录；使用：保存位置；边界：为空表示根目录。
 	ParentID string `json:"parentId"`
+	// 以下字段映射工作台布局选项，缺省沿用工作台默认值。
+	BeltLv                   *int  `json:"beltLv"`
+	InserterLv               *int  `json:"inserterLv"`
+	NeedPower                *bool `json:"needPower"`
+	EnableFlowMonitor        bool  `json:"enableFlowMonitor"`
+	EnableIntermediateBuffer bool  `json:"enableIntermediateBuffer"`
+	RequestStationWarpers    bool  `json:"requestStationWarpers"`
+	StationInputPilerLevel   *int  `json:"stationInputPilerLevel"`
+	// SurfaceMode、LatitudeZone、ExpandAdjacent 控制球面布置；纬带仅用于超密度。
+	SurfaceMode    string `json:"surfaceMode"`
+	LatitudeZone   string `json:"latitudeZone"`
+	ExpandAdjacent *bool  `json:"expandAdjacent"`
+	// 平面专属参数只允许普通密度且使用 planar 时设置。
+	MaxMachineInALine *int `json:"maxMachineInALine"`
+	BlockWidthLimit   *int `json:"blockWidthLimit"`
+	MergeType         *int `json:"mergeType"`
 }
 
 // taskIDArgs 职责：仅含 taskId 的参数；使用：任务查询与取消；边界：必填。
@@ -170,6 +196,9 @@ func (s *AgentService) toolSolveProduction(ctx context.Context, args json.RawMes
 		targets = append(targets, quant.Target{ItemID: resolved.ID, RatePerMinute: rate, RateExact: rateExact})
 	}
 	request := defaultSolveRequest(targets, dataset)
+	if err := applyProductionOptions(&request, dataset, input); err != nil {
+		return nil, err
+	}
 	response := s.Deps.Factory.Solve(request)
 	if err := factoryStatusError(response.Status); err != nil {
 		return nil, err
@@ -177,8 +206,10 @@ func (s *AgentService) toolSolveProduction(ctx context.Context, args json.RawMes
 	if response.Data == nil {
 		return nil, errors.New("量化求解未返回结果")
 	}
-	s.rememberPlan(*response.Data)
-	return summarizePlan(dataset, *response.Data), nil
+	s.rememberPlan(*response.Data, int(request.Settings.StackResearchLab))
+	summary := summarizePlan(dataset, *response.Data)
+	summary["maxLays"] = request.Settings.StackResearchLab
+	return summary, nil
 }
 
 // toolStartBlueprintGeneration 创建并启动异步蓝图生成任务。
@@ -209,9 +240,13 @@ func (s *AgentService) toolStartBlueprintGeneration(ctx context.Context, args js
 	if err != nil {
 		return nil, errors.New("density 只能为 standard 或 dense")
 	}
-	plan, ok := s.cachedPlan(planID)
+	plan, maxLays, ok := s.cachedPlan(planID)
 	if !ok {
 		return nil, errors.New("方案不存在或已过期，请先调用 solve_production 重新量化")
+	}
+	setting, surface, err := generationOptions(input, mode, density, maxLays)
+	if err != nil {
+		return nil, err
 	}
 	name := ""
 	if trimmed := strings.TrimSpace(input.Name); trimmed != "" {
@@ -252,7 +287,7 @@ func (s *AgentService) toolStartBlueprintGeneration(ctx context.Context, args js
 		}
 	}
 	result := agentMCP.TaskResult{Task: current.toTaskDetailed(), Fallback: current.taskView()}
-	go s.runBlueprintGeneration(taskID, plan, mode, density, name, saveName, parentID)
+	go s.runBlueprintGeneration(taskID, build.Request{Plan: plan, Mode: mode, Density: density, Setting: setting, Name: name, SurfaceLayout: surface}, saveName, parentID)
 	return result, nil
 }
 
@@ -513,7 +548,7 @@ func (s *AgentService) toolDisableBlueprint(ctx context.Context, args json.RawMe
 
 // runBlueprintGeneration 在后台执行蓝图生成、拼接大蓝图并可选自动保存。
 // 使用：start_blueprint_generation 启动的 goroutine；边界：任务取消或淘汰后丢弃结果，不修改业务引擎状态机。
-func (s *AgentService) runBlueprintGeneration(taskID string, plan quant.Result, mode int, density, name, saveName, parentID string) {
+func (s *AgentService) runBlueprintGeneration(taskID string, request build.Request, saveName, parentID string) {
 	stopProgress := func() {}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -534,14 +569,7 @@ func (s *AgentService) runBlueprintGeneration(taskID string, plan quant.Result, 
 	s.emitTaskUpdated(taskID)
 	observer, stop := s.startBlueprintProgress(taskID)
 	stopProgress = stop
-	response := s.Deps.Factory.GenerateObserved(context.Background(), build.Request{
-		Plan:          plan,
-		Mode:          mode,
-		Density:       density,
-		Setting:       defaultBlueprintSetting(),
-		Name:          name,
-		SurfaceLayout: defaultBlueprintSurface(density),
-	}, taskID, observer)
+	response := s.Deps.Factory.GenerateObserved(context.Background(), request, taskID, observer)
 	stopProgress()
 	if err := factoryStatusError(response.Status); err != nil {
 		s.failBlueprintTask(taskID, err.Error())
@@ -816,6 +844,7 @@ func summarizePlan(dataset *quant.Dataset, plan quant.Result) map[string]any {
 			"recipeId": production.RecipeID, "recipeName": recipeName,
 			"mainItemId": production.MainItemID, "mainItem": itemName(dataset, production.MainItemID),
 			"machineCount": production.MachineCount, "outputPerMinute": production.OutputCount,
+			"machineId": production.MachineID, "machine": itemName(dataset, production.MachineID),
 			"productionMode": production.ProductionMode, "increasePoints": production.IncreasePoints,
 		})
 	}

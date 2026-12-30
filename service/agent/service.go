@@ -23,7 +23,6 @@ import (
 	agentMCP "DysonSphereBox/helper/agent/mcp"
 	agentSettings "DysonSphereBox/helper/agent/settings"
 	agentStore "DysonSphereBox/helper/agent/store"
-	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/system/account"
 	"DysonSphereBox/service/environment"
 	"DysonSphereBox/service/factory"
@@ -119,7 +118,7 @@ type AgentService struct {
 	// planMu 职责：保护蓝图量化方案缓存；使用：solve_production 登记与后台生成读取；边界：不与会话锁或 tasks 锁嵌套。
 	planMu sync.Mutex
 	// plans 职责：按 planId 保存最近求解结果副本；使用：构造生成请求；边界：仅进程内，最多 16 个，不发送给模型。
-	plans map[string]quant.Result
+	plans map[string]cachedProductionPlan
 	// planOrder 职责：方案缓存创建顺序；使用：容量淘汰最旧方案；边界：删除时同步移除。
 	planOrder []string
 	// closed 职责：标识服务是否已关闭；使用：拒绝关闭后的新运行；边界：由 mu 保护。
