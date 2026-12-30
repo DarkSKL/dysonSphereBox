@@ -45,6 +45,7 @@ declare module 'vue' {
     DysonSphereBlueprintViewerPanel: typeof import('./components/dysonSphere/blueprint/viewer-panel.vue')['default']
     DysonSphereControlAccountApiKeysDialog: typeof import('./components/dysonSphere/control/account-api-keys-dialog.vue')['default']
     DysonSphereControlAccountQuotaPopover: typeof import('./components/dysonSphere/control/account-quota-popover.vue')['default']
+    DysonSphereControlAssistantSwitch: typeof import('./components/dysonSphere/control/assistant-switch.vue')['default']
     DysonSphereControlChatActions: typeof import('./components/dysonSphere/control/chat-actions.vue')['default']
     DysonSphereControlChatHistory: typeof import('./components/dysonSphere/control/chat-history.vue')['default']
     DysonSphereControlChatSettings: typeof import('./components/dysonSphere/control/chat-settings.vue')['default']

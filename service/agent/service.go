@@ -85,6 +85,10 @@ type AgentService struct {
 	order []string
 	// runningID 职责：当前运行会话 ID；使用：全局单飞控制；边界：空表示无会话运行。
 	runningID string
+	// delegatedRuns 职责：内部工具助手运行及授权；使用：MCP 网关、退出取消；边界：由 mu 保护，不占用直聊运行槽位。
+	delegatedRuns map[string]*delegatedRun
+	// gameControl 职责：共享游戏动作控制权；使用：工具助手写入前核对；边界：服务组注册后保持同一实例。
+	gameControl *GameAssistantService
 	// hostMu 职责：保护 MCP Host 与工具定义；使用：延迟初始化与权限变化重建；边界：不与会话锁嵌套。
 	hostMu sync.Mutex
 	// host 职责：当前 MCP Host；使用：工具清单与调用；边界：权限变化时关闭重建。
@@ -226,6 +230,8 @@ func (s *AgentService) allowDomain(domain string) bool {
 		return true
 	case agentConstant.DomainCommunity:
 		return s.readBoolConfig(agentConstant.ConfigKeyAllowCommunity)
+	case agentConstant.DomainGame:
+		return s.readBoolConfig(agentConstant.ConfigKeyAllowGameWrite)
 	case agentConstant.DomainMod:
 		return s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite)
 	case agentConstant.DomainBlueprint:
@@ -263,6 +269,7 @@ func (s *AgentService) GetStatus() StatusDTO {
 		Provider:              settings.Provider,
 		BaseURL:               cfg.BaseURL,
 		AllowModWrite:         settings.AllowModWrite,
+		AllowGameWrite:        settings.AllowGameWrite,
 		AllowBlueprintWrite:   settings.AllowBlueprintWrite,
 		AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
 		AllowCommunity:        settings.AllowCommunity,
@@ -285,6 +292,7 @@ func (s *AgentService) settingsFromConfig(cfg llm.Config) SettingsDTO {
 		HasAPIKey:             strings.TrimSpace(cfg.APIKey) != "",
 		Profiles:              s.profilesDTO(s.providerProfiles(), provider, cfg),
 		AllowModWrite:         s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite),
+		AllowGameWrite:        s.readBoolConfig(agentConstant.ConfigKeyAllowGameWrite),
 		AllowBlueprintWrite:   s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite),
 		AllowMultiplayerWrite: s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite),
 		AllowCommunity:        s.readBoolConfig(agentConstant.ConfigKeyAllowCommunity),
@@ -322,7 +330,7 @@ func (s *AgentService) SelectModel(provider, baseURL, model, effort string) (Set
 		}
 		return s.saveSettings(SaveSettingsRequest{
 			Provider: provider, Model: model,
-			AllowModWrite: settings.AllowModWrite, AllowCommunity: settings.AllowCommunity,
+			AllowModWrite: settings.AllowModWrite, AllowGameWrite: settings.AllowGameWrite, AllowCommunity: settings.AllowCommunity,
 			AllowBlueprintWrite: settings.AllowBlueprintWrite, AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
 		}, effort, nil)
 	}
@@ -349,7 +357,7 @@ func (s *AgentService) SelectModel(provider, baseURL, model, effort string) (Set
 			}
 			return s.saveSettings(SaveSettingsRequest{
 				Provider: provider, BaseURL: profile.BaseURL, Model: model,
-				AllowModWrite: settings.AllowModWrite, AllowCommunity: settings.AllowCommunity,
+				AllowModWrite: settings.AllowModWrite, AllowGameWrite: settings.AllowGameWrite, AllowCommunity: settings.AllowCommunity,
 				AllowBlueprintWrite: settings.AllowBlueprintWrite, AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
 			}, effort, nil)
 		}
@@ -408,6 +416,7 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	}
 	oldCfg := s.llmConfig()
 	oldProvider := s.activeProvider()
+	oldGame := s.readBoolConfig(agentConstant.ConfigKeyAllowGameWrite)
 	oldMod := s.readBoolConfig(agentConstant.ConfigKeyAllowModWrite)
 	oldBlueprint := s.readBoolConfig(agentConstant.ConfigKeyAllowBlueprintWrite)
 	oldMultiplayer := s.readBoolConfig(agentConstant.ConfigKeyAllowMultiplayerWrite)
@@ -466,6 +475,7 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 		{agentConstant.ConfigKeyModel, modelName},
 		{agentConstant.ConfigKeyAPIKey, apiKey},
 		{agentConstant.ConfigKeyAllowModWrite, fmt.Sprintf("%t", req.AllowModWrite)},
+		{agentConstant.ConfigKeyAllowGameWrite, fmt.Sprintf("%t", req.AllowGameWrite)},
 		{agentConstant.ConfigKeyAllowBlueprintWrite, fmt.Sprintf("%t", req.AllowBlueprintWrite)},
 		{agentConstant.ConfigKeyAllowMultiplayerWrite, fmt.Sprintf("%t", req.AllowMultiplayerWrite)},
 		{agentConstant.ConfigKeyAllowCommunity, fmt.Sprintf("%t", req.AllowCommunity)},
@@ -477,6 +487,7 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 		s.readConfig(agentConstant.ConfigKeyModel),
 		s.readConfig(agentConstant.ConfigKeyAPIKey),
 		fmt.Sprintf("%t", oldMod),
+		fmt.Sprintf("%t", oldGame),
 		fmt.Sprintf("%t", oldBlueprint),
 		fmt.Sprintf("%t", oldMultiplayer),
 		fmt.Sprintf("%t", oldCommunity),
@@ -745,12 +756,23 @@ func (s *AgentService) Shutdown() {
 	s.dshAccount.Stop(true)
 	s.mu.Lock()
 	s.closed = true
+	var delegatedDone []chan struct{}
+	for _, run := range s.delegatedRuns {
+		run.cancel()
+		delegatedDone = append(delegatedDone, run.done)
+	}
 	for _, state := range s.sessions {
 		if state.cancel != nil {
 			state.cancel()
 		}
 	}
 	s.mu.Unlock()
+	for _, done := range delegatedDone {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
 	for _, taskID := range s.tasks.cancelAll() {
 		s.emitTaskUpdated(taskID)
 	}

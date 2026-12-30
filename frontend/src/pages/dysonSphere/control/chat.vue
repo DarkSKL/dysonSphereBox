@@ -14,7 +14,7 @@ import {
 } from '../../../composables/useControlChat'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {useControlPet} from '../../../composables/useControlPet'
-import {CONTROL_HOME_PATH, setControlSessionOpen} from '../../../services/control-navigation'
+import {CONTROL_HOME_PATH, setControlAssistantMode, setControlSessionOpen} from '../../../services/control-navigation'
 import {roomReceipt} from '../../../composables/agent/chat-message-model'
 import Dialogue from '../../../components/dysonSphere/control/dialogue.vue'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
@@ -459,6 +459,7 @@ async function enterChat(): Promise<void> {
   if (activeMounted) return
   activeMounted = true
   cancelExitAnimations()
+  setControlAssistantMode('tool')
   if (!initializing.value) setControlSessionOpen(Boolean(activeSessionId.value))
   if (shell.value) {
     narrow.value = shell.value.clientWidth < 880

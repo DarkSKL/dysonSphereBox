@@ -3529,5 +3529,140 @@
       ],
       "type": "object"
     }
+  },
+{
+    "name": "browse_game_tools",
+    "description": "分页搜索游戏插件工具；提供完整名称时返回工具 Schema",
+    "group": "game",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "search": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "execute_game_action",
+    "description": "执行已预览的游戏动作",
+    "group": "game",
+    "domain": "game",
+    "readOnly": false,
+    "destructive": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "args",
+        "sessionId",
+        "operationId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_game_action_result",
+    "description": "按会话和操作编号查询游戏动作回执",
+    "group": "game",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "operationId"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "preview_game_action",
+    "description": "预览插件游戏动作并获取会话编号",
+    "group": "game",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "args"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "query_game_tool",
+    "description": "按名称执行游戏只读查询",
+    "group": "game",
+    "domain": "read",
+    "readOnly": true,
+    "destructive": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "args"
+      ],
+      "type": "object"
+    }
   }
 ]

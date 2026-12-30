@@ -40,7 +40,7 @@ const dirty = computed(() => {
     normalizeProviderId(form.provider) !== normalizeProviderId(saved.provider) ||
     !!form.apiKey || form.model !== saved.model || form.baseUrl.trim().replace(/\/+$/, '') !== saved.baseUrl ||
     form.allowBlueprintWrite !== saved.allowBlueprintWrite || form.allowModWrite !== saved.allowModWrite ||
-    form.allowMultiplayerWrite !== saved.allowMultiplayerWrite || form.allowCommunity !== saved.allowCommunity)
+    form.allowGameWrite !== saved.allowGameWrite || form.allowMultiplayerWrite !== saved.allowMultiplayerWrite || form.allowCommunity !== saved.allowCommunity)
 })
 watch(settingsOpen, open => {
   if (open) page.value = pages[0]
@@ -123,12 +123,24 @@ const filtered = computed(() => tools.value.filter(tool => {
   if (page.value.id === 'knowledge' && !(tool.readOnly && /dataset|recipe|item|encyclopedia|图鉴|配方|物品|数据集/.test(text))) return false
   return text.toLowerCase().includes(keyword.value.trim().toLowerCase())
 }))
+const filteredGroups = computed(() => {
+  const groups = new Map<string, { name: string; items: typeof filtered.value }>()
+  for (const tool of filtered.value) {
+    const key = tool.group || tool.domain
+    const group = groups.get(key)
+    if (group) group.items.push(tool)
+    else groups.set(key, { name: tool.groupName || domainLabel(tool.domain), items: [tool] })
+  }
+  return [...groups.entries()].map(([id, group]) => ({ id, ...group }))
+})
 function domainLabel(value: string): string {
   switch (value) {
     case 'read':
       return '只读'
     case 'community':
       return '社区'
+    case 'game':
+      return '游戏操作'
     case 'mod':
       return 'Mod'
     case 'blueprint':
@@ -294,6 +306,13 @@ async function exportChat(): Promise<void> {
             </div>
             <div class="agent-permission-row">
               <div>
+                <strong>游戏操作写入</strong>
+                <p>提交游戏插件的动作请求</p>
+              </div>
+              <n-switch v-model:value="settingsForm.allowGameWrite" :disabled="settingsSaving" />
+            </div>
+            <div class="agent-permission-row">
+              <div>
                 <strong>蓝图写入</strong>
                 <p>量化求解、生成、取消与保存蓝图</p>
               </div>
@@ -322,9 +341,10 @@ async function exportChat(): Promise<void> {
           </div>
           <p v-if="page.id === 'tools'">已启用 {{ enabledTools.length }} / {{ tools.length }} 个工具</p>
           <p v-if="!filtered.length">暂无匹配的查询结果</p>
-            <div class="agent-tool-list">
+            <div v-for="group in filteredGroups" :key="group.id" class="agent-tool-list">
+              <h3>{{ group.name }} ({{ group.items.length }})</h3>
               <div
-                v-for="tool in filtered"
+                v-for="tool in group.items"
                 :key="tool.name"
                 class="agent-tool-item"
                 :class="{'is-disabled': !tool.enabled}"

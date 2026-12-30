@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import {computed, onDeactivated} from 'vue'
-import {ChevronDown, ChevronUp, ListTree, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
+import {ChevronDown, ChevronUp, Gamepad2, ListTree, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
 import {useControlChat} from '../../../composables/useControlChat'
+import {useRouter} from 'vue-router'
+import {GAME_ASSISTANT_PATH} from '../../../services/control-navigation'
 import ChatSettings from './chat-settings.vue'
 import ChatActions from './chat-actions.vue'
 
 const {current, chat} = useControlChat()
+const router = useRouter()
 
 // =============== 统一轻悬浮会话顶栏 ===============
 // 说明：与主控首页保持同一套 46px 透明无边框悬浮顶栏与 32px 轻图标按钮语言；
-//       历史栏展开时收起钮归位历史栏自身，此处左侧留空不堆叠重复入口；收起时仅展示展开历史与新对话（回主控）。
+//       历史栏展开时由历史栏提供收起和新对话操作，游戏助手入口在两种状态下都可用。
 const props = defineProps<{
   expanded: boolean
   busy: boolean
@@ -44,8 +47,8 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
 
 <template>
   <!-- ~ 透明轻悬浮会话顶栏 -->
-  <!-- * 说明：去除生硬底边框，与主控首页对齐 46px 高度与 32px 轻图标按钮；历史栏展开时左侧不重复放置开关与返回 -->
-  <!-- * 交互：历史收起态左侧提供展开历史与新对话（回主控）；中央显示会话标题与轮次跳转；右侧提供溯源、更多与 AI 设置 -->
+  <!-- * 说明：与主控首页对齐 46px 高度与 32px 轻图标按钮，历史开关在历史栏展开时归入历史栏 -->
+  <!-- * 交互：左侧提供游戏助手入口，历史收起时也提供展开历史与新对话；中央显示标题与轮次跳转，右侧提供溯源、更多与 AI 设置 -->
   <!-- * 边界：窄屏自动隐藏溯源文字标签，仅保留图标与标题 -->
   <header class="chat-toolbar">
     <div class="bar-left">
@@ -69,6 +72,15 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
           <SquarePen :size="16" />
         </button>
       </template>
+      <button
+        type="button"
+        class="icon-action"
+        title="游戏助手"
+        aria-label="切换到游戏助手"
+        @click="router.push(GAME_ASSISTANT_PATH)"
+      >
+        <Gamepad2 :size="16" />
+      </button>
     </div>
 
     <div class="bar-center">

@@ -17,6 +17,7 @@ import (
 	"DysonSphereBox/helper/agent/audit"
 	"DysonSphereBox/helper/agent/llm"
 	agentMCP "DysonSphereBox/helper/agent/mcp"
+	agentRuntime "DysonSphereBox/helper/agent/runtime"
 	agentStore "DysonSphereBox/helper/agent/store"
 	agentToolkit "DysonSphereBox/helper/agent/toolkit"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -372,293 +373,279 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState, model r
 		s.failRun(state, "初始化工具环境失败："+err.Error())
 		return
 	}
-	llmCfg, provider := model.config, model.provider
-	accountMode := provider == agentConstant.AccountProvider
-	if provider == agentConstant.LocalProvider {
-		cfg, err := s.acquireLocal(ctx, llmCfg.Model)
-		if err != nil {
-			if ctx.Err() != nil {
-				s.cancelRun(state)
-			} else {
-				s.failRun(state, "本地模型加载失败："+err.Error())
-			}
-			return
+	llmCfg, release, err := s.borrowRunModel(ctx, model)
+	if err != nil {
+		if ctx.Err() != nil {
+			s.cancelRun(state)
+		} else {
+			s.failRun(state, err.Error())
 		}
-		defer s.local.Release()
-		llmCfg = cfg
+		return
 	}
+	defer release()
+	accountMode := model.provider == agentConstant.AccountProvider
 	userID, identityValid := gatewayUserID()
 	if !identityValid {
 		userID = "invalid"
 	}
 	allSpecs := s.allToolSpecs()
-	// DeepSeek 工具续轮需要回传当前请求的推理内容。仅在本次运行内按工具调用标识匹配，不跨会话或厂商复用。
-	reasoningByCall := make(map[string]string)
-	client := llm.NewClient(llmCfg)
 	permissionStopSeen := false
 	blockedTools := make(map[string]bool)
 	blockedGroups := make(map[string]bool)
 	completedTools := make([]string, 0)
-	for round := 0; round < agentConstant.MaxToolRounds; round++ {
-		if ctx.Err() != nil {
-			s.cancelRun(state)
-			return
-		}
-		systemPrompt, promptErr := s.buildSystemPrompt(userID, state.id)
-		if promptErr != nil {
-			s.failRun(state, "生成系统提示词失败："+promptErr.Error())
-			return
-		}
-		s.mu.Lock()
-		if current, ok := s.sessions[state.id]; !ok || current != state {
-			s.mu.Unlock()
-			return
-		}
-		// 任务通知只在所有工具结果回填后的安全边界合并进模型历史。
-		if err := s.flushPendingTaskNoticesLocked(state); err != nil {
-			s.mu.Unlock()
-			s.failRun(state, "保存待处理任务通知失败："+err.Error())
-			return
-		}
-		if state.status != agentConstant.StatusAutoResuming {
-			state.status = agentConstant.StatusThinking
-		}
-		groupID := state.activeGroupID
-		history := s.buildLLMHistoryLocked(state, systemPrompt)
-		messages := append([]ChatMessage(nil), state.messages...)
-		s.mu.Unlock()
-		s.emitSessionUpdated(state.id)
-
-		for i, msg := range history {
-			if len(msg.ToolCalls) > 0 {
-				history[i].ReasoningContent = reasoningByCall[msg.ToolCalls[0].ID]
+	var groupID, systemPrompt string
+	var catalog toolCatalog
+	var tools []llm.ToolDef
+	err = agentRuntime.Run(ctx, llmCfg, agentConstant.MaxToolRounds, agentRuntime.Callbacks{
+		Prepare: func(_ int) (agentRuntime.Request, error) {
+			var promptErr error
+			systemPrompt, promptErr = s.buildSystemPrompt(userID, state.id)
+			if promptErr != nil {
+				return agentRuntime.Request{}, fmt.Errorf("生成系统提示词失败：%w", promptErr)
 			}
-		}
-		catalog := toolCatalog{all: s.currentToolDefs()}
-		tools := catalog.visible(messages, groupID, s.runningGroups(state.id)...)
-		if !accountMode {
-			audit.RecordLLMRequest(state.id, groupID, round+1, llmCfg.Model, systemPrompt, history, tools)
-		}
-		var apiTrace llm.TraceEvent
-		update := s.streamObserver(state)
-		reply, err := client.CompleteStreaming(ctx, history, tools, update, func(event llm.TraceEvent) { apiTrace = event })
-		if accountMode {
-			apiTrace.Endpoint = ""
-		}
-		if ctx.Err() != nil {
-			s.cancelRun(state)
-			return
-		}
-		if err != nil {
-			audit.RecordAPIError(state.id, groupID, round+1, llmCfg.Model, apiTrace.Endpoint, apiTrace.HTTPStatus, apiTrace.DurationMs, err.Error())
-			s.failRun(state, err.Error())
-			return
-		}
-		if apiTrace.Phase == llm.TracePhaseResponse && apiTrace.Error == "" && apiTrace.HTTPStatus >= 200 && apiTrace.HTTPStatus < 300 {
-			audit.RecordAPIResponse(state.id, groupID, round+1, llmCfg.Model, apiTrace.Endpoint, apiTrace.HTTPStatus, apiTrace.DurationMs)
-		}
-		if reasoning := reply.ReasoningText(); reasoning != "" && !accountMode {
-			audit.RecordAssistantThinking(state.id, groupID, llmCfg.Model, reasoning, round+1)
-		}
-		if len(reply.ToolCalls) == 0 {
-			content := strings.TrimSpace(reply.Content)
-			if content == "" {
-				content = "（模型没有返回文本内容）"
+			s.mu.Lock()
+			if current, ok := s.sessions[state.id]; !ok || current != state {
+				s.mu.Unlock()
+				return agentRuntime.Request{}, context.Canceled
+			}
+			// 任务通知只在所有工具结果回填后的安全边界合并进模型历史。
+			if err := s.flushPendingTaskNoticesLocked(state); err != nil {
+				s.mu.Unlock()
+				return agentRuntime.Request{}, fmt.Errorf("保存待处理任务通知失败：%w", err)
+			}
+			if state.status != agentConstant.StatusAutoResuming {
+				state.status = agentConstant.StatusThinking
+			}
+			groupID = state.activeGroupID
+			history := s.buildLLMHistoryLocked(state, systemPrompt)
+			messages := append([]ChatMessage(nil), state.messages...)
+			s.mu.Unlock()
+			s.emitSessionUpdated(state.id)
+
+			catalog = toolCatalog{all: s.currentToolDefs()}
+			tools = catalog.visible(messages, groupID, s.runningGroups(state.id)...)
+			return agentRuntime.Request{History: history, Tools: tools, Stream: s.streamObserver(state)}, nil
+		},
+		BeforeComplete: func(round int, request agentRuntime.Request) {
+			if !accountMode {
+				audit.RecordLLMRequest(state.id, groupID, round, llmCfg.Model, systemPrompt, request.History, request.Tools)
+			}
+		},
+		Handle: func(round int, response agentRuntime.Response) (bool, error) {
+			reply, apiTrace := response.Message, response.Trace
+			if accountMode {
+				apiTrace.Endpoint = ""
+			}
+			if response.Err != nil {
+				audit.RecordAPIError(state.id, groupID, round, llmCfg.Model, apiTrace.Endpoint, apiTrace.HTTPStatus, apiTrace.DurationMs, response.Err.Error())
+				return false, nil
+			}
+			if apiTrace.Phase == llm.TracePhaseResponse && apiTrace.Error == "" && apiTrace.HTTPStatus >= 200 && apiTrace.HTTPStatus < 300 {
+				audit.RecordAPIResponse(state.id, groupID, round, llmCfg.Model, apiTrace.Endpoint, apiTrace.HTTPStatus, apiTrace.DurationMs)
+			}
+			if reasoning := reply.ReasoningText(); reasoning != "" && !accountMode {
+				audit.RecordAssistantThinking(state.id, groupID, llmCfg.Model, reasoning, round)
+			}
+			if len(reply.ToolCalls) == 0 {
+				content := strings.TrimSpace(reply.Content)
+				if content == "" {
+					content = "（模型没有返回文本内容）"
+				}
+				s.mu.Lock()
+				assistantMessage, appendErr := s.appendStreamTerminalLocked(state, ChatMessage{
+					Role: "assistant", Content: content, ReasoningContent: reply.ReasoningText(),
+					Kind: "final", Status: "done",
+				})
+				if appendErr == nil {
+					state.status = agentConstant.StatusIdle
+				}
+				s.mu.Unlock()
+				if appendErr != nil {
+					return false, fmt.Errorf("保存 AI 回复失败：%w", appendErr)
+				}
+				if !accountMode {
+					audit.RecordAssistantResponse(state.id, groupID, assistantMessage.ID, llmCfg.Model, content, round)
+				}
+				s.emitSessionUpdated(state.id)
+				return false, nil
+			}
+			infos := make([]ToolCallInfo, 0, len(reply.ToolCalls))
+			for _, call := range reply.ToolCalls {
+				infos = append(infos, ToolCallInfo{
+					ID:        call.ID,
+					Name:      call.Function.Name,
+					Arguments: call.Function.Arguments,
+				})
 			}
 			s.mu.Lock()
 			assistantMessage, appendErr := s.appendStreamTerminalLocked(state, ChatMessage{
-				Role: "assistant", Content: content, ReasoningContent: reply.ReasoningText(),
-				Kind: "final", Status: "done",
+				Role: "assistant", Content: reply.Content, ReasoningContent: reply.ReasoningText(),
+				ToolCalls: infos, Kind: "intermediate", Status: "running",
 			})
 			if appendErr == nil {
-				state.status = agentConstant.StatusIdle
+				state.status = agentConstant.StatusCallingTool
 			}
 			s.mu.Unlock()
-			if !accountMode && appendErr == nil {
-				audit.RecordAssistantResponse(state.id, groupID, assistantMessage.ID, llmCfg.Model, content, round+1)
-			}
 			if appendErr != nil {
-				s.failRun(state, "保存 AI 回复失败："+appendErr.Error())
-				return
+				return false, fmt.Errorf("保存 AI 工具调用请求失败：%w", appendErr)
+			}
+			if !accountMode {
+				calls := make([]audit.ToolCallSummary, 0, len(infos))
+				for _, info := range infos {
+					calls = append(calls, audit.ToolCallSummary{ID: info.ID, Name: info.Name, Arguments: info.Arguments})
+				}
+				audit.RecordAssistantToolCalls(state.id, groupID, assistantMessage.ID, llmCfg.Model, reply.Content, round, calls)
 			}
 			s.emitSessionUpdated(state.id)
-			return
-		}
-		if llmCfg.ThinkingProtocol == llm.ThinkingDeepSeek && llmCfg.Effort != "none" && !llmCfg.DisableThinking && reply.ReasoningContent != "" && reply.ToolCalls[0].ID != "" {
-			reasoningByCall[reply.ToolCalls[0].ID] = reply.ReasoningContent
-		}
-		infos := make([]ToolCallInfo, 0, len(reply.ToolCalls))
-		for _, call := range reply.ToolCalls {
-			infos = append(infos, ToolCallInfo{
-				ID:        call.ID,
-				Name:      call.Function.Name,
-				Arguments: call.Function.Arguments,
-			})
-		}
-		s.mu.Lock()
-		assistantMessage, appendErr := s.appendStreamTerminalLocked(state, ChatMessage{
-			Role: "assistant", Content: reply.Content, ReasoningContent: reply.ReasoningText(),
-			ToolCalls: infos, Kind: "intermediate", Status: "running",
-		})
-		if appendErr == nil {
-			state.status = agentConstant.StatusCallingTool
-		}
-		s.mu.Unlock()
-		if !accountMode && appendErr == nil {
-			calls := make([]audit.ToolCallSummary, 0, len(infos))
-			for _, info := range infos {
-				calls = append(calls, audit.ToolCallSummary{ID: info.ID, Name: info.Name, Arguments: info.Arguments})
-			}
-			audit.RecordAssistantToolCalls(state.id, groupID, assistantMessage.ID, llmCfg.Model, reply.Content, round+1, calls)
-		}
-		if appendErr != nil {
-			s.failRun(state, "保存 AI 工具调用请求失败："+appendErr.Error())
-			return
-		}
-		s.emitSessionUpdated(state.id)
 
-		roundHadStop := false
-		repeatedAttempt := false
-		var roundStop structuredToolFailure
-		var roundStopSpec toolSpec
-		roundStopHasSpec := false
-		roundStopSet := false
-		roundSnapshot, snapshotErr := s.loadVisibilitySnapshot()
-		for callIndex, call := range reply.ToolCalls {
-			if ctx.Err() != nil {
-				s.cancelRun(state)
-				return
-			}
-			name := strings.TrimSpace(call.Function.Name)
-			arguments := json.RawMessage(strings.TrimSpace(call.Function.Arguments))
-			if len(arguments) == 0 {
-				arguments = json.RawMessage("{}")
-			}
-			step := callIndex + 1
-			spec, hasSpec := findToolSpecIn(allSpecs, name)
-			auditCtx := buildToolAuditContext(userID, state.id, groupID, name, spec, hasSpec, roundSnapshot, snapshotErr)
-			if !accountMode {
-				audit.RecordToolCall(auditCtx, call.ID, string(arguments), round+1, step)
-			}
+			roundHadStop := false
+			repeatedAttempt := false
+			var roundStop structuredToolFailure
+			var roundStopSpec toolSpec
+			roundStopHasSpec := false
+			roundStopSet := false
+			roundSnapshot, snapshotErr := s.loadVisibilitySnapshot()
+			for callIndex, call := range reply.ToolCalls {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				name := strings.TrimSpace(call.Function.Name)
+				arguments := json.RawMessage(strings.TrimSpace(call.Function.Arguments))
+				if len(arguments) == 0 {
+					arguments = json.RawMessage("{}")
+				}
+				step := callIndex + 1
+				spec, hasSpec := findToolSpecIn(allSpecs, name)
+				auditCtx := buildToolAuditContext(userID, state.id, groupID, name, spec, hasSpec, roundSnapshot, snapshotErr)
+				if !accountMode {
+					audit.RecordToolCall(auditCtx, call.ID, string(arguments), round, step)
+				}
 
-			blocked := blockedTools[name] || (hasSpec && blockedGroups[spec.Group])
-			var content string
-			var isError bool
-			var callErr error
-			toolStartedAt := time.Now()
-			if blocked {
-				if hasSpec && snapshotErr == nil && !roundSnapshot.isHidden(spec) {
-					content = permissionDeniedJSON(spec)
-				} else {
-					content = toolUnavailableJSON()
-				}
-				isError = true
-				repeatedAttempt = true
-			} else {
-				toolContext := agentMCP.WithAgentSessionID(ctx, state.id)
-				toolContext = agentMCP.WithAgentGroupID(toolContext, groupID)
-				content, isError, callErr = catalog.call(toolContext, s, tools, name, arguments)
-			}
-			toolDurationMs := time.Since(toolStartedAt).Milliseconds()
-			if callErr != nil {
-				content = fmt.Sprintf(`{"error":"工具协议调用失败：%s"}`, callErr.Error())
-				isError = true
-			}
-			// 查看种子数据的结果不套用 16 KiB 工具结果预算，避免截断为非法 JSON；体量由任务筛选条件和 limits 控制。
-			if name != "get_seed_task" {
-				content, _ = agentToolkit.TruncateBytes(content, agentConstant.MaxToolResultBytes, "\n[已截断]")
-			}
-			toolStatus := "done"
-			taskID := ""
-			var taskPayload struct {
-				TaskID string `json:"taskId"`
-			}
-			if json.Unmarshal([]byte(content), &taskPayload) == nil {
-				taskID = strings.TrimSpace(taskPayload.TaskID)
-				if taskID != "" {
-					toolStatus = "waiting_background"
-				}
-			}
-			permissionResult := "allowed"
-			denyReason := ""
-			toolError := ""
-			if callErr != nil {
-				toolError = callErr.Error()
-			}
-			if failure, isStop := parsePermissionStop(content); isStop {
-				permissionResult = "denied"
-				denyReason = s.describeDenyReason(failure.Error.Code, spec, hasSpec, roundSnapshot, snapshotErr)
+				blocked := blockedTools[name] || (hasSpec && blockedGroups[spec.Group])
+				var content string
+				var isError bool
+				var callErr error
+				toolStartedAt := time.Now()
 				if blocked {
-					denyReason = "blocked_repeat"
-				}
-				if failure.Error.Code == agentConstant.ToolErrorCodeToolUnavailable {
-					permissionResult = "unavailable"
-				}
-				if toolError == "" {
-					toolError = failure.Error.Message
-				}
-				if permissionStopSeen || roundHadStop {
+					if hasSpec && snapshotErr == nil && !roundSnapshot.isHidden(spec) {
+						content = permissionDeniedJSON(spec)
+					} else {
+						content = toolUnavailableJSON()
+					}
+					isError = true
 					repeatedAttempt = true
+				} else {
+					toolContext := agentMCP.WithAgentSessionID(ctx, state.id)
+					toolContext = agentMCP.WithAgentGroupID(toolContext, groupID)
+					content, isError, callErr = catalog.call(toolContext, s, tools, name, arguments)
 				}
-				roundHadStop = true
-				permissionStopSeen = true
-				if !roundStopSet {
-					roundStop = failure
-					roundStopSpec = spec
-					roundStopHasSpec = hasSpec
-					roundStopSet = true
+				toolDurationMs := time.Since(toolStartedAt).Milliseconds()
+				if callErr != nil {
+					content = fmt.Sprintf(`{"error":"工具协议调用失败：%s"}`, callErr.Error())
+					isError = true
 				}
-				blockedTools[name] = true
-				if hasSpec {
-					if !s.groupPermissionEnabled(spec.Group) {
-						blockedGroups[spec.Group] = true
+				// 查看种子数据的结果不套用 16 KiB 工具结果预算，避免截断为非法 JSON；体量由任务筛选条件和 limits 控制。
+				if name != "get_seed_task" {
+					content, _ = agentToolkit.TruncateBytes(content, agentConstant.MaxToolResultBytes, "\n[已截断]")
+				}
+				toolStatus := "done"
+				taskID := ""
+				var taskPayload struct {
+					TaskID string `json:"taskId"`
+				}
+				if json.Unmarshal([]byte(content), &taskPayload) == nil {
+					taskID = strings.TrimSpace(taskPayload.TaskID)
+					if taskID != "" {
+						toolStatus = "waiting_background"
 					}
-					for _, dependent := range dependentToolNames(allSpecs, spec.Name) {
-						blockedTools[dependent] = true
+				}
+				permissionResult := "allowed"
+				denyReason := ""
+				toolError := ""
+				if callErr != nil {
+					toolError = callErr.Error()
+				}
+				if failure, isStop := parsePermissionStop(content); isStop {
+					permissionResult = "denied"
+					denyReason = s.describeDenyReason(failure.Error.Code, spec, hasSpec, roundSnapshot, snapshotErr)
+					if blocked {
+						denyReason = "blocked_repeat"
 					}
+					if failure.Error.Code == agentConstant.ToolErrorCodeToolUnavailable {
+						permissionResult = "unavailable"
+					}
+					if toolError == "" {
+						toolError = failure.Error.Message
+					}
+					if permissionStopSeen || roundHadStop {
+						repeatedAttempt = true
+					}
+					roundHadStop = true
+					permissionStopSeen = true
+					if !roundStopSet {
+						roundStop = failure
+						roundStopSpec = spec
+						roundStopHasSpec = hasSpec
+						roundStopSet = true
+					}
+					blockedTools[name] = true
+					if hasSpec {
+						if !s.groupPermissionEnabled(spec.Group) {
+							blockedGroups[spec.Group] = true
+						}
+						for _, dependent := range dependentToolNames(allSpecs, spec.Name) {
+							blockedTools[dependent] = true
+						}
+					}
+					s.mu.Lock()
+					if current, ok := s.sessions[state.id]; ok && current == state {
+						state.permissionAborted = true
+					}
+					s.mu.Unlock()
+				}
+				if !isError && hasSpec {
+					label := toolDisplayName(spec)
+					if taskID != "" {
+						label += "（已启动异步任务）"
+					}
+					completedTools = append(completedTools, label)
+				}
+				if !accountMode {
+					audit.RecordToolResult(auditCtx, call.ID, content, taskID, toolError, isError, toolDurationMs, round, step, permissionResult, denyReason)
 				}
 				s.mu.Lock()
-				if current, ok := s.sessions[state.id]; ok && current == state {
-					state.permissionAborted = true
+				if _, err := s.appendMessageLocked(state, ChatMessage{
+					Role:       "tool",
+					ToolName:   name,
+					ToolCallID: call.ID,
+					Content:    content,
+					IsError:    isError,
+					Kind:       "tool",
+					TaskID:     taskID,
+					Status:     toolStatus,
+				}); err != nil {
+					s.mu.Unlock()
+					return false, fmt.Errorf("保存工具结果失败：%w", err)
 				}
 				s.mu.Unlock()
+				s.emitSessionUpdated(state.id)
 			}
-			if !isError && hasSpec {
-				label := toolDisplayName(spec)
-				if taskID != "" {
-					label += "（已启动异步任务）"
-				}
-				completedTools = append(completedTools, label)
+			// 首次权限不足允许模型按回复规范说明并继续独立任务；若再次尝试受限调用则程序化中止整个相关流程。
+			if roundHadStop && repeatedAttempt {
+				groupDisabled := roundStopHasSpec && !s.groupPermissionEnabled(roundStopSpec.Group)
+				s.abortRunForPermission(state, groupID, roundStop, roundStopSpec, roundStopHasSpec, groupDisabled, completedTools)
+				return false, nil
 			}
-			if !accountMode {
-				audit.RecordToolResult(auditCtx, call.ID, content, taskID, toolError, isError, toolDurationMs, round+1, step, permissionResult, denyReason)
-			}
-			s.mu.Lock()
-			if _, err := s.appendMessageLocked(state, ChatMessage{
-				Role:       "tool",
-				ToolName:   name,
-				ToolCallID: call.ID,
-				Content:    content,
-				IsError:    isError,
-				Kind:       "tool",
-				TaskID:     taskID,
-				Status:     toolStatus,
-			}); err != nil {
-				s.mu.Unlock()
-				s.failRun(state, "保存工具结果失败："+err.Error())
-				return
-			}
-			s.mu.Unlock()
-			s.emitSessionUpdated(state.id)
-		}
-		// 首次权限不足允许模型按回复规范说明并继续独立任务；若再次尝试受限调用则程序化中止整个相关流程。
-		if roundHadStop && repeatedAttempt {
-			groupDisabled := roundStopHasSpec && !s.groupPermissionEnabled(roundStopSpec.Group)
-			s.abortRunForPermission(state, groupID, roundStop, roundStopSpec, roundStopHasSpec, groupDisabled, completedTools)
-			return
+			return true, nil
+		},
+	})
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			s.cancelRun(state)
+		} else {
+			s.failRun(state, err.Error())
 		}
 	}
-	s.failRun(state, fmt.Sprintf("工具调用轮数超过上限（%d 轮），已终止本轮对话", agentConstant.MaxToolRounds))
 }
 
 // findToolSpecIn 在给定注册表快照中按工具名查找规格。

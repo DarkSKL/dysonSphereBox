@@ -16,6 +16,7 @@ export interface AgentStatus {
   provider: string
   baseUrl: string
   allowModWrite: boolean
+  allowGameWrite: boolean
   allowBlueprintWrite: boolean
   allowMultiplayerWrite: boolean
   allowCommunity: boolean
@@ -52,6 +53,7 @@ export interface AgentSettings {
   hasApiKey: boolean
   profiles: AgentProviderProfile[]
   allowModWrite: boolean
+  allowGameWrite: boolean
   allowBlueprintWrite: boolean
   allowMultiplayerWrite: boolean
   allowCommunity: boolean
@@ -63,6 +65,7 @@ export interface AgentSaveSettingsRequest {
   model: string
   apiKey: string
   allowModWrite: boolean
+  allowGameWrite: boolean
   allowBlueprintWrite: boolean
   allowMultiplayerWrite: boolean
   allowCommunity: boolean
@@ -463,4 +466,3 @@ export function onAgentTaskUpdated(listener: (payload: AgentTaskUpdatedPayload) 
 export function onAgentSeedTaskUpdated(listener: (payload: AgentTaskUpdatedPayload) => void): () => void {
   return EventsOn(AGENT_SEED_TASK_UPDATED_EVENT, listener as (...args: unknown[]) => void)
 }
-

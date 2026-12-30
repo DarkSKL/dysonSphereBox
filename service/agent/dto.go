@@ -21,6 +21,8 @@ type StatusDTO struct {
 	BaseURL string `json:"baseUrl"`
 	// AllowModWrite 职责：Mod 写入权限开关；使用：设置面板与权限展示；边界：仅后端校验为准。
 	AllowModWrite bool `json:"allowModWrite"`
+	// AllowGameWrite 控制游戏操作写入权限。
+	AllowGameWrite bool `json:"allowGameWrite"`
 	// AllowBlueprintWrite 职责：蓝图写入权限开关；使用：设置面板与权限展示；边界：仅后端校验为准。
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限开关；使用：设置面板与权限展示；边界：仅后端校验为准。
@@ -79,6 +81,8 @@ type SettingsDTO struct {
 	Profiles []ProviderProfileDTO `json:"profiles"`
 	// AllowModWrite 职责：Mod 写入权限；使用：设置开关；边界：默认 false。
 	AllowModWrite bool `json:"allowModWrite"`
+	// AllowGameWrite 控制游戏操作写入权限。
+	AllowGameWrite bool `json:"allowGameWrite"`
 	// AllowBlueprintWrite 职责：蓝图写入权限；使用：设置开关；边界：默认 false。
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限；使用：设置开关；边界：默认 false。
@@ -102,6 +106,8 @@ type SaveSettingsRequest struct {
 	APIKey string `json:"apiKey"`
 	// AllowModWrite 职责：Mod 写入权限；使用：保存开关；边界：默认 false。
 	AllowModWrite bool `json:"allowModWrite"`
+	// AllowGameWrite 控制游戏操作写入权限。
+	AllowGameWrite bool `json:"allowGameWrite"`
 	// AllowBlueprintWrite 职责：蓝图写入权限；使用：保存开关；边界：默认 false。
 	AllowBlueprintWrite bool `json:"allowBlueprintWrite"`
 	// AllowMultiplayerWrite 职责：联机写入权限；使用：保存开关；边界：默认 false。

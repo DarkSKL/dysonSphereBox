@@ -7,12 +7,13 @@ import {ArrowRight, PanelLeftOpen, Settings} from '@lucide/vue'
 import {useRouter} from 'vue-router'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 import ChatSettings from '../../../components/dysonSphere/control/chat-settings.vue'
+import AssistantSwitch from '../../../components/dysonSphere/control/assistant-switch.vue'
 import {useControlPet} from '../../../composables/useControlPet'
 import {examples} from '../../../components/dysonSphere/control/examples'
 import {
   chatScope, openChatHistory, provideControlChat, startChat, takeChatEntry, takeHomeReturn, takeOpening,
 } from '../../../composables/useControlChat'
-import {CONTROL_CHAT_PATH, setControlSessionOpen} from '../../../services/control-navigation'
+import {CONTROL_CHAT_PATH, setControlAssistantMode, setControlSessionOpen} from '../../../services/control-navigation'
 import Flow from '../../../components/dysonSphere/control/flow.vue'
 import {usePagePetDock} from '../../../composables/layout/usePetDock'
 import {petActivated, petBusy} from '../../../services/box-pet'
@@ -184,6 +185,7 @@ async function playReverseReturn(): Promise<void> {
 }
 
 onMounted(() => {
+  setControlAssistantMode('tool')
   setControlSessionOpen(false)
   void playReverseReturn()
 })
@@ -191,6 +193,7 @@ onMounted(() => {
 let firstActivation = true
 onActivated(() => {
   cancelExitAnimations()
+  setControlAssistantMode('tool')
   if (!firstActivation) {
     void playReverseReturn()
   }
@@ -264,6 +267,7 @@ async function send(question: string): Promise<void> {
       <button ref="historyBtnRef" class="topbar-btn history-btn" type="button" title="打开会话列表" aria-label="打开会话列表" @click="openHistory">
         <PanelLeftOpen :size="17" />
       </button>
+      <AssistantSwitch active="tool" />
       <button ref="settingsBtnRef" class="topbar-btn settings-btn" type="button" title="AI 设置" aria-label="AI 设置" aria-haspopup="dialog" @click="chat.openSettings()">
         <Settings :size="17" />
       </button>
