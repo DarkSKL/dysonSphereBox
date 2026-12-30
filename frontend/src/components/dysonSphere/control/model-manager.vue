@@ -1,30 +1,33 @@
 <script setup lang="ts">
-import {computed, onMounted, ref} from 'vue'
+import {computed, onMounted, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {ArrowLeft, Plus, Server} from '@lucide/vue'
 import icon from '../../../assets/images/appicon.png'
 import {accountIsAuthenticated} from '../../../services/system/account'
-import {agentProviderPresets, findAgentProvider, accountProviderId} from '../../../services/agent-providers'
-import {manageProvider, listAgentModels, parseAgentError, type AgentProviderProfile, type AgentModelOption} from '../../../services/agent'
+import {agentProviderPresets, findAgentProvider, accountProviderId, dshProviderId} from '../../../services/agent-providers'
+import {manageProvider, listAgentModels, parseAgentError, selectAgentModel, type AgentProviderProfile, type AgentModelOption} from '../../../services/agent'
 import {useControlChat} from '../../../composables/useControlChat'
 import {syncActiveSettings, useModelCatalog} from '../../../composables/agent/useModelCatalog'
 import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
-import {effortOptions} from '../../../composables/agent/model-effort'
+import {modelEffortLabel, effortOptions} from '../../../composables/agent/model-effort'
 import ModelOption from './model-option.vue'
 import LocalModel from './local-model.vue'
 import AccountQuotaPopover from './account-quota-popover.vue'
 import {localProviderId} from '../../../services/local-model'
 
-import {dshSnapshot as snapshot, dshPending as pending, dshError, manageDSH} from '../../../services/dsh-account-repository'
+import {
+  dshSnapshot as snapshot, dshPending as pending, dshError, manageDSH,
+  dshModels, dshModelsError, dshModelsLoading, dshModelsLoaded, refreshDSHModels,
+} from '../../../services/dsh-account-repository'
 
 // =============== DSH 账号状态 ===============
-// 进入模型管理时检查已有凭证，未绑定时不会安装依赖。
-onMounted(() => { void manageDSH('status') })
+// 进入模型管理时检查已有凭证并同步连接档案，未绑定时不会安装依赖。
+onMounted(() => { void manageDSH('status'); void refreshActiveConnection() })
 
 // =============== 连接总览和编辑草稿 ===============
 // 说明：账号连接固定只读，第三方连接按唯一 ID 管理，编辑和获取模型均不切换主控。
 const {chat} = useControlChat()
-const {profiles, active, modelsFor} = useModelCatalog()
+const {profiles, active, modelsFor, refreshActiveConnection} = useModelCatalog()
 const {accountModels, accountAIEnabled, ensureAccountAIReady} = useAccountAIQuota()
 const accountConnectionMeta = computed(() => {
   if (!accountIsAuthenticated.value) return ''
@@ -36,6 +39,64 @@ onMounted(() => {
   if (accountIsAuthenticated.value) void ensureAccountAIReady(false)
 })
 const message = useMessage()
+
+// =============== DSH 模型获取与切换 ===============
+// 说明：绑定后自动读取官方模型目录，选择模型和思考档位后显式切换主控。
+const dshProfile = computed(() => profiles.value.find(p => p.provider === dshProviderId))
+const dshModelChoice = ref('')
+const dshEffortChoice = ref('default')
+const dshSaving = ref(false)
+const dshModelOptions = computed(() => dshModels.value.map(item => ({
+  value: item.id, label: item.name || item.id,
+})))
+const dshSelectedModel = computed(() => dshModels.value.find(item => item.id === dshModelChoice.value))
+const dshEffortOptions = computed(() => {
+  const model = dshSelectedModel.value
+  if (!model?.supportedEfforts?.length) return []
+  return ['default', ...model.supportedEfforts].map(value => ({
+    value, label: modelEffortLabel(value, model.defaultEffort),
+  }))
+})
+const dshModelActive = computed(() => (
+  active.provider === dshProviderId
+  && active.model === dshModelChoice.value
+  && (dshProfile.value?.efforts?.[dshModelChoice.value] ?? '') === (dshEffortChoice.value === 'default' ? '' : dshEffortChoice.value)
+))
+watch([snapshot, dshModels, dshProfile], () => {
+  if (snapshot.value?.status !== 'connected' || !dshModels.value.length) {
+    dshModelChoice.value = ''
+    dshEffortChoice.value = 'default'
+    return
+  }
+  const ids = new Set(dshModels.value.map(item => item.id))
+  if (!ids.has(dshModelChoice.value)) {
+    const preferred = (active.provider === dshProviderId ? active.model : '')
+      || dshProfile.value?.model
+      || dshModels.value[0].id
+    dshModelChoice.value = ids.has(preferred) ? preferred : dshModels.value[0].id
+  }
+}, {immediate: true})
+watch([dshSelectedModel, dshProfile], ([model, profile]) => {
+  const saved = model ? profile?.efforts?.[model.id] : undefined
+  dshEffortChoice.value = saved && model?.supportedEfforts?.includes(saved) ? saved : 'default'
+}, {immediate: true})
+watch(dshModels, () => { void refreshActiveConnection() })
+async function fetchDSHList() {
+  await refreshDSHModels(true)
+  await refreshActiveConnection()
+}
+async function activateDSH() {
+  if (!dshModelChoice.value || dshSaving.value) return
+  dshSaving.value = true
+  try {
+    const saved = await selectAgentModel(dshProviderId, '', dshModelChoice.value, dshEffortChoice.value)
+    syncActiveSettings(saved)
+    chat.settings.value = saved
+    Object.assign(chat.settingsForm.value, {provider:saved.provider, model:saved.model, baseUrl:saved.baseUrl, apiKey:''})
+    message.success('已切换 DeepSeek 模型')
+  } catch (e) { message.error(parseAgentError(e)) } finally { dshSaving.value = false }
+}
+
 const saving = chat.settingsSaving
 const editing = ref(false)
 const draft = ref<AgentProviderProfile & {models: AgentModelOption[]}>({
@@ -45,7 +106,7 @@ const creating = ref(false)
 const key = ref('')
 const expanded = ref(-1)
 const presets = agentProviderPresets.filter(p => p.id !== 'custom').map(p => ({value:p.id, label:p.label}))
-const ordered = computed(() => profiles.value.filter(p => p.provider !== localProviderId).sort((a,b) => Number(b.provider === active.provider) - Number(a.provider === active.provider)))
+const ordered = computed(() => profiles.value.filter(p => p.provider !== localProviderId && p.provider !== dshProviderId).sort((a,b) => Number(b.provider === active.provider) - Number(a.provider === active.provider)))
 const original = computed(() => !creating.value && profiles.value.find(p => p.provider === draft.value.provider))
 const sameAddress = computed(() => original.value && original.value.baseUrl === draft.value.baseUrl.trim().replace(/\/+$/, ''))
 const custom = computed(() => draft.value.preset === 'custom')
@@ -163,14 +224,36 @@ async function save(remove = false) {
         <Server :size="20" />
         <div class="flex-1 min-w-0 break-words">
           <strong>DeepSeek Harness</strong>
+          <small v-if="active.provider === dshProviderId" class="ml-2">当前使用</small>
           <div v-if="pending === 'login'"><small>正在准备官方组件，请在浏览器中完成授权…</small></div>
           <template v-else-if="snapshot?.status === 'connected'">
             <div><span class="status ready">已绑定 {{ snapshot.name }}</span></div>
             <small>充值余额 {{ snapshot.balance || '暂不可用' }}<template v-if="snapshot.bonus"> · 赠金 {{ snapshot.bonus }}</template></small>
           </template>
           <div v-else><small>{{ snapshot?.status === 'unverified' ? '凭证已保存，账号待验证' : '使用官方账号登录，无需 API Key' }}</small></div>
-          <div><small>仅管理账号和余额，聊天仍使用当前模型。</small></div>
+          <div><small>绑定后可获取 DeepSeek 官方模型并用于对话。</small></div>
           <div v-if="dshError" role="alert"><n-text type="error">{{ dshError }}</n-text></div>
+          <div v-if="snapshot?.status === 'connected' && pending !== 'login'" class="dsh-models">
+            <div class="line justify-between">
+              <strong>模型（{{ dshModels.length }}）</strong>
+              <n-button size="small" :loading="dshModelsLoading" :disabled="!!pending" @click="fetchDSHList">
+                {{ dshModels.length ? '刷新模型列表' : '获取模型列表' }}
+              </n-button>
+            </div>
+            <div v-if="dshModelsError" role="alert"><n-text type="error">{{ dshModelsError }}</n-text></div>
+            <template v-else-if="dshModels.length">
+              <div class="dsh-picker">
+                <n-select v-model:value="dshModelChoice" size="small" filterable :options="dshModelOptions" placeholder="选择模型" />
+                <n-select v-model:value="dshEffortChoice" size="small" class="dsh-effort" :options="dshEffortOptions" :disabled="!dshEffortOptions.length" />
+                <n-button size="small" type="primary" :loading="dshSaving" :disabled="!dshModelChoice || dshSaving || dshModelActive" @click="activateDSH">设为当前</n-button>
+              </div>
+              <small v-if="active.provider === dshProviderId">当前使用 · {{ active.model }}</small>
+              <small v-else>选择模型并设为当前后，对话将使用 DeepSeek 账号通道。</small>
+            </template>
+            <small v-else-if="dshModelsLoading">正在获取模型列表…</small>
+            <small v-else-if="dshModelsLoaded">暂无可用模型，请稍后刷新或重新绑定账号。</small>
+            <small v-else>点击“获取模型列表”加载当前账号可用模型。</small>
+          </div>
         </div>
         <n-button v-if="pending === 'login'" size="small" @click="manageDSH('cancel')">取消</n-button>
         <template v-else>
@@ -233,8 +316,9 @@ async function save(remove = false) {
       </details>
       <div class="line actions">
         <n-popconfirm v-if="!creating" @positive-click="save(true)">
-          <template #trigger><n-button text type="error" :disabled="draft.provider === active.provider || saving">删除提供商</n-button></template>
+          <template #trigger><n-button text type="error" :disabled="saving || fetching">删除提供商</n-button></template>
           确认删除此提供商和已保存的连接配置？
+          <template v-if="draft.provider === active.provider">删除后，当前模型将切换到 DysonSphereBox 账号模型。</template>
         </n-popconfirm>
         <n-button class="ml-auto" :disabled="saving" @click="cancel">取消</n-button>
         <n-button type="primary" :loading="saving" :disabled="fetching" @click="save()">{{ creating ? '创建提供商' : '保存' }}</n-button>
@@ -265,6 +349,10 @@ async function save(remove = false) {
 .connection { border: 1px solid var(--ds-border-default); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
 .connection.is-account { background: color-mix(in srgb, var(--ds-bg-panel-elevated) 55%, transparent); }
 .connection strong { font-weight: 600; }
+.dsh-models { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--ds-border-subtle); }
+.dsh-models .line { margin: 0 0 8px; }
+.dsh-picker { display: grid; grid-template-columns: minmax(0, 1fr) 116px auto; gap: 8px; margin-bottom: 8px; }
+@media (max-width: 560px) { .dsh-picker { grid-template-columns: minmax(0, 1fr); } }
 .status, small, .empty { color: var(--ds-text-secondary); font-size: 12px; }
 .status::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 6px; }
 .status.ready::before { background: var(--ds-success); }

@@ -468,7 +468,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState, model r
 			s.mu.Lock()
 			assistantMessage, appendErr := s.appendStreamTerminalLocked(state, ChatMessage{
 				Role: "assistant", Content: content, ReasoningContent: reply.ReasoningText(),
-				Kind: "final", Status: "done",
+				ReasoningSignature: reply.ReasoningSignature, Kind: "final", Status: "done",
 			})
 			if appendErr == nil {
 				state.status = agentConstant.StatusIdle
@@ -498,7 +498,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState, model r
 		s.mu.Lock()
 		assistantMessage, appendErr := s.appendStreamTerminalLocked(state, ChatMessage{
 			Role: "assistant", Content: reply.Content, ReasoningContent: reply.ReasoningText(),
-			ToolCalls: infos, Kind: "intermediate", Status: "running",
+			ReasoningSignature: reply.ReasoningSignature, ToolCalls: infos, Kind: "intermediate", Status: "running",
 		})
 		if appendErr == nil {
 			state.status = agentConstant.StatusCallingTool
@@ -923,6 +923,10 @@ func (s *AgentService) buildLLMHistoryLocked(state *sessionState, systemPrompt s
 				continue
 			}
 			entry := llm.Message{Role: "assistant", Content: message.Content}
+			if state.model.provider == agentConstant.DSHProvider {
+				entry.ReasoningContent = message.ReasoningContent
+				entry.ReasoningSignature = message.ReasoningSignature
+			}
 			if len(calls) > 0 {
 				entry.ToolCalls = calls
 			}

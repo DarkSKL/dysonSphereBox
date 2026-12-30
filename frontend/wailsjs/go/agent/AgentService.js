@@ -22,6 +22,10 @@ export function DSHAccount(arg1) {
   return window['go']['agent']['AgentService']['DSHAccount'](arg1);
 }
 
+export function DSHModels() {
+  return window['go']['agent']['AgentService']['DSHModels']();
+}
+
 export function DeleteSession(arg1) {
   return window['go']['agent']['AgentService']['DeleteSession'](arg1);
 }

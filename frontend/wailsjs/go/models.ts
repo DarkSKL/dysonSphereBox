@@ -4782,6 +4782,30 @@ export namespace dsh {
 	        this.bonus = source["bonus"];
 	    }
 	}
+	export class Model {
+	    id: string;
+	    name: string;
+	    description: string;
+	    contextWindow: number;
+	    maxOutputTokens: number;
+	    supportedEfforts: string[];
+	    defaultEffort: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Model(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.contextWindow = source["contextWindow"];
+	        this.maxOutputTokens = source["maxOutputTokens"];
+	        this.supportedEfforts = source["supportedEfforts"];
+	        this.defaultEffort = source["defaultEffort"];
+	    }
+	}
 
 }
 
@@ -16012,6 +16036,7 @@ export namespace settings {
 	    id: string;
 	    label: string;
 	    levels: Record<string, string>;
+	    defaultEffort?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ModelOption(source);
@@ -16022,6 +16047,7 @@ export namespace settings {
 	        this.id = source["id"];
 	        this.label = source["label"];
 	        this.levels = source["levels"];
+	        this.defaultEffort = source["defaultEffort"];
 	    }
 	}
 

@@ -88,18 +88,19 @@ func (state *sessionState) toModel(updatedAt int64) agentModel.Session {
 // 边界：不修改消息内容或裁剪工具参数；序列化失败返回中文错误，不写入数据库。
 func (s *AgentService) messageModel(sessionID string, message ChatMessage) (agentModel.Message, error) {
 	row := agentModel.Message{
-		MessageID:  message.ID,
-		SessionID:  sessionID,
-		Role:       message.Role,
-		Content:    message.Content,
-		ToolName:   message.ToolName,
-		ToolCallID: message.ToolCallID,
-		IsError:    message.IsError,
-		Kind:       message.Kind,
-		GroupID:    message.GroupID,
-		TaskID:     message.TaskID,
-		Status:     message.Status,
-		CreatedAt:  message.CreatedAt,
+		MessageID:          message.ID,
+		SessionID:          sessionID,
+		Role:               message.Role,
+		Content:            message.Content,
+		ReasoningSignature: message.ReasoningSignature,
+		ToolName:           message.ToolName,
+		ToolCallID:         message.ToolCallID,
+		IsError:            message.IsError,
+		Kind:               message.Kind,
+		GroupID:            message.GroupID,
+		TaskID:             message.TaskID,
+		Status:             message.Status,
+		CreatedAt:          message.CreatedAt,
 	}
 	if len(message.ToolCalls) > 0 {
 		encoded, err := json.Marshal(message.ToolCalls)
@@ -117,17 +118,18 @@ func (s *AgentService) messageModel(sessionID string, message ChatMessage) (agen
 // 边界：工具调用 JSON 损坏时返回错误并中止加载，不静默丢弃消息结构。
 func (s *AgentService) restoreChatMessage(row agentModel.Message) (ChatMessage, error) {
 	message := ChatMessage{
-		ID:         row.MessageID,
-		Role:       row.Role,
-		Content:    row.Content,
-		ToolName:   row.ToolName,
-		ToolCallID: row.ToolCallID,
-		IsError:    row.IsError,
-		Kind:       row.Kind,
-		GroupID:    row.GroupID,
-		TaskID:     row.TaskID,
-		Status:     row.Status,
-		CreatedAt:  row.CreatedAt,
+		ID:                 row.MessageID,
+		Role:               row.Role,
+		Content:            row.Content,
+		ReasoningSignature: row.ReasoningSignature,
+		ToolName:           row.ToolName,
+		ToolCallID:         row.ToolCallID,
+		IsError:            row.IsError,
+		Kind:               row.Kind,
+		GroupID:            row.GroupID,
+		TaskID:             row.TaskID,
+		Status:             row.Status,
+		CreatedAt:          row.CreatedAt,
 	}
 	if len(row.ToolCalls) > 0 {
 		var calls []ToolCallInfo

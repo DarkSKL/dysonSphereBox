@@ -1,17 +1,21 @@
 package agent
 
 // 文件职责：管理主控模型提供商与已选模型，供设置面板调用。
-// 边界：编辑不切换连接，账号模型只读，凭据仅在服务端按地址复用。
+// 使用：设置面板提交提供商的创建、编辑或删除。
+// 边界：编辑不切换连接，删除当前连接回退到账号模型，凭据仅在服务端按地址复用。
 
 import (
 	"errors"
 	"strings"
 
 	agentConstant "DysonSphereBox/constant/agent"
+	"DysonSphereBox/core"
 	agentSettings "DysonSphereBox/helper/agent/settings"
+	"gorm.io/gorm"
 )
 
-// ManageProvider 保存或删除模型连接，供设置面板显式提交；拒绝覆盖同名连接及删除当前模型。
+// ManageProvider 保存或删除模型连接，供设置面板显式提交。
+// 边界：拒绝覆盖同名连接；删除当前提供商时回退到账号模型，无需登录即可删除。
 func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, key string) (SettingsDTO, error) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
@@ -20,7 +24,7 @@ func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, k
 		return SettingsDTO{}, err
 	}
 	id, err := s.normalizeProvider(input.Provider)
-	if err != nil || id != input.Provider || id == agentConstant.AccountProvider || id == agentConstant.LocalProvider || (action == "create" && (id[0] < 'a' || id[0] > 'z')) {
+	if err != nil || id != input.Provider || id == agentConstant.AccountProvider || id == agentConstant.DSHProvider || id == agentConstant.LocalProvider || (action == "create" && (id[0] < 'a' || id[0] > 'z')) {
 		return SettingsDTO{}, errors.New("提供商 ID 无效或已保留")
 	}
 	profiles := s.providerProfiles()
@@ -39,9 +43,6 @@ func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, k
 	}
 	switch action {
 	case "delete":
-		if active {
-			return SettingsDTO{}, errors.New("请先在主控切换到其他提供商")
-		}
 		delete(profiles, id)
 	case "create", "update":
 		url, err := s.normalizeBaseURL(input.BaseURL, false)
@@ -99,8 +100,29 @@ func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, k
 	if err != nil {
 		return SettingsDTO{}, err
 	}
-	if err = s.configUnit(agentConstant.ConfigKeyProviderProfiles).Set(encoded); err != nil {
+	if action == "delete" && active {
+		err = s.deleteActiveProvider(encoded)
+	} else {
+		err = s.configUnit(agentConstant.ConfigKeyProviderProfiles).Set(encoded)
+	}
+	if err != nil {
 		return SettingsDTO{}, err
 	}
 	return s.GetSettings()
+}
+
+// deleteActiveProvider 将当前连接回退到账号模型并保存删除后的档案。
+// 使用：ManageProvider 持有 configMu 时调用；边界：事务内清除旧连接字段，保留账号模型选择及其他设置。
+func (s *AgentService) deleteActiveProvider(encodedProfiles string) error {
+	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
+		if err := s.configUnit(agentConstant.ConfigKeyProviderProfiles).SetWithDB(tx, encodedProfiles); err != nil {
+			return err
+		}
+		for _, key := range []string{agentConstant.ConfigKeyBaseURL, agentConstant.ConfigKeyModel, agentConstant.ConfigKeyAPIKey} {
+			if err := s.configUnit(key).SetWithDB(tx, ""); err != nil {
+				return err
+			}
+		}
+		return s.configUnit(agentConstant.ConfigKeyProvider).SetWithDB(tx, agentConstant.AccountProvider)
+	})
 }

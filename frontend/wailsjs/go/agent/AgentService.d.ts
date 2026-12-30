@@ -13,6 +13,8 @@ export function CreateSession(arg1:string):Promise<agent.SessionDTO>;
 
 export function DSHAccount(arg1:string):Promise<dsh.Account>;
 
+export function DSHModels():Promise<Array<dsh.Model>>;
+
 export function DeleteSession(arg1:string):Promise<void>;
 
 export function GetAccountAIAPIKeys():Promise<agent.AccountAIAPIKeysDTO>;

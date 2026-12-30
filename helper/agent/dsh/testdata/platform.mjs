@@ -12,11 +12,16 @@ globalThis.fetch = async (input, init) => {
     setTimeout(() => local(callback,{redirect:'manual'}),800)
     data = {authorize_url:url.origin+'/dsh/authorize?authorize_id=test',expires_in:60,authorize_id:'test'}
   } else if (url.pathname.endsWith('/auth_exchange')) {
-    data = {user:null,token:'dsh_mock_test',authorized_url:url.origin+'/dsh/authorized?result=test&locale=zh_CN'}
+    data = {user:null,token:'dsh_test_token',authorized_url:url.origin+'/dsh/authorized?result=test&locale=zh_CN'}
   } else if (url.pathname.endsWith('/current')) {
     data = {id:'test-user',id_profile:{name:'Test Account',picture:null},email:'test@example.invalid'}
+  } else if (url.pathname.endsWith('/models')) {
+    return Response.json({data:[{
+      id:'deepseek-flash',name:'DeepSeek-V4.1-Flash',max_output_tokens:8192,
+      effort:{supported_levels:['low','high','max'],default_level:'high'},
+    }]})
   } else {
-    data = {normal_wallets:[{currency:'CNY',balance:'1.23'}],bonus_wallets:[]}
+    data = {normal_wallets:[{currency:'CNY',balance:'1.23456'}],bonus_wallets:[{currency:'CNY',balance:'0.5'}]}
   }
   return Response.json({code:0,data:{biz_code:0,biz_msg:'',biz_data:data}})
 }

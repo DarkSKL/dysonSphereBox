@@ -40,6 +40,8 @@ type ModelOption struct {
 	Label string `json:"label"`
 	// Levels 将界面档位转换为 API 参数，仅允许已启用档位。
 	Levels map[string]string `json:"levels"`
+	// DefaultEffort 职责：标注服务声明的默认档位；使用：选择器回显；边界：未声明则省略。
+	DefaultEffort string `json:"defaultEffort,omitempty"`
 }
 
 // Profiles 描述按厂商标识保存的连接档案映射。

@@ -151,6 +151,8 @@ type ChatMessage struct {
 	Content string `json:"content"`
 	// ReasoningContent 职责：提供本次回复的思考文本；使用：前端实时展示；边界：不写入持久化会话历史。
 	ReasoningContent string `json:"reasoningContent,omitempty"`
+	// ReasoningSignature 职责：保存 Messages 思考块签名；使用：同一渠道后续轮次回传；边界：不返回前端。
+	ReasoningSignature string `json:"-"`
 	// ToolCalls 职责：助手发起的工具调用；使用：展示调用过程；边界：仅 assistant 消息可有。
 	ToolCalls []ToolCallInfo `json:"toolCalls,omitempty"`
 	// ToolName 职责：工具名称；使用：tool 消息展示；边界：仅 tool 消息填写。

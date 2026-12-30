@@ -12,6 +12,7 @@ export interface AgentProviderPreset {
 // 内置连接只供主控选择，真实地址及授权由后端固定。
 export const accountProviderId = 'dsbox-account'
 export const accountModel = 'DysonSphereBox AI'
+export const dshProviderId = 'dsh-account'
 export const customProviderId = 'custom'
 
 export const agentProviderPresets: readonly AgentProviderPreset[] = [
@@ -30,6 +31,9 @@ export const agentProviderPresets: readonly AgentProviderPreset[] = [
 // 使用：设置页恢复历史配置或解析未知厂商标识；边界：未命中时回退到自定义 API 预设，避免界面缺失选项。
 export function findAgentProvider(id: string): AgentProviderPreset {
   const normalized = id.trim().toLowerCase()
+  if (normalized === dshProviderId) {
+    return {id: dshProviderId, label: 'DeepSeek Harness', baseUrl: 'https://api.deepseek.com/anthropic', hint: 'DeepSeek 账号官方通道'}
+  }
   return agentProviderPresets.find(item => item.id === normalized)
     ?? agentProviderPresets[agentProviderPresets.length - 1]
 }

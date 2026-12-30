@@ -35,6 +35,16 @@ func (s *AgentService) snapshotRunModel() (runModel, error) {
 		cfg.Request = send
 		return runModel{provider: provider, config: cfg}, nil
 	}
+	if provider == agentConstant.DSHProvider {
+		if !s.dshAccount.HasCredentials() {
+			return runModel{}, errors.New("请先绑定 DeepSeek 账号")
+		}
+		cfg := s.dshLLMConfig()
+		if cfg.Model == "" {
+			return runModel{}, errors.New("请先获取并选择 DeepSeek 模型")
+		}
+		return runModel{provider: provider, config: cfg}, nil
+	}
 	cfg := s.llmConfig()
 	if cfg.BaseURL == "" || cfg.Model == "" {
 		return runModel{}, errors.New("请先配置模型连接")

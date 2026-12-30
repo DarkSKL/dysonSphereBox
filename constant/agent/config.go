@@ -17,10 +17,18 @@ const (
 	DefaultProviderID = "custom"
 	// AccountProvider 标识主控内置账号，仅作为选择项，禁止写入第三方档案。
 	AccountProvider = "dsbox-account"
+	// DSHProvider 标识 DeepSeek Harness 账号通道，仅作为内置选择项，禁止写入第三方档案。
+	DSHProvider = "dsh-account"
+	// DSHAddress 是 DeepSeek Harness 账号通道固定使用的 Messages 接口根地址。
+	DSHAddress = "https://api.deepseek.com/anthropic"
 	// LocalProvider 标识盒内引擎，供选择器路由，禁止作为第三方连接编辑。
 	LocalProvider = "dsbox-local"
 	// LocalAddress 仅用于本地档案身份匹配，不用于发送请求。
 	LocalAddress = "http://local.invalid/v1"
+	// ConfigKeyDSHModels 缓存最近一次获取的 DeepSeek Harness 可用模型清单。
+	ConfigKeyDSHModels = "DSHModels"
+	// ConfigKeyDSHSelection 保存 DeepSeek Harness 当前模型与思考档位选择。
+	ConfigKeyDSHSelection = "DSHModelSelection"
 	// ConfigKeyLocalBackend 保存本地后端偏好，空值自动选择，不保存动态端口。
 	ConfigKeyLocalBackend = "LocalBackend"
 	// AccountModel 是账号模型的固定展示名，实际模型由服务端选择。

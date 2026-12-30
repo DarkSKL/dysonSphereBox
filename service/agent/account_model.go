@@ -112,9 +112,16 @@ func (s *AgentService) resolveAccountSelection(model, effort string) (accountMod
 // accountLLMConfig 职责：还原账号模型公开参数；使用：设置回显及绑定认证传输前；边界：API Key 始终为空。
 func (s *AgentService) accountLLMConfig(baseURL string) llm.Config {
 	selection := s.accountSelection(baseURL)
+	profile := llm.ReasoningProfileNone
+	switch selection.ThinkingProtocol {
+	case llm.ThinkingDeepSeek:
+		profile = llm.ReasoningProfileDeepSeek
+	case llm.ThinkingReasoningEffort:
+		profile = llm.ReasoningProfileOpenAI
+	}
 	return llm.Config{
 		BaseURL: baseURL, Model: selection.Model, Effort: selection.Effort,
-		ThinkingProtocol: selection.ThinkingProtocol, DisableThinking: selection.DisableThinking,
-		TimeoutSeconds: 310,
+		ThinkingProtocol: selection.ThinkingProtocol, ReasoningProfile: profile,
+		DisableThinking: selection.DisableThinking, TimeoutSeconds: 310,
 	}
 }

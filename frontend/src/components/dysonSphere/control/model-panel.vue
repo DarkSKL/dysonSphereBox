@@ -5,7 +5,7 @@ import type {InputInst} from 'naive-ui'
 import {accountIsAuthenticated} from '../../../services/system/account'
 import {useModelPicker} from '../../../composables/agent/useModelPicker'
 import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
-import {effortLabel} from '../../../composables/agent/model-effort'
+import {modelEffortLabel} from '../../../composables/agent/model-effort'
 import {formatTokenCompact} from '../../../composables/agent/account-ai-format'
 import ModelMultiplierBadge from './model-multiplier-badge.vue'
 
@@ -15,6 +15,7 @@ const emit = defineEmits<{close: []}>()
 const search = ref<InputInst>()
 const {query, groups, pinned, current, effort, levels, switching, toggle, pin, choose, refreshAccountCatalog} = useModelPicker()
 const {accountModels, quota, accountAIEnabled, availableTokens, isExhaustedQuota, isLowQuota} = useAccountAIQuota()
+const defaultEffort = computed(() => current.value?.profile.models?.find(model => model.id === current.value?.name)?.defaultEffort)
 
 const activeLevelIndex = computed(() => {
   const idx = levels.value.indexOf(effort.value)
@@ -117,7 +118,7 @@ onMounted(() => {
                   />
                   <small v-if="item.disabled && item.disabledReason">{{ item.disabledReason }}</small>
                   <small v-else-if="item.builtin && item.legacyAccountFallback">Auto</small>
-                  <small v-if="item.profile.efforts?.[item.name]">{{ effortLabel(item.profile.efforts[item.name]) }}</small>
+                  <small v-if="item.profile.efforts?.[item.name]">{{ modelEffortLabel(item.profile.efforts[item.name]) }}</small>
                   <small v-if="group.key === 'recent' || group.key === 'pinned'">· {{ item.label }}</small>
                 </span>
                 <span v-if="item.description" class="choice-desc truncate">{{ item.description }}</span>
@@ -161,7 +162,7 @@ onMounted(() => {
           :aria-pressed="effort === level"
           @click="choose(current, level)"
         >
-          {{ effortLabel(level) }}
+          {{ modelEffortLabel(level, defaultEffort) }}
         </button>
       </div>
     </footer>

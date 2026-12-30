@@ -107,7 +107,8 @@ func (s *AgentService) resolvedAPIKey(provider, baseURL, explicit string) string
 func (s *AgentService) profilesDTO(profiles agentSettings.Profiles, activeProvider string, cfg llm.Config) []ProviderProfileDTO {
 	display := agentSettings.Clone(profiles)
 	delete(display, agentConstant.AccountProvider)
-	if _, ok := display[activeProvider]; activeProvider != agentConstant.AccountProvider && !ok && (cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "") {
+	delete(display, agentConstant.DSHProvider)
+	if _, ok := display[activeProvider]; activeProvider != agentConstant.AccountProvider && activeProvider != agentConstant.DSHProvider && !ok && (cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "") {
 		display[activeProvider] = agentSettings.Profile{
 			BaseURL: cfg.BaseURL,
 			Model:   cfg.Model,
@@ -123,6 +124,24 @@ func (s *AgentService) profilesDTO(profiles agentSettings.Profiles, activeProvid
 		if len(local.Models) > 0 {
 			display[agentConstant.LocalProvider] = local
 		}
+	}
+	if models := s.dshCachedModels(); len(models) > 0 {
+		selection := s.dshSelection()
+		model := selection.Model
+		if model == "" {
+			model = models[0].ID
+		}
+		dshProfile := agentSettings.Profile{
+			Label: "DeepSeek Harness", BaseURL: agentConstant.DSHAddress, Model: model,
+			Models: dshModelOptions(models),
+		}
+		for _, item := range dshProfile.Models {
+			if item.ID == selection.Model && item.Levels[selection.Effort] != "" {
+				dshProfile.Efforts = map[string]string{selection.Model: selection.Effort}
+				break
+			}
+		}
+		display[agentConstant.DSHProvider] = dshProfile
 	}
 	providers := make([]string, 0, len(display))
 	for provider := range display {
@@ -150,6 +169,17 @@ func (s *AgentService) ListModels(req ListModelsRequest) (ModelListDTO, error) {
 	provider, err := s.normalizeProvider(req.Provider)
 	if err != nil {
 		return ModelListDTO{}, err
+	}
+	if provider == agentConstant.DSHProvider {
+		models, err := s.DSHModels()
+		if err != nil {
+			return ModelListDTO{}, err
+		}
+		result := make([]string, 0, len(models))
+		for _, model := range models {
+			result = append(result, model.ID)
+		}
+		return ModelListDTO{Models: result}, nil
 	}
 	baseURL, err := s.normalizeBaseURL(req.BaseURL, false)
 	if err != nil {
@@ -184,6 +214,9 @@ func (s *AgentService) SetModel(model string) (SettingsDTO, error) {
 	}
 	if s.activeProvider() == agentConstant.AccountProvider {
 		return SettingsDTO{}, errors.New("账号模型不可编辑")
+	}
+	if s.activeProvider() == agentConstant.DSHProvider {
+		return SettingsDTO{}, errors.New("请通过模型列表切换 DeepSeek 模型")
 	}
 	modelName := strings.TrimSpace(model)
 	if modelName == "" {

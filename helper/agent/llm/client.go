@@ -107,12 +107,18 @@ func (c *Client) complete(ctx context.Context, messages []Message, tools []ToolD
 			observer(trace)
 		}()
 	}
-	payload, err := json.Marshal(c.requestBody(messages, tools, stream))
+	var payload []byte
+	endpoint := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/") + "/chat/completions"
+	if c.cfg.Protocol == ProtocolAnthropic {
+		payload, err = json.Marshal(anthropicRequestBody(c.cfg, messages, tools, stream))
+		endpoint = anthropicEndpoint(c.cfg.BaseURL)
+	} else {
+		payload, err = json.Marshal(c.requestBody(messages, tools, stream))
+	}
 	if err != nil {
 		return Message{}, errors.New("序列化模型请求失败")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")+"/chat/completions", bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return Message{}, errors.New("模型请求地址无效")
 	}
@@ -122,7 +128,12 @@ func (c *Client) complete(ctx context.Context, messages []Message, tools []ToolD
 	if stream {
 		request.Header.Set("Accept", "text/event-stream, application/json")
 	}
-	if key := strings.TrimSpace(c.cfg.APIKey); key != "" {
+	if c.cfg.Protocol == ProtocolAnthropic {
+		request.Header.Set("anthropic-version", "2023-06-01")
+		if key := strings.TrimSpace(c.cfg.APIKey); key != "" {
+			request.Header.Set("x-api-key", key)
+		}
+	} else if key := strings.TrimSpace(c.cfg.APIKey); key != "" {
 		request.Header.Set("Authorization", "Bearer "+key)
 	}
 	send := c.httpClient.Do
@@ -136,27 +147,31 @@ func (c *Client) complete(ctx context.Context, messages []Message, tools []ToolD
 	defer response.Body.Close()
 	trace.Phase, trace.HTTPStatus = TracePhaseResponse, response.StatusCode
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if c.cfg.Protocol == ProtocolAnthropic {
+			return Message{}, anthropicResponseFailure(response)
+		}
 		return Message{}, responseFailure(response)
 	}
 	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if contentType == "text/event-stream" {
+		if c.cfg.Protocol == ProtocolAnthropic {
+			return readAnthropicStream(ctx, response.Body, update)
+		}
 		return readStream(ctx, response.Body, update)
+	}
+	if c.cfg.Protocol == ProtocolAnthropic {
+		return readAnthropicJSONReply(ctx, response.Body)
 	}
 	return readJSONReply(ctx, response.Body)
 }
 
-// requestBody 职责：构造推理参数及工具；使用：模型请求编码；边界：由连接的协议决定思考参数。
+// requestBody 职责：构造推理参数及工具；使用：模型请求编码；边界：思考参数统一由模型参数注册表适配。
 func (c *Client) requestBody(messages []Message, tools []ToolDef, stream bool) chatRequest {
 	body := chatRequest{Model: c.cfg.Model, Messages: messages, Stream: stream}
-	if c.cfg.ThinkingProtocol != ThinkingNone {
-		body.Effort = c.cfg.Effort
-	}
-	if c.cfg.ThinkingProtocol == ThinkingDeepSeek && body.Effort != "" {
-		mode := "enabled"
-		if c.cfg.DisableThinking || body.Effort == "none" {
-			mode, body.Effort = "disabled", ""
-		}
-		body.Thinking = map[string]string{"type": mode}
+	params := AdaptReasoningParameters(c.cfg)
+	body.Effort = params.Effort
+	if params.ThinkingType != "" {
+		body.Thinking = map[string]string{"type": params.ThinkingType}
 	}
 	if len(tools) > 0 {
 		body.Tools = make([]ToolDefEnvelope, 0, len(tools))

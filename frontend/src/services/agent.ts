@@ -29,6 +29,7 @@ export interface AgentModelOption {
   id: string
   label: string
   levels: Record<string, string>
+  defaultEffort?: string
 }
 
 export interface AgentProviderProfile {

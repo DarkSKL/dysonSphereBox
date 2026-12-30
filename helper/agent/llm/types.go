@@ -18,6 +18,8 @@ const (
 	ThinkingDeepSeek = "deepseek"
 	// ThinkingReasoningEffort 职责：选择通用档位参数；使用：OpenAI 兼容请求；边界：不发 DeepSeek 开关。
 	ThinkingReasoningEffort = "reasoning_effort"
+	// ProtocolAnthropic 职责：选择 DeepSeek Messages 兼容协议；使用：DeepSeek Harness 账号通道；边界：空值仍为 OpenAI 兼容协议。
+	ProtocolAnthropic = "anthropic"
 )
 
 // StreamObserver 职责：接收累计可见回复；使用：交互会话节流更新；边界：同步执行且不包含未完成的工具调用。
@@ -28,10 +30,16 @@ type StreamObserver func(Message)
 type Config struct {
 	// Request 职责：覆盖 HTTP 发送与认证策略；使用：受管连接；边界：默认使用标准客户端。
 	Request func(*http.Request) (*http.Response, error)
+	// Protocol 职责：选择请求协议；使用：Messages 账号通道；边界：空值沿用 OpenAI 兼容协议。
+	Protocol string
+	// MaxTokens 职责：限制单次输出令牌数；使用：Messages 协议 max_tokens；边界：非正数使用默认上限。
+	MaxTokens int
 	// Effort 控制本次推理强度，空值时请求省略该字段。
 	Effort string
-	// ThinkingProtocol 职责：选择思考参数格式；使用：构造请求；边界：空值按普通兼容档位发送。
+	// ThinkingProtocol 职责：兼容旧思考协议标识；使用：会话推理续轮判断与旧配置；边界：请求参数格式以 ReasoningProfile 注册表为准。
 	ThinkingProtocol string
+	// ReasoningProfile 职责：指定模型参数格式注册项；使用：请求构造；边界：空值按模型名称匹配后回退 OpenAI 默认格式。
+	ReasoningProfile string
 	// DisableThinking 职责：标识映射为关闭的公开档位；使用：DeepSeek 参数转换；边界：不影响普通档位协议。
 	DisableThinking bool
 	// BaseURL 职责：接口前缀地址；使用：拼接 /chat/completions；边界：必须为 http/https 地址。
@@ -79,6 +87,8 @@ type Message struct {
 	Name string `json:"name,omitempty"`
 	// ReasoningContent 职责：保存模型返回的思考内容字段 reasoning_content；使用：解析响应后写入思考日志；边界：仅在 DeepSeek 同次工具续轮回传，可能为空。
 	ReasoningContent string `json:"reasoning_content,omitempty"`
+	// ReasoningSignature 职责：保存 Messages 思考块签名；使用：同一协议后续轮次回传；边界：不进入 OpenAI 兼容请求体。
+	ReasoningSignature string `json:"-"`
 	// Reasoning 职责：保存部分兼容接口返回的思考内容字段 reasoning；使用：ReasoningText 作为兜底读取；边界：不写回后续模型请求，可能为空。
 	Reasoning string `json:"reasoning,omitempty"`
 }

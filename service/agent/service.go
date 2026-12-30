@@ -194,11 +194,15 @@ func (s *AgentService) llmConfig() llm.Config {
 	if provider == agentConstant.AccountProvider {
 		return s.accountLLMConfig(account.AccountAIBaseURL())
 	}
+	if provider == agentConstant.DSHProvider {
+		return s.dshLLMConfig()
+	}
 	profile := s.providerProfiles()[provider]
 	if agentSettings.SameBaseURL(profile.BaseURL, cfg.BaseURL) {
 		cfg.Effort = profile.Efforts[cfg.Model]
 		if profile.Preset == "deepseek" || (profile.Preset == "" && provider == "deepseek") {
 			cfg.ThinkingProtocol = llm.ThinkingDeepSeek
+			cfg.ReasoningProfile = llm.ReasoningProfileDeepSeek
 		}
 		cfg.TimeoutSeconds = profile.Timeout
 		for _, item := range profile.Models {
@@ -326,6 +330,16 @@ func (s *AgentService) SelectModel(provider, baseURL, model, effort string) (Set
 			AllowBlueprintWrite: settings.AllowBlueprintWrite, AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
 		}, effort, nil)
 	}
+	if provider == agentConstant.DSHProvider {
+		if !s.dshAccount.HasCredentials() {
+			return SettingsDTO{}, errors.New("请先绑定 DeepSeek 账号")
+		}
+		return s.saveSettings(SaveSettingsRequest{
+			Provider: provider, Model: model,
+			AllowModWrite: settings.AllowModWrite, AllowCommunity: settings.AllowCommunity,
+			AllowBlueprintWrite: settings.AllowBlueprintWrite, AllowMultiplayerWrite: settings.AllowMultiplayerWrite,
+		}, effort, nil)
+	}
 	if strings.TrimSpace(model) == "" || strings.TrimSpace(baseURL) == "" {
 		return SettingsDTO{}, errors.New("请先配置模型服务")
 	}
@@ -367,7 +381,9 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 		return SettingsDTO{}, err
 	}
 	baseURL := ""
-	if provider != agentConstant.AccountProvider {
+	if provider == agentConstant.DSHProvider {
+		baseURL = agentConstant.DSHAddress
+	} else if provider != agentConstant.AccountProvider {
 		baseURL, err = s.normalizeBaseURL(req.BaseURL, true)
 		if err != nil {
 			return SettingsDTO{}, err
@@ -387,7 +403,7 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	if len(modelName) > 200 {
 		return SettingsDTO{}, errors.New("模型名称过长")
 	}
-	var accountSelection string
+	var accountSelection, dshSelection string
 	if provider == agentConstant.AccountProvider {
 		if effort == "" {
 			effort = req.Effort
@@ -401,6 +417,20 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 			return SettingsDTO{}, errors.New("保存账号模型选择失败")
 		}
 		accountSelection, modelName, req.APIKey = string(encoded), selection.Model, ""
+	}
+	if provider == agentConstant.DSHProvider {
+		if effort == "" {
+			effort = req.Effort
+		}
+		selection, err := s.resolveDSHSelection(modelName, effort)
+		if err != nil {
+			return SettingsDTO{}, err
+		}
+		encoded, err := json.Marshal(selection)
+		if err != nil {
+			return SettingsDTO{}, errors.New("保存 DeepSeek 模型选择失败")
+		}
+		dshSelection, modelName, req.APIKey = string(encoded), selection.Model, ""
 	}
 	apiKeyInput := strings.TrimSpace(req.APIKey)
 	if len(apiKeyInput) > 4096 {
@@ -419,7 +449,7 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	}
 	profiles := agentSettings.Clone(storedProfiles)
 	// 先同步旧激活厂商的档案，再切换或覆盖目标厂商，避免切换后丢失原厂商配置。
-	if oldProvider != agentConstant.AccountProvider && oldProvider != agentConstant.LocalProvider && (oldCfg.BaseURL != "" || oldCfg.Model != "" || oldCfg.APIKey != "") {
+	if oldProvider != agentConstant.AccountProvider && oldProvider != agentConstant.DSHProvider && oldProvider != agentConstant.LocalProvider && (oldCfg.BaseURL != "" || oldCfg.Model != "" || oldCfg.APIKey != "") {
 		old := profiles[oldProvider]
 		old.BaseURL, old.Model, old.APIKey = oldCfg.BaseURL, oldCfg.Model, oldCfg.APIKey
 		profiles[oldProvider] = old
@@ -429,7 +459,8 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	}
 	apiKey := apiKeyInput
 	delete(profiles, agentConstant.AccountProvider)
-	if apiKey == "" && provider != agentConstant.AccountProvider {
+	delete(profiles, agentConstant.DSHProvider)
+	if apiKey == "" && provider != agentConstant.AccountProvider && provider != agentConstant.DSHProvider {
 		if profile, ok := profiles[provider]; ok && agentSettings.SameBaseURL(profile.BaseURL, baseURL) {
 			apiKey = profile.APIKey
 		}
@@ -446,7 +477,7 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 		}
 		efforts[modelName] = effort
 	}
-	if provider != agentConstant.AccountProvider && provider != agentConstant.LocalProvider {
+	if provider != agentConstant.AccountProvider && provider != agentConstant.DSHProvider && provider != agentConstant.LocalProvider {
 		profile := profiles[provider]
 		profile.Efforts, profile.BaseURL, profile.Model, profile.APIKey = efforts, baseURL, modelName, apiKey
 		profiles[provider] = profile
@@ -484,6 +515,10 @@ func (s *AgentService) saveSettings(req SaveSettingsRequest, effort string, edit
 	if accountSelection != "" {
 		writes = append(writes, configWrite{accountModelSelectionKey, accountSelection})
 		rollback = append(rollback, s.readConfig(accountModelSelectionKey))
+	}
+	if dshSelection != "" {
+		writes = append(writes, configWrite{agentConstant.ConfigKeyDSHSelection, dshSelection})
+		rollback = append(rollback, s.readConfig(agentConstant.ConfigKeyDSHSelection))
 	}
 	written := 0
 	for _, item := range writes {

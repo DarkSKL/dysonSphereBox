@@ -23,6 +23,8 @@ type Message struct {
 	Content string `gorm:"column:content;type:text;not null;default:''" json:"content"`
 	// ToolCalls 职责：助手发起的工具调用摘要 JSON；使用：恢复 tool_calls 展示与模型请求；边界：仅 assistant 消息可非空，空值存 NULL。
 	ToolCalls datatypes.JSON `gorm:"column:tool_calls;type:text" json:"toolCalls"`
+	// ReasoningSignature 职责：保存 Messages 思考块签名；使用：同一渠道后续轮次回传；边界：仅内部模型连续性使用，不返回前端。
+	ReasoningSignature string `gorm:"column:reasoning_signature;type:text;not null;default:''" json:"-"`
 	// ToolName 职责：工具名称；使用：tool 消息展示与模型历史；边界：仅 tool 消息填写。
 	ToolName string `gorm:"column:tool_name;type:varchar(128);not null;default:''" json:"toolName"`
 	// ToolCallID 职责：关联的模型工具调用标识；使用：tool 结果回填与展示；边界：仅 tool 消息填写。

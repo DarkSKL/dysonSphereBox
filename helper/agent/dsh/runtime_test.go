@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -56,11 +57,25 @@ func TestRuntime(t *testing.T) {
 		if err != nil {
 			t.Fatal(action, err)
 		}
+		if i == 0 {
+			rawModels, err := executeRaw(ctx, dir, []string{"models"}, nil, false)
+			models, parseErr := parseModelPayload(rawModels.Models)
+			if err != nil || parseErr != nil || rawModels.Status != "connected" || len(models) != 1 || models[0].ID != "deepseek-flash" {
+				t.Fatalf("模型列表异常 %+v %v %v", models, err, parseErr)
+			}
+			if model := models[0]; model.DefaultEffort != "high" || !slices.Equal(model.SupportedEfforts, []string{"low", "high", "max"}) {
+				t.Fatalf("模型思考档位异常 %+v", model)
+			}
+			auth, err := executeRaw(ctx, dir, []string{"auth", "https://api.deepseek.com/anthropic/v1/messages"}, nil, false)
+			if err != nil || auth.Status != "connected" || auth.Headers["x-dsh-auth-token"] == "" {
+				t.Fatalf("授权头解析异常 %v", err)
+			}
+		}
 		if i >= 2 {
 			if result.Status != "signed-out" {
 				t.Fatalf("解绑失败 %v", result)
 			}
-		} else if result.Status != "connected" || result.Name != "Test Account" || result.Balance != "CNY 1.23" {
+		} else if result.Status != "connected" || result.Name != "Test Account" || result.Balance != "CNY 1.23" || result.Bonus != "CNY 0.50" {
 			t.Fatalf("绑定异常 %v", result)
 		}
 	}

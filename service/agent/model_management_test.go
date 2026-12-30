@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestAccountModelManagement 验证默认账号与第三方配置互不污染，覆盖档位映射和删除限制。
+// TestAccountModelManagement 验证默认账号与第三方配置互不污染，覆盖档位映射及删除当前连接后的回退。
 func TestAccountModelManagement(t *testing.T) {
 	setupAgentSessionDB(t)
 	s := &AgentService{}
@@ -44,15 +44,43 @@ func TestAccountModelManagement(t *testing.T) {
 	if cfg := s.llmConfig(); cfg.Effort != "" || cfg.APIKey != "secret" {
 		t.Fatal("关闭思考或保留密钥失败")
 	}
-	if _, err = s.ManageProvider("delete", p, ""); err == nil {
-		t.Fatal("不应允许删除当前提供商")
-	}
 	p.BaseURL = "https://other.invalid/v1"
 	if _, err = s.ManageProvider("update", p, ""); err != nil {
 		t.Fatal(err)
 	}
 	if s.llmConfig().APIKey != "" {
 		t.Fatal("跨地址复用了密钥")
+	}
+	if _, err = s.ManageProvider("update", p, "new-secret"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.ManageProvider("delete", p, "")
+	if err != nil || saved.Provider != agentConstant.AccountProvider || saved.Model != agentConstant.AccountModel || saved.HasAPIKey || len(saved.Profiles) != 0 {
+		t.Fatalf("删除唯一的当前提供商后未回退到账号模型：%+v %v", saved, err)
+	}
+	for _, key := range []string{agentConstant.ConfigKeyAPIKey, agentConstant.ConfigKeyBaseURL, agentConstant.ConfigKeyModel} {
+		if s.readConfig(key) != "" {
+			t.Fatalf("删除后仍保留旧连接字段 %s", key)
+		}
+	}
+}
+
+// TestDeleteLegacyActiveProvider 验证旧版未建档的当前连接可以删除；仅使用临时库，其他连接档案及权限保持原值。
+func TestDeleteLegacyActiveProvider(t *testing.T) {
+	setupAgentSessionDB(t)
+	s := &AgentService{}
+	setTestAgentConfig(t, agentConstant.ConfigKeyBaseURL, "https://legacy.invalid/v1")
+	setTestAgentConfig(t, agentConstant.ConfigKeyModel, "legacy-model")
+	setTestAgentConfig(t, agentConstant.ConfigKeyAPIKey, "legacy-key")
+	setTestAgentConfig(t, agentConstant.ConfigKeyAllowModWrite, "true")
+	other := ProviderProfileDTO{Provider: "other", BaseURL: "https://other.invalid/v1", Label: "其他连接", Models: []agentSettings.ModelOption{{ID: "other-model"}}}
+	if _, err := s.ManageProvider("create", other, "other-key"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.ManageProvider("delete", ProviderProfileDTO{Provider: agentConstant.DefaultProviderID}, "")
+	if err != nil || saved.Provider != agentConstant.AccountProvider || !saved.AllowModWrite ||
+		len(saved.Profiles) != 1 || saved.Profiles[0].Provider != other.Provider || !saved.Profiles[0].HasAPIKey {
+		t.Fatalf("删除旧版当前连接后配置异常：%+v %v", saved, err)
 	}
 }
 
