@@ -1,13 +1,13 @@
 // =============== AI 助手消息语义模型 ===============
 // 说明：把后端 ChatMessage 按 groupId/role/toolCallId 聚合成用户请求、执行步骤、系统事件与交付结果四层展示模型。
-// 使用：pages/agent/chat.vue 计算 chatGroups 并交给 AgentTurnItem 渲染。
+// 使用：主控聊天页按请求分组，供消息时间线和结果面板渲染。
 // 边界：只做展示层派生与安全解析，不修改后端消息、不执行工具结果中的文本。
 
 import type {AgentBlueprintTask, AgentChatMessage, AgentSeedTask} from '../../services/agent'
 
-export type AgentMessageStatus = 'running' | 'waiting_background' | 'done' | 'error' | 'canceled'
+type AgentMessageStatus = 'running' | 'waiting_background' | 'done' | 'error' | 'canceled'
 
-export interface AgentTaskNotificationSummary {
+interface AgentTaskNotificationSummary {
   taskId: string
   status: string
   statusMessage: string
@@ -16,7 +16,7 @@ export interface AgentTaskNotificationSummary {
   errorMessage: string
 }
 
-export interface AgentToolStep {
+interface AgentToolStep {
   id: string
   callId: string
   toolName: string
@@ -29,13 +29,13 @@ export interface AgentToolStep {
   createdAt: number
 }
 
-export interface AgentStepRound {
+interface AgentStepRound {
   id: string
   transition: string
   steps: AgentToolStep[]
 }
 
-export interface AgentTaskEvent {
+interface AgentTaskEvent {
   messageId: string
   taskId: string
   status: string
@@ -48,19 +48,19 @@ export interface AgentTaskEvent {
   createdAt: number
 }
 
-export interface AgentQuantTarget {
+interface AgentQuantTarget {
   item: string
   rate: string
 }
 
-export interface AgentQuantProduction {
+interface AgentQuantProduction {
   recipeName: string
   mainItem: string
   machineCount: string
   outputPerMinute: string
 }
 
-export interface AgentQuantRawInput {
+interface AgentQuantRawInput {
   item: string
   rate: string
 }
@@ -102,7 +102,7 @@ export interface AgentBlueprintDelivery {
   hasLiveTask: boolean
 }
 
-export interface AgentSeedDelivery {
+interface AgentSeedDelivery {
   taskId: string
   kind: string
   title: string
@@ -143,7 +143,7 @@ export interface AgentChatGroup {
   createdAt: number
 }
 
-export interface BuildAgentGroupsOptions {
+interface BuildAgentGroupsOptions {
   activeRunning: boolean
   activeStatusLabel: string
 }
@@ -234,7 +234,7 @@ export function toolDisplayName(name: string): string {
   return TOOL_LABELS[key] ?? (key || '工具')
 }
 
-export function parseTaskNotification(content: string): AgentTaskNotificationSummary {
+function parseTaskNotification(content: string): AgentTaskNotificationSummary {
   try {
     const parsed = JSON.parse(content) as Record<string, unknown>
     const result = isRecord(parsed.result) ? parsed.result : null
@@ -252,7 +252,7 @@ export function parseTaskNotification(content: string): AgentTaskNotificationSum
   }
 }
 
-export function taskNotificationLabel(status: string): string {
+function taskNotificationLabel(status: string): string {
   switch (status) {
     case 'completed':
       return '已完成'
@@ -291,28 +291,6 @@ export function taskStatusLabel(value: string): string {
       return '生成中'
     default:
       return value || '未知'
-  }
-}
-
-export function taskStatusType(value: string): 'default' | 'info' | 'success' | 'warning' | 'error' {
-  switch (value) {
-    case 'running':
-    case 'saving':
-    case 'working':
-      return 'info'
-    case 'succeeded':
-    case 'completed':
-      return 'success'
-    case 'failed':
-      return 'error'
-    case 'queued':
-    case 'input_required':
-      return 'warning'
-    case 'canceled':
-    case 'cancelled':
-      return 'default'
-    default:
-      return 'default'
   }
 }
 
@@ -577,7 +555,6 @@ function collectBlueprintDeliveries(
   const result: AgentBlueprintDelivery[] = []
   for (const [taskId, candidate] of candidates) {
     const task = tasks.get(taskId)
-    const view = task ?? candidate.view
     const event = candidate.event
     const status = normalizeTaskStatus(task?.status || (event ? event.status : '') || candidate.status)
     const argsName = toText(candidate.args.name).trim()

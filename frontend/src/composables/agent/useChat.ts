@@ -5,7 +5,8 @@ import {petSending, petSent, petSendFailed} from '../../services/agent-pet'
 // 边界：不持久化会话；不拼装工具参数；所有模型与工具执行都在 Go 后端完成。
 
 import {useMessage} from 'naive-ui'
-import {computed, onActivated, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch} from 'vue'
+import {createSessionFeed} from './session-delta'
 import {taskInProgress} from './chat-message-model'
 import {accountProviderId} from '../../services/agent-providers'
 import {accountIsAuthenticated} from '../../services/system/account'
@@ -26,6 +27,8 @@ import {
   listAgentTools,
   onAgentSeedTaskUpdated,
   onAgentSessionUpdated,
+  onAgentSessionDelta,
+  setActiveAgentSession,
   onAgentTaskUpdated,
   parseAgentError,
   saveAgentSettings,
@@ -75,6 +78,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     model: '',
     apiKey: '',
     allowModWrite: false,
+    gamePermissionStage: 'readonly',
     allowBlueprintWrite: false,
     allowMultiplayerWrite: false,
     allowCommunity: false,
@@ -126,11 +130,13 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
 
   let disposed = false
   let loadedOnce = false
-  let sessionSeq = 0
+  let visible = false
+  let lifecycle = 0
+  let activation = Promise.resolve()
   let listSeq = 0
   let taskSeq = 0
   let seedTaskSeq = 0
-  let activeRefreshTimer: number | undefined
+  let offDelta: (() => void) | undefined
   let listRefreshTimer: number | undefined
   let offSessionUpdated: (() => void) | undefined
   let offTaskUpdated: (() => void) | undefined
@@ -178,42 +184,58 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     }
   }
 
-  async function refreshActiveSession(): Promise<void> {
-    const sessionId = activeSessionId.value
-    if (!sessionId) {
-      activeSession.value = null
-      return
-    }
-    const seq = ++sessionSeq
-    try {
-      const session = await getAgentSession(sessionId)
-      if (disposed || seq !== sessionSeq || activeSessionId.value !== sessionId) return
+  // =============== 版本化会话同步 ===============
+  // 边界：同一会话只有一次回补请求。常规流式帧不读取完整会话或全局状态。
+  const feed = createSessionFeed({
+    read: getAgentSession,
+    schedule: callback => window.requestAnimationFrame(callback),
+    cancel: handle => window.cancelAnimationFrame(handle),
+    render(session) {
+      if (disposed || !visible || session.id !== activeSessionId.value) return
+      const previous = activeSession.value
       activeSession.value = session
-      upsertSummary(session)
-    } catch (caught) {
-      if (disposed || seq !== sessionSeq || activeSessionId.value !== sessionId) return
-      const text = parseAgentError(caught)
+      if (!previous || previous.title !== session.title || previous.running !== session.running
+        || previous.status !== session.status || previous.messages.length !== session.messages.length
+        || previous.updatedAt !== session.updatedAt) upsertSummary(session)
+      if (status.value && (session.running || status.value.runningSessionId === session.id)) {
+        status.value.runningSessionId = session.running ? session.id : ''
+      }
+    },
+    failed(reason) {
+      const text = parseAgentError(reason)
       if (text.includes('不存在')) {
+        feed.reset()
         activeSessionId.value = ''
         activeSession.value = null
-        await refreshSessions()
-        return
-      }
-      error.value = text
-    }
+        void refreshSessions()
+      } else error.value = text
+    },
+  })
+
+  // 快速切换时串行提交前台归属，避免较早的调用晚于新页面到达。
+  function activate(sessionId: string): Promise<void> {
+    activation = activation.then(() => setActiveAgentSession(sessionId)).catch(reason => {
+      if (!disposed && visible) error.value = parseAgentError(reason)
+    })
+    return activation
   }
 
-  async function refreshSessions(): Promise<void> {
+  async function focusSession(sessionId: string, initial?: AgentSession): Promise<void> {
+    if (!visible || disposed) return
+    if (sessionId !== activeSessionId.value || !sessionId) activeSession.value = null
+    activeSessionId.value = sessionId
+    await Promise.all([activate(sessionId), feed.select(sessionId, initial)])
+  }
+
+  async function refreshSessions(choose = true): Promise<void> {
     const seq = ++listSeq
     try {
       const list = await listAgentSessions()
       if (disposed || seq !== listSeq) return
       sessions.value = list
       const activeStillExists = activeSessionId.value !== '' && list.some((item) => item.id === activeSessionId.value)
-      if (!activeStillExists) {
-        activeSessionId.value = list.length > 0 ? list[0].id : ''
-        activeSession.value = null
-        if (activeSessionId.value) await refreshActiveSession()
+      if (choose && !activeStillExists && (activeSessionId.value || list.length)) {
+        await focusSession(list[0]?.id ?? '')
       }
     } catch (caught) {
       if (!disposed) error.value = parseAgentError(caught)
@@ -301,11 +323,8 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
 
   async function selectSession(sessionId: string): Promise<void> {
     if (!sessionId || sessionId === activeSessionId.value) return
-    activeSessionId.value = sessionId
-    activeSession.value = null
-    sessionSeq += 1
     error.value = ''
-    await refreshActiveSession()
+    await focusSession(sessionId)
   }
 
   async function createSession(): Promise<AgentSession | null> {
@@ -314,12 +333,8 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     error.value = ''
     try {
       const session = await createAgentSession('')
-      if (disposed) return null
-      upsertSummary(session)
-      activeSessionId.value = session.id
-      activeSession.value = session
-      sessionSeq += 1
-      await refreshStatus()
+      if (disposed || !visible) return null
+      await focusSession(session.id, session)
       return session
     } catch (caught) {
       error.value = parseAgentError(caught)
@@ -337,9 +352,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
       delete drafts.value[sessionId]
       if (disposed) return
       if (activeSessionId.value === sessionId) {
-        activeSessionId.value = ''
-        activeSession.value = null
-        sessionSeq += 1
+        await focusSession('')
       }
       await refreshSessions()
       await refreshStatus()
@@ -374,17 +387,15 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
         const session = await createAgentSession('')
         drafts.value[session.id] = drafts.value[''] ?? text
         delete drafts.value['']
-        if (disposed) return
+        if (disposed || !visible) return
         sessionId = session.id
-        activeSessionId.value = session.id
-        activeSession.value = session
-        upsertSummary(session)
+        await focusSession(session.id, session)
       }
+      await activation
+      if (disposed || !visible || activeSessionId.value !== sessionId) return
       await sendAgentMessage(sessionId, text)
       if (disposed) return
       if (drafts.value[sessionId]?.trim() === text) delete drafts.value[sessionId]
-      await refreshActiveSession()
-      await refreshStatus()
     } catch (caught) {
       error.value = parseAgentError(caught)
       petSendFailed(caught)
@@ -404,9 +415,6 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     error.value = ''
     try {
       await cancelAgentSession(activeSessionId.value)
-      if (disposed) return
-      await refreshActiveSession()
-      await refreshStatus()
     } catch (caught) {
       error.value = parseAgentError(caught)
     }
@@ -431,6 +439,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
         model: current.model,
         apiKey: '',
         allowModWrite: current.allowModWrite,
+        gamePermissionStage: current.gamePermissionStage,
         allowBlueprintWrite: current.allowBlueprintWrite,
         allowMultiplayerWrite: current.allowMultiplayerWrite,
         allowCommunity: current.allowCommunity,
@@ -460,6 +469,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
         model: form.model.trim(),
         apiKey: form.apiKey,
         allowModWrite: form.allowModWrite,
+        gamePermissionStage: form.gamePermissionStage,
         allowBlueprintWrite: form.allowBlueprintWrite,
         allowMultiplayerWrite: form.allowMultiplayerWrite,
         allowCommunity: form.allowCommunity,
@@ -489,33 +499,22 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     error.value = ''
   }
 
-  function scheduleActiveRefresh(): void {
-    if (activeRefreshTimer !== undefined) return
-    activeRefreshTimer = window.setTimeout(() => {
-      activeRefreshTimer = undefined
-      if (disposed) return
-      void refreshActiveSession()
-      void refreshStatus()
-    }, 60)
-  }
-
   function scheduleSessionListRefresh(): void {
     if (listRefreshTimer !== undefined) return
     listRefreshTimer = window.setTimeout(() => {
       listRefreshTimer = undefined
-      if (!disposed) void refreshSessions()
+      if (!disposed && visible) void refreshSessions()
     }, 150)
   }
 
   function subscribeEvents(): void {
-    if (offSessionUpdated && offTaskUpdated && offSeedTaskUpdated) return
-    offSessionUpdated = onAgentSessionUpdated((payload) => {
-      const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
-      if (sessionId && sessionId === activeSessionId.value) scheduleActiveRefresh()
+    if (offSessionUpdated) return
+    offDelta = onAgentSessionDelta(feed.push)
+    offSessionUpdated = onAgentSessionUpdated(notice => {
+      if (notice.sessionId === activeSessionId.value && !notice.deleted) feed.check(notice)
       else {
         scheduleSessionListRefresh()
-        // 后台会话结束时同步解除其他输入框的发送限制。
-        if (sessionId === status.value?.runningSessionId) void refreshStatus()
+        if (notice.sessionId === status.value?.runningSessionId) void refreshStatus()
       }
     })
     offTaskUpdated = onAgentTaskUpdated((payload) => {
@@ -531,57 +530,70 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
   }
 
   async function loadInitial(): Promise<void> {
+    const token = ++lifecycle
     const opening = takeOpening?.()
     origin.value = opening?.origin
     if (!loadedOnce || opening) initializing.value = true
     try {
       await Promise.all([refreshStatus(), refreshTools(), refreshTasks(), refreshSeedTasks()])
-      await refreshSessions()
-      if (opening && !disposed) {
+      if (disposed || !visible || lifecycle !== token) return
+      await refreshSessions(false)
+      if (disposed || !visible || lifecycle !== token) return
+      if (opening) {
         const session = await createSession()
+        if (disposed || !visible || lifecycle !== token) return
         if (session && activeSessionId.value === session.id) {
           draft.value = opening.question
           if (!anyRunning.value) await send()
         } else if (!session && !disposed) {
-          activeSessionId.value = ''
-          activeSession.value = null
+          await focusSession('')
           draft.value = opening.question
         }
-      } else if (activeSessionId.value) await refreshActiveSession()
+      } else {
+        const previous = sessions.value.find(item => item.id === activeSessionId.value)
+        await focusSession(previous?.id ?? sessions.value[0]?.id ?? '')
+      }
     } finally {
-      if (!disposed) {
+      if (!disposed && lifecycle === token) {
         initializing.value = false
         loadedOnce = true
       }
     }
   }
 
-  let skippedFirstActivated = false
-  // 主控首页仅复用设置，不消费首条消息、不加载任务或订阅会话事件。
-  onMounted(() => {
-    if (!takeOpening) return
+  // 主控首页只复用设置。缓存聊天页切离时立即释放事件监听和规划归属。
+  function enter(): void {
+    if (visible || disposed || !takeOpening) return
+    visible = true
     subscribeEvents()
     void loadInitial()
-  })
-  onActivated(() => {
-    if (!takeOpening) return
-    if (!skippedFirstActivated) {
-      skippedFirstActivated = true
-      return
-    }
-    subscribeEvents()
-    void loadInitial()
-  })
-  onBeforeUnmount(() => {
-    disposed = true
-    if (activeRefreshTimer !== undefined) window.clearTimeout(activeRefreshTimer)
+  }
+
+  function leave(): void {
+    if (!visible) return
+    visible = false
+    lifecycle++
+    listSeq++
+    feed.reset()
     if (listRefreshTimer !== undefined) window.clearTimeout(listRefreshTimer)
+    listRefreshTimer = undefined
+    offDelta?.()
     offSessionUpdated?.()
     offTaskUpdated?.()
     offSeedTaskUpdated?.()
+    offDelta = undefined
     offSessionUpdated = undefined
     offTaskUpdated = undefined
     offSeedTaskUpdated = undefined
+    void activate('')
+  }
+
+  onMounted(enter)
+  onActivated(enter)
+  onDeactivated(leave)
+  onBeforeUnmount(() => {
+    disposed = true
+    leave()
   })
 
   return {
@@ -612,7 +624,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     enabledTools,
     activeStatusLabel,
     refreshStatus,
-    refreshActiveSession,
+    refreshTools,
     refreshSessions,
     refreshTasks,
     refreshTask,

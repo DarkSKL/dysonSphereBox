@@ -16,7 +16,7 @@ import {
 // 使用：由 ForumSlashMenu 消费，空查询时按功能分组展示，输入关键词时合并排序直达命令、样式、字体与表情。
 // 边界：纯无副作用静态清单与过滤函数；依赖 forum-emojis 与 forum-text-style 协议表，绝不硬编码越界样式键或表情路径。
 
-export type ForumSlashGroupKey = 'insert' | 'style' | 'block' | 'inline'
+type ForumSlashGroupKey = 'insert' | 'style' | 'block' | 'inline'
 export type ForumSlashSubView = 'emoji' | 'style' | 'font'
 
 export type ForumSlashActionId =
@@ -90,7 +90,7 @@ export const FORUM_SLASH_GROUPS: ReadonlyArray<{readonly key: ForumSlashGroupKey
   {key: 'inline', label: '行内格式'},
 ]
 
-export const FORUM_SLASH_COMMANDS: readonly ForumSlashCommandDef[] = [
+const FORUM_SLASH_COMMANDS: readonly ForumSlashCommandDef[] = [
   // ---------- 快捷插入 ----------
   {
     id: 'open-emoji',

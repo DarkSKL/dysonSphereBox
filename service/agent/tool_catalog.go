@@ -1,10 +1,10 @@
 package agent
 
 // 文件职责：按会话历史筛选模型可见的可执行工具，处理会话内的分组加载与未加载/受限/隐藏工具调用分流。
-// 使用：每轮从 currentToolDefs 构造；边界：不修改共享 Host 或持久化业务参数定义；隐藏工具不进入目录，受限工具不作为可执行定义发送。
+// 使用：每轮从 currentToolDefs 构造；边界：不修改共享注册表 或持久化业务参数定义；隐藏工具不进入目录，受限工具不作为可执行定义发送。
 import (
-	"DysonSphereBox/helper/agent/llm"
-	"DysonSphereBox/helper/agent/toolkit"
+	"DysonSphereBox/agent/llm"
+	"DysonSphereBox/agent/toolkit"
 	"context"
 	"encoding/json"
 	"slices"
@@ -56,7 +56,10 @@ func (c toolCatalog) visible(messages []ChatMessage, turn string, running ...str
 			active[g] = true
 		}
 	}
-	loaded := []string{"encyclopedia"}
+	var loaded []string
+	if slices.ContainsFunc(c.all, func(d llm.ToolDef) bool { return d.Group == "encyclopedia" }) {
+		loaded = append(loaded, "encyclopedia")
+	}
 	for g := range active {
 		loaded = append(loaded, g)
 	}
@@ -78,7 +81,7 @@ func (c toolCatalog) visible(messages []ChatMessage, turn string, running ...str
 	return tools
 }
 
-// call 职责：校验本轮工具名并处理加载请求；使用：模型调用循环；边界：业务操作仍通过 MCP 与统一权限网关执行。
+// call 职责：校验本轮工具名并处理加载请求；使用：模型调用循环；边界：业务操作仍通过内核统一鉴权。
 func (c toolCatalog) call(ctx context.Context, s *AgentService, visible []llm.ToolDef, name string, args json.RawMessage) (string, bool, error) {
 	visibleContains := slices.ContainsFunc(visible, func(t llm.ToolDef) bool { return t.Name == name })
 	if name == "load_tools" {
@@ -88,6 +91,9 @@ func (c toolCatalog) call(ctx context.Context, s *AgentService, visible []llm.To
 		var selection groupSelection
 		if !json.Valid(args) || toolkit.Decode(args, &selection) != nil || len(selection.Groups) == 0 {
 			return `{"error":"请提供非空的 groups 分组数组"}`, true, nil
+		}
+		if s.kernel.Load() != nil {
+			c.all = s.currentToolDefs(s.invocation(ctx, name, args).SessionID)
 		}
 		seen := map[string]bool{}
 		for _, g := range selection.Groups {
@@ -100,32 +106,11 @@ func (c toolCatalog) call(ctx context.Context, s *AgentService, visible []llm.To
 		return string(result), false, nil
 	}
 	if visibleContains {
-		return s.callMCPTool(ctx, name, args)
+		return s.invokeTool(ctx, name, args)
 	}
-	// 未出现在可执行目录中的调用按存在性、隐藏与权限分类返回，保证受限工具可感知但不可执行、隐藏工具不泄露。
-	spec, exists := s.findToolSpec(name)
-	if !exists {
-		return toolUnavailableJSON(), true, nil
-	}
-	snapshot, err := s.loadVisibilitySnapshot()
-	if err != nil {
-		decision := s.authorizeToolCall(ctx, name, args)
-		if !decision.Allowed {
-			return decision.Content, true, nil
-		}
-		return permissionDeniedJSON(spec), true, nil
-	}
-	if snapshot.isHidden(spec) {
-		return toolUnavailableJSON(), true, nil
-	}
-	if !s.isToolExecutable(spec) {
-		decision := s.authorizeToolCall(ctx, name, args)
-		if !decision.Allowed {
-			return decision.Content, true, nil
-		}
-	}
-	if slices.ContainsFunc(c.all, func(t llm.ToolDef) bool { return t.Name == name }) {
-		return `{"error":"工具未加载或不可用，请检查本轮工具目录"}`, true, nil
+	if failure := s.checkUnloadedTool(ctx, name, args); failure != nil {
+		raw, err := json.Marshal(failure)
+		return string(raw), true, err
 	}
 	return `{"error":"工具未加载或不可用，请检查本轮工具目录"}`, true, nil
 }

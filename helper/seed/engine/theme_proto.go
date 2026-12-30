@@ -27,8 +27,6 @@ const (
 	themeBirth
 	// themeInterstellar 职责：星际主题。使用：非出生恒星。边界：需要匹配温度。
 	themeInterstellar
-	// themeRare 职责：特殊主题。使用：保留原型。边界：不进入常规候选。
-	themeRare
 )
 
 // themes 职责：保存原始主题顺序。使用：按编号减一索引。边界：所有工作区共享只读。

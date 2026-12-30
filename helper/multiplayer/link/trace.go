@@ -19,7 +19,7 @@ import (
 const traceQueueSize = 64
 
 // Sender 是发送控制链路请求的能力。
-// 职责：抽象 socket.Conn.Request；使用：Tracer；边界：测试可用替身。
+// 职责：抽象 socket.Conn.Request；使用：Tracer；边界：仅负责发送，不接管连接生命周期。
 type Sender interface {
 	Request(ctx context.Context, opcode int, data any) (*mpAPI.ReplyFrame, error)
 }
@@ -28,7 +28,6 @@ type Sender interface {
 // 职责：截断、限频、异步顺序发送；使用：控制器与成员链路；边界：nil 接收者的方法什么都不做；Close 后不再发送。
 type Tracer struct {
 	sender Sender
-	now    func() time.Time
 	queue  chan mpAPI.LinkTraceRequest
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -38,16 +37,12 @@ type Tracer struct {
 	sent    []time.Time
 }
 
-// NewTracer 创建上报器并启动发送 goroutine。
+// NewTracer 职责：创建并启动链路上报器。使用：每个控制会话独占。边界：发送端由调用者持有，退出时关闭队列消费者。
 func NewTracer(sender Sender) *Tracer {
-	tracer := newTracer(sender, time.Now)
+	ctx, cancel := context.WithCancel(context.Background())
+	tracer := &Tracer{sender: sender, queue: make(chan mpAPI.LinkTraceRequest, traceQueueSize), ctx: ctx, cancel: cancel}
 	go tracer.loop()
 	return tracer
-}
-
-func newTracer(sender Sender, now func() time.Time) *Tracer {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &Tracer{sender: sender, now: now, queue: make(chan mpAPI.LinkTraceRequest, traceQueueSize), ctx: ctx, cancel: cancel}
 }
 
 // Trace 提交一条 trace。
@@ -91,7 +86,7 @@ func (tracer *Tracer) Close() {
 
 // allowLocked 按滑动一分钟窗口判断是否还能发送（持 mu 调用）。
 func (tracer *Tracer) allowLocked() bool {
-	now := tracer.now()
+	now := time.Now()
 	cutoff := now.Add(-time.Minute)
 	expired := 0
 	for expired < len(tracer.sent) && !tracer.sent[expired].After(cutoff) {

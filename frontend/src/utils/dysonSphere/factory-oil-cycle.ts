@@ -48,7 +48,7 @@ const CORE_CYCLE_RECIPE_SET = new Set<number>([
 export type OilSourceRoute = 'crude' | 'refined-oil'
 export type OilControlMode = 'dual-target' | 'forward-supply'
 
-export interface ConsumptionTierMeta {
+interface ConsumptionTierMeta {
   tier: 1 | 2 | 3
   level: 'L2' | 'L3' | 'L4'
   shortLabel: string
@@ -57,7 +57,7 @@ export interface ConsumptionTierMeta {
   orderLabel: string
 }
 
-export interface CascadeCheckEntry {
+interface CascadeCheckEntry {
   ruleId: string
   title: string
   status: string
@@ -65,14 +65,14 @@ export interface CascadeCheckEntry {
   message: string
 }
 
-export interface CascadeChecksSummary {
+interface CascadeChecksSummary {
   cascade: CascadeCheckEntry | null
   recycle: CascadeCheckEntry | null
   items: CascadeCheckEntry[]
   allPassed: boolean
 }
 
-export interface OilCycleFeasibility {
+interface OilCycleFeasibility {
   status: 'ok' | 'degenerate' | 'infeasible'
   summary: string
   detail: string
@@ -86,7 +86,7 @@ export interface OilCycleFeasibility {
   }
 }
 
-export interface OilCycleConsumerEntry {
+interface OilCycleConsumerEntry {
   nodeId: string
   recipeId: number
   recipeName: string
@@ -97,7 +97,7 @@ export interface OilCycleConsumerEntry {
   rateText: string
 }
 
-export interface OilCycleLayerSummary {
+interface OilCycleLayerSummary {
   /** L1：机器排内毛流自回流（裂解氢自回 + 重整精炼油自回） */
   l1Recycles: {recipeId: number; recipeName: string; itemId: number; itemName: string; rateText: string; fraction: string}[]
   /** L2：核心闭环净氢回流（给重整精炼 #121） */
@@ -118,7 +118,7 @@ export interface OilCycleLayerSummary {
   hydrogenExportFormal: boolean
 }
 
-export interface OilCycleAnalysis {
+interface OilCycleAnalysis {
   supported: boolean
   active: boolean
   route: OilSourceRoute
@@ -153,7 +153,7 @@ export interface OilCycleApplyParams {
   coalSupplyExact?: string
 }
 
-export interface OilCycleWorkspaceInput {
+interface OilCycleWorkspaceInput {
   detail: factorycontract.DatasetDetail | null
   plan: quant.Result | null
   targets: {itemId: number | null; ratePerMinute: number | null; rateExact?: string}[]

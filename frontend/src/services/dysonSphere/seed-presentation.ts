@@ -14,8 +14,6 @@ import {
   THEME_IDS,
   type ConditionComparison,
   type ConditionDraft,
-  type EngineCondition,
-  type EngineRule,
   type GasItemId,
   type OceanItemId,
   type PlanetView,
@@ -26,17 +24,15 @@ import {
   type RuleDraftLeafKind,
   type RuleDraftNode,
   type SearchGroup,
-  type SeedParams,
   type SpectrType,
   type StarType,
   type StarView,
-  type ThemeView,
   type VeinType,
 } from '../../types/seed'
 
 // =============== 枚举与选项标签 ===============
 // 说明：选项顺序沿用包内白名单顺序，界面不自行扩展不受支持的枚举或规则。
-export const starTypeLabels: Readonly<Record<StarType, string>> = {
+const starTypeLabels: Readonly<Record<StarType, string>> = {
   MainSeqStar: '主序星',
   GiantStar: '巨星',
   WhiteDwarf: '白矮星',
@@ -139,7 +135,7 @@ export const oceanTypeLabels: Readonly<Record<OceanItemId, string>> = {
   [OCEAN_TYPES.Sulfur]: '硫酸',
 }
 
-export const ruleKindLabels: Readonly<Record<RuleDraftLeafKind, string>> = {
+const ruleKindLabels: Readonly<Record<RuleDraftLeafKind, string>> = {
   StarType: '恒星类型',
   Spectr: '光谱类型',
   Luminosity: '恒星光度',
@@ -161,7 +157,7 @@ export const ruleKindLabels: Readonly<Record<RuleDraftLeafKind, string>> = {
   HiveCount: '黑雾巢穴数量',
 }
 
-export const comparisonLabels: Readonly<Record<ConditionComparison, string>> = {
+const comparisonLabels: Readonly<Record<ConditionComparison, string>> = {
   Eq: '等于',
   Neq: '不等于',
   Lt: '小于',
@@ -172,7 +168,7 @@ export const comparisonLabels: Readonly<Record<ConditionComparison, string>> = {
   NotBetween: '不介于',
 }
 
-export const gasCountModeLabels = {
+const gasCountModeLabels = {
   all: '全部气体行星',
   ice: '仅冰巨星',
   nonIce: '仅非冰巨星',
@@ -194,7 +190,7 @@ export const gasCountModeOptions = Object.entries(gasCountModeLabels).map(([valu
 
 // =============== 规则草稿默认值与更新辅助 ===============
 // 说明：界面草稿保持展示单位；规则编译时再由原生引擎统一转换原油阈值。
-export function createDefaultCondition(): ConditionDraft {
+function createDefaultCondition(): ConditionDraft {
   return {type: 'Gte', value: 0}
 }
 
@@ -240,19 +236,11 @@ export function createDefaultLeaf(kind: RuleDraftLeafKind): RuleDraftLeaf {
   }
 }
 
-export function createEmptyRuleDraft(): RuleDraft {
-  return {combine: 'And', conditions: []}
-}
-
 export function isRuleDraftGroup(node: RuleDraftNode): node is RuleDraftGroup {
   return 'conditions' in node
 }
 
-export function countRuleLeaves(draft: RuleDraft): number {
-  return draft.conditions.reduce((total, node) => total + (isRuleDraftGroup(node) ? countRuleLeaves(node) : 1), 0)
-}
-
-export type ConditionLeaf = Extract<RuleDraftLeaf, {condition: ConditionDraft}>
+type ConditionLeaf = Extract<RuleDraftLeaf, {condition: ConditionDraft}>
 
 export function isConditionLeaf(leaf: RuleDraftLeaf): leaf is ConditionLeaf {
   return 'condition' in leaf
@@ -300,28 +288,14 @@ export function formatVeinCompact(veinType: VeinType, value: number): string {
   return formatDecimal(value, 1)
 }
 
-export function describeConditionDraft(condition: ConditionDraft, unit = ''): string {
+function describeConditionDraft(condition: ConditionDraft, unit = ''): string {
   if (isRangeCondition(condition)) {
     return `${comparisonLabels[condition.type]} ${decimalFormatter.format(condition.min)}${unit} 和 ${decimalFormatter.format(condition.max)}${unit}`
   }
   return `${comparisonSymbols[condition.type]} ${decimalFormatter.format(condition.value)}${unit}`
 }
 
-function isRangeEngineCondition(condition: EngineCondition): condition is Extract<EngineCondition, {readonly value: readonly [number, number]}> {
-  return condition.type === 'Between' || condition.type === 'NotBetween'
-}
-
-export function describeEngineCondition(condition: EngineCondition, oil = false): string {
-  const scale = oil ? 0.00004 : 1
-  const unit = oil ? '/s' : ''
-  if (isRangeEngineCondition(condition)) {
-    const [min, max] = condition.value
-    return `${comparisonLabels[condition.type]} ${decimalFormatter.format(min * scale)}${unit} 和 ${decimalFormatter.format(max * scale)}${unit}`
-  }
-  return `${comparisonSymbols[condition.type]} ${decimalFormatter.format(condition.value * scale)}${unit}`
-}
-
-export function describeRuleLeaf(leaf: RuleDraftLeaf): string {
+function describeRuleLeaf(leaf: RuleDraftLeaf): string {
   switch (leaf.kind) {
     case 'Unselected':
       return '未选择条件'
@@ -382,72 +356,9 @@ export function describeRuleDraft(draft: RuleDraft): string {
   return describeRuleNode(draft, false)
 }
 
-export function describeEngineRule(rule: EngineRule): string {
-  const walk = (node: EngineRule, nested: boolean): string => {
-    switch (node.type) {
-      case 'And':
-      case 'Or': {
-        const joiner = node.type === 'And' ? ' 且 ' : ' 或 '
-        const text = node.rules.map((child) => walk(child, true)).join(joiner)
-        return nested && node.rules.length > 1 ? `（${text}）` : text
-      }
-      case 'StarType':
-        return `恒星类型：${node.starType.map((item) => starTypeLabels[item]).join('、')}`
-      case 'Spectr':
-        return `光谱类型：${node.spectr.map((item) => spectrLabels[item]).join('、')}`
-      case 'Luminosity':
-        return `恒星光度 ${describeEngineCondition(node.condition)}`
-      case 'DysonRadius':
-        return `戴森球半径 ${describeEngineCondition(node.condition)}`
-      case 'AverageVeinAmount':
-      case 'VeinAmount': {
-        const kind = node.type === 'VeinAmount' && node.useActual ? 'VeinAmount' : 'AverageVeinAmount'
-        return `${ruleKindLabels[kind]}（${veinLabels[node.vein]}）${describeEngineCondition(node.condition, node.vein === 'Oil')}`
-      }
-      case 'PlanetCount':
-        return `${node.excludeGiant ? '非气态行星' : '行星'}数量 ${describeEngineCondition(node.condition)}`
-      case 'SatelliteCount':
-        return `卫星数量 ${describeEngineCondition(node.condition)}`
-      case 'TidalLockCount':
-        return `潮汐锁定行星数 ${describeEngineCondition(node.condition)}`
-      case 'PlanetInDysonCount':
-        return `${node.includeGiant ? '含气态行星' : '不含气态行星'}的戴森球内行星数 ${describeEngineCondition(node.condition)}`
-      case 'GasCount': {
-        const mode = node.ice === undefined ? '全部气体行星' : node.ice ? '仅冰巨星' : '仅非冰巨星'
-        return `${mode}数量 ${describeEngineCondition(node.condition)}`
-      }
-      case 'GasRate':
-        return `${gasTypeLabels[node.gasType]}产量 ${describeEngineCondition(node.condition)}`
-      case 'OceanType':
-        return `海洋类型：${oceanTypeLabels[node.oceanType]}`
-      case 'ThemeId':
-        return `${node.negate ? '不存在' : '存在'}以下任一主题：${node.themeIds.map((id) => describeThemeId(id)).join('、')}`
-      case 'Birth':
-        return '需包含出生恒星'
-      case 'BirthDistance':
-        return `距出生恒星距离 ${describeEngineCondition(node.condition)}`
-      case 'XDistance':
-        return `距${node.all ? '所有' : '任一'}黑洞或中子星 ${describeEngineCondition(node.condition)}`
-      case 'SpectrDistance':
-        return `距离 ${describeEngineCondition(node.distanceCondition)} 光年的 ${node.spectr} 型恒星 ${describeEngineCondition(node.countCondition)} 颗`
-      case 'HiveCount':
-        return `${node.initial ? '初始' : '最大'}黑雾巢穴数量 ${describeEngineCondition(node.condition)}`
-    }
-  }
-  return walk(rule, false)
-}
-
-export function describeParams(params: SeedParams): string {
-  return `${params.starCount} 恒星 · 资源 ×${params.resourceMultiplier} · 初始殖民 ${params.hiveInitialColonize} · 巢穴密度 ${params.hiveMaxDensity}`
-}
-
-export function describeTheme(theme: ThemeView): string {
-  return describeThemeId(theme.id, theme.name)
-}
-
 // =============== 规则分类选项与代价评估 ===============
-// 说明：将 19 类规则按游戏语义分为五组，便于在紧凑侧栏中快速检索；代价分级与 search-plan.ts 中引擎剪枝优先级一致。
-export interface GroupedRuleKindOption {
+// 说明：将 19 类规则按游戏语义分为五组，便于在紧凑侧栏中快速检索；代价分级用于比较规则检查成本。
+interface GroupedRuleKindOption {
   readonly type: 'group'
   readonly label: string
   readonly key: string
@@ -469,9 +380,9 @@ export const groupedRuleKindOptions: readonly GroupedRuleKindOption[] = RULE_KIN
   children: group.kinds.map((kind) => ({label: ruleKindLabels[kind], value: kind})),
 }))
 
-export type RuleCostTier = 'fast' | 'medium' | 'slow'
+type RuleCostTier = 'fast' | 'medium' | 'slow'
 
-export interface RuleCostInfo {
+interface RuleCostInfo {
   readonly score: number
   readonly tier: RuleCostTier
   readonly label: string
@@ -608,7 +519,7 @@ export const SEED_RULE_PRESETS: readonly SeedRulePreset[] = [
 
 // =============== 天体与行星玩法特征解算 ===============
 // 说明：基于引擎真实数值（1 AU = 40,000 m）展示星图距离和包络，奇观标签直接采用引擎返回的特性。
-export const DSP_METERS_PER_AU = 40_000
+const DSP_METERS_PER_AU = 40_000
 
 export const RARE_VEIN_SET: ReadonlySet<VeinType> = new Set<VeinType>([
   'Fireice', 'Diamond', 'Fractal', 'Crysrub', 'Grat', 'Bamboo', 'Mag',
@@ -623,7 +534,7 @@ export function dysonRadiusAU(star: StarView): number {
   return star.dysonRadius / DSP_METERS_PER_AU
 }
 
-export function planetEffectiveOrbitAU(planet: PlanetView, star: StarView): number {
+function planetEffectiveOrbitAU(planet: PlanetView, star: StarView): number {
   if (planet.orbitAround === null) return planet.orbitRadius
   const host = star.planets.find((item) => item.index === planet.orbitAround)
   return host ? host.orbitRadius : planet.orbitRadius
@@ -642,7 +553,7 @@ const singularityLabels: Record<PlanetSingularity, string> = {
   LaySide: '横转行星', ClockwiseRotate: '逆向自转', MultipleSatellites: '多卫星',
 }
 
-export interface PlanetTraitBadge {
+interface PlanetTraitBadge {
   readonly key: string
   readonly label: string
   readonly tone: 'brand' | 'warning' | 'success' | 'neutral'

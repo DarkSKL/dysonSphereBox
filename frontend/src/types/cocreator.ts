@@ -57,17 +57,17 @@ export type CoCreatorPrivilege = (typeof COCREATOR_PRIVILEGES)[number]
 export type CoCreatorProjectKind = (typeof COCREATOR_PROJECT_KINDS)[number]['value']
 export type CoCreatorSocialPlatform = (typeof COCREATOR_SOCIAL_PLATFORMS)[number]['value']
 export type CoCreatorAccentTheme = (typeof COCREATOR_ACCENT_THEMES)[number]['value']
-export type CoCreatorMembershipStatus = 'active' | 'revoked'
+type CoCreatorMembershipStatus = 'active' | 'revoked'
 export type ForumModerationTargetType = 'post' | 'reply'
 
 // =============== 共创计划与个人资料 ===============
 
-export interface CoCreatorAssignedRole {
+interface CoCreatorAssignedRole {
   authorityId: number
   authorityName: string
 }
 
-export interface CoCreatorMembership {
+interface CoCreatorMembership {
   status: CoCreatorMembershipStatus | (string & {})
   titleCode: string
   directions: CoCreatorDirection[]
@@ -149,7 +149,7 @@ export interface AuthorGovernanceTarget {
   canBan: boolean
 }
 
-export interface UserGovernanceAction {
+interface UserGovernanceAction {
   id: number
   action: string
   actorId: number

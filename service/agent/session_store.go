@@ -1,47 +1,83 @@
 package agent
 
-// 文件职责：实现 AI 会话缓存从 SQLite 恢复、会话与消息模型转换以及写穿透持久化辅助。
-// 使用：service/agent/session.go 与 service/agent/service.go 在持有 AgentService.mu 时调用。
-// 边界：不定义 Wails 接口或事件；只负责模型转换、一次性加载与会话表读写；运行态字段不持久化。
+// 文件职责：冷启动恢复和不可变写回行转换。使用：内存会话首次加载和短锁内快照。
+// 边界：首次读在锁外执行，热路径不访问数据库，运行器与临时思考内容不入库。
 
 import (
+	"DysonSphereBox/agent/plugins/coordinator"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
-	agentConstant "DysonSphereBox/constant/agent"
+	agentConstant "DysonSphereBox/agent/constant"
+	agentModel "DysonSphereBox/agent/model"
+	agentStore "DysonSphereBox/agent/store"
 	"DysonSphereBox/core"
-	agentStore "DysonSphereBox/helper/agent/store"
-	agentModel "DysonSphereBox/model/agent"
 
 	"gorm.io/datatypes"
 )
 
-// ensureSessionsLoadedLocked 首次访问时从 SQLite 恢复全部会话与消息。
-// 职责：将持久化会话还原为内存 sessionState 集合，消息按原顺序回填并重置运行态。
-// 使用：所有会话读写与状态查询在持有 AgentService.mu 时调用。
-// 边界：加载失败不标记 sessionsLoaded 且不覆盖当前内存集合；每个会话最多保留最近 DefaultMaxMessages 条消息。
-// 逻辑流：1. 检查已加载标记与数据库 => 2. 查询会话与消息 => 3. 逐会话转换消息并重建状态 => 4. 写入 sessions/order 并标记已加载。
+// ensureSessionsLoadedLocked 职责：合并并发冷启动；使用：持有会话锁进入和返回；边界：等待和数据库访问全程无业务锁，失败不发布部分历史。
 func (s *AgentService) ensureSessionsLoadedLocked() error {
+	for s.loading != nil {
+		done := s.loading
+		s.mu.Unlock()
+		<-done
+		s.mu.Lock()
+	}
+	if s.closed {
+		return errors.New("主控正在关闭")
+	}
 	if s.sessionsLoaded {
 		return nil
 	}
 	if core.GLOBAL.DB == nil {
 		return errors.New("数据库尚未就绪")
 	}
+	s.loading = make(chan struct{})
+	s.mu.Unlock()
 	sessions, grouped, err := agentStore.LoadSessions()
+	var boards []agentModel.Blackboard
+	if err == nil {
+		boards, err = agentStore.LoadBlackboards()
+	}
+	s.mu.Lock()
+	close(s.loading)
+	s.loading = nil
 	if err != nil {
 		return err
+	}
+	if s.closed {
+		return errors.New("主控正在关闭")
+	}
+	if len(sessions) > agentConstant.DefaultMaxSessions {
+		return errors.New("持久化会话数量超过写回容量")
+	}
+	restored := make(map[string]coordinator.Blackboard, len(boards))
+	for _, row := range boards {
+		var b coordinator.Blackboard
+		if json.Unmarshal(row.Payload, &b) != nil || b.SessionID != row.SessionID || b.Revision != row.Revision {
+			s.lastError = "黑板恢复失败，已隔离损坏的计划"
+			b = coordinator.Blackboard{SessionID: row.SessionID, Revision: row.Revision, Status: "error", LastError: s.lastError}
+		}
+		restored[row.SessionID] = b
 	}
 	loadedSessions := make(map[string]*sessionState, len(sessions))
 	loadedOrder := make([]string, 0, len(sessions))
 	for _, row := range sessions {
+		if row.ID == "" {
+			return errors.New("持久化会话缺少标识")
+		}
 		rows := grouped[row.ID]
 		if len(rows) > agentConstant.DefaultMaxMessages {
 			rows = rows[len(rows)-agentConstant.DefaultMaxMessages:]
 		}
 		state := &sessionState{
 			id:               row.ID,
+			generation:       s.nextGenerationLocked(row.Generation),
+			revision:         row.Revision,
+			sent:             row.Revision,
 			title:            row.Title,
 			autoTitle:        row.AutoTitle,
 			systemPromptSent: row.SystemPromptSent,
@@ -61,10 +97,26 @@ func (s *AgentService) ensureSessionsLoadedLocked() error {
 		loadedSessions[state.id] = state
 		loadedOrder = append(loadedOrder, state.id)
 	}
+	s.writer = agentStore.NewWriter(core.GLOBAL.DB)
+	for _, state := range loadedSessions {
+		if err := s.writer.Open(state.id, state.generation); err != nil {
+			return err
+		}
+		board := restored[state.id]
+		board.SessionID = state.id
+		state.boardRevision = board.Revision
+		s.coord.Open(board)
+	}
 	s.sessions = loadedSessions
 	s.order = loadedOrder
 	s.sessionsLoaded = true
 	return nil
+}
+
+// nextGenerationLocked 职责：分配会话代次；使用：创建与恢复；边界：微秒戳可由前端精确表示，时钟回退也不会复用代次。
+func (s *AgentService) nextGenerationLocked(previous uint64) uint64 {
+	s.generation = max(s.generation+1, previous+1, uint64(time.Now().UnixMicro()))
+	return s.generation
 }
 
 // toModel 将内存会话状态转换为会话持久化模型。
@@ -74,6 +126,8 @@ func (s *AgentService) ensureSessionsLoadedLocked() error {
 func (state *sessionState) toModel(updatedAt int64) agentModel.Session {
 	return agentModel.Session{
 		ID:               state.id,
+		Generation:       state.generation,
+		Revision:         state.revision,
 		Title:            state.title,
 		AutoTitle:        state.autoTitle,
 		SystemPromptSent: state.systemPromptSent,

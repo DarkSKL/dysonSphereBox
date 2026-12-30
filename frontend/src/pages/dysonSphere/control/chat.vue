@@ -73,7 +73,8 @@ const toolbarWrapRef = ref<HTMLElement>()
 const shell = ref<HTMLElement>()
 const messages = ref<HTMLElement>()
 const {wake, listen, show} = useControlPet()
-const {chat, turns, current, preferences, saveChats} = provideControlChat()
+const {chat, turns, preferences, saveChats, game} = provideControlChat()
+const {suggestions} = game
 const {activeRunning, anyRunning, sending, initializing, creating, error, activeSessionId} = chat
 const QUOTA_ERROR_PATTERN = /余额不足|额度不足|额度已耗尽|额度已用完|insufficient_quota/i
 const isQuotaError = computed(() => Boolean(error.value && QUOTA_ERROR_PATTERN.test(error.value)))
@@ -347,6 +348,13 @@ function retrySave(id: string): void {
   const request = '请重试保存已生成的蓝图（任务 ID：' + id + '）。'
   if (buffer.draft.trim() && buffer.draft !== request) message.info('请先处理输入框中的草稿，再重试保存。')
   else buffer.draft = request
+  nextTick(() => footer.value?.querySelector('textarea')?.focus({preventScroll: true}))
+}
+
+// 建议只填入草稿，发送始终保留给玩家确认。
+function useSuggestion(value: string): void {
+  if (buffer.draft.trim()) return
+  buffer.draft = value
   nextTick(() => footer.value?.querySelector('textarea')?.focus({preventScroll: true}))
 }
 
@@ -675,6 +683,10 @@ onActivated(() => { void enterChat() })
         </n-alert>
         <p v-else-if="anyRunning && !activeRunning" class="other-running">其他会话正在执行，请等待完成或切回该会话停止生成。</p>
 
+        <!-- ~ 伴随模型只在完成一轮后给出建议，不覆盖草稿 -->
+        <div v-if="suggestions.length && !buffer.draft.trim()" class="next-questions" aria-label="接下来可以问">
+          <button v-for="item in suggestions" :key="item" type="button" :title="item" @click="useSuggestion(item)">{{ item }}</button>
+        </div>
         <div ref="composerHost" class="composer-host">
           <Composer
             :key="activeSessionId"
@@ -755,6 +767,16 @@ footer {
   position: relative;
   width: var(--chat-measure);
   margin: 8px auto 20px;
+}
+
+.next-questions {
+  display: flex; gap: 6px; margin-bottom: 8px; overflow-x: auto; scrollbar-width: thin;
+  button {
+    max-width: 70%; flex: none; padding: 5px 9px; font-size: 12px; white-space: nowrap;
+    text-overflow: ellipsis; overflow: hidden; border-radius: 5px;
+    border: 1px solid var(--ds-border-default); background: var(--ds-bg-panel); color: var(--ds-text-secondary); cursor: pointer;
+    &:hover, &:focus-visible { border-color: var(--ds-border-strong); color: var(--ds-text-primary); }
+  }
 }
 
 .composer-host {

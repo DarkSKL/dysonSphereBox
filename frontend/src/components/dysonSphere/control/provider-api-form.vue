@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import {computed, ref, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {ChevronDown, Download, Plus} from '@lucide/vue'
@@ -52,6 +52,7 @@ const draft = ref<AgentProviderProfile & {models: AgentModelOption[]}>({
 const key = ref('')
 const expanded = ref(-1)
 const showAdvanced = ref(false)
+const deleteDisabled = computed(() => draft.value.provider === active.provider || saving.value)
 
 const presetOptions = agentProviderPresets.map(p => ({
   value: p.id,
@@ -60,7 +61,6 @@ const presetOptions = agentProviderPresets.map(p => ({
 
 const activePresetMeta = computed(() => findAgentProvider(draft.value.preset || draft.value.provider))
 const custom = computed(() => draft.value.preset === customProviderId)
-const activeProvider = computed(() => active.provider)
 const original = computed(() => !props.creating && profiles.value.find(p => p.provider === draft.value.provider))
 const sameAddress = computed(() => (
   Boolean(original.value && original.value.baseUrl === draft.value.baseUrl.trim().replace(/\/+$/, ''))
@@ -124,6 +124,17 @@ function initEditDraft(p: AgentProviderProfile): void {
   showAdvanced.value = false
 }
 
+// =============== 远端模型目录拉取 ===============
+// 说明：远端目录只在临时勾选弹窗中展示，取消或拉取失败不会覆盖当前草稿。
+const showList = ref(false)
+const fetching = ref(false)
+const remote = ref<string[]>([])
+const selected = ref<string[]>([])
+const query = ref('')
+const matching = computed(() => (
+  remote.value.filter(id => id.toLowerCase().includes(query.value.trim().toLowerCase()))
+))
+
 watch(
   () => [props.creating, props.preset, props.profile?.provider ?? ''] as const,
   ([isCreating, nextPreset]) => {
@@ -135,17 +146,6 @@ watch(
   },
   {immediate: true},
 )
-
-// =============== 远端模型目录拉取 ===============
-// 说明：远端目录只在临时勾选弹窗中展示，取消或拉取失败不会覆盖当前草稿。
-const showList = ref(false)
-const fetching = ref(false)
-const remote = ref<string[]>([])
-const selected = ref<string[]>([])
-const query = ref('')
-const matching = computed(() => (
-  remote.value.filter(id => id.toLowerCase().includes(query.value.trim().toLowerCase()))
-))
 
 async function fetchList(): Promise<void> {
   const currentDraft = draft.value
@@ -365,7 +365,7 @@ async function save(remove = false): Promise<void> {
 
         <n-popconfirm v-if="!creating" @positive-click="save(true)">
           <template #trigger>
-            <n-button text size="small" type="error" :disabled="draft.provider === activeProvider || saving">
+            <n-button text size="small" type="error" :disabled="deleteDisabled">
               删除
             </n-button>
           </template>

@@ -22,7 +22,7 @@ export function requestMarketShare(text: string): void {
 // =============== 待处理的论坛分享 ===============
 // 说明：桌面唤起与搜索栏共同提交意图，论坛激活后按当前会话解析。
 export const pendingShareCode = shallowRef<string>();
-export const pendingShareRevision = shallowRef(0);
+const pendingShareRevision = shallowRef(0);
 
 /** 暂存要打开的分享短码；重复唤起同一短码时递增修订号以重新触发登录引导或页面跳转。 */
 export function requestForumShare(code: string): void {

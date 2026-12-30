@@ -8,7 +8,7 @@ import type {
 // 说明：集中声明论坛分类、帖子、作者档案、我的帖子、配额概览、回复、资源块、草稿绑定、本地草稿与举报参数，严格对齐服务端 forum-api.md 与 Wails 绑定。
 // 边界：服务端返回的动态分类与资源状态不做硬编码假设。
 
-export type ForumBodyFormat = 'plain' | 'markdown'
+type ForumBodyFormat = 'plain' | 'markdown'
 
 export type ForumMySection = 'posts' | 'favorites'
 
@@ -23,7 +23,7 @@ export type ForumMyPostFilterStatus = 'all' | ForumPostStatus
 export type ForumCoverAction = 'keep' | 'replace' | 'remove'
 
 export type ForumCoverTheme = 'light' | 'dark'
-export type ForumCoverMode = 'manual-upload' | 'manual-preset' | 'auto-first-image' | 'auto-blueprint' | 'auto-preset'
+type ForumCoverMode = 'manual-upload' | 'manual-preset' | 'auto-first-image' | 'auto-blueprint' | 'auto-preset'
 
 export interface ForumCoverPresetItem {
   id: string
@@ -51,13 +51,13 @@ export type ForumPostResourceKind = 'blueprint' | 'save' | 'mod' | 'video'
 
 export type ForumResourceType = 'blueprint' | 'save' | 'mod' | 'image' | 'video'
 
-export type ForumResourceSource = 'upload' | 'inline' | 'thunderstore'
+type ForumResourceSource = 'upload' | 'inline' | 'thunderstore'
 
 export type ForumBlockState = 'visible' | 'closed' | 'takenDown' | 'unavailable'
 
 export type ForumReportTargetType = 'post' | 'reply' | 'resource'
 
-export type ForumTitleCategory = 'level' | 'achievement' | 'sponsor' | 'official' | 'custom'
+type ForumTitleCategory = 'level' | 'achievement' | 'sponsor' | 'official' | 'custom'
 
 export type ForumTitleStyle = 'basic' | 'advanced' | 'rare' | 'sponsor' | 'official'
 
@@ -65,7 +65,7 @@ export type ForumTitleIcon = '' | 'none' | 'star' | 'shield' | 'crown' | 'spark'
 
 export type ForumTitleOrnamentPosition = '' | 'top-left' | 'top-right' | 'left' | 'right'
 
-export type ForumTitleEquipMode = 'auto' | 'manual'
+type ForumTitleEquipMode = 'auto' | 'manual'
 
 export interface ForumPostLimits {
   maxEmbeds: number
@@ -81,7 +81,7 @@ export interface ForumPostLimits {
   maxStyles: number
 }
 
-export interface ForumReplyLimits {
+interface ForumReplyLimits {
   maxCodexRefs: number
   unlimitedResources: boolean
   bodyMaxChars: number
@@ -90,7 +90,7 @@ export interface ForumReplyLimits {
   maxMentions: number
 }
 
-export interface ForumFileLimits {
+interface ForumFileLimits {
   unlimitedSingleFileSize: boolean
   inlineBlueprintCountsQuota: boolean
   maxImageBytes: number
@@ -127,7 +127,7 @@ export interface ForumTitleBadge {
   ornamentPosition?: ForumTitleOrnamentPosition | string
 }
 
-export interface ForumAuthorLevelSummary {
+interface ForumAuthorLevelSummary {
   level: number
   exp: number
   currentLevelExp: number
@@ -137,7 +137,7 @@ export interface ForumAuthorLevelSummary {
   isMax: boolean
 }
 
-export interface ForumAuthorTitleItem {
+interface ForumAuthorTitleItem {
   code: string
   name: string
   category: ForumTitleCategory | string
@@ -150,7 +150,7 @@ export interface ForumAuthorTitleItem {
   ornamentPosition?: ForumTitleOrnamentPosition | string
 }
 
-export interface ForumExpRuleItem {
+interface ForumExpRuleItem {
   key: string
   label: string
   exp: number
@@ -326,7 +326,7 @@ export interface ForumReply {
   review?: ForumPublicationReview
 }
 
-export interface ForumAuthorStats {
+interface ForumAuthorStats {
   likeCount: number
   postCount: number
   replyCount: number
@@ -384,7 +384,7 @@ export interface ForumMyQuota {
   limitBytes: number
 }
 
-export interface ForumMyPostCounts {
+interface ForumMyPostCounts {
   all: number
   published: number
   pending: number
@@ -460,7 +460,7 @@ export interface ForumModDraft {
   url?: string
 }
 
-export interface ForumTakenDownBinding {
+interface ForumTakenDownBinding {
   resourceId: number
   state: ForumBlockState
 }
@@ -617,7 +617,7 @@ export interface ForumUpdateSurveyInput extends Partial<ForumSurveyDraft> {
   state?: ForumSurveyState
 }
 
-export interface ForumSurveyStats {
+interface ForumSurveyStats {
   totalResponses: number
   totalSelections: number
   optionCounts: {key: string; label: string; count: number; percent: number}[]

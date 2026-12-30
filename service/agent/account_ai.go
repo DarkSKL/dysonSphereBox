@@ -9,8 +9,8 @@ import (
 	"errors"
 	"strconv"
 
-	"DysonSphereBox/apiDefinition/agentai"
-	"DysonSphereBox/helper/agent/accountai"
+	"DysonSphereBox/agent/accountai"
+	"DysonSphereBox/agent/api/agentai"
 )
 
 // AccountAIModelsDTO 职责：返回可选模型；使用：主控模型选择器；边界：保持公开模型契约。

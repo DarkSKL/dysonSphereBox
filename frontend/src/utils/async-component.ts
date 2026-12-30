@@ -34,7 +34,7 @@ export function formatModuleImportError(error: unknown): string {
   return text.length > 160 ? `${text.slice(0, 157)}…` : text
 }
 
-export interface RetryDynamicImportOptions {
+interface RetryDynamicImportOptions {
   /** 瞬态失败最大重试次数（不含首次加载） */
   readonly retries?: number
   /** 基础退避间隔（毫秒），按重试次数递增 */

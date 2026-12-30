@@ -1,7 +1,7 @@
 package socket
 
 // 文件职责：联机控制链路帧的编码、解码与服务器主动帧 seqId 连续性检测。
-// 使用：Conn 读写循环调用；测试替身服务器（sockettest）复用同一套编解码。
+// 使用：Conn 读写循环调用。
 // 边界：只处理帧外层结构，不解释 data 业务含义；按字段是否存在区分主动帧与回复帧，不按取值判断。
 
 import (
@@ -30,7 +30,7 @@ type Frame struct {
 }
 
 // EncodeActive 编码一个主动帧。
-// 职责：生成 {opcode,data,exData} 文本；使用：客户端发请求、测试替身发事件；边界：data 为 nil 时写 {}。
+// 职责：生成 {opcode,data,exData} 文本；使用：客户端发请求；边界：data 为 nil 时写 {}。
 func EncodeActive(opcode int, data any, exData mpAPI.ActiveExData) ([]byte, error) {
 	raw, err := marshalObject(data)
 	if err != nil {
@@ -40,7 +40,7 @@ func EncodeActive(opcode int, data any, exData mpAPI.ActiveExData) ([]byte, erro
 }
 
 // EncodeReply 编码一个回复帧。
-// 职责：生成 {code,msg,data,exData} 文本；使用：客户端回复事件、测试替身回复请求；边界：data 为 nil 时写 {}。
+// 职责：生成 {code,msg,data,exData} 文本；使用：客户端回复事件；边界：data 为 nil 时写 {}。
 func EncodeReply(code int, msg string, data any, exData mpAPI.ReplyExData) ([]byte, error) {
 	raw, err := marshalObject(data)
 	if err != nil {

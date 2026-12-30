@@ -3,7 +3,7 @@
 // 使用：blueprint-icon-group.vue 在资源管理蓝图卡片左上角渲染真实游戏图标组时调用。
 // 边界：只映射前端 public/blueprint/img/ 中已打包的静态资源；未知或 Mod 自定义 ID 返回 null，由组件优雅回退。
 
-export type BlueprintIconCategory = 'item' | 'signal' | 'tech'
+type BlueprintIconCategory = 'item' | 'signal' | 'tech'
 
 export interface ResolvedBlueprintIcon {
   /** 蓝图原始槽位索引（0~4），保留槽位以还原游戏内多图标主副排版 */
@@ -139,7 +139,7 @@ const TECH_ICON_IDS: ReadonlySet<number> = new Set([
 // =============== 图标解析入口 ===============
 // 职责：按游戏 IconSet 分段规则将单个图标 ID 映射为静态资源路径。
 // 边界：<= 0 或不存在对应静态资源时返回 null，不抛异常、不发起网络请求。
-export function resolveBlueprintIcon(iconId: number, slotIndex = 0): ResolvedBlueprintIcon | null {
+function resolveBlueprintIcon(iconId: number, slotIndex = 0): ResolvedBlueprintIcon | null {
   if (!Number.isInteger(iconId) || iconId <= 0) {
     return null
   }

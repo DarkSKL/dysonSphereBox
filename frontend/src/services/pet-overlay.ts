@@ -4,7 +4,7 @@ import {isPetSize, type PetSize} from '../pet/size'
 
 // =============== 悬浮宠物事件契约 ===============
 // 说明：主窗与设置页共用完整快照。最小化、独立模式和临时隐藏由原生层统一处理。
-export interface PetOverlayState {
+interface PetOverlayState {
   readonly enabled: boolean
   readonly independent: boolean
   readonly passthrough: boolean
@@ -25,7 +25,7 @@ export type PetOverlaySetting = ToggleSetting | 'size'
 type PendingCommand = [action: ToggleSetting, value: boolean]
   | [action: 'size', value: PetSize]
   | [action: 'show' | 'hide' | 'restore']
-type PetOverlayCommand = PendingCommand | [action: 'motion', value: boolean] | [action: 'expression', value: string]
+type PetOverlayCommand = PendingCommand | [action: 'motion', value: boolean]
 type Connection = 'syncing' | 'ready' | 'unavailable' | 'timed-out'
 type EventBridge = {EventsOnMultiple?: unknown; EventsEmit?: unknown}
 
@@ -84,7 +84,7 @@ export function sendPetOverlayCommand(...command: PetOverlayCommand): void {
   if (!state.value?.supported || connection.value !== 'ready') return
   const [action, value] = command
   if (action === 'size' && (!isPetSize(value) || value === state.value.size)) return
-  if (action !== 'motion' && action !== 'expression') {
+  if (action !== 'motion') {
     if (pending.value) return
     pending.value = command
     commandError.value = ''

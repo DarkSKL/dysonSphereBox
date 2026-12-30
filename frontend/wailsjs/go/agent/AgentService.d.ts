@@ -3,7 +3,11 @@
 import {agent} from '../models';
 import {dsh} from '../models';
 
+export function ApproveGameAction(arg1:string):Promise<agent.GameActionDTO>;
+
 export function CancelSession(arg1:string):Promise<void>;
+
+export function CancelSessionPlanning(arg1:string):Promise<void>;
 
 export function ClaimOpsGift(arg1:string):Promise<agent.OpsGiftDTO>;
 
@@ -17,6 +21,8 @@ export function DSHModels():Promise<Array<dsh.Model>>;
 
 export function DeleteSession(arg1:string):Promise<void>;
 
+export function EmergencyStopGame():Promise<void>;
+
 export function GetAccountAIAPIKeys():Promise<agent.AccountAIAPIKeysDTO>;
 
 export function GetAccountAILedgers(arg1:number,arg2:number):Promise<agent.AccountAILedgerPageDTO>;
@@ -27,11 +33,21 @@ export function GetAccountAIQuota():Promise<agent.AccountAIQuotaDTO>;
 
 export function GetBlueprintTask(arg1:string):Promise<agent.BlueprintTaskDTO>;
 
+export function GetCompanionModel():Promise<agent.PlanningModelDTO>;
+
+export function GetCompanionState(arg1:string):Promise<agent.CompanionStateDTO>;
+
+export function GetHarnessState():Promise<agent.HarnessStateDTO>;
+
 export function GetOpsGiftDetail(arg1:string):Promise<agent.OpsGiftDTO>;
+
+export function GetPlanningModel():Promise<agent.PlanningModelDTO>;
 
 export function GetSeedTask(arg1:string):Promise<agent.SeedTaskDTO>;
 
 export function GetSession(arg1:string):Promise<agent.SessionDTO>;
+
+export function GetSessionBlackboard(arg1:string):Promise<agent.SessionBlackboardDTO>;
 
 export function GetSettings():Promise<agent.SettingsDTO>;
 
@@ -40,6 +56,8 @@ export function GetStatus():Promise<agent.StatusDTO>;
 export function InstallLocalResource(arg1:string,arg2:string):Promise<boolean>;
 
 export function ListBlueprintTasks():Promise<Array<agent.BlueprintTaskDTO>>;
+
+export function ListGameActions(arg1:string):Promise<Array<agent.GameActionDTO>>;
 
 export function ListModels(arg1:agent.ListModelsRequest):Promise<agent.ModelListDTO>;
 
@@ -55,6 +73,10 @@ export function LocalModelStatus():Promise<agent.LocalModelDTO>;
 
 export function ManageProvider(arg1:string,arg2:agent.ProviderProfileDTO,arg3:string):Promise<agent.SettingsDTO>;
 
+export function RecoverGameAction(arg1:string):Promise<agent.GameActionDTO>;
+
+export function RejectGameAction(arg1:string):Promise<agent.GameActionDTO>;
+
 export function RevokeAccountAIAPIKey(arg1:string):Promise<void>;
 
 export function SaveSettings(arg1:agent.SaveSettingsRequest):Promise<agent.SettingsDTO>;
@@ -63,10 +85,28 @@ export function SelectModel(arg1:string,arg2:string,arg3:string,arg4:string):Pro
 
 export function SendMessage(arg1:string,arg2:string):Promise<void>;
 
+export function SetActiveSession(arg1:string):Promise<void>;
+
+export function SetCapabilityEnabled(arg1:string,arg2:boolean):Promise<agent.HarnessStateDTO>;
+
+export function SetCompanionModel(arg1:string,arg2:string):Promise<void>;
+
+export function SetGamePermissionStage(arg1:string):Promise<void>;
+
 export function SetLocalBackend(arg1:string):Promise<void>;
 
 export function SetModel(arg1:string):Promise<agent.SettingsDTO>;
 
+export function SetPlanningModel(arg1:string,arg2:string):Promise<void>;
+
+export function SetPluginEnabled(arg1:string,arg2:boolean):Promise<agent.HarnessStateDTO>;
+
+export function SetSessionPlanning(arg1:string,arg2:boolean):Promise<agent.SessionBlackboardDTO>;
+
+export function SetToolGroupEnabled(arg1:string,arg2:boolean):Promise<agent.HarnessStateDTO>;
+
 export function Shutdown():Promise<void>;
 
 export function StopLocalModel():Promise<void>;
+
+export function TriggerSessionPlan(arg1:string,arg2:string):Promise<agent.SessionBlackboardDTO>;

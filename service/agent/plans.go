@@ -1,7 +1,7 @@
 package agent
 
 // 文件职责：缓存 solve_production 生成的量化方案快照，供异步蓝图生成构造可信请求。
-// 使用：tools_blueprint.go 在求解成功后登记，在启动生成时按 planId 读取副本。
+// 使用：蓝图工具通过宿主在求解成功后登记计划，生成前按 planId 读取副本。
 // 边界：仅进程内保存最近 16 个方案副本，不发给前端或模型，不替代 factory.Service 的 plan 快照。
 
 import (

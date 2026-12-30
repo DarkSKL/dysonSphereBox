@@ -21,14 +21,14 @@ import type {QuantWorkspace} from './useQuantWorkspace'
 // 边界：只读旁路，不改变生成成败、任务过滤或工作区状态；解码失败只提示，不影响蓝图预览与导出。
 
 /** 算法当前阶段：来自生成过程的阶段事件，实时显示，与播放进度无关 */
-export interface AlgorithmPhase {
+interface AlgorithmPhase {
   readonly message: string
   readonly current: number
   readonly total: number
   readonly detail?: string
 }
 
-export type AlgorithmFeedSource = 'idle' | 'live' | 'replay'
+type AlgorithmFeedSource = 'idle' | 'live' | 'replay'
 
 const LIVE_STAGE_LABELS: Record<string, string> = {
   layout: '布局装配', assembly: '装配机器行', routing: '连接物料路线',

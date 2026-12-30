@@ -3,17 +3,17 @@ package agent
 // 文件职责：协调本地推理的资源安装、设置和手动启停。使用：模型管理面板与会话循环。边界：引擎管理仅允许用户操作，连接密钥不返回前端。
 
 import (
-	resourceAPI "DysonSphereBox/apiDefinition/agent"
+	resourceAPI "DysonSphereBox/agent/api/local"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 
-	agentConstant "DysonSphereBox/constant/agent"
+	"DysonSphereBox/agent/audit"
+	agentConstant "DysonSphereBox/agent/constant"
+	"DysonSphereBox/agent/llm"
+	"DysonSphereBox/agent/localmodel"
 	"DysonSphereBox/core"
-	"DysonSphereBox/helper/agent/audit"
-	"DysonSphereBox/helper/agent/llm"
-	"DysonSphereBox/helper/agent/localmodel"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 

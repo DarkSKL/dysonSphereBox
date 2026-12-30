@@ -108,21 +108,6 @@ export function formatGrantTitle(title: string, totalTokens?: number): string {
   return cleaned.replaceAll('{{giftTokens}}', replacement).replace(/\s{2,}/g, ' ').trim()
 }
 
-// formatGrantStatusLabel 映射额度包状态标签。
-export function formatGrantStatusLabel(status: string): string {
-  switch (status) {
-    case 'active':
-      return '生效中'
-    case 'exhausted':
-      return '已用完'
-    case 'expired':
-      return '已过期'
-    case 'revoked':
-      return '已作废'
-    default:
-      return status || '未知'
-  }
-}
 
 // formatLedgerTitle 为流水项生成自然简洁的中文主标题。
 export function formatLedgerTitle(item: AccountAILedgerItem): string {

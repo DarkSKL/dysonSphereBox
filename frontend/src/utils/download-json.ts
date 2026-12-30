@@ -5,7 +5,7 @@ export const downloadJson = (data: unknown, filename: string): void => {
 }
 
 // 使用系统下载流程保存调用方构造的文件；不要求 JSON 格式。
-export const downloadBlob = (blob: Blob, filename: string): void => {
+const downloadBlob = (blob: Blob, filename: string): void => {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url

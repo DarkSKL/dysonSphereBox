@@ -29,7 +29,7 @@ function buildPalette(stops: GalaxyTheme['nebula']['stops']): Uint8Array {
   return palette
 }
 
-export const nebulaPalette = buildPalette(GALAXY_THEMES.dark.nebula.stops)
+const nebulaPalette = buildPalette(GALAXY_THEMES.dark.nebula.stops)
 const palettes = {dark: nebulaPalette, light: buildPalette(GALAXY_THEMES.light.nebula.stops)}
 export function nebulaPaletteFor(theme: GalaxyTheme): Uint8Array {
   return palettes[theme.mode]

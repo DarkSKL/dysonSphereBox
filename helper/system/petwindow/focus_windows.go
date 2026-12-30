@@ -27,21 +27,20 @@ var (
 // 职责：区分菜单焦点定时器；使用：原生窗口消息；边界：与其他定时器标识隔离。
 const menuFocusTimer = 173
 
-// 职责：接收低级鼠标按下；使用：菜单打开期间；边界：仅判断位置，始终把消息传给后续处理。
-func menuMouseProc(code, message, data uintptr) uintptr {
-	if int32(code) >= 0 && data != 0 && (message == 0x0201 || message == 0x0204 || message == 0x0207 || message == 0x020b) {
+// 职责：接收低级鼠标按下；使用：只在回调内读取 MSLLHOOKSTRUCT 首字段 POINT；边界：不保留系统指针，原样传给后续钩子。
+func menuMouseProc(code, message uintptr, data *winPoint) uintptr {
+	if int32(code) >= 0 && data != nil && (message == 0x0201 || message == 0x0204 || message == 0x0207 || message == 0x020b) {
 		if value, ok := hostsByThread.Load(windows.GetCurrentThreadId()); ok {
 			host := value.(*windowHost)
 			if host.menuFocus {
-				point := *(*winPoint)(unsafe.Pointer(data))
-				if host.outsideMenuPoint(point) {
+				if host.outsideMenuPoint(*data) {
 					host.outsideMenu = true
 					host.wake()
 				}
 			}
 		}
 	}
-	result, _, _ := nextMenuHook.Call(0, code, message, data)
+	result, _, _ := nextMenuHook.Call(0, code, message, uintptr(unsafe.Pointer(data)))
 	return result
 }
 

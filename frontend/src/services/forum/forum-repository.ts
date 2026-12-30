@@ -15,14 +15,14 @@ import {refreshStudioOverview} from '../community/studio-repository'
 // 查询键包含已验证会话，公共帖子与作者私读详情各有独立条目。
 const resource = scopedQueries('forum', accountSessionKey, true)
 
-export type PostsKey = readonly [categoryId: number, authorId: number, keyword: string, featured: boolean,
+type PostsKey = readonly [categoryId: number, authorId: number, keyword: string, featured: boolean,
   sort: '' | NonNullable<api.FetchForumPostsInput['sort']>, page: number, size: number]
 export type MyPostsKey = readonly [status: NonNullable<api.FetchForumMyPostsInput['status']>,
   keyword: string, page: number, size: number]
 export type MyFavoritesKey = readonly [page: number, pageSize: number, categoryId: number, keyword: string]
 export type PostBundleKey = readonly [postId: number, page: number, size: number, recordView: boolean]
 export type RepliesKey = readonly [postId: number, page: number, size: number]
-export type ReplyChildrenKey = readonly [postId: number, replyId: number, page: number, size: number]
+type ReplyChildrenKey = readonly [postId: number, replyId: number, page: number, size: number]
 
 /** 论坛实体和分页视图的共享查询，查询键保留完整筛选与分页语义。 */
 export const forumRepository = {

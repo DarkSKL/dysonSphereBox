@@ -37,7 +37,7 @@ import {
 // 3. 提供行列整选、边界任意位插行列、拖拽列宽提交、均分列宽、适应页宽、样式/内容清除等原子事务命令，供表格控制浮层调用。
 // 边界：绝不写入非法属性或内联样式到 Markdown；删除/插入首行后自动保持首行为 tableHeader 以兼容 GFM 表格契约。
 
-export type ForumTableSelectionKind = 'none' | 'cell' | 'cells' | 'row' | 'col' | 'table'
+type ForumTableSelectionKind = 'none' | 'cell' | 'cells' | 'row' | 'col' | 'table'
 
 export interface ForumTableSelectionSnapshot {
   readonly inTable: boolean
@@ -200,7 +200,7 @@ function createCellAttributes() {
   }
 }
 
-export const ForumTable = Table.extend({
+const ForumTable = Table.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
@@ -229,7 +229,7 @@ export const ForumTable = Table.extend({
   },
 })
 
-export const ForumTableHeader = TableHeader.extend({
+const ForumTableHeader = TableHeader.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
@@ -238,7 +238,7 @@ export const ForumTableHeader = TableHeader.extend({
   },
 })
 
-export const ForumTableCell = TableCell.extend({
+const ForumTableCell = TableCell.extend({
   addAttributes() {
     return {
       ...this.parent?.(),

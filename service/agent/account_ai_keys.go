@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"DysonSphereBox/apiDefinition/agentai"
-	"DysonSphereBox/helper/agent/accountai"
+	"DysonSphereBox/agent/accountai"
+	"DysonSphereBox/agent/api/agentai"
 	"DysonSphereBox/helper/system/account"
 )
 

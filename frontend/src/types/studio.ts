@@ -22,8 +22,6 @@ export interface StudioOverviewQuery extends StudioWorksQuery {
 type BridgeData<T, K extends keyof T = never> = Readonly<Omit<T, K | 'convertValues'>>
 
 export type StudioWorkDailyPoint = BridgeData<community.StudioWorkDailyPoint>
-export type StudioTimelinePoint = BridgeData<community.StudioTimelinePoint>
-export type StudioStorageConsumer = BridgeData<community.StudioStorageConsumer>
 
 export interface StudioWorkItem extends BridgeData<community.StudioWorkItem, 'kind' | 'resourceType' | 'statusKey' | 'daily7d' | keyof AuthorReviewFeedback>, AuthorReviewFeedback {
   readonly kind: 'post' | 'resource'
@@ -40,10 +38,10 @@ export interface StudioWorkItem extends BridgeData<community.StudioWorkItem, 'ki
 }
 
 export type StudioRejectedItem = BridgeData<community.StudioRejectedItem, 'kind' | keyof AuthorReviewFeedback> & AuthorReviewFeedback & {readonly kind: StudioWorkItem['kind']}
-export type StudioTypeBreakdown = BridgeData<community.StudioTypeMetric, 'key'> & {readonly key: StudioWorkKind}
+type StudioTypeBreakdown = BridgeData<community.StudioTypeMetric, 'key'> & {readonly key: StudioWorkKind}
 export type StudioTypeMetric = StudioTypeBreakdown & {readonly engagement: number}
 
-export type StudioLevelDetail = BridgeData<community.StudioLevelProgress, 'equippedTitle'> & {
+type StudioLevelDetail = BridgeData<community.StudioLevelProgress, 'equippedTitle'> & {
   readonly equippedTitle: ForumTitleBadge | null
 }
 export type StudioLevelProgress = StudioLevelDetail & {readonly percent: number}

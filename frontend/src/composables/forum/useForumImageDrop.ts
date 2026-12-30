@@ -41,7 +41,7 @@ export interface ForumImageInsertTarget {
   readonly sourceRange?: {start: number; end: number} | null
 }
 
-export interface UseForumImageDropOptions {
+interface UseForumImageDropOptions {
   /** 当前是否允许接收图片拖入与粘贴（禁用、提交中、纯文本模式、裁剪封面或弹窗打开时返回 false） */
   readonly enabled: () => boolean
   /** 返回剩余容量或已有业务的空槽列表，无限量时避免预分配槽位 */

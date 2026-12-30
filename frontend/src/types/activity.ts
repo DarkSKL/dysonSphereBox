@@ -2,7 +2,7 @@ import {hasScopedActivityRules} from '../utils/community/activity-css'
 
 // =============== 玩家活动协议与宿主渲染类型 ===============
 
-export type ActivityStatus = 'draft' | 'published' | 'ended' | 'offline'
+type ActivityStatus = 'draft' | 'published' | 'ended' | 'offline'
 
 export interface ActivityPageDTO {
   id: number

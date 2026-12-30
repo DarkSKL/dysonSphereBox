@@ -8,7 +8,6 @@ import {GetThunderstoreCatalog} from '../../../wailsjs/go/modDependence/Marketpl
 import {accountSessionKey, requestOpenAccountModal, syncAccountSessionFromBackend} from '../system/account'
 import {serverAddressReady, serverEffectiveAddress} from '../system/server'
 import {FORUM_EMOJI_KEY_PATTERN} from '../../utils/forum/forum-emojis'
-export {formatForumEmojiToken as formatMarketEmoji} from '../../utils/forum/forum-emojis'
 import type {ForumSelectedLocalFile} from '../../types/forum'
 import type {
   DeleteResourceResult, LibraryCandidate, MarketCategory, MarketDraft, MarketImport, MarketOverview, MarketPage, MarketShare, MarketTarget,
@@ -194,7 +193,7 @@ export function buildMarketMediaUrl(mediaId: number): string {
   return `/__market_media__/${mediaId}?${query.toString()}`
 }
 
-export class MarketError extends Error {
+class MarketError extends Error {
   constructor(readonly reason: string, message: string, readonly moderation?: ModerationFeedback) { super(message) }
 }
 
@@ -381,7 +380,7 @@ function requireModerationBridge(method: 'ModerateTakeDownResource' | 'ModerateH
 }
 
 /** 清除已下架资源的本地详情、预览和评价，保留其他资源的查询。 */
-export async function moderateTakeDownResource(id: number, reason: string): Promise<marketModels.ResourceState> {
+async function moderateTakeDownResource(id: number, reason: string): Promise<marketModels.ResourceState> {
   requireModerationBridge('ModerateTakeDownResource')
   const result = await authenticated(() => bridge.ModerateTakeDownResource(id, reason.trim()))
   if (result?.id !== id || result.state !== 'takenDown') {
@@ -393,7 +392,7 @@ export async function moderateTakeDownResource(id: number, reason: string): Prom
 }
 
 /** 按回执中的资源编号立即同步评分，再回读关联评价分页，避免切换详情后误改其他资源。 */
-export async function moderateHideReview(
+async function moderateHideReview(
   reviewId: number, target: MarketModerationReviewTarget, reason: string,
 ): Promise<MarketHideReviewResult> {
   requireModerationBridge('ModerateHideReview')
@@ -666,7 +665,7 @@ export function createMarketDraft(kind: ResourceType, item?: ResourceDetail): Ma
   }}
 }
 
-export function extractMarketShareCode(text: string): string | undefined {
+function extractMarketShareCode(text: string): string | undefined {
   const raw = text.trim()
   if (/^[A-Za-z0-9]{8}$/.test(raw)) return raw
   const links = /(?<![\w:/@%+.-])(?:[Dd][Ss][Bb][Oo][Xx]:\/\/market\/share\/|https?:\/\/[^/\s?#]+\/resource\/[^/\s?#]+\/)([a-zA-Z0-9]{8})(?=$|[\s"'<>()[\]{}，。！？、；：）】》」』]|[.,;!](?=$|\s))/g

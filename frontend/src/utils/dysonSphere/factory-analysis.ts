@@ -89,7 +89,7 @@ interface ShareEntryBase {
   /** 非适用口径为零，浮层只展示条目所属口径。 */
   readonly shares: Readonly<Record<ShareMetric, number>>
 }
-export interface BuildingShareEntry extends ShareEntryBase {
+interface BuildingShareEntry extends ShareEntryBase {
   readonly kind: 'building'
   readonly category: string
   /** 原始实体数量；保留物流设施台数供详情使用，不直接作为建筑占比的计数。 */
@@ -98,7 +98,7 @@ export interface BuildingShareEntry extends ShareEntryBase {
   readonly powerMw: number
   readonly group: FactoryBuildingStatistics
 }
-export interface ProductionShareEntry extends ShareEntryBase {
+interface ProductionShareEntry extends ShareEntryBase {
   readonly kind: 'product'
   /** 按物品汇总的期望产出，包含会在后续工序中消耗的半成品；单位件/min。 */
   readonly productionRate: number
@@ -106,8 +106,8 @@ export interface ProductionShareEntry extends ShareEntryBase {
   readonly productionExact?: ExactRationalData | null
 }
 /** 空间构成的三部分：固定设施投影、只被传送带与分拣器覆盖的格子、包络内的空地。 */
-export type SpaceRole = 'building' | 'logistics' | 'empty'
-export interface SpaceShareEntry extends ShareEntryBase {
+type SpaceRole = 'building' | 'logistics' | 'empty'
+interface SpaceShareEntry extends ShareEntryBase {
   readonly kind: 'space'
   readonly role: SpaceRole
   /** 格网面积（格²），与后端空间统计同一保守近似口径，不是真实地表面积 */
@@ -120,7 +120,7 @@ export interface ShareSpaceSummary {
   /** 后端给出的占地 ÷ 包络；保守轮廓可能略超 1，原样展示 */
   readonly utilization: number
 }
-export interface ShareComposition {
+interface ShareComposition {
   readonly entries: readonly BuildingShareEntry[]
   readonly productionEntries: readonly ProductionShareEntry[]
   /** 固定顺序：建筑占地、运输线路、空地；量化阶段尚无布局时为空 */
@@ -206,7 +206,7 @@ export function allocateTiles(values: readonly number[], total = 100): number[] 
   return tiles
 }
 
-export interface PlatformTile {
+interface PlatformTile {
   readonly column: number
   readonly row: number
   /** 当前口径传入的 entries 下标，可对应设施或产出物品。 */
@@ -317,7 +317,7 @@ export function buildPowerProfile(stats: FactoryStatistics) {
 }
 
 // =============== 产线负载 ===============
-export interface LineRow {
+interface LineRow {
   readonly index: number
   /** 产线主产物名称，同时作为图标名 */
   readonly name: string

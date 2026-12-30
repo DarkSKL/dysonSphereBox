@@ -5,6 +5,7 @@ import {useOrbAvatar} from '../../../composables/useOrbAvatar'
 import {nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref} from 'vue'
 import {ArrowRight, PanelLeftOpen, Settings} from '@lucide/vue'
 import {useRouter} from 'vue-router'
+import GameControls from '../../../components/dysonSphere/control/game-controls.vue'
 import Composer from '../../../components/dysonSphere/control/composer.vue'
 import ChatSettings from '../../../components/dysonSphere/control/chat-settings.vue'
 import {useControlPet} from '../../../composables/useControlPet'
@@ -264,6 +265,7 @@ async function send(question: string): Promise<void> {
       <button ref="historyBtnRef" class="topbar-btn history-btn" type="button" title="打开会话列表" aria-label="打开会话列表" @click="openHistory">
         <PanelLeftOpen :size="17" />
       </button>
+      <GameControls />
       <button ref="settingsBtnRef" class="topbar-btn settings-btn" type="button" title="AI 设置" aria-label="AI 设置" aria-haspopup="dialog" @click="chat.openSettings()">
         <Settings :size="17" />
       </button>

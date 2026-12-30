@@ -17,7 +17,7 @@ export const boundaryRateOf = (row: BoundaryRow, flow: BoundaryFlow): number => 
 export const boundaryExactOf = (row: BoundaryRow, flow: BoundaryFlow): ExactRationalData | null | undefined =>
   (flow === 'input' ? row.material.importedPerMinuteExact : flow === 'target' ? row.material.targetPerMinuteExact : row.material.surplusPerMinuteExact)
 
-export interface BoundarySegment {
+interface BoundarySegment {
   readonly flow: BoundaryFlow
   readonly row: BoundaryRow
   /** 该物料在此流向上的速率，件/min */
@@ -34,7 +34,7 @@ export function boundarySegments(rows: readonly BoundaryRow[]): BoundarySegment[
 }
 
 // =============== 单位方格网格 ===============
-export interface WaffleLayout {
+interface WaffleLayout {
   /** 每格代表的速率，件/min；取 1、2、5 × 10ⁿ 的整齐数值 */
   readonly unit: number
   readonly size: number
@@ -92,7 +92,7 @@ export function waffleLayout(segments: readonly BoundarySegment[], width: number
 
 // =============== 矩形树图 ===============
 export interface BlockRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
-export interface TreemapLayout {
+interface TreemapLayout {
   readonly height: number
   readonly groups: readonly {readonly flow: BoundaryFlow; readonly rect: BlockRect}[]
   readonly blocks: readonly {readonly segment: number; readonly rect: BlockRect}[]

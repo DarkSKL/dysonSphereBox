@@ -8,11 +8,10 @@ import { Timeline } from './timeline';
 // =============== 宿主接入 ===============
 // 说明：主窗和悬浮页共用同一套表情与画布时钟，各自决定交互方式和可见性。
 export { stateLabels, type PetAction, type PetState } from './catalog';
-export type { PetShape } from './orb-shapes';
 export { petPalettes } from './palette';
 export type { PetTheme } from './palette';
 
-export interface PetOptions {
+interface PetOptions {
   /** 调试预览按帧读取播放倍率；普通宿主沿用实时速度。 */
   playbackRate?: () => number;
   theme?: PetTheme;

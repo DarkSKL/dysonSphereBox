@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 
-	agentConstant "DysonSphereBox/constant/agent"
-	"DysonSphereBox/helper/agent/dsh"
-	"DysonSphereBox/helper/agent/llm"
-	agentSettings "DysonSphereBox/helper/agent/settings"
+	agentConstant "DysonSphereBox/agent/constant"
+	"DysonSphereBox/agent/dsh"
+	"DysonSphereBox/agent/llm"
+	agentSettings "DysonSphereBox/agent/settings"
 )
 
 // dshModelSelection 职责：保存账号渠道当前模型与思考档位；使用：配置回显与请求构造；边界：不持有凭证。

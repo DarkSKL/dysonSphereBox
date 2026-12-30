@@ -358,10 +358,11 @@ const activeNavIndex = computed(() => {
 })
 
 // =============== 工作区导航目标 ===============
-// 说明：本次运行已打开主控会话时，主控入口返回会话页；首次进入或没有打开的会话时进入主控首页。
-const workspaceNavigationTarget = (item: {readonly to: string}): string => (
-  item.to === CONTROL_HOME_PATH && controlSessionOpen.value ? CONTROL_CHAT_PATH : item.to
-)
+// 说明：主控入口按会话打开状态返回会话或首页。
+const workspaceNavigationTarget = (item: {readonly to: string}): string => {
+  if (item.to !== CONTROL_HOME_PATH) return item.to
+  return controlSessionOpen.value ? CONTROL_CHAT_PATH : CONTROL_HOME_PATH
+}
 
 // =============== 工作区选项收起状态 ===============
 // 说明：收起后只保留图标，状态保存在本地存储中，重启应用后沿用上次选择。

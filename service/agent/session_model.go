@@ -7,21 +7,32 @@ package agent
 import (
 	"errors"
 
-	agentConstant "DysonSphereBox/constant/agent"
-	"DysonSphereBox/helper/agent/llm"
+	agentConstant "DysonSphereBox/agent/constant"
+	"DysonSphereBox/agent/llm"
+	"DysonSphereBox/core"
 	"DysonSphereBox/helper/system/account"
 )
 
 // runModel 职责：保存固定的运行模型；使用：后台对话与恢复；边界：仅保存在服务内存，不返回给前端。
 type runModel struct {
-	provider string
-	config   llm.Config
+	single, batch uint64 // 捕获模型时的配置代次，仅复用未变更的本地或厂商连接。
+	provider      string
+	config        llm.Config
 }
 
 // snapshotRunModel 职责：原子读取连接配置，捕获账号推理传输；使用：首次发送前；边界：未登录或连接无效直接返回提示。
-func (s *AgentService) snapshotRunModel() (runModel, error) {
-	s.configMu.Lock()
-	defer s.configMu.Unlock()
+func (s *AgentService) snapshotRunModel(previous ...runModel) (runModel, error) {
+	single, batch := core.ConfigRevision(), s.permissionVersion.Load()
+	if len(previous) > 0 {
+		model := previous[0]
+		if !s.configBusy.Load() && model.config.Model != "" && model.provider != agentConstant.AccountProvider && model.single == single && model.batch == batch {
+			return model, nil
+		}
+	}
+	if !s.configBusy.CompareAndSwap(false, true) {
+		return runModel{}, errors.New("正在切换模型或权限，请稍后重试")
+	}
+	defer s.configBusy.Store(false)
 	provider := s.activeProvider()
 	if provider == agentConstant.AccountProvider {
 		baseURL, send, err := account.AccountAIConnection()
@@ -52,5 +63,5 @@ func (s *AgentService) snapshotRunModel() (runModel, error) {
 	if provider != agentConstant.LocalProvider && cfg.APIKey == "" {
 		cfg.APIKey = s.resolvedAPIKey(provider, cfg.BaseURL, "")
 	}
-	return runModel{provider: provider, config: cfg}, nil
+	return runModel{provider: provider, config: cfg, single: single, batch: batch}, nil
 }

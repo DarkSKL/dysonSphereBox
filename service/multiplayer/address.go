@@ -31,7 +31,7 @@ func (c *controller) addrLoop(sess *session) {
 		}
 	}()
 	firewallCh := make(chan bool, 1)
-	go func() { firewallCh <- c.opts.firewall() }()
+	go func() { firewallCh <- p2p.FirewallInboundAllowed() }()
 	firewall, firewallKnown := true, false
 	var last p2p.Report
 	reported := false
@@ -47,7 +47,7 @@ func (c *controller) addrLoop(sess *session) {
 			}
 		}
 		if observe {
-			observed, results := c.opts.observe(ctx, sess.host, sess.info.Observers, c.opts.observeTimeout)
+			observed, results := p2p.ObserveDetailed(ctx, sess.host, sess.info.Observers, 5*time.Second)
 			sess.host.SetObservedAddrs(sess.info.Observers, observed)
 			c.mu.Lock()
 			if c.sess != sess || ctx.Err() != nil {
@@ -70,7 +70,7 @@ func (c *controller) addrLoop(sess *session) {
 		c.mu.Lock()
 		observed := sess.observed
 		c.mu.Unlock()
-		current := p2p.Collect(sess.host, observed, firewall, c.opts.keepLoopback, sess.autoNATReachability)
+		current := p2p.Collect(sess.host, observed, firewall, false, sess.autoNATReachability)
 		c.mu.Lock()
 		sess.report = current
 		c.mu.Unlock()

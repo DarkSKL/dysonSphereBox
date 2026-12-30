@@ -989,12 +989,6 @@ defineExpose({
   padding-inline: 18px 6px;
 }
 
-.tab-badge-count {
-  font-size: 10.5px;
-  color: var(--ds-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .category-grid {
   display: flex;
   flex-wrap: wrap;
@@ -1159,29 +1153,6 @@ defineExpose({
   svg {
     margin-top: 2px;
     flex-shrink: 0;
-  }
-}
-
-.audit-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-}
-
-.inline-jump-link {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--ds-error);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  text-decoration: underline;
-  cursor: pointer;
-
-  &:hover {
-    opacity: 0.85;
   }
 }
 

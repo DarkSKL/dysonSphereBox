@@ -1,5 +1,7 @@
 package build
 
+// 文件职责：计算六机化工条带的带位、负荷与分拣器接法。使用：按量化配方装配化工截面。边界：不改动实际物料速率或增产剂需求。
+
 import (
 	"context"
 	"fmt"
@@ -289,7 +291,7 @@ func (b *builder) assembleStripChemicalSix(ctx context.Context, model machineDir
 				cargo.z = .15 / 1.3333333
 				setDenseCargoTarget(arm, node, track, cargo, !input)
 			}
-			unit.ports = append(unit.ports, b.stripChemicalPort(track, load.items[rail], exact.MustQuo(load.rates[rail], exact.Int(2)), input, input))
+			unit.ports = append(unit.ports, b.stripChemicalPort(track, load.items[rail], exact.MustQuo(load.rates[rail], exact.Int(2)), input))
 		}
 	}
 	host := doseHosts[0]
@@ -301,62 +303,9 @@ func (b *builder) assembleStripChemicalSix(ctx context.Context, model machineDir
 	for i := 1; i <= n; i++ {
 		dose = append(dose, vector{x: host.x + float64(i)/float64(n)*(doseHosts[1].x-host.x), y: host.y, z: 1})
 	}
-	unit.ports = append(unit.ports, b.stripChemicalPort(b.byPath(dose), load.dose, load.doseRate, true, false))
+	unit.ports = append(unit.ports, b.stripChemicalPort(b.byPath(dose), load.dose, load.doseRate, true))
 	lo, _ := bounds(b.all)
 	shift(b.all, -lo.x, -lo.y, 0)
 	unit.entities = b.all
 	return unit, nil
-}
-
-func stripChemicalBox(model machineDirectPrototype, turn int) (lo, hi vector) {
-	lo.x, lo.y, hi.x, hi.y = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
-	for _, box := range model.boxes[turn] {
-		a, c := box.Bounds()
-		lo.x, lo.y = min(lo.x, a[0]/planarGridLength), min(lo.y, a[2]/planarGridLength)
-		hi.x, hi.y = max(hi.x, c[0]/planarGridLength), max(hi.y, c[2]/planarGridLength)
-	}
-	return
-}
-
-func stripChemicalFace(model machineDirectPrototype, turn, side int) []rackSlot {
-	var face []rackSlot
-	for index, slot := range model.slots[turn] {
-		if slot.dx*float64(side) > .99 && math.Abs(slot.dy) < .03 {
-			face = append(face, rackSlot{index, slot})
-		}
-	}
-	slices.SortFunc(face, func(a, c rackSlot) int {
-		if a.y < c.y {
-			return -1
-		}
-		if a.y > c.y {
-			return 1
-		}
-		return 0
-	})
-	return face
-}
-
-func (b *builder) stripChemicalTrack(x float64, anchors []float64) []*placed {
-	points := []vector{{x: x, y: anchors[0]}}
-	for i, end := range anchors[1:] {
-		begin := anchors[i]
-		if end-begin < 1e-7 {
-			continue
-		}
-		n := int(math.Ceil((end - begin) / stripChemicalBeltStep))
-		for j := 1; j <= n; j++ {
-			points = append(points, vector{x: x, y: begin + float64(j)/float64(n)*(end-begin)})
-		}
-	}
-	return b.byPath(points)
-}
-
-func (b *builder) stripChemicalPort(track []*placed, item int, rate materialRate, input, coated bool) stripPort {
-	tip, inner := track[0], track[1]
-	if !input {
-		tip, inner = track[len(track)-1], track[len(track)-2]
-	}
-	tip.record.Parameters = []int32{int32(item), beltRateLabel(rate)}
-	return stripPort{owner: b.owner, item: item, input: input, coated: coated, rate: rate, tip: tip, inner: inner}
 }

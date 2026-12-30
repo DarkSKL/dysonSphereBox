@@ -15,7 +15,7 @@ import {
 } from '../../services/agent'
 import {accountProviderId, customProviderId, normalizeProviderId} from '../../services/agent-providers'
 
-export interface ModelCatalogEntry {
+interface ModelCatalogEntry {
   models: string[]
   loading: boolean
   error: string
@@ -117,7 +117,7 @@ export function syncActiveSettings(settings: AgentSettings): void {
 
 // refreshActiveConnection 从后端读取当前模型连接状态。
 // 使用：主控首页输入框挂载时保证模型下拉与后端配置一致；边界：读取失败时保留上一次缓存状态。
-export async function refreshActiveConnection(): Promise<void> {
+async function refreshActiveConnection(): Promise<void> {
   try {
     const version = ++revision
     const saved = await getAgentSettings()
@@ -130,7 +130,7 @@ export async function refreshActiveConnection(): Promise<void> {
 // =============== 模型列表获取 ===============
 // fetchModelsFor 请求后端拉取指定厂商与地址的模型列表。
 // 使用：设置页“获取模型列表”按钮；边界：APIKey 为空时由后端按同厂商同地址规则复用已保存密钥，失败写入目录错误并不清空旧缓存。
-export async function fetchModelsFor(input: AgentListModelsRequest): Promise<string[]> {
+async function fetchModelsFor(input: AgentListModelsRequest): Promise<string[]> {
   const provider = normalizeProviderId(input.provider)
   const baseUrl = normalizeBaseUrl(input.baseUrl)
   const key = modelCatalogKey(provider, baseUrl)
@@ -156,7 +156,7 @@ export async function fetchModelsFor(input: AgentListModelsRequest): Promise<str
 
 // =============== 输入框模型切换 ===============
 // 切换已保存连接，空等级保留该模型的设置。仅在后端写入成功后更新展示。
-export async function selectActiveModel(profile: AgentProviderProfile, model: string, effort = ''): Promise<void> {
+async function selectActiveModel(profile: AgentProviderProfile, model: string, effort = ''): Promise<void> {
   if (switching.value) return
   switching.value = true
   try {

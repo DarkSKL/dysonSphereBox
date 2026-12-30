@@ -2,7 +2,7 @@ import {ABOUT_CONTACTS} from './about-dossier'
 
 // =============== 赞助弹窗文案结构 ===============
 // 说明：弹窗按配置顺序展示项目介绍与须知，实时档位和账号权益由赞助服务提供。
-export interface SponsorGuidelineItem {
+interface SponsorGuidelineItem {
   readonly title: string
   readonly detail: string
 }
@@ -20,7 +20,7 @@ export type SponsorMissionSegment =
   | {readonly kind: 'highlight'; readonly text: string; readonly tone: 'gold' | 'teal' | 'cost'}
   | {readonly kind: 'emoji'; readonly key: string}
 
-export interface SponsorModalCopy {
+interface SponsorModalCopy {
   readonly eyebrow: string
   readonly title: string
   readonly missionTitle: string

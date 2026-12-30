@@ -12,12 +12,12 @@ import type {announcement, system} from '../../../wailsjs/go/models'
 
 export type NoticeItem = system.ClientNoticeItem
 export type NoticeLatest = announcement.NoticeLatestDTO
-export type NoticeReceipt = system.ClientNoticeMarkReadReceipt
+type NoticeReceipt = system.ClientNoticeMarkReadReceipt
 export type NoticeHistoryEntry = system.ClientNoticeHistoryEntry
-export type NoticeHistory = announcement.NoticeHistoryDTO
-export type NoticeDetail = announcement.NoticeDetailDTO
+type NoticeHistory = announcement.NoticeHistoryDTO
+type NoticeDetail = announcement.NoticeDetailDTO
 
-export interface AnnouncementFailureInfo {
+interface AnnouncementFailureInfo {
   kind: string
   message: string
 }

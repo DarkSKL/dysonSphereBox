@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import {ArrowUp, ChevronDown, Cpu, LoaderCircle, Square} from '@lucide/vue'
-import type {InputInst} from 'naive-ui'
 import ModelPanel from './model-panel.vue'
 import AccountQuotaPopover from './account-quota-popover.vue'
 import {accountIsAuthenticated} from '../../../services/system/account'
@@ -16,7 +15,6 @@ import {openSponsorModal} from '../../../composables/system/useSponsorModal'
 // 说明：主控与对话页共用同一输入栏；左下角承载模型选择、思考等级面板与账号 AI 额度弹层，右下角承载三态形变发送/停止键。
 const props = defineProps<{busy: boolean; running?: boolean; initial: boolean; buffer?: {draft: string}}>()
 const emit = defineEmits<{stop: []; focus: []; typing: []; send: [question: string]}>()
-const input = ref<InputInst>()
 const {draft} = toRefs(props.buffer ?? reactive({draft: ''}))
 const {active, profiles, switching, refreshActiveConnection} = useModelCatalog()
 const {accountModels, isExhaustedQuota, findAccountModel, ensureAccountAIReady} = useAccountAIQuota()
@@ -82,7 +80,6 @@ onDeactivated(() => { open.value = false })
   <!-- * 边界：中文输入法选词期间回车不提交，空白或忙碌态防重复触发 -->
   <form class="composer" @submit.prevent="submit">
     <n-input
-      ref="input"
       v-model:value="draft"
       type="textarea"
       :bordered="false"

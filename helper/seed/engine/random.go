@@ -70,9 +70,6 @@ func (r *DotNet35Random) step() int32 {
 // next 职责：输出单位区间随机数。使用：长流每次推进一格。边界：保留倒数乘法舍入。
 func (r *DotNet35Random) next() float64 { return float64(r.step()) * (1. / math.MaxInt32) }
 
-// f32 职责：输出单精度随机数。使用：生成主题和矿脉。边界：只在返回时截断。
-func (r *DotNet35Random) f32() float32 { return float32(r.next()) }
-
 // seed 职责：输出下一子种子。使用：驱动派生随机流。边界：先乘回最大值再截断。
 func (r *DotNet35Random) seed() int32 { return int32(r.next() * math.MaxInt32) }
 

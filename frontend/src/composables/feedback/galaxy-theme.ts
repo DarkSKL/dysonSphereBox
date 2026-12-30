@@ -5,8 +5,8 @@ import type {StarProgress} from '../../types/feedback'
 // 深色保持通透的星云丝缕与三层景深；浅色采用宣纸浅底、松烟墨灰浓淡晕染的近单色水墨星图，
 // 中心温润浅宣纸向边缘自然衔接 --ds-bg-shell（#ebebeb）外壳，墨分五色而克制留白。
 // 边界：舞台底色与文字使用 style.scss 的 --ds-* token 及主题模式类，本文件负责画布内的颜色与曝光参数。
-export type GalaxyMode = 'dark' | 'light'
-export type NebulaBlend = 'screen' | 'over'
+type GalaxyMode = 'dark' | 'light'
+type NebulaBlend = 'screen' | 'over'
 type Stop = readonly [position: number, red: number, green: number, blue: number]
 
 export interface GalaxyTheme {

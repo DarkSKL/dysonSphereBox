@@ -7,7 +7,7 @@ import {formatErrorMessage, formatFileSize} from '../../utils/format'
 
 // =============== 更新包下载进度 ===============
 // 说明：与后端 system:appUpdateProgress 快照对应；大小未知时只展示已下载状态，不伪造百分比。
-export interface AppUpdateProgress {
+interface AppUpdateProgress {
   readonly stage: 'downloading' | 'verifying'
   readonly downloadedBytes: number
   readonly totalBytes: number

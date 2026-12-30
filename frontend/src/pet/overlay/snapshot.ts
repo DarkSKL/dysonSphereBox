@@ -4,12 +4,13 @@ import { clamp } from './work-areas'
 import type { SizePreference } from './tool-resize'
 
 export const defaultPosition: Point = { x: .86, y: .7 }
-export type ToolSizes = Partial<Record<ToolId, SizePreference>>
+type ToolSizes = Partial<Record<ToolId, SizePreference>>
 
 export interface Snapshot {
   position: Point
   tool: number | null
   sizes: ToolSizes
+  memo?: string
 }
 
 // =============== 兼容原有布局快照 ===============
@@ -18,6 +19,7 @@ const legacyOrder: readonly ToolId[] = ['calculator', 'encyclopedia', 'blueprint
 
 interface StoredLayout {
   v: 1
+  memo?: string
   position: Point
   toolId?: ToolId | null
   sizesById?: ToolSizes
@@ -26,11 +28,12 @@ interface StoredLayout {
 }
 
 // 旧版仍能读取 tool 和 sizes。新页面只在序列化时将选择下标映射回稳定标识。
-export function writeSnapshot(position: Point, index: number | null, sizes: ToolSizes): string {
+export function writeSnapshot(position: Point, index: number | null, sizes: ToolSizes, memo = ''): string {
   const toolId = index === null ? null : tools[index][2]
   const legacy = toolId === null ? -1 : legacyOrder.indexOf(toolId)
   const saved: StoredLayout = {
     v: 1,
+    memo: memo.slice(0, 240),
     position: { x: Number(position.x.toFixed(5)), y: Number(position.y.toFixed(5)) },
     toolId,
     sizesById: sizes,
@@ -66,6 +69,7 @@ export function readSnapshot(json: string, initialPosition: Point): Snapshot {
         : fallback.position,
       tool: index < 0 ? null : index,
       sizes: restored,
+      memo: typeof raw.memo === 'string' ? raw.memo.slice(0, 240) : '',
     }
   } catch {
     return fallback

@@ -14,7 +14,7 @@ export interface TutorialChapter {
   readonly label: string;
 }
 
-export interface TutorialSwitchTarget {
+interface TutorialSwitchTarget {
   readonly pageKey: TutorialPageKey;
   readonly label: string;
 }

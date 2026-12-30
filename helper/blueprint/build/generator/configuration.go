@@ -185,7 +185,7 @@ func compileSources(files []schemeSource) (*runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &runtime{keys: a, plan: plan, registry: registry, execution: execution, search: search, packingGoals: goals}, nil
+	return &runtime{keys: a, plan: plan, execution: execution, search: search, packingGoals: goals}, nil
 }
 
 // ConfigurationSchema 职责：从真实注册工具导出可执行配置Schema；使用：编辑器、CLI和配置回归；边界：不复制一份手写工具参数定义。

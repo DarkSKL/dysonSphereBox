@@ -4,7 +4,7 @@
 
 import type {GalaxyView, StarView} from '../../../../types/seed'
 
-export type StarmapTheme = 'dark' | 'light'
+type StarmapTheme = 'dark' | 'light'
 
 export interface StarmapInsets {
   readonly left: number

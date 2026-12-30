@@ -8,7 +8,7 @@ import {GALAXY_EDGE, normalizeQueryScope, type QueryScope} from './galaxy-camera
 // 边界：只做状态判定与提示文案映射，不读取画布、不发请求；无服务端聚合星成员列表时保持中性事实提示，不做聚合归属断言。
 export type GalaxyStatusKind = 'loading' | 'error' | 'empty' | 'selected-offscreen' | 'selected-grouped' | 'offscreen' | ''
 
-export interface GalaxyStatusContent {
+interface GalaxyStatusContent {
   title: string
   hint: string
   action: string
@@ -110,7 +110,7 @@ export function isPublicFeedback(reviewState: ReviewState | undefined, withdrawn
   return !withdrawn && reviewState === 'approved'
 }
 
-export interface AggregateCoverageOptions {
+interface AggregateCoverageOptions {
   /**
    * 当前快照是否已由「在观测到该星审核通过之后才发起」的 Map 请求结算确认。
    * 为 false 时表示旧快照可能尚未收录刚过审的新星，证据不足，一律不触发提示。
@@ -149,7 +149,7 @@ export function isCoveredByAggregate(
   return sameCellAggregate
 }
 
-export interface GalaxyStatusInput {
+interface GalaxyStatusInput {
   /** 页面在前台且账号会话有效。 */
   foreground: boolean
   /** 至少成功读取过一次星图快照。 */

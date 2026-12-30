@@ -2,7 +2,7 @@
 // 说明：集中维护 OpenAI 兼容厂商的展示名称与默认 Base URL，供设置页和模型列表缓存共用。
 // 使用：设置页切换厂商时回填默认地址，后端仍以用户提交的 Base URL 为准。
 // 边界：仅包含 OpenAI 兼容 /chat/completions 与 /models 协议，不承载密钥或业务请求。
-export interface AgentProviderPreset {
+interface AgentProviderPreset {
   readonly id: string
   readonly label: string
   readonly baseUrl: string

@@ -3,9 +3,9 @@ package agent
 // 文件职责：提供 DSH 账号管理入口。使用：模型管理页调用；边界：不切换当前模型，不暴露凭证。
 
 import (
+	"DysonSphereBox/agent/dsh"
 	"DysonSphereBox/constant/logging"
 	"DysonSphereBox/core"
-	"DysonSphereBox/helper/agent/dsh"
 	"DysonSphereBox/helper/system"
 	"errors"
 	"github.com/wailsapp/wails/v2/pkg/runtime"

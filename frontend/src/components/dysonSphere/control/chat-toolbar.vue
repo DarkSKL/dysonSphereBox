@@ -3,13 +3,15 @@ import {computed, onDeactivated} from 'vue'
 import {ChevronDown, ChevronUp, ListTree, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
 import {useControlChat} from '../../../composables/useControlChat'
 import ChatSettings from './chat-settings.vue'
+import GameControls from './game-controls.vue'
+import PlanningDrawer from './planning-drawer.vue'
 import ChatActions from './chat-actions.vue'
 
 const {current, chat} = useControlChat()
 
 // =============== 统一轻悬浮会话顶栏 ===============
 // 说明：与主控首页保持同一套 46px 透明无边框悬浮顶栏与 32px 轻图标按钮语言；
-//       历史栏展开时收起钮归位历史栏自身，此处左侧留空不堆叠重复入口；收起时仅展示展开历史与新对话（回主控）。
+//       历史栏展开时由历史栏提供收起和新对话操作。
 const props = defineProps<{
   expanded: boolean
   busy: boolean
@@ -44,8 +46,8 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
 
 <template>
   <!-- ~ 透明轻悬浮会话顶栏 -->
-  <!-- * 说明：去除生硬底边框，与主控首页对齐 46px 高度与 32px 轻图标按钮；历史栏展开时左侧不重复放置开关与返回 -->
-  <!-- * 交互：历史收起态左侧提供展开历史与新对话（回主控）；中央显示会话标题与轮次跳转；右侧提供溯源、更多与 AI 设置 -->
+  <!-- * 说明：与主控首页对齐 46px 高度与 32px 轻图标按钮，历史开关在历史栏展开时归入历史栏 -->
+  <!-- * 交互：左侧在历史收起时提供展开历史与新对话；中央显示标题与轮次跳转，右侧提供溯源、更多与 AI 设置 -->
   <!-- * 边界：窄屏自动隐藏溯源文字标签，仅保留图标与标题 -->
   <header class="chat-toolbar">
     <div class="bar-left">
@@ -86,6 +88,7 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
     </div>
 
     <div class="bar-right">
+      <GameControls conversation />
       <button
         v-if="turnCount >= 1 || traceOpen"
         type="button"
@@ -105,13 +108,14 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
       </button>
     </div>
   </header>
+  <PlanningDrawer />
   <ChatSettings />
 </template>
 
 <style scoped lang="scss">
 .chat-toolbar {
   display: grid;
-  grid-template-columns: minmax(76px, 1fr) minmax(0, auto) minmax(76px, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   height: 46px;
@@ -229,6 +233,14 @@ button {
   transform: translateY(-3px);
 }
 
+@container (max-width: 950px) {
+  .trace-label { display: none; }
+}
+@container (max-width: 550px) {
+  .bar-center { display: none; }
+  .chat-toolbar { grid-template-columns: auto minmax(0, 1fr); }
+  .bar-right { gap: 1px; }
+}
 @container (max-width: 560px) {
   .chat-toolbar {
     padding: 0 10px;

@@ -16,7 +16,7 @@ const MAX_EXACT_BIT_LENGTH = 8192
 export const MAX_RATE_EXACT_TEXT_LENGTH = 256
 
 /** 统一无损有理数结构：同时兼容 quant.ExactNumber 与 exact.Rational（统计/蓝图诊断共用） */
-export interface ExactNumberLike {
+interface ExactNumberLike {
   numerator: string
   denominator: string
   decimal: string
@@ -66,7 +66,7 @@ export interface DownstreamUnitRates {
   mainPerConsume: BigRat
 }
 
-export interface SelfRecycleEntry {
+interface SelfRecycleEntry {
   itemId: number
   name: string
   decimal: string

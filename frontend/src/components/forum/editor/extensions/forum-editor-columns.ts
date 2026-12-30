@@ -300,7 +300,7 @@ function isEmptyColumn(col: ProseMirrorNode): boolean {
   )
 }
 
-export const ForumColumn = Node.create({
+const ForumColumn = Node.create({
   name: 'forumColumn',
   content: '(paragraph | heading | blockquote | bulletList | orderedList | codeBlock | horizontalRule | table | forumResource)+',
   isolating: true,
@@ -315,7 +315,7 @@ export const ForumColumn = Node.create({
   },
 })
 
-export const ForumColumns = Node.create({
+const ForumColumns = Node.create({
   name: 'forumColumns',
   group: 'block',
   content: 'forumColumn{2}',

@@ -28,23 +28,23 @@ import {useThemeMode} from '../useThemeMode'
 
 // =============== 蓝图工程报告预设与常量 ===============
 // 说明：集中维护制图图层预设、常用导出画幅与数值边界；所有预设均可自由微调，不锁定用户自定义组合。
-export type ReportPresetKey = 'overview' | 'clean' | 'inspect' | 'custom'
-export type ReportHighlightValue = 'auto' | 'none' | number
+type ReportPresetKey = 'overview' | 'clean' | 'inspect' | 'custom'
+type ReportHighlightValue = 'auto' | 'none' | number
 
-export interface ReportLayerMeta {
+interface ReportLayerMeta {
   readonly key: FloorplanLayer
   readonly label: string
   readonly dotColor: string
 }
 
-export interface ReportPresetOption {
+interface ReportPresetOption {
   readonly key: Exclude<ReportPresetKey, 'custom'>
   readonly label: string
   readonly hint: string
   readonly layers: Readonly<Record<FloorplanLayer, boolean>>
 }
 
-export interface ReportWidthPreset {
+interface ReportWidthPreset {
   readonly key: 'standard' | 'hd' | 'uhd' | 'native'
   readonly label: string
   readonly width?: number
@@ -53,7 +53,7 @@ export interface ReportWidthPreset {
   readonly hint: string
 }
 
-export interface ReportExportProgress {
+interface ReportExportProgress {
   readonly done: number
   readonly total: number
 }
@@ -66,7 +66,7 @@ export interface ReportHighlightOption {
   readonly rateText?: string
 }
 
-export interface ReportPreview {
+interface ReportPreview {
   readonly canvas: HTMLCanvasElement
   readonly scene: FloorplanScene
   readonly title: string
@@ -82,7 +82,7 @@ export interface ReportPreview {
   readonly theme: FloorplanTheme
 }
 
-export interface ReportTelemetry {
+interface ReportTelemetry {
   readonly canvasWidth: number
   readonly canvasHeight: number
   readonly nativeScale: boolean
@@ -170,7 +170,7 @@ const extractFileName = (savedPath: string): string => {
 // =============== 蓝图工程报告状态编排 ===============
 // 说明：封装 blueprint-charts 的异步 Worker 解码、场景复用、画布渲染、统计汇总与原生 PNG 导出/剪贴板复制。
 // 边界：仅在弹窗开启时激活解析与渲染，关闭或参数变更时立即中止旧 Worker；画幅与图层切换直接复用已解析场景，不重复解码蓝图。
-export interface UseBlueprintReportOptions {
+interface UseBlueprintReportOptions {
   readonly code: Ref<string>
   readonly defaultTitle: Ref<string>
   readonly visible: Ref<boolean>

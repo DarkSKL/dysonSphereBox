@@ -74,12 +74,12 @@ export class ChartStar {
   }
 }
 
-export type Route = readonly [ChartStar, ChartStar]
+type Route = readonly [ChartStar, ChartStar]
 
 // =============== 邻近航路 ===============
 // 说明：先用 Kruskal 算法连通星团，再补短程边。星系最多 64 星，全量排序只在换星系时发生。
 // 边界：星表顺序可以随相机深度调整，航路始终引用端点本身，不通过数组下标反查。
-export function buildRoutes(stars: readonly ChartStar[]): Route[] {
+function buildRoutes(stars: readonly ChartStar[]): Route[] {
   const edges: {a: number; b: number; length: number}[] = []
   const groups = stars.map((_, i) => i)
   const degree = stars.map(() => 0)

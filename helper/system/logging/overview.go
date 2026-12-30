@@ -3,7 +3,7 @@ package logging
 // 文件职责：在分页前将 AI 日志归入用户提问。使用：日志主列表的索引和文件查询。边界：仅展示有提问的组，不改写事件。
 
 import (
-	"DysonSphereBox/constant/agent"
+	agentConstant "DysonSphereBox/agent/constant"
 	"DysonSphereBox/constant/logging"
 	"DysonSphereBox/helper/system"
 	model "DysonSphereBox/model/system"
@@ -13,7 +13,7 @@ import (
 )
 
 // question 职责：识别提问；使用：索引与文件共用；边界：不依赖动作文案。
-const question = agent.LogNamespaceChat + "." + agent.LogEventUserInput
+const question = agentConstant.LogNamespaceChat + "." + agentConstant.LogEventUserInput
 
 // agentEvent 职责：限定 AI 事件；使用：索引筛选；边界：同关联号的其他模块独立展示。
 const agentEvent = "namespace GLOB 'agent.*'"

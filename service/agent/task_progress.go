@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	agentConstant "DysonSphereBox/constant/agent"
-	agentToolkit "DysonSphereBox/helper/agent/toolkit"
+	agentConstant "DysonSphereBox/agent/constant"
+	agentToolkit "DysonSphereBox/agent/toolkit"
 	"DysonSphereBox/helper/blueprint/build"
 )
 

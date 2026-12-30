@@ -1232,8 +1232,11 @@ onMounted(() => {
   flex-direction: column;
 }
 
-.grant-item,
-.ledger-item {
+.grant-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 8px;
   border-radius: 7px;
   transition: background-color 140ms ease;
   animation: row-fade-in 200ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
@@ -1244,12 +1247,6 @@ onMounted(() => {
   }
 }
 
-.grant-item {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 10px 8px;
-}
 
 .grant-row {
   display: flex;

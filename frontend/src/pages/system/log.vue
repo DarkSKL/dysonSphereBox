@@ -224,7 +224,7 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
 .log-action { font-weight: 700; color: var(--ds-text-primary); }
 .event-count { margin-left: 12px; font-size: 12px; font-weight: 400; color: var(--ds-text-secondary); }
 .question-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.log-reason, .log-secondary { color: var(--ds-text-secondary); font-size: 12px; margin-top: 5px; }
+.log-reason { color: var(--ds-text-secondary); font-size: 12px; margin-top: 5px; }
 .log-namespace { color: var(--ds-text-muted); font-size: 10px; }
 .log-source { font-size: 11px; }
 .logs-empty { padding: 56px 16px; text-align: center; color: var(--ds-text-muted); }

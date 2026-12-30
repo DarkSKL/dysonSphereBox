@@ -20,12 +20,12 @@ import {
   isSafeForumEmojiSrc,
 } from '../utils/forum/forum-emojis';
 
-export interface StartTutorialOptions {
+interface StartTutorialOptions {
   readonly ignoreProgress?: boolean;
   readonly delayMs?: number;
 }
 
-export interface PageTutorialController {
+interface PageTutorialController {
   readonly isTutorialRunning: typeof isTutorialRunning;
   readonly tryAutoStartTutorial: () => Promise<void>;
   readonly restartTutorial: () => Promise<void>;
@@ -185,7 +185,7 @@ const resetTutorialState = (expectedDriver?: Driver): void => {
 
 // =============== 教程实例主动销毁 ===============
 // 说明：程序主动销毁当前 Driver.js 实例（如切路由、卸载、打开弹窗或切换引导模式），同时作废在途等待与切换，不写入跳过状态。
-export const destroyTutorial = (): void => {
+const destroyTutorial = (): void => {
   startSequence += 1;
   navigationSequence += 1;
   isNavigatingStep = false;

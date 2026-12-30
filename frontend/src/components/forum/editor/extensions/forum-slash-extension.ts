@@ -19,7 +19,7 @@ export interface ForumSlashSuggestState {
   coords: {left: number; top: number; bottom: number}
 }
 
-export interface ForumSlashExtensionOptions {
+interface ForumSlashExtensionOptions {
   onSuggestChange?: (state: ForumSlashSuggestState) => void
   onSuggestKeyDown?: (event: KeyboardEvent) => boolean
 }

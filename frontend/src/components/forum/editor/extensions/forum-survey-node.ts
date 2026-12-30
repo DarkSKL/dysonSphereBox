@@ -6,7 +6,7 @@ import ForumSurveyNodeView from './forum-survey-node-view.vue'
 
 // =============== 收集表块级原子节点 ===============
 // 节点只承载槽位，业务配置通过编辑会话绑定读取。
-export interface ForumSurveyNodeOptions {
+interface ForumSurveyNodeOptions {
   getBindings: () => ForumDraftBindings
   onEditSlot?: (slot: string) => void
 }

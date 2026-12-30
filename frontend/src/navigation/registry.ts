@@ -5,14 +5,13 @@ import {
   IconFileText,
   IconGitBranch,
   IconHeartHandshake,
-  IconRobot,
 } from '@tabler/icons-vue'
 import {communityNavigationIcons} from './community-icons'
 import CommunityPlanetsIcon from './community-planets-icon.vue'
 import {gameNavigationIcons} from './game-icons'
 
 /** 描述可由侧边导航渲染的路由入口。 */
-export interface NavigationEntry {
+interface NavigationEntry {
   readonly key: string
   readonly label: string
   readonly to: string
@@ -22,7 +21,7 @@ export interface NavigationEntry {
 }
 
 /** 描述快捷栏中的工作区，以及该工作区的第二层选项。 */
-export interface WorkspaceNavigationDefinition {
+interface WorkspaceNavigationDefinition {
   readonly key: string
   readonly label: string
   readonly shortLabel: string

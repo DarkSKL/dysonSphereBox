@@ -8,17 +8,19 @@ import (
 	"errors"
 	"strings"
 
-	agentConstant "DysonSphereBox/constant/agent"
+	agentConstant "DysonSphereBox/agent/constant"
+	agentSettings "DysonSphereBox/agent/settings"
 	"DysonSphereBox/core"
-	agentSettings "DysonSphereBox/helper/agent/settings"
 	"gorm.io/gorm"
 )
 
 // ManageProvider 保存或删除模型连接，供设置面板显式提交。
 // 边界：拒绝覆盖同名连接；删除当前提供商时回退到账号模型，无需登录即可删除。
 func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, key string) (SettingsDTO, error) {
-	s.configMu.Lock()
-	defer s.configMu.Unlock()
+	if !s.configBusy.CompareAndSwap(false, true) {
+		return SettingsDTO{}, errors.New("正在切换模型或权限，请稍后重试")
+	}
+	defer s.configBusy.Store(false)
 	current, err := s.GetSettings()
 	if err != nil {
 		return SettingsDTO{}, err
@@ -90,7 +92,7 @@ func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, k
 			next.Model = next.Models[0].ID
 		}
 		if active {
-			return s.saveSettings(SaveSettingsRequest{Provider: id, BaseURL: url, APIKey: next.APIKey, Model: next.Model, AllowCommunity: current.AllowCommunity, AllowBlueprintWrite: current.AllowBlueprintWrite, AllowModWrite: current.AllowModWrite, AllowMultiplayerWrite: current.AllowMultiplayerWrite}, "", &next)
+			return s.saveSettings(SaveSettingsRequest{Provider: id, BaseURL: url, APIKey: next.APIKey, Model: next.Model, AllowCommunity: current.AllowCommunity, AllowBlueprintWrite: current.AllowBlueprintWrite, AllowModWrite: current.AllowModWrite, GamePermissionStage: current.GamePermissionStage, AllowMultiplayerWrite: current.AllowMultiplayerWrite}, "", &next)
 		}
 		profiles[id] = next
 	default:
@@ -112,7 +114,7 @@ func (s *AgentService) ManageProvider(action string, input ProviderProfileDTO, k
 }
 
 // deleteActiveProvider 将当前连接回退到账号模型并保存删除后的档案。
-// 使用：ManageProvider 持有 configMu 时调用；边界：事务内清除旧连接字段，保留账号模型选择及其他设置。
+// 使用：ManageProvider 持有 configBusy 时调用；边界：事务内清除旧连接字段，保留账号模型选择及其他设置。
 func (s *AgentService) deleteActiveProvider(encodedProfiles string) error {
 	return core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
 		if err := s.configUnit(agentConstant.ConfigKeyProviderProfiles).SetWithDB(tx, encodedProfiles); err != nil {

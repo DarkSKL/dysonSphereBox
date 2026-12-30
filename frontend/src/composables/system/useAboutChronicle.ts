@@ -197,7 +197,7 @@ async function initChronicle(): Promise<void> {
   }
 }
 
-export interface ChronicleRefreshOutcome {
+interface ChronicleRefreshOutcome {
   readonly ok: boolean
   readonly updated: boolean
   readonly source: ChronicleDataSource

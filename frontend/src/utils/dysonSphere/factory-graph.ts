@@ -5,9 +5,9 @@ import {addRat, compareRat, isPositiveExactValue, parseExactNumber, parseExactOr
 // 说明：只把后端守恒流图映射为画板节点、端口和坐标，并叠加未消费草稿原输入起点卡与锚点语义；不猜测产线连接。
 // 边界：节点拖动仅影响展示；缺少规范图的旧快照必须重新量化，由后端重建流边。
 
-export type FlowNodeKind = 'source' | 'production' | 'target' | 'leftover'
+type FlowNodeKind = 'source' | 'production' | 'target' | 'leftover'
 
-export interface FlowPort {
+interface FlowPort {
   id: string
   itemId: number
   name: string
@@ -95,7 +95,7 @@ const ROW_GAP = 28
 const PORT_HEIGHT = 22
 const NODE_BASE = {source: 94, production: 158, target: 112, leftover: 94}
 
-export const portId = (side: 'in' | 'out', itemId: number): string => `${side}-${itemId}`
+const portId = (side: 'in' | 'out', itemId: number): string => `${side}-${itemId}`
 const estimateHeight = (node: FlowLayoutNode): number => NODE_BASE[node.data.kind] + Math.max(node.data.inputs.length, node.data.outputs.length, 1) * PORT_HEIGHT
 
 /** 职责：仅接收完整的配置满负荷数据；使用：节点映射；边界：不替旧快照推算缺失值，不把未提供显示成零产能。 */

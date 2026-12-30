@@ -13,10 +13,7 @@ import {removeRecentPost} from '../forum/useForumRecentPosts'
 import {closeStudioTabByTarget} from './useCreatorStudio'
 import {useForegroundRefresh} from './useForegroundRefresh'
 
-export type {
-  StudioAnalyticsRange, StudioAuditSegment, StudioKindFilter, StudioLevelProgress, StudioQuotaRow, StudioRejectedItem,
-  StudioStorageConsumer, StudioTimelinePoint, StudioTypeMetric, StudioWorkDailyPoint, StudioWorkItem, StudioWorkKind,
-} from '../../types/studio'
+export type {StudioAnalyticsRange, StudioRejectedItem, StudioWorkDailyPoint, StudioWorkItem, StudioWorkKind} from '../../types/studio'
 
 const WORKS_PAGE_SIZE = 12
 const SEARCH_DELAY_MS = 280

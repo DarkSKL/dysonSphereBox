@@ -3,9 +3,9 @@
 export type Row = Record<string, string>
 export type FieldValue = string | string[] | Row[]
 export type FormValues = Record<string, FieldValue>
-export type ControlKind = 'button' | 'notice' | 'text' | 'textarea' | 'select' | 'multi' | 'repeat' | 'example'
+type ControlKind = 'button' | 'notice' | 'text' | 'textarea' | 'select' | 'multi' | 'repeat' | 'example'
 export type LocalAction = {type: 'scrollTo' | 'focus' | 'toggle' | 'refresh' | 'login' | 'account' | 'none' | 'invoke'; target?: string}
-export interface Option {value: string; label: string; example?: string}
+interface Option {value: string; label: string; example?: string}
 export interface Item {
   kind: 'text' | 'url'
   bind: string

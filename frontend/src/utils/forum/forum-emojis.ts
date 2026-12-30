@@ -25,12 +25,12 @@ export interface ForumEmojiItem {
   readonly src: string
 }
 
-export interface ForumEmojiGroupMeta {
+interface ForumEmojiGroupMeta {
   readonly key: 'all' | ForumEmojiGroupKey
   readonly label: string
 }
 
-export interface ForumEmojiPackMeta {
+interface ForumEmojiPackMeta {
   readonly key: ForumEmojiPackKey
   readonly name: string
   readonly iconSrc: string
@@ -39,9 +39,7 @@ export interface ForumEmojiPackMeta {
 
 // =============== 协议常量（与服务端 forum-api.md 保持完全一致） ===============
 export const FORUM_EMOJI_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,23}:[a-z][a-z0-9_-]{0,31}$/
-export const FORUM_EMOJI_SAFE_SRC_PATTERN = /^\/emojis\/[a-z][a-z0-9_-]{0,23}\/[a-z][a-z0-9_-]{0,31}\.webp$/
-export const FORUM_POST_MAX_EMOJIS = 32
-export const FORUM_REPLY_MAX_EMOJIS = 16
+const FORUM_EMOJI_SAFE_SRC_PATTERN = /^\/emojis\/[a-z][a-z0-9_-]{0,23}\/[a-z][a-z0-9_-]{0,31}\.webp$/
 export const FORUM_EMOJI_UNKNOWN_FALLBACK = '[表情]'
 
 const RECENT_EMOJIS_STORAGE_KEY = 'dsbox:forum-recent-emojis'
@@ -91,7 +89,7 @@ function defineEmoji(
 }
 
 // =============== 客户端本地表情包全量清单（37 款：伊卡洛斯 25 + 黑雾·强袭者 12） ===============
-export const FORUM_EMOJI_CATALOG: readonly ForumEmojiItem[] = [
+const FORUM_EMOJI_CATALOG: readonly ForumEmojiItem[] = [
   // ---------- 套系 1：伊卡洛斯（25 款） ----------
   // 常用互动（8 款）
   defineEmoji('icarus', 'like', '点赞', 'common', ['赞', '稳', '好耶', '大拇指', '不错', '支持', 'like']),

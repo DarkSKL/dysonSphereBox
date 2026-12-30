@@ -7,7 +7,7 @@ import {CanResolveFilePaths, OnFileDrop, OnFileDropOff} from '../../wailsjs/runt
 //       并在无路径解析能力或虚拟文件场景下无缝回退到原始 File 对象。
 // 边界：在非 Wails 纯浏览器环境中安全退化为仅依赖 DOM File，不抛运行时异常。
 
-export type WailsFileDropListener = (x: number, y: number, paths: string[]) => void
+type WailsFileDropListener = (x: number, y: number, paths: string[]) => void
 
 export interface ResolvedDroppedFiles {
   /** Wails 原生解析出的本机真实文件路径列表（Windows Explorer 等系统拖入优先产出） */

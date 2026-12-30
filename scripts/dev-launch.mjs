@@ -407,13 +407,13 @@ async function generateBindingsOnce(reason) {
   }
 }
 
-/** 启动时按业务函数 @MCP 注释生成 MCP 工具注册表，保证后续 Go 编译读取最新生成文件。 */
-async function generateMCPToolsOnce() {
-  const res = await runCommandCaptured('go', ['generate', './service/agent'], {cwd: ROOT_DIR});
+/** 启动时按业务函数 @MCP 注释生成 盒子工具注册表，保证后续 Go 编译读取最新生成文件。 */
+async function generateBoxToolsOnce() {
+  const res = await runCommandCaptured('go', ['generate', './agent/tools'], {cwd: ROOT_DIR});
   if (res.code !== 0) {
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
-    console.error('[dev] MCP 工具注册表生成失败，请检查业务函数 @MCP 注释或运行 go generate ./service/agent 查看详情。');
+    console.error('[dev] 盒子工具注册表生成失败，请检查业务函数 @MCP 注释或运行 go generate ./agent/tools 查看详情。');
     return false;
   }
   return true;
@@ -580,8 +580,8 @@ const cleanupNextBinary = () => {
   }
 };
 
-// 2. 启动期首先生成 MCP 工具注册表（Go 编译前置步骤），随后并行执行 Vite 就绪探测 +（按需）bindings 生成 + Go 编译。
-if (!(await generateMCPToolsOnce())) {
+// 2. 启动期首先生成 盒子工具注册表（Go 编译前置步骤），随后并行执行 Vite 就绪探测 +（按需）bindings 生成 + Go 编译。
+if (!(await generateBoxToolsOnce())) {
   await shutdownAll(1);
 }
 

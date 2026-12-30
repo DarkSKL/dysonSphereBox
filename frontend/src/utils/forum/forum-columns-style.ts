@@ -41,7 +41,7 @@ export function normalizeForumColumnsLeftRatio(raw: unknown): number {
 }
 
 /** 解析双栏起始标记行；合法时返回左栏占比（25..75），否则返回 null。 */
-export function parseForumColumnsOpenLine(line: string): number | null {
+function parseForumColumnsOpenLine(line: string): number | null {
   const match = COLUMNS_OPEN_RE.exec(line.trim())
   if (!match) return null
   if (!match[1] || !match[2]) return FORUM_COLUMNS_DEFAULT_LEFT

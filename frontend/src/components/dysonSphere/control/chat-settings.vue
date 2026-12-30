@@ -5,6 +5,10 @@ import {useMessage} from 'naive-ui'
 import {useControlChat} from '../../../composables/useControlChat'
 import {GetConfig, SetConfig} from '../../../../wailsjs/go/system/ConfigurationService'
 import ModelManager from './model-manager.vue'
+import ModelSlots from './model-slots.vue'
+import HarnessManager from './harness-manager.vue'
+import {gameStages, gameStageHints} from '../../../services/game-display'
+import type {GamePermissionStage} from '../../../services/agent'
 import {normalizeProviderId} from '../../../services/agent-providers'
 import {createPet, stateLabels, type PetState} from '../../../pet/renderer'
 import {useThemeMode} from '../../../composables/useThemeMode'
@@ -13,15 +17,22 @@ import {sponsorModalOpen} from '../../../composables/system/useSponsorModal'
 
 // =============== 设置导航与保存 ===============
 // 说明：界面偏好立即写入本机；连接、密钥与权限统一由后端显式保存，各厂商连接配置分别保留。
-const {resetPreferences, chat, preferences, saveChats, storageFailed, sessions, current, conversation} = useControlChat()
-const {settingsOpen, settingsReady, settingsForm, settingsSaving, settingsError, enabledTools, tools, closeSettings, saveSettings} = chat
+const {resetPreferences, chat, game, preferences, saveChats, storageFailed, sessions, current, conversation} = useControlChat()
+const {settingsOpen, settingsReady, settingsForm, settingsSaving, settingsError, tools, closeSettings, saveSettings} = chat
+
+// 游戏免确认档位在修改草稿时同样提示真实风险，保存时复用后端校验。
+function chooseGameStage(value: GamePermissionStage) {
+  if (value !== settingsForm.value.gamePermissionStage) {
+    game.confirmStage(value, () => { settingsForm.value.gamePermissionStage = value })
+  }
+}
 
 const pages = [
   {id:'general', title:'通用设置', icon:SlidersHorizontal, hint:'调整消息展示和发送方式。'},
   {id:'model', title:'模型管理', icon:Server, hint:'管理模型提供商、API 密钥及可用模型。'},
   {id:'persona', title:'助手个性', icon:Sparkles, hint:'设置助手名称、问候语和角色身份。'},
   {id:'pet', title:'小球交互', icon:Orbit, hint:'预览小球表情，调整主控和会话中的交互。'},
-  {id:'tools', title:'工具管理', icon:Boxes, hint:'查看已注册的 MCP 工具。可用状态以已保存的权限为准。'},
+  {id:'tools', title:'工具管理', icon:Boxes, hint:'逐级管理插件、分组与单项能力。开关即时生效，具体执行仍受权限约束。'},
   {id:'knowledge', title:'知识库', icon:BookOpen, hint:'通过只读工具查询游戏资料。当前版本暂不支持导入个人文档。'},
   {id:'permissions', title:'权限与安全', icon:ShieldCheck, hint:'按功能授权助手使用工具，只开启你需要的权限。'},
   {id:'data', title:'数据管理', icon:Database, hint:'查看会话用量，导出当前对话或重置界面偏好。'},
@@ -40,7 +51,7 @@ const dirty = computed(() => {
     normalizeProviderId(form.provider) !== normalizeProviderId(saved.provider) ||
     !!form.apiKey || form.model !== saved.model || form.baseUrl.trim().replace(/\/+$/, '') !== saved.baseUrl ||
     form.allowBlueprintWrite !== saved.allowBlueprintWrite || form.allowModWrite !== saved.allowModWrite ||
-    form.allowMultiplayerWrite !== saved.allowMultiplayerWrite || form.allowCommunity !== saved.allowCommunity)
+    form.gamePermissionStage !== saved.gamePermissionStage || form.allowMultiplayerWrite !== saved.allowMultiplayerWrite || form.allowCommunity !== saved.allowCommunity)
 })
 watch(settingsOpen, open => {
   if (open) page.value = pages[0]
@@ -123,12 +134,24 @@ const filtered = computed(() => tools.value.filter(tool => {
   if (page.value.id === 'knowledge' && !(tool.readOnly && /dataset|recipe|item|encyclopedia|图鉴|配方|物品|数据集/.test(text))) return false
   return text.toLowerCase().includes(keyword.value.trim().toLowerCase())
 }))
+const filteredGroups = computed(() => {
+  const groups = new Map<string, { name: string; items: typeof filtered.value }>()
+  for (const tool of filtered.value) {
+    const key = tool.group || tool.domain
+    const group = groups.get(key)
+    if (group) group.items.push(tool)
+    else groups.set(key, { name: tool.groupName || domainLabel(tool.domain), items: [tool] })
+  }
+  return [...groups.entries()].map(([id, group]) => ({ id, ...group }))
+})
 function domainLabel(value: string): string {
   switch (value) {
     case 'read':
       return '只读'
     case 'community':
       return '社区'
+    case 'game':
+      return '游戏操作'
     case 'mod':
       return 'Mod'
     case 'blueprint':
@@ -283,7 +306,11 @@ async function exportChat(): Promise<void> {
         </template>
         <n-spin v-else-if="!settingsReady && !settingsError" class="mt-6" />
         <n-button v-else-if="!settingsReady" class="mt-6" @click="chat.openSettings()">重新加载</n-button>
-        <ModelManager v-else-if="page.id === 'model'" />
+        <template v-else-if="page.id === 'model'">
+          <ModelManager />
+          <ModelSlots />
+        </template>
+        <HarnessManager v-else-if="page.id === 'tools'" @permissions="openPermissions" />
         <template v-else-if="page.id === 'permissions'">
             <div class="agent-permission-row">
               <div>
@@ -291,6 +318,14 @@ async function exportChat(): Promise<void> {
                 <p>安装、更新、卸载、启停 Mod 与开服</p>
               </div>
               <n-switch v-model:value="settingsForm.allowModWrite" :disabled="settingsSaving" />
+            </div>
+            <div class="agent-permission-row">
+              <div>
+                <strong>游戏权限</strong>
+                <p>{{ gameStageHints[settingsForm.gamePermissionStage] }}联机时仅可读取。</p>
+              </div>
+              <n-select :value="settingsForm.gamePermissionStage" :options="gameStages" @update:value="chooseGameStage"
+                aria-label="游戏权限" style="width: 120px; flex: none" :disabled="settingsSaving" />
             </div>
             <div class="agent-permission-row">
               <div>
@@ -313,18 +348,17 @@ async function exportChat(): Promise<void> {
               </div>
               <n-switch v-model:value="settingsForm.allowCommunity" :disabled="settingsSaving" />
             </div>
-            <p class="agent-field-hint">除基础只读查询外默认全部关闭；社区开关同时控制论坛只读查询、回复与资源市场。关闭后对应工具仍会向 AI 说明功能与权限状态，但不会发送可执行参数定义，后端也会拒绝实际调用。</p>
+            <p class="agent-field-hint">游戏权限不会开启其他写入权限。社区开关同时控制论坛查询、回复与资源市场。</p>
         </template>
         <template v-else>
           <div class="flex items-center gap-3 my-4">
             <n-input v-model:value="keyword" placeholder="搜索名称或说明" clearable />
-            <n-button v-if="page.id === 'tools'" @click="openPermissions">配置权限</n-button>
           </div>
-          <p v-if="page.id === 'tools'">已启用 {{ enabledTools.length }} / {{ tools.length }} 个工具</p>
           <p v-if="!filtered.length">暂无匹配的查询结果</p>
-            <div class="agent-tool-list">
+            <div v-for="group in filteredGroups" :key="group.id" class="agent-tool-list">
+              <h3>{{ group.name }} ({{ group.items.length }})</h3>
               <div
-                v-for="tool in filtered"
+                v-for="tool in group.items"
                 :key="tool.name"
                 class="agent-tool-item"
                 :class="{'is-disabled': !tool.enabled}"
@@ -345,7 +379,7 @@ async function exportChat(): Promise<void> {
       <footer v-if="page.id !== 'model'">
         <span v-if="storageFailed" role="alert">本地偏好保存失败</span>
         <span v-else-if="remote && settingsError" role="alert">{{ settingsError }}</span>
-        <span v-else>{{ dirty ? '权限有未保存的修改' : page.id === 'persona' ? '角色身份需单独保存' : '显示偏好自动保存在本机' }}</span>
+        <span v-else>{{ dirty ? '权限有未保存的修改' : page.id === 'persona' ? '角色身份需单独保存' : page.id === 'tools' ? '工具开关已自动保存' : '显示偏好自动保存在本机' }}</span>
         <n-button :disabled="settingsSaving" @click="closeSettings">{{ dirty ? '放弃修改' : '完成' }}</n-button>
         <n-button v-if="dirty || page.id === 'permissions'" type="primary" :disabled="!dirty" :loading="settingsSaving" @click="saveSettings">保存设置</n-button>
       </footer>

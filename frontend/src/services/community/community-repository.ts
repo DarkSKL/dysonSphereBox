@@ -11,7 +11,7 @@ import {queryClient, scopedQueries} from '../query'
 //       单调时钟锚点按会话存放在仓库侧独立非比较 Map 中，避免 snapshotAgeMs 与亚毫秒时钟抖动触发假刷新和裂图重试。
 // 边界：切号或登出时自动清理旧会话锚点；静默回读命中同一服务端采样时间时沿用既有锚点。
 
-export interface CommunityBannerClockAnchor {
+interface CommunityBannerClockAnchor {
   serverTime: string
   serverTimeMs: number
   serverTimeMono: number

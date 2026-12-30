@@ -4,7 +4,7 @@
 
 ## 工厂工作台
 
-[`blueprint-generator.vue`](../frontend/src/pages/dysonSphere/blueprint-generator.vue) 使用 [`factory.ts`](../frontend/src/pages/services/dysonSphere/factory.ts) 等桥接代码调用 [`factory.Service`](../service/factory/service.go)。
+[`blueprint-generator.vue`](../frontend/src/pages/dysonSphere/blueprint-generator.vue) 使用 [`factory.ts`](../frontend/src/services/dysonSphere/factory.ts) 等桥接代码调用 [`factory.Service`](../service/factory/service.go)。
 
 | 入口 | 输入、输出与边界 |
 | --- | --- |
@@ -21,27 +21,49 @@
 
 ## 种子查找
 
-普通页面使用 [`useSeedFinder`](../frontend/src/composables/dysonSphere/useSeedFinder.ts) 和 [`seedRepository`](../frontend/src/services/seed-repository.ts)，经 [`DSP-Seed-Finder/index.ts`](../frontend/src/packages/DSP-Seed-Finder/index.ts) 的 `createSeedEngine` 和规则编译接口调用专用 Worker。Worker 加载随包 WASM，负责单种子生成、恒星筛选和分批范围搜索；UI 管理选择、展示、暂停和取消。当前规则、参数及上游示例兼容性见[地图种子扫描规则](seed-scan-rules.md)，预构建产物信息见[包清单](../frontend/src/packages/DSP-Seed-Finder/manifest.json)。
+地图种子页和聊天工具共用 [Go 服务实例](../service/seed/enter.go)，各自持有独立的任务与取消信号。星系生成与规则筛选由 [原生引擎](../helper/seed/engine/) 完成。
 
-```text
-种子页面 → seedRepository → createSeedEngine → Worker/WASM
-AI 工具 → Go SeedService.Execute → seed:mcpRequest → seed-mcp-bridge
-                             ↑                        ↓
-                    Wails 进度与终态方法 ←──── 本地种子引擎
-```
+| 入口 | 调用与生命周期 |
+| --- | --- |
+| [地图种子页](../frontend/src/pages/dysonSphere/seed.vue) | [页面控制器](../frontend/src/composables/dysonSphere/useSeedScanner.ts) 经 [Wails 包装](../frontend/src/services/dysonSphere/seed.ts) 调用 [StartSearch](../service/seed/search.go)。桌面只保留一个扫描任务，暂停时保存连续完成的位置，重启后根据兼容的档案续扫 |
+| [主控任务](../service/agent/seed_execution.go) | 通过 [ExecuteMCP](../service/seed/mcp.go) 直接调用本地 Go 实现。进度与终态由回调交给发起会话，不占桌面扫描槽，也不依赖打开种子页 |
 
-[`SeedService.Execute`](../service/system/seed_bridge.go) 发出带请求 ID 的计算请求并管理等待、取消和收尾；[`installSeedMcpBridge`](../frontend/src/services/seed-mcp-bridge.ts) 在应用入口注册。前端按该 ID 调用 `ReportSeedBridgeProgress`、`CompleteSeedBridgeRequest` 或 `FailSeedBridgeRequest`。AI 使用前端计算桥，因此不必打开种子页，但依赖正在运行的 WebView。
+当前请求约束见[种子工具契约](../service/seed/mcp_contracts.go)与[扫描计划校验](../helper/seed/exchange/)。[种子规则说明](seed-scan-rules.md)说明页面和工具使用的条件与边界。
 
 ## AI 会话与工具
 
-1. [`chat.vue`](../frontend/src/pages/agent/chat.vue) 创建或读取会话；[`AgentService.SendMessage`](../service/agent/session.go) 持久化输入并发起后台对话循环。状态更新通过 `agent:sessionUpdated` 提示前端按 ID 回读。
-2. [`helper/agent/llm.Client`](../helper/agent/llm/client.go) 对接用户配置的模型端点。对话状态保存在本地；模型的对话与工具调用上下文通过配置的模型端点处理。
-3. [`helper/agent/mcp.NewHost`](../helper/agent/mcp/host.go) 在应用进程内用内存传输连接 MCP 客户端与服务端。非隐藏工具始终注册；普通权限关闭仍可被 AI 感知，但不发送可执行定义且由统一网关拒绝。高级隐藏工具不注册、不进入工具目录、系统提示词和前端列表，直接调用返回通用 `TOOL_UNAVAILABLE`。
-4. [`service/agent/permission.go`](../service/agent/permission.go) 实现统一权限网关，依次校验身份、会话、存在性、隐藏、组权限、工具权限、依赖、参数 Schema 与安全限制；错误统一为 `PERMISSION_DENIED`/`TOOL_UNAVAILABLE` 并带 `action: STOP`。调度层在权限不足时阻止重试和依赖工具执行，保留同批次独立已授权任务，且权限恢复后不自动恢复已中止的敏感操作。
-5. [`service/agent/prompt_builder.go`](../service/agent/prompt_builder.go) 按九段顺序动态生成约 1400 字的精简系统提示词：只输出工具组权限状态、可用工具组的简短能力说明与系统规范，不包含独立的受限工具说明段，不逐项罗列工具名称、描述、提示词或长 Schema；完整参数定义由本轮模型工具清单承载，隐藏工具完全不参与；提示词按用户/会话/权限版本缓存，权限保存后立即生效。工具组公共提示词位于 [`tool_groups.go`](../service/agent/tool_groups.go) 且不引用具体工具名。
-6. [`service.RegisterServices`](../service/enter.go) 注入同一组业务实例，使 AI 调用复用工厂快照、模组任务、环境权限与事务。自定义工具处理器位于 `service/agent/tools_*.go`，通过注入的类型或业务包函数执行。
-7. 蓝图生成与种子任务可异步返回任务句柄；[`tasks_mcp.go`](../service/agent/tasks_mcp.go) 处理任务所有权、查询、取消与终态通知。会话持久化和后台任务运行态是独立边界，应用退出会调用 `AgentService.Shutdown`。
+1. [聊天页](../frontend/src/composables/agent/useChat.ts) 标记前台会话。[发送消息](../service/agent/session.go) 先更新内存，再投递不可变写回任务并启动 Fast。正文和思考片段通过 `agent:sessionDelta` 分发，`agent:sessionUpdated` 供侧栏和末帧校准使用。
+2. [`agent/llm.Client`](../agent/llm/client.go) 对接用户配置的模型端点。对话状态保存在本地；模型的对话与工具调用上下文通过配置的模型端点处理。
+3. [插件入口](../agent/plugins/enter.go) 统一构造盒子工具、游戏桥、会话协调与伴随插件，交给 [Harness](../agent/harness/runtime.go) 管理。盒子工具直接调用生成表中的函数，游戏工具从当前 [游戏桥反射目录](game-automation-design.md) 挂载，按内置功能域或第三方自定义域分组。卸载会撤下模型定义和钩子，并取消该插件尚在执行的调用。
+4. [服务网关](../service/agent/permission.go) 注入可信身份和会话。[内核策略](../agent/harness/policy.go) 隔离盒子权限域和游戏档位，核对可见性、开关、依赖和输入 Schema。拒绝统一返回 `PERMISSION_DENIED`、`TOOL_UNAVAILABLE` 或 `INVALID_ARGUMENTS`。高级隐藏工具不提供任何名称及分组提示。
+5. [系统提示词](../service/agent/prompt_builder.go) 缓存内置组摘要。百科工具常驻，其余工具由 `load_tools` 按需展开。有效进档的世界切片由游戏插件在每轮从内存读取，包含位置、敌情、可用读数和当前权限。未协商遥测时明确标记读数不可用，离线或关闭插件时省略整个切片。
+6. [`service.RegisterServices`](../service/enter.go) 注入同一组业务实例，使 AI 调用复用工厂快照、模组任务、环境权限与事务。[工具注册表](../agent/tools/enter.go) 按领域分配业务服务实例。主控用[宿主回调](../service/agent/box_plugin.go) 提供计划、任务身份与通知。
+7. 蓝图和种子任务返回[内存句柄](../agent/tasks/tasks.go)。[任务路由](../service/agent/task_notices.go) 按原会话和请求组交付一次终态，撤权后取消尚未完成的任务并阻止自动续轮。
 
-### 扩展 MCP 工具
+### 热会话、写回和恢复
 
-直接在业务声明上维护 `@MCP:*` 注解，包括名称、显示名（`displayName`）、描述、独立提示词（可重复 `prompt`）、业务分组（`group`）、权限域、读写类型、可选依赖（`depends`）、开发侧隐藏（`hidden`）和输入 Schema。无参只读查询满足生成器约束时可以直接生成调用；有参数、聚合或异步任务使用未导出的 `AgentService` 处理器，并继续验证输入与权限。`go generate ./service/agent` 通过 [`cmd/mcpgen`](../cmd/mcpgen/) 生成 [`zz_mcp_tools.gen.go`](../service/agent/zz_mcp_tools.gen.go)；新增或删除工具时提示词随注册表自动增删。开发侧高级隐藏也可通过可执行文件同目录的 `agent-visibility.json`（或 `DSBOX_AGENT_VISIBILITY_FILE`）配置 `hiddenGroups`/`hiddenTools`，不提供前端界面。维护源注解和处理器，并运行 `go test ./service/agent ./cmd/mcpgen`。
+[会话快照](../service/agent/session_api.go) 来自内存。启动后首次读取按消息修订号和旧库主键恢复历史。重新打开时分配更高的 `generation`。同一代次内，正文、思考、工具调用和运行状态都推进 `revision`。[流式观察器](../service/agent/session_stream.go) 立即发送首片，连续文本按 50 毫秒窗口合并。完成、取消、工具调用和错误按原消息 ID 立即替换预览。
+
+[前端归并](../frontend/src/composables/agent/session-delta.ts) 只接受当前会话和代次，要求 `fromRevision` 与本地版本相等。跳过重复帧及旧快照，丢序时共用一个在途快照请求。页面切离时取消动画帧、注销监听并调用 `SetActiveSession("")`。
+
+[写回队列](../agent/store/writer.go) 对每个会话保留一个待合并批次，单消费者在事务内写入。每批最多保留 200 条消息，按稳定消息标识去重。会话摘要与黑板分别按版本更新。写失败保留脏数据，退避重试，错误通过主控状态提供。正常退出先取消并等待生产者，再给写回队列独立的四秒排空时间。进程强制终止或磁盘持续故障可能丢失尚未提交的聊天变更。游戏动作的 `submitting` 意图始终在执行前同步提交。
+
+删除时先封闭会话并登记墓碑，等待 Fast、Global 和 Worker 退出，撤销当前聊天的待审批单，再由单消费者在同一事务中删除消息、黑板和会话。游戏动作记录独立保留。
+
+### 会话级长线规划
+
+[协调插件](../agent/plugins/coordinator/plugin.go) 默认可用。只有已开启长线规划的前台会话才能发现 `planning` 组。调用 `SetSessionPlanning` 不会产生模型费用。可通过 `TriggerSessionPlan` 或 Fast 的 `plan_objective` 提交目标，使用 `GetSessionBlackboard` 查看进度，`CancelSessionPlanning` 停止后台工作。
+
+- [独立模型槽](../service/agent/planning_model.go) 由 `SetPlanningModel(provider, model)` 绑定到已配置的服务，两个空值表示跟随对话模型。指定槽失效时返回错误。Global 每次最多请求一轮，预算 60 秒，只提交阶段和产物引用。
+- [黑板](../agent/plugins/coordinator/blackboard.go) 校验阶段依赖及 `(baseRevision, planEpoch)`，旧结果无法覆盖新事实。切离、取消、游戏世界变化或敌情抢占时会暂停计划。恢复历史不会自行启动推理。
+- `dispatch_read_worker` 每次派发一个已获授权的查询。每会话最多三个并发槽，每项预算 30 秒。内核和调度器都拒绝写操作、破坏性操作和仅限前台的任务控制。证据只保留最近 12 项摘要。
+
+### 伴随规则与模型额度
+
+[伴随插件](../agent/plugins/companion/plugin.go) 只读取状态。由高到低依次显示敌情、审批、即时科技与换星反馈、机甲或电网供电提醒、前台工作状态和空闲表情。未配置伴随槽时完全依靠规则。
+
+`SetCompanionModel` 只能选择已配置的独立服务或本地模型，清空回到规则模式。正常回复结束后才允许异步提交本轮问答摘要，最多调用一轮、八秒，禁止工具调用和账号模型回退。输出经过表情白名单、长度和数量限制。最多三条建议只用于填入草稿，不自动执行。切换会话、开始新一轮、撤销槽位或卸载插件会使旧预测失效。
+
+### 通过 @MCP 注释扩展盒子工具
+
+通过业务函数上的 `@MCP:*` 注释声明名称、显示名、描述、提示词、分组、权限、依赖和 Schema。运行 `go generate ./agent/tools` 后，[生成器](../cmd/mcpgen/) 在 [zz_tools.gen.go](../agent/tools/zz_tools.gen.go) 写入一一对应的 Go 调用表。无参只读查询支持直调，领域包的 `ToolX()` 工厂绑定既有 `toolX` 逻辑名。通用校验和摘要由 [toolkit](../agent/toolkit/) 提供。详见[添加盒子工具](../docs/添加MCP工具说明.md)。

@@ -1,7 +1,7 @@
 package generator
 
 // 文件职责：装配生产方案族、唯一任务实例和反射工具执行入口。
-// 使用：build公开门面及真实回归；边界：不包含模式候选算法，不调用旧Generate，不提交未校验结果。
+// 使用：build 公开门面；边界：不包含模式候选算法，不调用旧Generate，不提交未校验结果。
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"DysonSphereBox/helper/blueprint/build/workflow"
 )
 
-// runtime 职责：只读保存工具及冻结执行计划；使用：任务共享；边界：不保存进行中的任务状态。
+// runtime 职责：只读保存产物键与冻结执行计划；使用：任务共享；边界：不保存进行中的任务状态。
 type runtime struct {
 	// execution 与编译计划来自同一次文件装载。
 	execution    executionPolicy
@@ -22,7 +22,6 @@ type runtime struct {
 	packingGoals packingGoals
 	keys         artifacts
 	plan         *workflow.Plan
-	registry     *workflow.Registry
 }
 
 // layoutComparison 职责：应用各领域真实的双方比较规则；使用：引擎稳定归约；边界：只消费已验证快照，同分保留原序。

@@ -9,7 +9,7 @@ import {communityCategoryToneClass} from '../../utils/community'
 // 使用：由 useForumState 在帖子详情加载成功、删除或 404 时写入/清理，并在论坛与个人两个保活页面间共享同一份响应式记录。
 // 边界：按服务端 serverKey 与账号 subjectId 隔离本地持久化键；未登录或切换账号/服务器时自动切换或清空，不泄露其他账号记录。
 
-export type ForumRecentCategoryTone = 'tone-brand' | 'tone-emerald' | 'tone-gold' | 'tone-muted'
+type ForumRecentCategoryTone = 'tone-brand' | 'tone-emerald' | 'tone-gold' | 'tone-muted'
 
 export interface ForumRecentPostTab {
   readonly id: number
