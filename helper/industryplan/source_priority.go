@@ -97,9 +97,23 @@ func scoutPrioritySource(ctx context.Context, req Request, world World, base qua
 		sort.SliceStable(jobs, func(i, j int) bool {
 			return jobs[i].input.Mines[0].RatePerMinute > jobs[j].input.Mines[0].RatePerMinute
 		})
-		jobs = jobs[:min(len(jobs), workers*2)]
-		checkSourceGroup(ctx, world, jobs, workers)
-		for _, job := range jobs {
+		// 保留原单工位每次比较两个矿区的口径。空闲工位可预查后续矿区，但不把多查到的
+		// 矿口当成本轮限额，否则同样的需求会随本机并行度改变分工。
+		const group = 2
+		jobs = jobs[:min(len(jobs), workers*group)]
+		var nominal float64
+		for i, job := range jobs {
+			nominal += job.input.Mines[0].RatePerMinute
+			if (i+1)%group == 0 && !significant(need-supplied-nominal) {
+				jobs = jobs[:i+1]
+				break
+			}
+		}
+		checkSourceGroup(ctx, world, jobs, workers, false)
+		for i, job := range jobs {
+			if i%group == 0 && !significant(need-supplied) {
+				break
+			}
 			rate := job.input.Mines[0].RatePerMinute
 			key := resourceSite{job.input.PlanetID, item}
 			var place *SourcePlacementError

@@ -19,3 +19,17 @@ func nativeFactoryPadsFit(object Object, check func(Position) bool) bool {
 	}
 	return surfacePoints(object.First, float64(object.Building.Yaw), object.First.Height*float64(geometry.LayerPitch), model.points, check)
 }
+
+// nativePadsAfterTerrain 职责：补查独立制造图在无地基时需要的普通设备陆脚。
+// 使用：同一批实物刚通过 terrainConflict 时。边界：仅地基条件改变，已验的液面、塔脚和障碍不重复查询。
+func (req *Request) nativePadsAfterTerrain(objects []Object) bool {
+	if req.groundPad == nil || req.Foundation == "" || req.Foundation == "none" {
+		return true
+	}
+	for i := range objects {
+		if !nativeFactoryPadsFit(objects[i], req.groundPad) {
+			return false
+		}
+	}
+	return true
+}

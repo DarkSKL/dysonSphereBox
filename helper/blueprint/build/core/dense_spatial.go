@@ -278,7 +278,7 @@ func (b *builder) placeDenseSpatialUnits(ctx context.Context, units []denseSpati
 			return (c.x-a.x)*(c.y-a.y) > (e.x-d.x)*(e.y-d.y)
 		})
 	}
-	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense, cells: map[[3]int][]int{}}
+	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense}
 	gpu := layoutgpu.FromContext(ctx)
 	placedEntities := map[*placed]bool{}
 	placedStations := []*placed{}

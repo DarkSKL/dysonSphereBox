@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"DysonSphereBox/helper/industryplan/search"
@@ -311,7 +312,16 @@ func surveySourceSites(ctx context.Context, sites []PlanetPlan, world World, pro
 		}
 		return collectSourceSurvey(ctx, jobs)
 	}
-	checkSourceGroup(ctx, world, jobs, workersLimit)
+	ordered, _ := ctx.Value(orderedSourceSurveyKey{}).(bool)
+	checkSourceGroup(ctx, world, jobs, workersLimit, ordered)
+	if ordered && ctx.Err() == nil {
+		// 低于批量勘查阈值的加工试算只使用原顺序首个退件。并发完成的后项不能提前改变加工档位。
+		for i := range jobs {
+			if jobs[i].err != nil {
+				return layoutBatchFailure(jobs[i : i+1])
+			}
+		}
+	}
 	return collectSourceSurvey(ctx, jobs)
 }
 
@@ -323,20 +333,25 @@ func checkSourceJob(ctx context.Context, world World, job *siteLayoutCheck) {
 }
 
 // checkSourceGroup 保持任务编号与结果位置，允许空闲工位处理下一颗星。
-func checkSourceGroup(ctx context.Context, world World, jobs []siteLayoutCheck, workersLimit int) {
-	// 多星预检需要收齐本轮的全部容量。一个矿区结束即取下一份合同，结果仍按分工顺序归并。
-	pending := make(chan *siteLayoutCheck, len(jobs))
-	for i := range jobs {
-		pending <- &jobs[i]
-	}
-	close(pending)
+func checkSourceGroup(ctx context.Context, world World, jobs []siteLayoutCheck, workersLimit int, firstOnly bool) {
+	// 按序领工，遇到首错只停止后续派发，已领到的前序矿口仍须收齐。批量勘查始终收齐所有矿口。
+	var next atomic.Int64
 	var workers sync.WaitGroup
 	for range min(workersLimit, len(jobs)) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for job := range pending {
+			for {
+				index := int(next.Add(1)) - 1
+				if index >= len(jobs) {
+					return
+				}
+				job := &jobs[index]
 				checkSourceJob(ctx, world, job)
+				if firstOnly && job.err != nil {
+					next.Store(int64(len(jobs)))
+					return
+				}
 			}
 		}()
 	}

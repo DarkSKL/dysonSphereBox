@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
 import {Activity, Crosshair} from '@lucide/vue'
+import {byproductAttemptText, demand} from '../../../utils/industry-quantities'
 import type {industryworkspace} from '../../../../wailsjs/go/models'
 
 // =============== 实际规划回执 ===============
@@ -31,7 +32,6 @@ const labels: Readonly<Record<string, string>> = {
   'consolidate-trial': '正在试排撤站',
   'consolidate-accepted': '撤站方案已通过核验',
   'consolidate-finished': '工地优化结束',
-  'develop-resources': '接入额外采集和独立仓储',
   'byproduct-scale-down': '下调副产物加工量',
 }
 const processItems: Readonly<Record<string, {source: [number, string]; output?: [number, string]}>> = {
@@ -67,19 +67,19 @@ const time = (ms: number) => {
   return s < 3600 ? `${two(Math.floor(s / 60))}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`
 }
 const detail = (row: industryworkspace.TraceEvent) => {
-  if (row.kind === 'byproduct-scale-down') return row.reason ?? ''
+  if (row.kind === 'byproduct-scale-down') return byproductAttemptText(row.reason ?? '')
   if (processStates[row.kind]) {
     return [...processNames(row.reason), '交付目标不变', processStates[row.kind]].join(' · ')
   }
   if (row.kind === 'factory-move-trial' && row.planetId && row.toPlanetId && row.itemId && row.machineCount) {
-    return `${props.siteName(row.planetId)} → ${props.siteName(row.toPlanetId)} · ${props.itemName(row.itemId)} · ${row.machineCount} 台 · 待核验`
+    return `${props.siteName(row.planetId)} → ${props.siteName(row.toPlanetId)} · ${props.itemName(row.itemId)} · ${demand(row.machineCount)} 台 · 待核验`
   }
   const parts: string[] = []
   if (row.planetId) parts.push(props.siteName(row.planetId))
   if (row.reason && reasons[row.reason]) parts.push(reasons[row.reason]!)
   if (row.reason === 'local-fleet' && row.droneBudget && row.droneCapacity) {
     const material = row.itemId ? props.itemName(row.itemId) + '配送' : '配送'
-    parts.push(`${material}预算 ${row.droneBudget} 架，可用 ${row.droneCapacity} 个机位`)
+    parts.push(`${material}预算 ${demand(row.droneBudget)} 架，可用 ${row.droneCapacity} 个机位`)
   }
   if (row.total && row.kind.startsWith('consolidate-')) parts.push(`同目标工地数 ${row.total} → ${row.completed ?? row.total}`)
   if (row.total && ['resources', 'center-probe', 'assignment-probe', 'site-checked'].includes(row.kind)) {

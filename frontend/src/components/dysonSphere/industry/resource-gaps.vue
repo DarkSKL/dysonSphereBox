@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed} from 'vue'
+import {demand} from '../../../utils/industry-quantities'
 import type {industryplan} from '../../../../wailsjs/go/models'
 
 // =============== 矿源缺口 ===============
@@ -22,10 +23,10 @@ const quantity = (value: number) => value.toLocaleString('zh-CN', {maximumFracti
     <article v-for="row in rows" :key="row.gap.itemId" class="gap">
       <header>
         <strong>{{ itemName(row.gap.itemId) }}</strong>
-        <span class="deficit">{{ row.complete ? '每分钟至少缺' : '已查矿源每分钟差' }} {{ quantity(row.deficit) }} 件</span>
+        <span class="deficit">{{ row.complete ? '每分钟至少缺' : '已查矿源每分钟差' }} {{ demand(row.deficit) }} 件</span>
         <n-button text size="tiny" @click="$emit('select-gap', row.gap.itemId)">查看关系图</n-button>
       </header>
-      <p>需求 {{ quantity(row.gap.requiredPerMinute) }} 件/分 · 已查矿源采速上限 {{ quantity(row.gap.availablePerMinute) }} 件/分<span v-if="row.gap.knownRemainingItems != null"> · 已查空闲固矿余量 {{ quantity(row.gap.knownRemainingItems) }} 件</span></p>
+      <p>需求 {{ demand(row.gap.requiredPerMinute) }} 件/分 · 已查矿源采速上限 {{ quantity(row.gap.availablePerMinute) }} 件/分<span v-if="row.gap.knownRemainingItems != null"> · 已查空闲固矿余量 {{ quantity(row.gap.knownRemainingItems) }} 件</span></p>
       <p v-if="!row.complete">待查 {{ row.gap.pendingPlanets }} 颗星球，另有 {{ row.gap.unknownPlanets }} 颗资料不全。</p>
     </article>
   </section>

@@ -63,6 +63,10 @@ func splitMineLanes(req Request, profile transport.VesselProfile, world World, b
 		item     int
 	}
 	old := map[lane]bool{}
+	manual := map[int64]bool{}
+	for _, site := range book.Planets {
+		manual[site.PlanetID] = site.ManualRoutes
+	}
 	remainingFleet := map[int64]float64{}
 	bounded := req.Logistics.MaxStationsPerPlanet > 0
 	for _, r := range book.Routes {
@@ -125,12 +129,24 @@ func splitMineLanes(req Request, profile transport.VesselProfile, world World, b
 			return nil, false
 		}
 		slices.SortStableFunc(donors, func(a, b int64) int {
-			// 稳定按主要接货星的已有路径和距离选先手；残量图仍可为受限的小买方换配。
+			// 手动航线的接货星若只换对端、不拆分或叠加进口，可原量重签实物合同。
+			// 只调整先手，禁航、运力与残量图仍逐笔检查。
 			if len(buyers) == 0 {
 				return 0
 			}
 			to := buyers[0]
 			oa, ob := old[lane{a, to, item}], old[lane{b, to, item}]
+			if manual[to] {
+				whole := func(id int64, existing bool) bool {
+					return id != to && !existing && pool.connected[id][item]-pool.withdraw[id][item] >= demands[item][to]
+				}
+				if left, right := whole(a, oa), whole(b, ob); left != right {
+					if left {
+						return -1
+					}
+					return 1
+				}
+			}
 			if oa != ob {
 				if oa {
 					return -1

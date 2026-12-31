@@ -47,11 +47,11 @@ func directPlacementSeal(input ProductionRequest, group []int, parallel int, reg
 		Tick                                                         int64
 		Group                                                        []int
 		Rows                                                         []quant.Production
-		Setting                                                      build.Setting
+		Setting                                                      manufacturingSettings
 		Parallel                                                     int
 		First, Single, Center                                        bool
 	}{input.Resources.SHA256, base.Dataset, base.DataVersion, base.GameVersion, input.Options.Profile, region.Value, input.Resources.Tick,
-		group, rows, input.Options.Setting, parallel, input.Options.firstVerifiedLayout, input.Plan.SinglePlanet, input.Plan.CenterRegionsOnly})
+		group, rows, input.Options.manufacturingSettings(), parallel, input.Options.firstVerifiedLayout, input.Plan.SinglePlanet, input.Plan.CenterRegionsOnly})
 	if e != nil {
 		return placedDirectKey{}
 	}

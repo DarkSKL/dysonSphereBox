@@ -3,14 +3,12 @@ package industryplan
 import "reflect"
 
 // actualFor 只返回与本次施工合同相符的实物回执。手动进口换对端时独立重签端口清单。
-func (old verifiedLayout) actualFor(next PlanetPlan, allowRebind bool) (PlanetActual, bool) {
+func (old verifiedLayout) actualFor(next PlanetPlan) (PlanetActual, bool) {
 	if old.matches(next) {
 		return old.actual, true
 	}
-	if allowRebind {
-		return old.rebindImportPeers(next)
-	}
-	return PlanetActual{}, false
+	// 其它工地尚未通过时也可以复用本星。只重签相同货物、速率与库存的手动进口。
+	return old.rebindImportPeers(next)
 }
 
 // matches 职责：复用已通过整星验收且物理合同不变的实物；边界：名义用电估计可变，设备、船、货、矿和实际供电不得改动。

@@ -32,13 +32,15 @@ type Cell struct {
 type Obstacle struct {
 	// enemyBox 区分原版已实测的敌方定向碰撞盒与保守存量半径。
 	enemyBox *placement.Box
+	// beltEnd 仅保存已建传送带经带段池双向证实的下游坐标，预建端点不能用作连接。
+	beltEnd *placement.Vector
 	// Position 职责：标识占用中心；使用：球面距离；边界：与目标处于同星球。
 	Position Position
 	// Radius 职责：保守包围存量；使用：碰撞预检；边界：正世界长度。
 	Radius float64
 	// surfaceOnly 职责：使虚拟基地占地作用于整个地表投影；使用：来自原版地表的已知保护区；边界：不把已有实体的三维占位展成地表柱。
 	surfaceOnly bool
-	// stationItem 职责：保留物流塔类型；使用：独立复核塔间距；边界：不把间距限制施加到普通设备。
+	// stationItem 保留存档原型，供独立核对塔间距和旧高架带，新建占位只登记有站距的设备。
 	stationItem int16
 	// plannedPowerItem 标识同图已放置的电力节点，供后续工区提前核对原版节点间距。
 	plannedPowerItem int16
@@ -60,9 +62,14 @@ type Object struct {
 
 // Request 职责：承载单星蓝图装配输入；使用：Build；边界：建筑须已经匹配真实落点，地基依赖可信地形。
 type Request struct {
+	// manufacturingReceivers 仅保存原制造模板验证过的带口，不含后加燃料、收货或补给。
+	manufacturingReceivers []build.BoundaryPort
+	// receiverDispatch 是该工地最后一次成功的整塔派机方案，默认不收集。
+	receiverDispatch map[int]int
 	// projectedPoleRepair 只在本合同还将完整连接真实电网时允许移动离锚模块内的冲突杆。
 	projectedPoleRepair bool
 	avoidFinalPole      *storagePolePlacementFailure
+	avoidFinalBelt      *moduleBeltContact
 	// finalPoleShift 表示生成末端批准了与暂存制造几何不同的电杆位置。
 	finalPoleShift bool
 	// manufacturingOccupancy 只供同一次连续追加制造块时计算占地前缀。
@@ -74,12 +81,22 @@ type Request struct {
 	// localPorts 与 mineCoverage 保存实装制造、电厂及采集塔的带路速率，用于核验本地配送。requiredGridMW 仅在需要外接电网时填写。
 	localPorts                   []build.BoundaryPort
 	mineCoverage                 []MiningCoverage
-	smallMineProjection          *smallMineProjection
+	solidMineProjection          *solidMineProjection
 	dronePowerMW, requiredGridMW float64
 	// droneChargingMW 按玩家实际装机的塔保存本站配送的持续耗电上界；全星供电仍使用 dronePowerMW。
 	droneChargingMW map[int]float64
+	// 仅收货合并试排记录各塔实际装机。后续须以最后一次全星复核为准。
+	intakeDrones    map[int]int
+	intakeTransfers []IntakeTransfer
 	// exportFeeds 只记录由真实出矿带或制造边界送入指定塔、可用于出口的件数/分钟。
 	exportFeeds map[fleetFeed]float64
+	// directImports 保留同货兼有生产和独立交付时，分给每个专用交付或仓储槽的进口速率。
+	directImports map[fleetFeed]float64
+	// receivingImports 按物品保存直通仓实际承接的进口，不含玩家外供、工序和能源已用的份额。
+	// nil 表示尚未结算实体收货仓；结算后的空表不能从整星交付量推断额外进口。
+	receivingImports map[int]float64
+	// localStock 只读保存收货前的本地余量、必需矿路、制造出带和本批仓区范围。
+	localStock []localStockOrder
 	// PlanetID 职责：标识星球；使用：错误与汇总；边界：来自同一存档快照。
 	PlanetID int64
 	// Name/GameVersion 职责：保存信封信息；使用：编码；边界：不得以游戏版本宣称实贴验证。
@@ -98,10 +115,14 @@ type Request struct {
 	Protected []Cell
 	// TerrainKnown 职责：确认保护格数据完整；使用：启用铺设；边界：缺失时拒绝推测。
 	TerrainKnown bool
+	// foundationSource 区分只读快照与自行提供的地形查询。
+	foundationSource foundationSource
 	// wet 职责：采样游戏真实液面；使用：占地检查和地基保护；边界：由生产快照适配，外部格列表仍单独适用。
 	wet func(Position) (bool, bool)
 	// groundPad 核对零偏移支脚在存档地表三角形上的实高，供电杆中心和星际塔各支脚选址。
 	groundPad func(Position) bool
+	// reformedPad 对实际铺地后的支脚核对支撑，不修改存档网格。
+	reformedPad func(Position, func(galaxy.Vector) bool) bool
 	// pumpSite 职责：检查泵脚与取水点命中的地表；使用：岸线选址和整星终检；边界：从本次快照的固态星球网格取高。
 	pumpSite func(Position, float64) bool
 	// geothermal 职责：复核熔岩类型和三点深度；使用：整星终检；边界：无回调时不得认证地热落位。
@@ -144,6 +165,10 @@ type Result struct {
 
 // Error 职责：标明失败所在星球、物品和模块；使用：规划局部修复；边界：该星球没有可交付蓝图。
 type Error struct {
+	// finalBelt 只在整星终检证实跨工区高架带撞机时填入，供本合同重排一次。
+	finalBelt *moduleBeltContact
+	// minePad 仅由最终铺格检查标记实接矿机，不能拿其它设备的支脚故障重排整片矿区。
+	minePad bool
 	// mineIndex 保留本次缺矿在施工清单中的顺序，供两种塔距比较已完成的采集合同。
 	mineIndex int
 	// miningRange 是同一预检前缀的可重放失败证据；其他错误与不稳定回退保持空值。

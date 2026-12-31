@@ -19,16 +19,17 @@ import (
 
 // veinPoint 职责：关联存档矿点与世界坐标；使用：计算覆盖和互斥；边界：油型矿点单独处理。
 type veinPoint struct {
-	id, item, kind int64
-	p              Position
-	v              placement.Vector
-	colliderCenter placement.Vector
-	pavedCenter    placement.Vector
-	colliderRadius float64
-	occupied       bool
-	newMiners      uint8 // 仅登记本张图已放下的普通矿机，已有矿机、油井与大型矿机点仍由 occupied 独占。
-	rate           float64
-	amount         int64
+	id, item, kind        int64
+	p                     Position
+	v                     placement.Vector
+	colliderCenter        placement.Vector
+	pavedCenter           placement.Vector
+	reformLow, reformHigh float64 // 原坐标到铺地后可能高程的径向比例，上界为零表示无改造。
+	colliderRadius        float64
+	occupied              bool
+	newMiners             uint8 // 仅登记本张图已放下的普通矿机，已有矿机、油井与大型矿机点仍由 occupied 独占。
+	rate                  float64
+	amount                int64
 }
 
 // veinNeighborhoods 按采矿扇区与建造盒的最大半径登记矿石和油井，索引保持原矿点顺序。
@@ -37,10 +38,10 @@ type veinNeighborhoods map[uint32][]int
 
 const minerScanRadius = 12
 
-// smallMinerProjectionGuard 职责：标出整星 Area 的 float32 编码和粘贴投影可能影响的矿点；
-// 使用：终版复核及已知投影失败时的本星重新选址。边界：初次选址仍用原版扇区。
+// minerProjectionGuard 职责：为已发生投影偏差的整星保留重选余量；
+// 使用：本星重新选址。边界：初次选址先按实际高程区间核矿。
 // 200 米球面上，经度量化及多纬带的逐级舍入会移动矿机。真实 3802 星曾因 0.185 毫米移动丢失矿点。
-const smallMinerProjectionGuard = .001
+const minerProjectionGuard = .001
 
 // reformedVeinDepth 为原版铺地后露出固矿原点低于改造地表的距离，单位为米。
 const reformedVeinDepth = .13
@@ -58,9 +59,16 @@ func indexVeinNeighborhoods(points []veinPoint, radius float64) veinNeighborhood
 	index := make(veinNeighborhoods)
 	for i := range points {
 		v := &points[i]
-		for x := obstacleCell(v.v[0] - radius); x <= obstacleCell(v.v[0]+radius); x++ {
-			for y := obstacleCell(v.v[1] - radius); y <= obstacleCell(v.v[1]+radius); y++ {
-				for z := obstacleCell(v.v[2] - radius); z <= obstacleCell(v.v[2]+radius); z++ {
+		lo, hi := v.v, v.v
+		if v.reformHigh != 0 {
+			for axis, value := range v.v {
+				a, b := value*v.reformLow, value*v.reformHigh
+				lo[axis], hi[axis] = min(a, b), max(a, b)
+			}
+		}
+		for x := obstacleCell(lo[0] - radius); x <= obstacleCell(hi[0]+radius); x++ {
+			for y := obstacleCell(lo[1] - radius); y <= obstacleCell(hi[1]+radius); y++ {
+				for z := obstacleCell(lo[2] - radius); z <= obstacleCell(hi[2]+radius); z++ {
 					key := obstacleCellKey(x, y, z)
 					index[key] = append(index[key], i)
 				}
@@ -86,8 +94,6 @@ type MiningCoverage struct {
 	CoveredItems *int64
 	// NewCoveredItems 供整星按唯一矿点累计储量；本机原始覆盖仍完整记录在 VeinIDs 与 CoveredItems。
 	NewCoveredItems int64
-	// ReserveStorage 只记录订单外独立接驳塔中可用的本物品库存格，零表示属于原订单。
-	ReserveStorage int
 }
 
 // placeMining 职责：完成整份采集合同；使用：在首个施工阶段、尚无本图实体或出口记录时调用。
@@ -102,7 +108,11 @@ func placeMining(ctx context.Context, req *Request, input ProductionRequest, cat
 	trial := *req
 	var actual industryplan.PlanetActual
 	var coverage []MiningCoverage
-	err := appendMining(ctx, &trial, input, &actual, &coverage, catalog)
+	var retry *packingGeometry
+	if input.Options.multiBeltMining && hasLargeMining(input.Plan.Mines) {
+		retry = &packingGeometry{points: miningVeinPoints(req, input)}
+	}
+	err := appendMiningAttempt(ctx, &trial, input, &actual, &coverage, catalog, retry)
 	issue, typed := err.(*Error)
 	stableFailure := typed && issue.Code == "PLANET_MINING_SITE"
 	if stableFailure && req.wet != nil && req.groundPad != nil && input.Plan.Mines[issue.mineIndex].FacilityID == 2301 {
@@ -124,12 +134,17 @@ func placeMining(ctx context.Context, req *Request, input ProductionRequest, cat
 		}
 	}
 	if stableFailure && input.Options.multiBeltMining && input.Plan.Mines[issue.mineIndex].FacilityID == 2316 && issue.coveredMinePoints > 0 {
-		actual, coverage, err := retryPackedMine(ctx, req, input, catalog, issue)
+		actual, coverage, err := retryPackedMine(ctx, req, input, catalog, issue, retry)
 		if err == nil || ctx.Err() != nil {
 			return actual, coverage, err
 		}
-		if mines := coalFirstMiningFallback(input.Plan.Mines, issue.mineIndex); mines != nil {
-			// 只在原矿序确实缺煤时重排。其它矿顺序及合同不变；必须在新占地中全部接通。
+		// 预检返回的是当前矿序在已接通前缀下的缺口。调换矿序会改变前缀，不能把它当成原矿序的扩采能力。
+		// 初选允许在同序下换细格、带路和扫描方向。矿种换序只在正式施工时尝试。
+		if input.Options.fixedSurveyOrder {
+			return industryplan.PlanetActual{}, nil, err
+		}
+		if mines := constrainedMineFirst(input.Plan.Mines, issue.mineIndex); mines != nil {
+			// 只在原矿序已经无法接通一项采矿合同时重排。其它矿顺序及合同不变；必须在新占地中全部接通。
 			input.Plan.Mines = mines
 			trial, actual, coverage = *req, industryplan.PlanetActual{}, nil
 			if retry := appendMining(ctx, &trial, input, &actual, &coverage, catalog); retry == nil {
@@ -154,9 +169,9 @@ func placeMining(ctx context.Context, req *Request, input ProductionRequest, cat
 	return actual, coverage, nil
 }
 
-// coalFirstMiningFallback 将碰到前置矿区占地的煤合同移到首位。其它物品的先后及设备规格不变。
-func coalFirstMiningFallback(mines []industryplan.Mine, failed int) []industryplan.Mine {
-	if failed <= 0 || failed >= len(mines) || mines[failed].ItemID != 1006 {
+// constrainedMineFirst 将受前序占地影响的大矿机合同移到首位。其它物品的先后及设备规格不变。
+func constrainedMineFirst(mines []industryplan.Mine, failed int) []industryplan.Mine {
+	if failed <= 0 || failed >= len(mines) || mines[failed].FacilityID != 2316 {
 		return nil
 	}
 	result := slices.Clone(mines)
@@ -170,24 +185,41 @@ type minePacking struct {
 	item         int
 	fineFirst    bool
 	reverseSeeds bool
+	refineEdges  bool // 仅在反扫已改善但仍缺矿时尝试挪开铺地后会改变覆盖的边缘位姿。
+}
+
+// packingAttempts 优先试正向细格和常规网格，最后用反向细格尝试接通全部矿种。
+func packingAttempts(item int) [3]minePacking {
+	return [3]minePacking{{item: item, fineFirst: true}, {item: item}, {item: item, fineFirst: true, reverseSeeds: true}}
+}
+
+// surveyPrefersPrefix 尚有其它大矿机需要选择矿簇时，预检保留原正向前缀，只额外采信反向整单通过。
+// 最后一项大矿机则按同一顺序实接最多的单份回执分流。后续其它矿种仍须按该回执重新勘查。
+func surveyPrefersPrefix(input ProductionRequest, failed int) bool {
+	return input.Options.fixedSurveyOrder && hasLargeMining(input.Plan.Mines[failed+1:])
+}
+
+// surveyBoundCompatible 仅允许在同一矿种、同一前缀耗尽且反扫没有更高实接时复用正向缺矿区间。
+// 边界：反扫能接通全部矿种时直接交付实物。反扫只接通更多矿点时仍需为下一个请求重试。
+func surveyBoundCompatible(best, reverse *Error) bool {
+	return reverse != nil && reverse.Code == "PLANET_MINING_SITE" && reverse.mineIndex == best.mineIndex &&
+		reverse.AvailableRatePerMinute <= best.AvailableRatePerMinute
 }
 
 // retryPackedMine 在完整采集合同缺矿时重摆。只交付一套同时接通所有矿种的实物；
 // 各方案都在同项耗尽时，保留实接最高的一套及它的其它矿回执。
-func retryPackedMine(ctx context.Context, req *Request, input ProductionRequest, catalog *placement.Catalog, initial *Error) (industryplan.PlanetActual, []MiningCoverage, error) {
+func retryPackedMine(ctx context.Context, req *Request, input ProductionRequest, catalog *placement.Catalog, initial *Error, geometry *packingGeometry) (industryplan.PlanetActual, []MiningCoverage, error) {
 	best := initial
 	sameIndex := true
-	attempts := []minePacking{{item: initial.Item, fineFirst: true}, {item: initial.Item}}
-	if initial.Item == 1006 {
-		// 煤堆的候选矿机可能互相争矿点或塔位。只在原两条后备仍缺煤时反向扫描种子，沿用相同位姿、带路及整星验收。
-		attempts = append(attempts, minePacking{item: initial.Item, fineFirst: true, reverseSeeds: true})
-	}
-	for _, packing := range attempts {
+	orders := packingAttempts(initial.Item)
+	attempts := orders[:]
+	for pass := 0; pass < len(attempts); pass++ {
+		packing := attempts[pass]
 		input.Options.minePacking = packing
 		trial := *req
 		var actual industryplan.PlanetActual
 		var coverage []MiningCoverage
-		err := appendMining(ctx, &trial, input, &actual, &coverage, catalog)
+		err := appendMiningAttempt(ctx, &trial, input, &actual, &coverage, catalog, geometry)
 		if err == nil {
 			*req = trial
 			return actual, coverage, nil
@@ -196,11 +228,22 @@ func retryPackedMine(ctx context.Context, req *Request, input ProductionRequest,
 			return industryplan.PlanetActual{}, nil, ctx.Err()
 		}
 		next, ok := err.(*Error)
+		if packing.reverseSeeds && surveyPrefersPrefix(input, initial.mineIndex) {
+			// 后备没有整星接通，不把部分反扫的产能和正向的其它矿混为同一份实测合同。
+			sameIndex = sameIndex && surveyBoundCompatible(best, next)
+			continue
+		}
 		if !ok || next.Code != "PLANET_MINING_SITE" {
 			sameIndex = false
 			continue
 		}
 		sameIndex = sameIndex && next.mineIndex == initial.mineIndex
+		if packing.reverseSeeds && !packing.refineEdges && sameIndex && next.AvailableRatePerMinute > best.AvailableRatePerMinute {
+			// 反扫的额外容量取决于是否还有后续大矿机，不能跨不同后缀复用为前缀上限。
+			packing.refineEdges = true
+			attempts = append(attempts, packing)
+			sameIndex = false
+		}
 		if next.mineIndex > best.mineIndex || next.mineIndex == best.mineIndex && next.AvailableRatePerMinute > best.AvailableRatePerMinute {
 			best = next
 		}
@@ -230,6 +273,7 @@ func miningVeinPoints(req *Request, input ProductionRequest) []veinPoint {
 		if vein.VeinType != 7 && (req.Foundation == "construction" || req.Foundation == "planet") {
 			// 原版铺地将露出的固矿移到改造地高下 0.13 米，再沿法向更新其碰撞球。
 			point.pavedCenter = normal.Scale(200.2 - reformedVeinDepth + lift)
+			point.setReformSpan(input.Resources.Terrain, vein.Position)
 		}
 		points = append(points, point)
 	}
@@ -238,8 +282,21 @@ func miningVeinPoints(req *Request, input ProductionRequest) []veinPoint {
 
 // appendMining 职责：放置真实矿机和接驳；使用：逐星可验证矿业流量；边界：仅按每矿点基础速率计数。
 func appendMining(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, mining *[]MiningCoverage, catalog *placement.Catalog) (failure error) {
+	return appendMiningAttempt(ctx, req, input, actual, mining, catalog, nil)
+}
+
+// appendMiningAttempt 在同一采集合同的不同扫序间复用静态几何。每次从原存档的矿权和空白施工索引起步。
+// 换矿序、换塔距、使用已有实物时独立调用 appendMining，不传入上一份合同的几何结果。
+func appendMiningAttempt(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, mining *[]MiningCoverage, catalog *placement.Catalog, retry *packingGeometry) (failure error) {
 	priorPorts := append([]industryplan.Port(nil), actual.Ports...)
-	points := miningVeinPoints(req, input)
+	var points []veinPoint
+	var neighborhoods veinNeighborhoods
+	if retry != nil {
+		points = slices.Clone(retry.points)
+		neighborhoods = retry.neighborhoods
+	} else {
+		points = miningVeinPoints(req, input)
+	}
 	infinite := map[int]bool{}
 	for _, resource := range input.Resources.Planet.Resources {
 		infinite[int(resource.ItemID)] = resource.Infinite
@@ -250,7 +307,6 @@ func appendMining(ctx context.Context, req *Request, input ProductionRequest, ac
 		replay = beginMiningReplay(ctx, req, input, points)
 	}
 	defer replay.finish()
-	var neighborhoods veinNeighborhoods
 	var surface *minerSurface
 	batch, _ := ctx.Value(sourceSurveyBatchKey{}).(bool)
 	var shortfalls []*Error
@@ -287,8 +343,10 @@ nextMine:
 		owners := uint8(1)
 		var shore liquidSiteCursor
 		var search minerSearch
+		if large && retry != nil {
+			search = retry.begin(mineIndex)
+		}
 		firstMiner := len(*mining)
-		connectedStorage := 0
 		exporting := false
 		for _, port := range input.Plan.Ports {
 			if port.ItemID == mine.ItemID && port.Kind == "export" {
@@ -348,6 +406,9 @@ nextMine:
 							reach = max(reach, recordRadius(catalog, blueprint.Building{ItemID: 2316, ModelIndex: 256})+2)
 						}
 						neighborhoods = indexVeinNeighborhoods(points, reach)
+						if retry != nil {
+							retry.neighborhoods = neighborhoods
+						}
 					}
 					if surface == nil {
 						surface = newMinerSurface(*req, catalog)
@@ -374,6 +435,9 @@ nextMine:
 				replay.remember(choice, layout, ids, rate, owners, shore)
 			}
 			if len(layout) == 0 || rate <= 0 {
+				if large && retry != nil && len(shortfalls) == 0 && covered > 0 {
+					retry.remember(mineIndex, search)
+				}
 				issue := &Error{PlanetID: req.PlanetID, Item: mine.ItemID, Code: "PLANET_MINING_SITE",
 					mineIndex: mineIndex, coveredMinePoints: covered, AvailableRatePerMinute: mine.RatePerMinute - remaining,
 					Message: exhaustedMineMessage(covered, remaining)}
@@ -393,8 +457,6 @@ nextMine:
 			if surface != nil {
 				surface.add(layout, catalog)
 			}
-			// 采集接驳的第二条记录为带路直连的同物品库存塔。
-			connectedStorage += int(layout[1].Building.Parameters[3])
 			remaining -= rate
 		}
 		if sharedPoints > 0 {
@@ -444,7 +506,9 @@ nextMine:
 			exportRate -= use
 		}
 		// 制造可由进口共同供料；只把守恒后的矿源余量分配到真实直连塔库存。
+		sent := mine.RatePerMinute - remaining
 		remaining = min(remaining, miningStockSurplus(input.Plan, *actual, priorPorts, mine.ItemID))
+		var slots []mineStockSlot
 		for _, port := range input.Plan.Ports {
 			if port.ItemID != mine.ItemID || port.Kind != "delivery" && port.Kind != "storage" {
 				continue
@@ -457,9 +521,11 @@ nextMine:
 			}
 			use := min(max(0, port.RatePerMinute-covered), remaining)
 			if use > 1e-6 {
-				capacity := min(connectedStorage, max(0, port.StorageItems-stored))
+				if slots == nil {
+					slots = miningStorageSlots(req, (*mining)[firstMiner:], sent, remaining)
+				}
+				capacity := int(math.Floor(takeMiningStock(slots, port, use, port.StorageItems-stored) + 1e-8))
 				remaining -= use
-				connectedStorage -= capacity
 				port.RatePerMinute, port.StorageItems = covered+use, stored+capacity
 				addActualPort(actual, port)
 			}
@@ -470,7 +536,7 @@ nextMine:
 
 // exhaustedMineMessage 格式化缺矿施工回执，复用时使用当前需求减去同一施工可接的速率。
 func exhaustedMineMessage(covered int, remaining float64) string {
-	return fmt.Sprintf("可避让并接驳的采集点不足，已接驳 %d 个矿点，尚缺 %.3f 件/分钟", covered, remaining)
+	return fmt.Sprintf("可避让并接驳的采集点不足，已接驳 %d 个矿点，尚缺 %g 件/分钟", covered, remaining)
 }
 
 // recordMineCoverage 登记落位后的实际覆盖，返回首采点数和首次共采点数。每个有限矿点只向整星储量贡献一次。
@@ -592,14 +658,14 @@ type minerSurface struct {
 
 // newMinerSurface 构建一次矿区的现有障碍和建筑编号。边界：同一次追加矿机只增占用。
 func newMinerSurface(req Request, catalog *placement.Catalog) *minerSurface {
-	return &minerSurface{newObstacleIndex(extendOccupancy(req, catalog)), newObstacleIndex(req.minerals), nextObjectIndex(req.Objects)}
+	occupied := newObstacleIndex(req.Obstacles)
+	visitObjectOccupancy(req.Objects, catalog, occupied.add)
+	return &minerSurface{occupied, newObstacleIndex(req.minerals), nextObjectIndex(req.Objects)}
 }
 
 // add 把新建的实际接驳加入索引。使用：布局成功后；边界：不改变存档障碍和矿物。
 func (surface *minerSurface) add(layout []Object, catalog *placement.Catalog) {
-	for _, obstacle := range extendOccupancy(Request{Objects: layout}, catalog) {
-		surface.occupied.add(obstacle)
-	}
+	visitObjectOccupancy(layout, catalog, surface.occupied.add)
 	surface.nextIndex = max(surface.nextIndex, nextObjectIndex(layout))
 }
 
@@ -632,13 +698,13 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 	var bestIDs []int
 	bestRate := 0.0
 	pack := large && options.multiBeltMining && options.minePacking.item == mine.ItemID
-	search.reverseSeeds = pack && options.minePacking.reverseSeeds
+	search.orderSeeds(pack && options.minePacking.reverseSeeds)
 	pointRate := industryplan.SolidMiningRate(mine.FacilityID, mine.SpeedMultiplier, mine.FacilityMultiplier)
 	maxLanes := miningOutletCount(options, mine.FacilityID)
 	outletLimit := math.Inf(1)
 	guard := 0.0
-	if options.retrySmallMineProjection {
-		guard = smallMinerProjectionGuard
+	if options.retrySolidMineProjection {
+		guard = minerProjectionGuard
 	}
 	measure := func(p Position, yaw float64) *minerCandidate {
 		pt, err := world(p)
@@ -646,7 +712,12 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 			return nil
 		}
 		// 无法采出目标矿石的位姿不需要扫描整套机身与支脚建造盒。
-		ids := minerCoverageAt(p, pt, yaw, large, mine.ItemID, points, neighborhoods, 255, guard)
+		// 改扫序会撤销本轮已放的矿机。按存档矿权记录覆盖，在下面每次选取时再检查当前占点。
+		source := points
+		if search.original != nil {
+			source = search.original
+		}
+		ids := minerCoverageAt(p, pt, yaw, large, mine.ItemID, source, neighborhoods, 255, guard)
 		if len(ids) == 0 || minerOverlapsVein(p, pt, yaw, shapes, points, neighborhoods, bodyReach) {
 			return nil
 		}
@@ -674,7 +745,24 @@ func findMiner(ctx context.Context, req Request, options ProductionOptions, mine
 		}
 		miner := Object{Building: base, First: pose.position, Second: pose.position, Item: mine.ItemID, Module: "矿区"}
 		miner.Building.Yaw, miner.Building.Yaw2 = float32(pose.yaw), float32(pose.yaw)
-		layout, capacity := req.minerTransport(miner, options, occupied, minerals, catalog, exporting, pose.yaw, pose.step)
+		var layout []Object
+		var capacity float64
+		if stableMinerCoverage(pose.position, site.point, pose.yaw, large, ids, points, neighborhoods, guard) {
+			layout, capacity = req.minerTransport(miner, options, occupied, minerals, catalog, exporting, pose.yaw, pose.step)
+		} else if pack && options.minePacking.refineEdges {
+			// 只有同组矿点、落位稳定且出口能接到实塔才停止搜索。单个位移的断带不淘汰整格。
+			layout, capacity, err = connectNearbyPose(ctx, pose, measure, func(p Position, alt *minerCandidate) ([]Object, float64) {
+				if occupied.conflicts(alt.point, minerRadius) || occupied.stationConflict(alt.point, base.ItemID) ||
+					!stableMinerCoverage(p, alt.point, pose.yaw, large, ids, points, neighborhoods, max(guard, minerProjectionGuard)) {
+					return nil, 0
+				}
+				miner.First, miner.Second = p, p
+				return req.minerTransport(miner, options, occupied, minerals, catalog, exporting, pose.yaw, pose.step)
+			})
+			if err != nil {
+				return nil, nil, 0, err
+			}
+		}
 		if len(layout) == 0 {
 			site.blocked = true
 			continue
@@ -841,7 +929,8 @@ func (req *Request) minerTransportAtDistances(miner Object, options ProductionOp
 		return nil, 0
 	}
 	prefab, err := catalog.Geometry(miner.Building.ItemID, miner.Building.ModelIndex)
-	if err != nil || len(prefab.PortPoses) == 0 || req.terrainConflict([]Object{miner}, catalog) {
+	if err != nil || len(prefab.PortPoses) == 0 || req.terrainConflict([]Object{miner}, catalog) ||
+		options.naturalMinePads && (req.groundPad == nil || !nativeFactoryPadsFit(miner, req.groundPad)) {
 		return nil, 0
 	}
 	port := 0
@@ -981,51 +1070,42 @@ func addActualPort(actual *industryplan.PlanetActual, next industryplan.Port) {
 	actual.Ports = append(actual.Ports, next)
 }
 
-// smallMineProjection 职责：保留原始存档矿点及空间索引；使用：整星 Area 冻结后核对临界小矿机；边界：不包含本轮选址中不断变化的矿权。
-type smallMineProjection struct {
+// solidMineProjection 职责：保留原始存档矿点及空间索引；使用：整星 Area 冻结后核对全部固体矿机；边界：不包含本轮选址中不断变化的矿权。
+type solidMineProjection struct {
 	points        []veinPoint
 	neighborhoods veinNeighborhoods
 }
 
-// verifySmallMinerProjection 职责：用最终 Area 和真实粘贴锚点证明临界矿机的覆盖；使用：整星编码前；边界：点集变化时不提供产能回执。
-func verifySmallMinerProjection(ctx context.Context, request Request, doc blueprint.Document, anchor Position) error {
-	proof := request.smallMineProjection
+// verifySolidMinerProjection 职责：用最终 Area 和真实粘贴锚点证明固体矿机的覆盖；使用：整星编码前；边界：点集变化时不提供产能回执。
+func verifySolidMinerProjection(ctx context.Context, request Request, doc blueprint.Document, anchor Position) error {
+	proof := request.solidMineProjection
 	if proof == nil {
 		return nil
 	}
 	fail := func(row MiningCoverage, message string) error {
 		return &Error{PlanetID: request.PlanetID, Item: row.ItemID, Module: "矿区", Code: "PLANET_MINING_PROJECTION",
-			Message: fmt.Sprintf("小矿机 %d %s", row.BuildingIndex, message)}
+			Message: fmt.Sprintf("矿机 %d %s", row.BuildingIndex, message)}
 	}
-	var critical []MiningCoverage
+	var solids []MiningCoverage
 	var records []blueprint.Building
 	for _, row := range request.mineCoverage {
-		if row.FacilityID != 2301 {
+		if row.FacilityID != 2301 && row.FacilityID != 2316 {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if row.BuildingIndex < 0 || row.BuildingIndex >= len(doc.Buildings) || doc.Buildings[row.BuildingIndex].ItemID != 2301 {
+		if row.BuildingIndex < 0 || row.BuildingIndex >= len(doc.Buildings) || doc.Buildings[row.BuildingIndex].ItemID != int16(row.FacilityID) {
 			return fail(row, "在终版缺少对应矿机记录")
 		}
 		record := doc.Buildings[row.BuildingIndex]
-		pt, err := world(row.Position)
-		if err != nil {
-			return err
-		}
-		yaw := float64(record.Yaw)
-		// 余量仅分流需要精确投影的矿机。未命中任何边界的候选不受保守阈值约束。
-		if len(minerCoverageAt(row.Position, pt, yaw, false, row.ItemID, proof.points, proof.neighborhoods, 255, smallMinerProjectionGuard)) != 0 {
-			continue
-		}
-		critical = append(critical, row)
+		solids = append(solids, row)
 		records = append(records, record)
 	}
 	if len(records) == 0 {
 		return nil
 	}
-	// 分图只重编对象索引，最终公开锚点的经度归一与此处相同。只投影临界原始记录。
+	// 分图只重编对象索引，最终公开锚点的经度归一与此处相同。仅投影固矿记录。
 	anchor.Longitude = math.Remainder(anchor.Longitude, 2*math.Pi)
 	doc.Buildings, doc.Reform = records, nil
 	pasted, err := ProjectDocument(ctx, doc, anchor, "")
@@ -1033,13 +1113,16 @@ func verifySmallMinerProjection(ctx context.Context, request Request, doc bluepr
 		return err
 	}
 	for i, object := range pasted {
-		row := critical[i]
+		row := solids[i]
 		pt, err := world(object.First)
 		if err != nil {
 			return err
 		}
-		ids := minerCoverage(object.First, pt, float64(object.Building.Yaw), false, row.ItemID, proof.points, proof.neighborhoods, 255)
-		if !slices.EqualFunc(ids, row.VeinIDs, func(idx int, id int64) bool { return proof.points[idx].id == id }) {
+		large := row.FacilityID == 2316
+		yaw := float64(object.Building.Yaw)
+		ids := minerCoverage(object.First, pt, yaw, large, row.ItemID, proof.points, proof.neighborhoods, 255)
+		if !slices.EqualFunc(ids, row.VeinIDs, func(idx int, id int64) bool { return proof.points[idx].id == id }) ||
+			!stableMinerCoverage(object.First, pt, yaw, large, ids, proof.points, proof.neighborhoods, 0) {
 			return fail(row, "按最终蓝图坐标粘贴后覆盖改变，本星需以有余量的位置重新选址")
 		}
 	}

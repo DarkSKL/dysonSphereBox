@@ -57,6 +57,6 @@ func settledRepairRejection(r Result) bool {
 	}
 	return slices.ContainsFunc(r.External, func(e External) bool { return e.Kind == "resource-shortfall" }) ||
 		slices.ContainsFunc(r.Warnings, func(w string) bool {
-			return strings.Contains(w, "固定选址格网最多允许") || strings.Contains(w, "允许的电源缺少燃料或戴森球供给")
+			return strings.Contains(w, autoPowerUnavailable) || strings.Contains(w, "固定选址格网最多允许") || strings.Contains(w, "允许的电源缺少燃料或戴森球供给")
 		})
 }

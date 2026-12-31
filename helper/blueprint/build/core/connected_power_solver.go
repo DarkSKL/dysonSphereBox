@@ -6,6 +6,7 @@ package build
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"DysonSphereBox/helper/blueprint"
@@ -37,11 +38,13 @@ type connectedPowerChoice struct {
 
 // connectedPowerSolver 职责：协调空间索引、共享覆盖、前向检查与有限回溯；使用：一次独立候选；边界：搜索成功前不向 builder 添加实体，失败或预算耗尽不留下部分电塔。
 type connectedPowerSolver struct {
-	index         *connectedPowerIndex
-	domains       []connectedPowerDomain
-	choices       []connectedPowerChoice
-	choiceCells   map[[2]int][]int
-	conflictCells worldSpatialIndex
+	index           *connectedPowerIndex
+	domains         []connectedPowerDomain
+	choices         []*connectedPowerChoice
+	choicePage      []connectedPowerChoice
+	conflictScratch []int
+	choiceCells     map[[2]int][]int
+	conflictCells   worldPointSpatialIndex
 	// 塔盒相对塔心的逐轴范围。附近另一根塔的中心必须落在间距范围或建造盒相交的范围内。
 	minBoxOffset, maxBoxOffset placement.Vector
 	minimumSpacing             float64
@@ -56,7 +59,8 @@ type connectedPowerSolver struct {
 	backtracks                 int
 }
 
-const connectedPowerConflictCellSize = 4.0
+// connectedPowerConflictCellSize 职责：细分密集半格塔位的世界坐标桶；使用：塔心登记和互斥查询；边界：只改变宽相位，仍按真实三维塔距和盒范围扩展查询。
+const connectedPowerConflictCellSize = 2.0
 
 // solveConnectedPower 职责：建立完整有限合法域并提交通过前向约束的共享塔组；使用：全局紧凑候选；边界：已有塔可覆盖的消费者不再造塔，求解后仍用原索引逐塔复核并登记。
 func (b *builder) solveConnectedPower(index *connectedPowerIndex, consumers []connectedPowerConsumer, offsets []vector) error {
@@ -95,6 +99,18 @@ func (b *builder) solveConnectedPower(index *connectedPowerIndex, consumers []co
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "connected-global-power-constraints", Status: "passed", Message: fmt.Sprintf("%d个独立耗电中心在%d个静态合法塔位中联合选择%d根感应塔；%d次前向拒绝、%d次回溯，保持三维覆盖、原电塔间距和全局净空，最终球面规则另行完整审计", len(solver.domains), len(solver.choices), len(solver.selected), solver.forwardRejects, solver.backtracks)})
 	}
 	return nil
+}
+
+// addChoice 分页保留已登记的实体和盒。扩容只搬动目录，编号与枚举顺序不变。
+func (solver *connectedPowerSolver) addChoice(choice connectedPowerChoice) {
+	if len(solver.choicePage) == 0 {
+		// 少量候选从小页开始。大域按页增长，避免按耗电中心与采样格的乘积预留。
+		solver.choicePage = make([]connectedPowerChoice, min(128, max(16, len(solver.choices))))
+	}
+	slot := &solver.choicePage[0]
+	*slot = choice
+	solver.choicePage = solver.choicePage[1:]
+	solver.choices = append(solver.choices, slot)
 }
 
 // newConnectedPowerSolver 职责：以固定几何一次性枚举有限合法域并合并相同耗电中心；使用：搜索前；边界：不截断稀少消费者的合法塔位，不在动态试探中污染静态拒绝缓存。
@@ -155,13 +171,13 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 						solver.maxBoxOffset[axis] = max(solver.maxBoxOffset[axis], high[axis]-world[axis])
 					}
 				}
-				solver.choices = append(solver.choices, connectedPowerChoice{point: point, world: world, boxes: boxes, low: low, high: high})
+				solver.addChoice(connectedPowerChoice{point: point, world: world, boxes: boxes, low: low, high: high})
 				key := connectedPowerCell(world[0], world[2])
 				solver.choiceCells[key] = append(solver.choiceCells[key], number)
 				solver.conflictCells.addPoint(vector{world[0], world[1], world[2]}, connectedPowerConflictCellSize, number)
 			}
 			// 两套格网可能重合；正式共享域沿用这里逐个追加得到的容量。
-			if choice := &solver.choices[number]; !choice.sampled {
+			if choice := solver.choices[number]; !choice.sampled {
 				choice.sampled = true
 				domain.values = append(domain.values, number)
 			}
@@ -209,6 +225,8 @@ func newConnectedPowerSolver(index *connectedPowerIndex, consumers []connectedPo
 	if err := solver.shareGroundChoices(); err != nil {
 		return nil, err
 	}
+	// 共享域已定型，搜索仅使用冲突桶和已登记的候选。
+	solver.choiceCells, solver.choicePage = nil, nil
 	for _, domain := range solver.domains {
 		if domain.remaining == 0 {
 			consumer := domain.consumer
@@ -255,27 +273,33 @@ func (solver *connectedPowerSolver) prepare(number int) error {
 	if solver.choices[number].prepared {
 		return nil
 	}
-	choice := &solver.choices[number]
+	choice := solver.choices[number]
 	var low, high placement.Vector
 	for axis, center := range choice.world {
 		low[axis] = min(center-solver.minimumSpacing, choice.low[axis]-solver.maxBoxOffset[axis]-1e-6)
 		high[axis] = max(center+solver.minimumSpacing, choice.high[axis]-solver.minBoxOffset[axis]+1e-6)
 	}
+	// 复用枚举缓冲，按实际长度封存每个候选。回溯期间仍需读取此前所有互斥表。
+	conflicts := solver.conflictScratch[:0]
 	solver.conflictCells.any(worldSpatialBounds(low, high, connectedPowerConflictCellSize), func(other int) bool {
 		if solver.choicesConflict(number, other) {
-			choice.conflicts = append(choice.conflicts, other)
+			conflicts = append(conflicts, other)
 		}
 		return false
 	})
+	solver.conflictScratch = conflicts[:0]
+	choice.conflicts = slices.Clone(conflicts)
 	choice.prepared = true
 	return solver.index.builder.checkGeneration("直连约束局部互斥登记")
 }
 
 // choicesConflict 职责：按原电塔间距及预排盒判断两个塔位能否共同选中；使用：互斥图局部窄相位；边界：地面塔不降低三维距离阈值，预排净空仍作用于真实盒。
 func (solver *connectedPowerSolver) choicesConflict(first, second int) bool {
-	left, right := &solver.choices[first], &solver.choices[second]
-	delta := left.world.Sub(right.world)
-	if delta.Dot(delta) < solver.minimumSpacing*solver.minimumSpacing {
+	left, right := solver.choices[first], solver.choices[second]
+	dx := left.world[0] - right.world[0]
+	dy := left.world[1] - right.world[1]
+	dz := left.world[2] - right.world[2]
+	if dx*dx+dy*dy+dz*dz < solver.minimumSpacing*solver.minimumSpacing {
 		return true
 	}
 	for axis := 0; axis < 3; axis++ {
@@ -341,7 +365,7 @@ func (solver *connectedPowerSolver) apply(number, direction int) {
 		solver.domains[domain].covered += direction
 	}
 	for _, conflict := range solver.choices[number].conflicts {
-		choice := &solver.choices[conflict]
+		choice := solver.choices[conflict]
 		previous := choice.blocked
 		choice.blocked += direction
 		if previous == 0 || choice.blocked == 0 {

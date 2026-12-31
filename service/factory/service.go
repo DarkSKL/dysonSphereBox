@@ -105,7 +105,11 @@ func (s *Service) Encode(req contract.EncodeRequest) contract.EncodeResponse {
 	if req.Envelope != nil {
 		envelope = *req.Envelope
 	}
-	data, err := blueprint.Encode(req.Document, envelope)
+	return s.encodeResponse(blueprint.Encode(req.Document, envelope))
+}
+
+// encodeResponse 职责：统一已核验蓝图的分片与错误处理。使用：编码和信封改名共用。边界：分片失败不返回半成品，不重新编码。
+func (s *Service) encodeResponse(data blueprint.EncodeResult, err error) contract.EncodeResponse {
 	if err != nil {
 		return contract.EncodeResponse{Status: factoryHelper.Status(err)}
 	}
@@ -118,6 +122,34 @@ func (s *Service) Encode(req contract.EncodeRequest) contract.EncodeResponse {
 		data.Blueprint = ""
 	}
 	return contract.EncodeResponse{Status: factoryHelper.Status(nil), Data: &data}
+}
+
+// RenameBlueprint 职责：只改已核验信封的标题和校验值。使用：量化工作区导出前改名。
+// 边界：同名仍严格校验但不回传副本，保留旧建筑文本的长度写法、压缩数据及未知信封字段。
+func (s *Service) RenameBlueprint(text, name string) contract.EncodeResponse {
+	doc, envelope, err := blueprint.ReadVerifiedEnvelope(text)
+	if err != nil {
+		systemHelper.RecordFailure("factory", "blueprint", "decode", "蓝图解码失败", err, map[string]interface{}{"length": len(text)})
+		return contract.EncodeResponse{Status: factoryHelper.Status(err)}
+	}
+	if doc.Name == name {
+		return contract.EncodeResponse{Status: factoryHelper.Status(nil)}
+	}
+	return s.encodeResponse(envelope.Rewrite(name, doc.Description))
+}
+
+// PrepareBlueprintPreview 职责：按整图版本和逐建筑布局适配预览库。使用：所有信封预览前严格校验，成功且无 Data 表示沿用原串。
+// 边界：只在本次独立解码的副本上转换，不改导入、改名或导出使用的原图。
+func (s *Service) PrepareBlueprintPreview(text string) contract.EncodeResponse {
+	decoded := s.Decode(contract.DecodeRequest{Blueprint: text})
+	if decoded.Data == nil {
+		return contract.EncodeResponse{Status: decoded.Status}
+	}
+	changed, err := decoded.Data.AdaptPreviewLayout()
+	if err != nil || !changed {
+		return contract.EncodeResponse{Status: factoryHelper.Status(err)}
+	}
+	return s.Encode(contract.EncodeRequest{Document: *decoded.Data})
 }
 
 // Generate 职责：复核方案后取消旧生成并串行接替、自检；使用：生成按钮；边界：只接受可信方案，被替代任务不返回成功结果。

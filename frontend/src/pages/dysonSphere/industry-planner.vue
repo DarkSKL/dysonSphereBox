@@ -3,6 +3,7 @@ import {computed, h, nextTick, reactive, ref, useId, watch} from 'vue'
 import type {CascaderOption, SelectOption} from 'naive-ui'
 import {ChevronDown, ClipboardList, Crosshair, FolderOpen, GitFork, Info, Orbit, Plus, X} from '@lucide/vue'
 import {industryplan} from '../../../wailsjs/go/models'
+import {delivered, demand} from '../../utils/industry-quantities'
 import {useIndustryPlanner} from '../../composables/dysonSphere/useIndustryPlanner'
 import PlanResult from '../../components/dysonSphere/industry/plan-result.vue'
 import StarMap from '../../components/dysonSphere/industry/star-map.vue'
@@ -78,7 +79,7 @@ const addSphere=()=>{
 const preferences=[{label:'建造简单',value:'construction'},{label:'减少运输',value:'logistics'},{label:'减少能耗',value:'energy'},{label:'减少游戏负载',value:'game-load'}]
 const foundations=[{label:'不铺地基',value:'none'},{label:'仅施工区域',value:'construction'},{label:'整星陆地区域',value:'planet'}]
 const levels=[1,2,3,4].map(value=>({value,label:'Mk.'+['I','II','III','IV'][value-1]}))
-const phases:Record<string,string>={quant:'计算物料平衡',resources:'调查矿源',assign:'安排星球分工',blueprint:'生成并核验蓝图',repair:'调整局部布局',verified:'本轮核验通过',consolidate:'优化同目标施工分工','develop-resources':'接入全星资源与仓储塔',packaging:'整理规划报告'}
+const phases:Record<string,string>={quant:'计算物料平衡',resources:'调查矿源',assign:'安排星球分工',blueprint:'生成并核验蓝图',repair:'调整局部布局',verified:'本轮核验通过',consolidate:'优化同目标施工分工',packaging:'整理规划报告'}
 const sources:Record<string,string>={saved:'存档记录',generated:'已核对资源',candidate:'待精算矿点',unknown:'资料不足'}
 const number=(v:number)=>v.toLocaleString('zh-CN',{maximumFractionDigits:2})
 // =============== 存档选项 ===============
@@ -113,7 +114,6 @@ const estimateLabel = computed(() => {
   if (!task?.estimate) {
     if (phase === 'blueprint') return '正在核验本批施工，暂不估时'
     if (phase === 'consolidate') return '正在尝试减少施工星球，暂不估时'
-    if (phase === 'develop-resources') return '正在核对额外矿机和仓储塔，暂不估时'
     if (phase === 'repair') return '正在重排工地，暂不估时'
     if (phase === 'verified' || phase === 'packaging') return '正在整理本轮核验结果'
     return '正在按目标估算时间…'
@@ -186,7 +186,7 @@ const phaseLabel = computed(() => {
           <template v-if="w.form.processByproducts">
             <label>辅料来源<n-select v-model:value="w.form.byproductMaterialSource" size="small"
               :options="[{label:'只用剩余物料',value:'leftovers'},{label:'允许产线补齐辅料',value:'supplement'}]" aria-label="副产物加工辅料来源" /></label>
-            <p v-if="w.byproductPreview?.leftovers.length" class="hint">主单净余料：{{w.byproductPreview.leftovers.map(row => w.itemName(row.itemId) + ' ' + number(row.ratePerMinute) + '/min').join('、')}}</p>
+            <p v-if="w.byproductPreview?.leftovers.length" class="hint">主单净余料：{{w.byproductPreview.leftovers.map(row => w.itemName(row.itemId) + ' ' + delivered(row.ratePerMinute) + '/min').join('、')}}</p>
             <n-select v-model:value="w.form.byproductProductIds" size="small" class="min-w-0" multiple filterable clearable
               :options="w.byproductProductOptions" :filter="filterByproductProduct" :render-label="renderTargetItem"
               :loading="w.byproductPreviewLoading" :disabled="!w.byproductProductOptions.length"
@@ -216,7 +216,7 @@ const phaseLabel = computed(() => {
           </label>
           <label>优化偏好<n-select size="small" v-model:value="w.form.preference" :options="preferences"/></label>
           <n-checkbox v-model:checked="w.form.developFully">充分开发规划星球</n-checkbox>
-          <p v-if="w.form.developFully" class="hint">优先满足订单，再尝试合并工地。{{w.form.mining?'额外采集的资源存入本星独立物流塔，满仓停采。':'当前未启用采矿，只合并工地。'}}</p>
+          <p v-if="w.form.developFully" class="hint">在保证交付量的前提下，{{w.form.mining?'尽量利用已选星球上的产线原料和空地，减少施工星球。':'利用已选星球的空地合并工厂。'}}</p>
         </section>
         <section class="control-section">
           <div class="section-title"><h2>能源</h2><n-checkbox v-model:checked="w.form.power">配套供电</n-checkbox></div>
@@ -256,7 +256,7 @@ const phaseLabel = computed(() => {
             <label v-if="w.form.technologyMode==='custom'">采矿科技倍率<n-input-number size="small" v-model:value="w.form.miningSpeed" :min=".1" :step=".1"/></label>
             <label v-if="w.form.facility===2316">大矿机工作倍率<n-input-number size="small" v-model:value="w.form.minerSpeed" :min="1" :max="3" :step=".1"/></label>
             <n-checkbox v-model:checked="w.form.maximizeMining">最大化矿机产出</n-checkbox>
-            <p v-if="w.form.maximizeMining" class="hint">普通矿机可共采，大型矿机可接多条带。{{w.form.developFully?'同时尝试开发其他矿堆。':'只扩采订单已用的矿堆。'}}</p>
+            <p v-if="w.form.maximizeMining" class="hint">只扩采产线已用的固体矿堆。小型矿机可共采，大型矿机可接多条传送带。</p>
           </template>
           <p v-else class="hint">矿石、原油和液体需由玩家供应。</p>
           <label>地基<n-select size="small" v-model:value="w.form.foundation" :options="foundations"/></label>
@@ -274,7 +274,7 @@ const phaseLabel = computed(() => {
           <n-checkbox v-model:checked="w.form.logistics">规划星际运输</n-checkbox>
           <template v-if="w.form.logistics">
             <template v-if="w.form.technologyMode==='custom'">
-              <label>单船载货 · 件<n-input-number size="small" v-model:value="w.form.cargo" :min="1"/></label>
+              <label>单船载货 · 件<n-input-number size="small" v-model:value="w.form.cargo" :min="1" :step="1" :precision="0"/></label>
               <label>巡航速度 · 米/秒<n-input-number size="small" v-model:value="w.form.cruise" :min="1"/></label>
               <n-checkbox v-model:checked="w.form.warpEnabled">启用曲速航行</n-checkbox>
               <label v-if="w.form.warpEnabled">曲速 · 米/秒<n-input-number size="small" v-model:value="w.form.warp" :min="1"/></label>
@@ -350,7 +350,7 @@ const phaseLabel = computed(() => {
                   <n-checkbox v-if="systemOpen" v-model:checked="orbitEnabled" size="small">公转动画</n-checkbox>
                   <template v-if="w.currentResources">
                     <p class="inspector-meta">{{w.currentResources.gas?'气态巨星':'固态星球'}} · {{sources[w.currentResources.source]??'资料待确认'}}</p>
-                    <div v-if="selectedPlan" class="planet-summary"><strong>{{selectedPlan.modules}} 个制造模块</strong><span>{{number(selectedPlan.buildings)}} 座建筑</span><span>{{number(selectedPlan.power?.powerMw??selectedPlan.powerMw)}} MW</span><n-button v-if="w.report?.exportable && selectedPlan.file" size="small" type="primary" secondary @click="w.showPlacement(selectedPlan.id)">施工定位</n-button><n-button v-for="(s,i) in selectedPlan.sheets" :key="s.id" size="small" @click="w.showPreview(s.id)">预览施工图 {{i+1}}</n-button></div>
+                    <div v-if="selectedPlan" class="planet-summary"><strong>{{selectedPlan.modules}} 个制造模块</strong><span>{{demand(selectedPlan.buildings)}} 座建筑</span><span>{{number(selectedPlan.power?.powerMw??selectedPlan.powerMw)}} MW</span><n-button v-if="w.report?.exportable && selectedPlan.file" size="small" type="primary" secondary @click="w.showPlacement(selectedPlan.id)">施工定位</n-button><n-button v-for="(s,i) in selectedPlan.sheets" :key="s.id" size="small" @click="w.showPreview(s.id)">预览施工图 {{i+1}}</n-button></div>
                     <details><summary>星球资源 <span class="inspector-count">{{w.currentResources.resources.length}} 种</span></summary><ul><li v-for="res in w.currentResources.resources" :key="res.itemId"><span>{{w.itemName(res.itemId)}}</span><span v-if="res.availableCount!=null">{{number(res.availableCount)}} 处可用</span><span v-else-if="res.count!=null">{{number(res.count)}} 处</span><span v-else>待调查</span></li></ul><n-button v-if="w.currentResources.source==='candidate'" size="tiny" :disabled="w.running" :loading="w.inspecting" @click="w.inspectResources">调查这颗星球</n-button></details>
                     <details v-if="!w.currentResources.gas && w.form.power" :inert="editingLocked"><summary>这颗星球的电源</summary><EnergyChoice v-if="selectedEnergy>=0" v-model="w.energy.overrides[selectedEnergy]!.choice" :sites="w.sites" :item-name="w.itemName"/><n-button v-else size="small" @click="w.overrideEnergy(w.currentResources.id)">单独指定</n-button><n-button v-if="selectedEnergy>=0" size="tiny" quaternary @click="w.energy.overrides.splice(selectedEnergy,1)">恢复默认策略</n-button></details>
                   </template>

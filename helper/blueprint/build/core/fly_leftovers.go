@@ -136,7 +136,7 @@ func (b *builder) prepareFlyLeftovers(ctx context.Context, mode int) (err error)
 	}
 	for _, zone := range newZones {
 		nextX, nextY, columnWidth = zoneX, 0, 0
-		packing := &packingIndex{cells: map[[3]int][]int{}}
+		packing := &packingIndex{}
 		for _, block := range rebuilt {
 			if block.begin < zone.begin || block.end > zone.end {
 				continue

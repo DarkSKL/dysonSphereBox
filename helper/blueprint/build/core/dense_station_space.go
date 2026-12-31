@@ -62,7 +62,7 @@ func (b *builder) placeDenseStationField(ctx context.Context, rows []*denseStati
 			return &blueprint.Error{Code: "GEN_E_DENSITY_LAYOUT", Message: "密铺塔空间规划缺少真实机器行及实体，无法判定必要朝向"}
 		}
 	}
-	packing := &packingIndex{dense: true, cells: map[[3]int][]int{}}
+	packing := &packingIndex{dense: true}
 	pitch := math.Ceil(math.Sqrt(float64(surfaceStationDistanceLimit(int16(config.StationID), int16(config.StationID))))/planarGridLength) + 1
 	if strategy.Staggered {
 		for _, row := range rows {

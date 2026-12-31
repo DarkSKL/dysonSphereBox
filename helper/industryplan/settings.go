@@ -1,5 +1,8 @@
 package industryplan
 
+// 文件职责：归一化跨星球规划设置并计算资源开采能力。使用：规划与施工共用有效科技。
+// 边界：只处理输入和能力估算，实际矿点、货槽和运力仍需逐星核验。
+
 import (
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
@@ -10,12 +13,43 @@ import (
 // MaxOrdinaryMinersPerVein 是原版矿点可登记的不同矿机数；实际覆盖、落位和出带由蓝图逐台核实。
 const MaxOrdinaryMinersPerVein = 4
 
+// defaultStorageMinutes 职责：统一余料仓储的缺省分钟数。使用：分工和交付复核。边界：只替代未填写的时长。
+const defaultStorageMinutes = 60
+
 // enabled 职责：读取可缺省的开关；使用：规划选项；边界：显式 false 始终生效。
 func enabled(value *bool, fallback bool) bool {
 	if value == nil {
 		return fallback
 	}
 	return *value
+}
+
+// NormalizeVesselCargo 职责：统一单船基础件数和科技倍率折算出的有效载量。
+// 使用：工作区套用存档科技后和独立规划入口均对本次请求副本调用，避免验收或备货重新乘出小数。
+// 边界：零值沿用旧请求的默认参数。自行运输不校验整船件数，乘积本就精确时保留原始倍率。
+func (req *Request) NormalizeVesselCargo() error {
+	s := &req.Logistics
+	if s.CargoPerVessel == 0 {
+		s.CargoPerVessel = 200
+	}
+	if s.CargoMultiplier == 0 {
+		s.CargoMultiplier = 1
+	}
+	if !(s.CargoPerVessel > 0 && s.CargoMultiplier > 0 && finite(s.CargoPerVessel) && finite(s.CargoMultiplier)) {
+		return fmt.Errorf("单船载货量和倍率必须为有限正数")
+	}
+	if !enabled(req.EnableLogistics, true) {
+		return nil
+	}
+	raw := s.CargoPerVessel * s.CargoMultiplier
+	cargo, ok := transport.WholeVesselCargo(raw)
+	if !ok {
+		return fmt.Errorf("折算倍率后，每艘船的载货件数必须是正整数")
+	}
+	if cargo != raw {
+		s.CargoPerVessel, s.CargoMultiplier = cargo, 1
+	}
+	return nil
 }
 
 // normalize 职责：补齐可调的设计估值并拒绝非法设置；使用：Plan；边界：不修改输入引用。
@@ -35,11 +69,14 @@ func normalize(req Request) (Request, transport.VesselProfile, error) {
 		req.Dyson.Mode = "unconfigured"
 	}
 	settings := &req.Logistics
+	if err := req.NormalizeVesselCargo(); err != nil {
+		return req, transport.VesselProfile{}, err
+	}
 	defaults := map[*float64]float64{
-		&settings.CargoPerVessel: 200, &settings.CruiseSpeed: 300,
-		&settings.WarpSpeed: 1000000, &settings.WarpDistance: 120000,
+		&settings.CruiseSpeed: 300,
+		&settings.WarpSpeed:   1000000, &settings.WarpDistance: 120000,
 		&settings.TurnaroundSeconds: 10, &settings.SpeedMultiplier: 1,
-		&settings.CargoMultiplier: 1, &req.StorageMinutes: 60,
+		&req.StorageMinutes: defaultStorageMinutes,
 	}
 	mining := &req.Mining
 	if mining.FacilityID == 0 {

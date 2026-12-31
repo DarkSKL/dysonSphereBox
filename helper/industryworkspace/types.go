@@ -153,16 +153,15 @@ type ExistingSlot struct {
 
 // MinePlacement 保存最终矿机与所覆盖矿点之间的关系，位置以度数显示。
 type MinePlacement struct {
-	PositionText   string  `json:"positionText"` // 原版小地图使用的度分坐标。
-	ItemID         int     `json:"itemId"`
-	FacilityID     int     `json:"facilityId"`
-	BuildingIndex  int     `json:"buildingIndex"`
-	Longitude      float64 `json:"longitude"`
-	Latitude       float64 `json:"latitude"`
-	VeinIDs        []int64 `json:"veinIds"`
-	CoveredItems   *int64  `json:"coveredItems,omitempty"`
-	RatePerMinute  float64 `json:"ratePerMinute"`
-	ReserveStorage int     `json:"reserveStorage,omitempty"` // 非零表示出带接入本星独立仓储，单位为件。
+	PositionText  string  `json:"positionText"` // 原版小地图使用的度分坐标。
+	ItemID        int     `json:"itemId"`
+	FacilityID    int     `json:"facilityId"`
+	BuildingIndex int     `json:"buildingIndex"`
+	Longitude     float64 `json:"longitude"`
+	Latitude      float64 `json:"latitude"`
+	VeinIDs       []int64 `json:"veinIds"`
+	CoveredItems  *int64  `json:"coveredItems,omitempty"`
+	RatePerMinute float64 `json:"ratePerMinute"`
 }
 
 // ItemCount 是建筑材料或单物品物流库存容量的计数。
@@ -215,6 +214,12 @@ type Report struct {
 
 // Bundle 由一次获选的全局方案构成，发布后作为不可变快照供预览、导出使用。
 type Bundle struct {
+	// startup 保存逐星分图核验后的充电参数，供两种导出共用。
+	startup map[int64]stationStartup
+	// freight 在施工分图冻结时核对逐塔航线，仅用于离线施工清单，不经 Wails 传送。
+	freight *freightManifest
+	// localFreight 只保留已选逐星实装的配送量，用于分享包独立核算。无需持有工地实体。
+	localFreight map[int64][]quant.ItemRate
 	// snapshot 仅供已获选星球按需读取地标，随当前任务释放，不写入归档。
 	snapshot *saveanalysis.Snapshot
 	Report   Report

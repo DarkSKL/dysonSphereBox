@@ -113,6 +113,10 @@ type enemyCollider struct {
 
 // sameSavedObstacle 比较实物占位值，允许相同敌方几何在任务内复用采集前缀。
 func sameSavedObstacle(a, b Obstacle) bool {
+	if a.beltEnd != b.beltEnd && (a.beltEnd == nil || b.beltEnd == nil || *a.beltEnd != *b.beltEnd) {
+		return false
+	}
+	a.beltEnd, b.beltEnd = nil, nil
 	boxA, boxB := a.enemyBox, b.enemyBox
 	a.enemyBox, b.enemyBox = nil, nil
 	return a == b && (boxA == nil && boxB == nil || boxA != nil && boxB != nil && *boxA == *boxB)

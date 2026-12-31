@@ -13,6 +13,32 @@ type expansionFactoryOrder struct {
 	failed   int64
 }
 
+// retryUnchangedFactories 职责：限时合并矿站时先试原制造工区的模板。
+// 使用：仅对未换块、允许迁移且原本要重建的工地恢复初排提示。边界：只改变试摆顺序，
+// 不复用旧供电、运输或端口结论。快试及后备共享原时窗，不重复累计已摆设备。
+func retryUnchangedFactories(validate Validator, prior map[int64]PlanetPlan) Validator {
+	return func(ctx context.Context, site PlanetPlan) (PlanetActual, error) {
+		if !site.CanRelocate || site.SinglePlanet || site.CenterRegionsOnly || site.RetryFactoryTemplates ||
+			site.DeferFactoryFallback || !sameFactoryBlocks(prior[site.PlanetID], site) {
+			return validate(ctx, site)
+		}
+		if err := ctx.Err(); err != nil {
+			return PlanetActual{}, err
+		}
+		quick := site
+		quick.DeferFactoryFallback = true
+		// 分批核验器在成功时会补齐本星工作量，失败时由原搜索照常报告实际进度。
+		actual, err := validate(context.WithValue(ctx, placedMachinesKey{}, func(int) {}), quick)
+		if ctx.Err() != nil {
+			return PlanetActual{}, ctx.Err()
+		}
+		if err == nil && verifyPorts(site, actual) == nil {
+			return actual, nil
+		}
+		return validate(ctx, site)
+	}
+}
+
 // checkImprovedLayout 先核对无需制造工区的实装负荷，避免整座工厂为同轮已经发现的缺口重复施工。
 func checkImprovedLayout(ctx context.Context, jobs []siteLayoutCheck, limit int, validate Validator, p Progress, progress func(Progress)) []siteLayoutCheck {
 	order, _ := ctx.Value(expansionFactoryOrderKey{}).(*expansionFactoryOrder)

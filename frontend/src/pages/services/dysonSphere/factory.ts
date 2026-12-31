@@ -1,4 +1,4 @@
-import {Decode, DescribeDataset, Encode, ExportBlueprint, ExportWorkspace, Generate, Inspect, ListDatasets, ReadBlueprintChunk, Solve} from '../../../../wailsjs/go/factory/Service'
+import {Decode, DescribeDataset, Encode, ExportBlueprint, ExportWorkspace, Generate, Inspect, ListDatasets, PrepareBlueprintPreview, ReadBlueprintChunk, RenameBlueprint, Solve} from '../../../../wailsjs/go/factory/Service'
 import {blueprint, build, factorycontract, quant} from '../../../../wailsjs/go/models'
 import type {FactoryGenerationProgress} from '../../../types/factory-progress'
 import {observeFactoryGeneration} from './factory-progress'
@@ -76,11 +76,24 @@ export const encodeFactoryBlueprint = async (document: blueprint.Document): Prom
   const result = unwrap(await Encode(new factorycontract.EncodeRequest({document, envelope: document.envelopeVersion, recompute: true})))
   return readGenerated(result)
 }
+
+// 预览和改名未发生变化时，服务只确认原串校验成功，省去大图回传。
+const readBlueprintChange = async (code: string, result: factorycontract.EncodeResponse): Promise<string> => {
+  if (result.code === 'OK' && result.data == null) return code
+  return readGenerated(unwrap(result))
+}
+
+// 两种信封都可能混用多代建筑记录。只取预览副本，工作区始终保留导入的原串，空场景无需请求。
+export const prepareBlueprintPreview = async (code: string): Promise<string> => {
+  if (!code.trimStart().startsWith('BLUEPRINT:')) return code
+  ready()
+  return readBlueprintChange(code, await PrepareBlueprintPreview(code))
+}
+
+// 只传原串和新标题，建筑记录留在 Go 端，保留坐标和倾角的原始浮点位。
 export const renameFactoryBlueprint = async (code: string, name: string): Promise<string> => {
-  const document = await decodeFactoryBlueprint(code)
-  if (document.name === name) return code
-  document.name = name
-  return encodeFactoryBlueprint(document)
+  ready()
+  return readBlueprintChange(code, await RenameBlueprint(code, name))
 }
 export const exportFactoryBlueprint = async (name: string, code: string): Promise<string> => { ready(); return ExportBlueprint(name, code) }
 export const exportFactoryWorkspace = async (request: factorycontract.WorkspaceRequest): Promise<string> => { ready(); return ExportWorkspace(request) }

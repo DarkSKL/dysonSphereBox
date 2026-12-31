@@ -26,7 +26,8 @@ func (t *toolset) PrepareRefinement(ctx context.Context, s *workflow.StepContext
 	if err != nil {
 		return err
 	}
-	if _, err = workflow.Read(s, t.keys.verified); err != nil {
+	verified, err := workflow.Read(s, t.keys.verified)
+	if err != nil {
 		return err
 	}
 	if choice.Family != "station" {
@@ -38,7 +39,12 @@ func (t *toolset) PrepareRefinement(ctx context.Context, s *workflow.StepContext
 		if err != nil {
 			return domainFailure(ctx, s, err)
 		}
-		specs = append(specs, spec)
+		if !core.StationPairOnly(verified) {
+			specs = append(specs, spec)
+		}
+		if pair, ok := core.StationPairRefinement(verified, choice.Station); ok {
+			specs = append(specs, pair)
+		}
 	}
 	return workflow.Stage(s, t.keys.refinement, specs)
 }
@@ -112,6 +118,13 @@ func (r *runtime) refinementComparison(a, b *workflow.FrozenSnapshot) (int, erro
 	m, err := core.StationCandidateTowerCount(second.Geometry())
 	if err != nil {
 		return 0, err
+	}
+	choice, err := workflow.SnapshotRead(a, r.keys.choice, "")
+	if err != nil {
+		return 0, err
+	}
+	if choice.Station.PairInput != 0 && !core.StationPairImproves(first, second) {
+		return 0, nil
 	}
 	if core.BetterStationRefinement(n, first.Metrics(), m, second.Metrics()) {
 		return -1, nil

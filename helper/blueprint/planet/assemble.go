@@ -17,11 +17,16 @@ type band struct{ low, high, segments int }
 
 // Build 职责：生成一份原版整星蓝图；使用：已经落位的生产与物流对象；边界：任何必需校验失败则不返回蓝图。
 func Build(ctx context.Context, request Request) (Result, error) {
-	return buildPlanet(ctx, request, false)
+	return assemblePlanet(ctx, request, false, true)
 }
 
 // buildPlanet 接受同一栈已完整检查过的制造落点。所有正式整星导出仍从 Build 进入并重验占地。
 func buildPlanet(ctx context.Context, request Request, placementVerified bool) (Result, error) {
+	return assemblePlanet(ctx, request, placementVerified, false)
+}
+
+// assemblePlanet 职责：投影并编码独立建筑记录。使用：工区试看及整星发布。边界：发布必须重放最终连接池及分拣器能力，不能复用工区初检。
+func assemblePlanet(ctx context.Context, request Request, placementVerified, publish bool) (Result, error) {
 	fail := func(object Object, code, message string) (Result, error) {
 		return Result{}, &Error{PlanetID: request.PlanetID, Item: object.Item, Module: object.Module, Code: code, Message: message}
 	}
@@ -169,7 +174,7 @@ func buildPlanet(ctx context.Context, request Request, placementVerified bool) (
 		PrimaryAreaIndex: int32(primary), CursorTargetArea: int32(primary),
 		Description: fmt.Sprintf("按固定经纬度和零度朝向粘贴。经度 %.6f°，纬度 %.6f°。", math.Remainder(anchor.Longitude, 2*math.Pi)*180/math.Pi, anchor.Latitude*180/math.Pi),
 		DragBoxSize: blueprint.PointInt{X: int32(areas[primary].Width), Y: int32(high - low + 1)}}
-	if err := validateNative(ctx, doc, bands[primary].low); err != nil {
+	if err := validateNative(ctx, doc, bands[primary].low, publish); err != nil {
 		return fail(Object{}, "PLANET_GEOMETRY", err.Error())
 	}
 	count := 0
@@ -179,7 +184,7 @@ func buildPlanet(ctx context.Context, request Request, placementVerified bool) (
 			return Result{}, err
 		}
 	}
-	if err := verifySmallMinerProjection(ctx, request, doc, anchor); err != nil {
+	if err := verifySolidMinerProjection(ctx, request, doc, anchor); err != nil {
 		return Result{}, err
 	}
 	encoded, err := blueprint.Encode(doc, 1)

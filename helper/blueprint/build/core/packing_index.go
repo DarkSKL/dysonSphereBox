@@ -17,11 +17,8 @@ func (packing *packingIndex) addShape(shape packingShape) {
 		packing.addDenseShape(&shape, index)
 		return
 	}
-	if packing.cells == nil {
-		packing.cells = make(map[[3]int][]int)
-	}
 	packingShapeCells(shape, func(cell [3]int) bool {
-		packing.cells[cell] = append(packing.cells[cell], index)
+		packing.cells.addCell(cell, index)
 		return true
 	})
 }
@@ -38,7 +35,7 @@ type packingIndex struct {
 	// dense 职责：使用同次密铺带间规则及节点净距；使用：全场密铺索引；边界：普通轮廓检查不改变。
 	dense  bool
 	shapes []packingShape
-	cells  map[[3]int][]int
+	cells  worldSpatialBuckets
 	high   vector
 	ready  bool
 	// query 职责：复用所有宽相位共用的查询代次规则；使用：本候选串行查询；边界：不跨候选或协程共享。
@@ -97,7 +94,7 @@ func (packing *packingIndex) fits(ctx context.Context, contour packingContour, d
 func (packing *packingIndex) ordinaryShapeFits(shape *packingShape) bool {
 	r := worldSpatialBounds(shape.low, shape.high, 4)
 	if r.low == r.high {
-		for _, index := range packing.cells[r.low] {
+		for _, index := range packing.cells.at(r.low) {
 			if packingShapesConflict(shape, &packing.shapes[index]) {
 				packing.ordinaryBlocker = index + 1
 				return false
@@ -109,7 +106,7 @@ func (packing *packingIndex) ordinaryShapeFits(shape *packingShape) bool {
 	for x := r.low[0]; x <= r.high[0]; x++ {
 		for y := r.low[1]; y <= r.high[1]; y++ {
 			for z := r.low[2]; z <= r.high[2]; z++ {
-				for _, index := range packing.cells[[3]int{x, y, z}] {
+				for _, index := range packing.cells.at([3]int{x, y, z}) {
 					if !packing.query.seen(index) && packingShapesConflict(shape, &packing.shapes[index]) {
 						packing.ordinaryBlocker = index + 1
 						return false

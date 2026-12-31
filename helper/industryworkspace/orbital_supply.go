@@ -66,13 +66,13 @@ func (b *Bundle) annotateOrbitalSupply(world industryplan.World, sites map[int64
 // 边界：空候选只说明缺口及外供重算，不建议施工；有候选时也只核验蓝图接入口，不保证原版收货。
 func (b *Bundle) writeOrbitalSupply(out *strings.Builder, e industryplan.External, item, receiver string) {
 	if len(e.OrbitalSupply.Candidates) == 0 {
-		fmt.Fprintf(out, "\n轨道采集缺口　%s　固态收货星 %s　需 %.6g 件/分钟。当前没有可用的轨道采集候选。请改用其他方式持续供货，并将该物料加入「持续外供物品」后重新规划。", item, receiver, e.RatePerMinute)
+		fmt.Fprintf(out, "\n轨道采集缺口　%s　固态收货星 %s　需 %s 件/分钟。当前没有可用的轨道采集候选。请改用其他方式持续供货，并将该物料加入「持续外供物品」后重新规划。", item, receiver, industryplan.DemandText(e.RatePerMinute))
 		return
 	}
 	if e.Kind == "declared-input" {
-		fmt.Fprintf(out, "\n持续外供　%s　固态收货星 %s　需 %.6g 件/分钟。可尝试手动轨道采集，也可用其他持续供货方式。\n", item, receiver, e.RatePerMinute)
+		fmt.Fprintf(out, "\n持续外供　%s　固态收货星 %s　需 %s 件/分钟。可尝试手动轨道采集，也可用其他持续供货方式。\n", item, receiver, industryplan.DemandText(e.RatePerMinute))
 	} else {
-		fmt.Fprintf(out, "\n手动轨道采集　%s　固态收货星 %s　需 %.6g 件/分钟。当前规划无法自动生成采集施工图。\n", item, receiver, e.RatePerMinute)
+		fmt.Fprintf(out, "\n手动轨道采集　%s　固态收货星 %s　需 %s 件/分钟。当前规划无法自动生成采集施工图。\n", item, receiver, industryplan.DemandText(e.RatePerMinute))
 	}
 	out.WriteString("  若原方案因无法自动生成采集而不能导出，将该物料加入「持续外供物品」后重新规划。\n  采集星未指定。")
 	var candidates []string

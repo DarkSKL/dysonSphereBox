@@ -151,7 +151,7 @@ func photonPrecondition(req Request, base quant.Result) (string, string) {
 		available += math.Floor((supply.AvailableMW+1e-6)/(perReceiver*20/supply.Efficiency)) * perReceiver * supply.Uptime
 	}
 	if need > available+quant.FlowTolerance(need, available) {
-		message := fmt.Sprintf("当前配方需要 %.1f 个临界光子/分钟，所选戴森球可提供 %.1f。可增加可用功率、调整配方或声明外供临界光子。", need, available)
+		message := fmt.Sprintf("当前配方需要 %g 个临界光子/分钟，所选戴森球可提供 %g。可增加可用功率、调整配方或声明外供临界光子。", need, available)
 		return "infeasible", message
 	}
 	return "", ""
@@ -252,6 +252,24 @@ func (fuel *fuelQuantifier) settleEnergy(ctx context.Context, req Request, base 
 			return Result{}
 		}
 		result := evaluate(ctx, req, base, planets, ids, buildable, profile, policy, world.RemoteRules)
+		if len(result.fuelSurvey) > 0 && world.ResolveResources != nil {
+			// 主产品的矿源充足时，燃料所需矿种可能尚未勘察。只有新增了已查星球才重算，
+			// 重新走原分工、采矿、运输及供电，不沿用失败试排中已经扣过的配额。
+			survey := quant.Result{RawInputs: result.fuelSurvey}
+			count, selected, _, err := resolveCandidateResourcesWithSelection(ctx, req, world, survey, planets, ids, len(ids), progress, policy)
+			fuel.extraInspected += count
+			if err != nil {
+				result.Status = "missing_data"
+				result.Warnings = append(result.Warnings, err.Error())
+				return result
+			}
+			if selected > 0 {
+				// 勘察改变了可行域，前一轮未选完的电厂不是一次完整的循环样本。
+				req.cyclePlants = nil
+				clear(afterTrim)
+				continue
+			}
+		}
 		if req.cyclePlants != nil {
 			req.cyclePlants.steps++
 		}
@@ -289,15 +307,15 @@ func (fuel *fuelQuantifier) settleEnergy(ctx context.Context, req Request, base 
 			state := fmt.Sprint(req.energySupply, req.settledAutoPower, req.postPowerShipping)
 			if afterTrim[state] {
 				switch {
-				case req.EnablePower && req.EnableFuel && len(req.settledAutoPower) > 0 && req.cyclePlants == nil && req.cyclePlantFloor == nil:
+				case req.EnablePower && req.EnableFuel && len(req.settledAutoPower) > 0 && req.cyclePlants == nil && req.autoPlantFloor == nil:
 					// 从第一次重复的状态开始，完整观察恰好一个循环，避免锁定前面仍在收敛的星。
 					req.cyclePlants = &fuelPlantCycle{levels: make(map[int64]fuelPlantRange)}
 					clear(afterTrim)
 				case req.cyclePlants != nil:
-					req.cyclePlantFloor = req.cyclePlants.floors()
+					req.autoPlantFloor = req.cyclePlants.floors()
 					req.cyclePlants = nil
 					clear(afterTrim)
-					if len(req.cyclePlantFloor) > 0 {
+					if len(req.autoPlantFloor) > 0 {
 						break
 					}
 					fallthrough
@@ -414,7 +432,7 @@ func (c *candidate) allocatePhotons(explicit bool) {
 			}
 		}
 		if significant(need) {
-			c.failure = fmt.Sprintf("戴森球可用功率或接收运输能力不足，仍缺 %.4g 个临界光子/分钟", need)
+			c.failure = fmt.Sprintf("戴森球可用功率或接收运输能力不足，仍缺 %g 个临界光子/分钟", need)
 			return
 		}
 	}
@@ -456,8 +474,8 @@ func (c *candidate) sourceFor(site *location, choice EnergyChoice, mw float64, c
 		perPlant := float64(device.Power.FuelUse) * 3600 * source.Factor / float64(item.HeatValue)
 		rated := unit * source.Factor
 		source.Count = int(math.Ceil(mw / rated))
-		if choice.Mode == "auto" && len(c.req.cyclePlantFloor) > 0 {
-			source.Count = max(source.Count, c.req.cyclePlantFloor[resourceSite{planetID: site.planet.ID, itemID: id}])
+		if choice.Mode == "auto" && len(c.req.autoPlantFloor) > 0 {
+			source.Count = max(source.Count, c.req.autoPlantFloor[resourceSite{planetID: site.planet.ID, itemID: id}])
 		}
 		if c.req.ConstructionInserterLevel > 0 {
 			source.Count = fuelPlantCount(catalog, mw, rated, perPlant, c.req.ConstructionInserterLevel, source.Count)
@@ -643,15 +661,27 @@ func (c *candidate) availableFuelPhotons() (available, receiverPerRate, spherePe
 }
 
 // energyScore 职责：比较完整供能链的设备、运输与能耗负担；使用：自动选择；边界：耗电不小于发电的燃料链不能用自身闭合。
-func (c *candidate) energyScore(source PowerSource, catalog *facts.Catalog, estimates *energyEstimates) (float64, map[int]float64, bool) {
+func (c *candidate) energyScore(source PowerSource, catalog *facts.Catalog, estimates *energyEstimates) (float64, map[int]float64, fuelConstraint) {
 	score := float64(source.Count)
 	reserved := map[int]float64{}
 	if source.FuelItemID == 0 || source.FuelRatePerMinute <= 0 || !c.req.EnableFuel {
-		return score, reserved, true
+		return score, reserved, fuelConstraint{}
 	}
 	estimate := c.estimateFuel(source.FuelItemID, estimates)
 	if estimate.err != nil {
-		return 0, nil, false
+		var issue *quant.Error
+		if errors.As(estimate.err, &issue) {
+			return 0, nil, fuelConstraint{reason: issue.Message}
+		}
+		return 0, nil, fuelConstraint{reason: estimate.err.Error()}
+	}
+	if len(estimate.plan.UnsupportedInputs) > 0 {
+		return 0, nil, fuelConstraint{reason: estimate.plan.UnsupportedInputs[0].Name + "的生产设施不支持生成蓝图"}
+	}
+	// 没有光子来源时先排除此燃料，避免为一条无法启动的生产链调查其它矿种。
+	if c.req.Dyson.Mode == "unconfigured" && !slices.Contains(estimate.plan.ExternalInputItemIDs, criticalPhotonID) &&
+		recipeItemRate(estimate.plan.RawInputs, criticalPhotonID) > 0 {
+		return 0, nil, fuelConstraint{reason: "制造燃料需要临界光子，尚未配置接收或外供"}
 	}
 	prior := 0.0
 	for _, supply := range c.req.energySupply {
@@ -676,7 +706,7 @@ func (c *candidate) energyScore(source PowerSource, catalog *facts.Catalog, esti
 		if raw.ItemID == criticalPhotonID {
 			available, receivers, _ := c.availableFuelPhotons()
 			if estimates.raw[raw.ItemID]+additional > available+quant.FlowTolerance(available, additional) || !finite(receivers) {
-				return 0, nil, false
+				return 0, nil, fuelConstraint{reason: "制造燃料缺少可用的临界光子", required: estimates.raw[raw.ItemID] + additional, available: available}
 			}
 			machines += receivers * raw.RatePerMinute
 		} else {
@@ -687,7 +717,7 @@ func (c *candidate) energyScore(source PowerSource, catalog *facts.Catalog, esti
 			}
 			available, miningPower, miners := capacity[0], capacity[1], capacity[2]
 			if estimates.raw[raw.ItemID]+additional > available+quant.FlowTolerance(available, additional) || !finite(miningPower) {
-				return 0, nil, false
+				return 0, nil, fuelConstraint{reason: "燃料原料不足", item: raw.ItemID, required: estimates.raw[raw.ItemID] + additional, available: available}
 			}
 			power += miningPower * raw.RatePerMinute
 			machines += miners * raw.RatePerMinute
@@ -696,13 +726,13 @@ func (c *candidate) energyScore(source PowerSource, catalog *facts.Catalog, esti
 	}
 	burden := power * source.FuelRatePerMinute / source.PowerMW
 	if !finite(burden) || burden >= 1-1e-9 {
-		return 0, nil, false
+		return 0, nil, fuelConstraint{reason: "制造和采集燃料的估算耗电不低于发电量"}
 	}
 	// 稳态闭合需要额外发电来制造燃料；1/(1-burden) 是该反馈的实际放大系数。
 	// 所有燃料使用相同的设备、MW 和带吞吐单位，不再按物品手写权重。
 	// 已声明的戴森球余量仅作为容量约束；其 MW 不能直接当作新增设备数量罚分。
 	score += source.FuelRatePerMinute * (machines + power + logistics/1800)
-	return score / (1 - burden), reserved, true
+	return score / (1 - burden), reserved, fuelConstraint{}
 }
 
 func (c *candidate) chooseEnergy(site *location, mw float64, catalog *facts.Catalog) (PowerSource, error) {
@@ -722,7 +752,7 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 	best, cost := PowerSource{}, math.Inf(1)
 	bestPhotons := math.Inf(1)
 	var bestReserved map[int]float64
-	var gridErr error
+	failures := make(powerFailures, 0, len(allowed))
 	for _, id := range allowed {
 		if id == 2206 || id == 2209 {
 			continue
@@ -730,24 +760,32 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 		choice.FacilityID, choice.FuelItemID = id, 0
 		source, err := c.sourceFor(site, choice, mw, catalog)
 		if err != nil {
+			failures.record(id, fuelConstraint{reason: err.Error()})
 			continue
 		}
 		source = c.sourceWithRetainedMargin(site, choice, mw, catalog, source)
 		source = c.sourceWithFactoryRelayoutPower(site, choice, mw, catalog, source)
 		if upper, known := PowerGridCapacityUpperBound(id); known && source.Count > upper {
-			gridErr = fmt.Errorf("星球 %d 的电源 %d 需 %d 台，固定选址格网最多允许 %d 台", site.planet.ID, id, source.Count, upper)
+			failures.record(id, fuelConstraint{reason: fmt.Sprintf("需 %d 台，固定选址格网最多允许 %d 台", source.Count, upper)})
 			continue
 		}
 		if placed, known := c.powerSiteLimits[resourceSite{planetID: site.planet.ID, itemID: id}]; known && source.Count > placed {
+			failures.record(id, fuelConstraint{reason: fmt.Sprintf("需 %d 台，试排只能放下 %d 台", source.Count, placed)})
 			continue
 		}
-		score, reserved, feasible := c.energyScore(source, catalog, estimates)
-		if !feasible {
+		score, reserved, blocked := c.energyScore(source, catalog, estimates)
+		if blocked.reason != "" {
+			failures.record(id, blocked)
 			continue
 		}
 		preferred := id == c.req.settledAutoPower[site.planet.ID]
 		photons := reserved[criticalPhotonID]
 		better := score < cost || preferred
+		// 常规分工已经证明直燃挤占紧缺原料时，先在其它可行电源间比较。
+		// 仅有直燃能满足本星供电时仍可使用，最终以整单重算的真实矿量为准。
+		if raw := c.req.conserveFuelRaw; raw > 0 && best.Count > 0 && (best.FuelItemID == raw) != (source.FuelItemID == raw) {
+			better = source.FuelItemID != raw
+		}
 		if c.req.preferLowPhotonPower && photons != bestPhotons {
 			better = photons < bestPhotons
 		}
@@ -755,7 +793,7 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 			best, cost, bestPhotons = source, score, photons
 			bestReserved = reserved
 			if preferred {
-				if !c.req.preferLowPhotonPower {
+				if !c.req.preferLowPhotonPower && (c.req.conserveFuelRaw == 0 || source.FuelItemID != c.req.conserveFuelRaw) {
 					break
 				}
 				// 光子负担相同时优先沿用已选电源，较低负担仍可替换。
@@ -764,10 +802,7 @@ func (c *candidate) chooseEnergyEstimated(site *location, mw float64, catalog *f
 		}
 	}
 	if best.Count == 0 {
-		if gridErr != nil {
-			return best, gridErr
-		}
-		return best, fmt.Errorf("允许的电源缺少燃料或戴森球供给，或燃料制造耗电不低于发电，请调整电源与供给条件")
+		return best, c.powerFailure(catalog, failures)
 	}
 	if c.req.cyclePlants != nil {
 		c.req.cyclePlants.observe(site.planet.ID, best)
@@ -948,7 +983,8 @@ func (c *candidate) planEnergy() error {
 		consume(site, source.FuelItemID, source.FuelRatePerMinute)
 		c.sphereUsed[site.planet.StarID] += source.SpherePowerMW
 		if source.FacilityID == 2205 && choice.SolarDuty < 1 {
-			count := int(math.Ceil(max(mw*choice.NightSeconds/540, mw/2.25, mw*(1-choice.SolarDuty)/choice.SolarDuty/1.5)))
+			// 实装辅助设备可能吃掉面板取整余量。储能须覆盖整份可分配功率，否则平均发电够用时仍会逐夜亏电。
+			count := solarBufferCount(max(mw, source.PowerMW), choice)
 			power.Sources = append(power.Sources, PowerSource{FacilityID: 2206, Count: count, Mode: "buffer", StoredMJ: float64(count) * 540})
 			c.result.External = append(c.result.External, External{PlanetID: id, Kind: "solar-conditions"})
 		}

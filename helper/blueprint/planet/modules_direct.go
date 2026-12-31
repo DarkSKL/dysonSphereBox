@@ -138,10 +138,10 @@ func directTemplateInput(ctx context.Context, input ProductionRequest, group []i
 	}
 	identity, err := json.Marshal(struct {
 		Rows                                      []quant.Production
-		Setting                                   build.Setting
+		Setting                                   manufacturingSettings
 		Dataset, DataVersion, GameVersion, Region string
 		Parallel                                  int
-	}{rows, input.Options.Setting, material.Dataset, material.DataVersion, material.GameVersion, region.Value, parallel})
+	}{rows, input.Options.manufacturingSettings(), material.Dataset, material.DataVersion, material.GameVersion, region.Value, parallel})
 	if err != nil {
 		return quant.Result{}, "", err
 	}
@@ -202,6 +202,9 @@ func (a *directTemplateAhead) prepare(input ProductionRequest, direct directModu
 			continue
 		}
 		group := groups[0]
+		if preferForkPair(a.ctx, input, direct, groups, parallel, region, cache) {
+			group = groups[1]
+		}
 		for _, member := range group {
 			predicted[member] = true
 		}
@@ -272,7 +275,8 @@ func placeDirectModules(ctx context.Context, req Request, input ProductionReques
 		if !ok && misses != nil {
 			misses.Add(1)
 		}
-		return nil, moduleTemplate{}, nil
+		// 把生成退件交给首轮区分模板超时和几何失败，缺图仍回到独立工区。
+		return nil, template, nil
 	}
 	objects, template := placeDirectShapes(ctx, template, func(shape moduleTemplate, alternate bool) ([]Object, bool) {
 		siteKey := key

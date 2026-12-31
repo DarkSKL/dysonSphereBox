@@ -62,6 +62,7 @@ func (encoding *surfaceEncoding) validateSurfaceStationSpacing(ctx context.Conte
 		return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "物流塔间距检查已取消或超时"}
 	}
 	if left >= 0 {
+		encoding.placementConflict.remember(placementStation, records, left, right)
 		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("物流塔相隔太近：建筑 %d 与 %d，距离 %.3f 米，小于 %g 米", records[left].Index, records[right].Index, math.Sqrt(float64(surfacePowerDistanceSquared(positions[left], positions[right]))), math.Sqrt(float64(surfaceStationDistanceLimit(records[left].ItemID, records[right].ItemID))))}
 	}
 	return nil
@@ -144,7 +145,7 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 				// 机器需求角色仍由validateStationLink校验，回收供货角色由独立实体链校验。
 				itemMatches = len(record.Parameters) > 0 && filter > 0 && int(filter) <= kinds && tower.Parameters[(filter-1)*6] == record.Parameters[0] && (tower.Parameters[(filter-1)*6+1] == 1 || tower.Parameters[(filter-1)*6+1] == 2)
 			} else if itemMatches {
-				// 允许本地或星际供应槽接收入带。独立矿路也允许直接入库，纯仓储不能冒充物流供应。
+				// 产线入带必须接入同物品的本地或星际供应槽。
 				itemMatches = false
 				if len(record.Parameters) > 0 && record.Parameters[0] > 0 {
 					for itemIndex := 0; itemIndex < kinds; itemIndex++ {
@@ -153,7 +154,7 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 							continue
 						}
 						localStorage := tower.ItemID == 2104 && p[1] == 0 && p[3] > 0
-						if p[1] == 1 || localStorage && (p[2] == 1 || p[2] == 0 && directMiningBelt(records, byIndex, record)) {
+						if p[1] == 1 || localStorage && p[2] == 1 {
 							itemMatches = true
 							break
 						}
@@ -166,26 +167,4 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 		}
 	}
 	return nil
-}
-
-// directMiningBelt 只接受矿机、抽水站或油井直连的连续带，不放宽制造、分流和普通物流塔的供给校验。
-func directMiningBelt(records []blueprint.Building, byIndex map[int32]int, end blueprint.Building) bool {
-	for {
-		if end.InputObjIdx >= 0 {
-			source, ok := byIndex[end.InputObjIdx]
-			if !ok {
-				return false
-			}
-			switch records[source].ItemID {
-			case 2301, 2316, 2306, 2307:
-				return true
-			}
-			return false
-		}
-		previous, ok := byIndex[end.Index-1]
-		if !ok || !surfaceIsBelt(records[previous].ItemID) || records[previous].OutputObjIdx != end.Index {
-			return false
-		}
-		end = records[previous]
-	}
 }

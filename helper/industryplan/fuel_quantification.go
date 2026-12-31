@@ -19,12 +19,13 @@ const fuelQuantCacheSize = 16
 
 // fuelQuantifier 职责：复用同一用户目标、设备、配方及解锁条件下的只读结果；使用：每轮串行分工；边界：改量化配置须另建实例。
 type fuelQuantifier struct {
-	request     quant.Request
-	ratedBlocks bool
-	entries     map[string]fuelQuantResult
-	order       []string
-	unitQuotes  map[int]fuelEstimate
-	geometry    []*candidateGeometry
+	extraInspected int // 自动选源失败后为燃料实际补查的星球数，不含缓存命中。
+	request        quant.Request
+	ratedBlocks    bool
+	entries        map[string]fuelQuantResult
+	order          []string
+	unitQuotes     map[int]fuelEstimate
+	geometry       []*candidateGeometry
 }
 
 // unitQuote 复用本轮固定配方中 1 件/分燃料的静态量化，不缓存取消或失败。

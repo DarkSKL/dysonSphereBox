@@ -562,11 +562,14 @@ func (r *reader) readPrebuildData(props ...int64) *layoutPrebuildData {
 	r.section = "PrebuildData"
 	v := &layoutPrebuildData{}
 	r.expect(r.number(1, false), 7, "PrebuildData.version")
-	var id int64
+	var id, itemID int64
 	id = r.number(4, true)
+	if id < 0 {
+		r.fail("预建编号不能为负数")
+	}
 	v.id = id
 	if id != 0 {
-		itemID := r.number(2, true)
+		itemID = r.number(2, true)
 		r.skip(6)
 		position, rotation := r.readVector3(), r.readQuaternion()
 		endPosition, endRotation := r.readVector3(), r.readQuaternion()
@@ -622,13 +625,8 @@ func (r *reader) readPrebuildData(props ...int64) *layoutPrebuildData {
 	if id != 0 {
 		r.skip(1)
 	}
-	var paramCount int64
 	if id != 0 {
-		paramCount = r.number(4, true)
-	}
-	if id != 0 {
-		nparameters := r.length(paramCount)
-		r.skip(nparameters * 4)
+		r.readPrebuildParameters(id, itemID, r.length(r.number(4, true)))
 	}
 	var contentLength int64
 	if id != 0 {
@@ -1018,8 +1016,23 @@ func (r *reader) readCargoTraffic(props ...int64) *layoutCargoTraffic {
 	var pathRecycleCursor int64
 	pathRecycleCursor = r.number(4, true)
 	nbeltPool := r.length(beltCursor - 1)
+	// 本版本每个带段固定占 11 个四字节字段，避免按截断存档里的虚大池长分配。
+	if nbeltPool > (int64(len(r.data))-r.offset)/44 {
+		r.fail("带段池长度无效或存档截断")
+	}
+	// 仅空间快照保留本轮反向连接，建成后丢弃临时带段池。不能靠实体编号或相邻坐标补边。
+	var links []layoutBeltComponent
+	if r.surfaces != nil && r.surface != nil && nbeltPool > 0 {
+		links = make([]layoutBeltComponent, nbeltPool+1)
+	}
 	for i := int64(0); i < nbeltPool; i++ {
-		r.readBeltComponent()
+		b := r.readBeltComponent()
+		if links != nil && int64(b.id) == i+1 {
+			links[i+1] = b
+		}
+	}
+	if links != nil {
+		r.line.attachBeltOutputs(r.surface.buildings, links)
 	}
 	nbeltRecycle := r.length(beltRecycleCursor)
 	r.skip(nbeltRecycle * 4)
@@ -1073,13 +1086,16 @@ func (r *reader) readCargoTraffic(props ...int64) *layoutCargoTraffic {
 
 // layoutBeltComponent 职责：保存该区段所需字段；使用：内部顺序解码；边界：不暴露无关游戏状态。
 type layoutBeltComponent struct {
+	id     int32
+	inputs [3]int32
+	owner  *PlanetBuilding
 }
 
 // readBeltComponent 职责：消费该区段；使用：由父区段调用；边界：短读或版本不符时终止。
-func (r *reader) readBeltComponent(props ...int64) *layoutBeltComponent {
+func (r *reader) readBeltComponent(props ...int64) layoutBeltComponent {
 	r.section = "BeltComponent"
-	v := &layoutBeltComponent{}
 	id, entity := r.number(4, true), r.number(4, true)
+	v := layoutBeltComponent{id: int32(id)}
 	r.skip(4)
 	path, start, pivot := r.number(4, true), r.number(4, true), r.number(4, true)
 	if id > 0 {
@@ -1087,7 +1103,9 @@ func (r *reader) readBeltComponent(props ...int64) *layoutBeltComponent {
 	}
 	r.skip(4)
 	out := r.number(4, true)
-	r.skip(12)
+	for i := range v.inputs {
+		v.inputs[i] = int32(r.number(4, true))
+	}
 	if id > 0 {
 		r.line.addBelt(id, entity, out)
 	}

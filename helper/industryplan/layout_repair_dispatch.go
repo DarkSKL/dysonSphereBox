@@ -10,6 +10,44 @@ import (
 	"slices"
 )
 
+// fleetBlockerPrefix 在整批后备反复分流时查找顺序靠前、上次实摆仍装不下的制造区。
+// 只划分同一批的派工边界，保留原顺序。已复用的成功图、欠电或初次退件不作为阻断依据。
+func fleetBlockerPrefix(jobs []siteLayoutCheck, workers int, policy assignment, checks map[int64]siteCheckStats) int {
+	if !policy.completeFeedback || !policy.verifyFleetFirst || policy.retainedWorksites ||
+		workers < 2 || len(jobs) <= workers || jobs[0].input.PlanetID != policy.verifyFirst ||
+		jobs[0].reused || checks[policy.verifyFirst].failures < 2 {
+		return 0
+	}
+	for i := 1; i < workers; i++ {
+		job := jobs[i]
+		if !job.reused && len(job.input.Plan.Productions) > 0 && checks[job.input.PlanetID].unplacedFactory {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// checkFleetBlockerBatch 先核对首星至上轮制造阻断点，收齐实际回执。
+// 仍按整批规则处理机位、实装欠电及矿源缺口。只有本轮再次发生不可独立修复的退件才停止派新工。
+func checkFleetBlockerBatch(ctx context.Context, jobs []siteLayoutCheck, prefix, workers int, validate Validator, p Progress, progress func(Progress)) []siteLayoutCheck {
+	publishLayoutTrace(progress, p, "fleet-blocker-front", false)
+	first := checkLayoutBatch(ctx, jobs[:prefix], workers, validate, p, progress)
+	if len(first) < prefix || ctx.Err() != nil {
+		return first
+	}
+	for _, job := range first {
+		if job.err != nil {
+			if !independentSiteShortfall(job.err) {
+				return first
+			}
+			continue
+		}
+		p.Completed++
+		p.WorkDone += layoutWork(job.input)
+	}
+	return append(first, checkLayoutBatch(ctx, jobs[prefix:], workers, validate, p, progress)...)
+}
+
 // checkTimedRepairBatch 使用上一轮工时调度同风险工地。早停时补查原序中已知阻断项之前的空缺；归并仍以原序区分补电、仓位和几何。
 func checkTimedRepairBatch(ctx context.Context, jobs []siteLayoutCheck, workers int, first int64, stats map[int64]siteCheckStats, validate Validator, p Progress, progress func(Progress), shortGeometry bool) []siteLayoutCheck {
 	ranked := slices.Clone(jobs)

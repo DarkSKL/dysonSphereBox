@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	buildcore "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/geometry"
+	"DysonSphereBox/helper/quant"
 )
 
 // ProjectDocument 职责：将现有生产蓝图投影至目标粘贴原点；使用：局部产线拼装；边界：原点纬带须与原生 Area 格数相符。
@@ -88,9 +89,24 @@ func ProjectDocument(ctx context.Context, document blueprint.Document, anchor Po
 	return objects, nil
 }
 
-// validateNative 职责：复用局部生成器的游戏规则；使用：最终 Area 与编号冻结后；边界：保留已知规则的数值精度。
-func validateNative(ctx context.Context, document blueprint.Document, latitude int) error {
-	return buildcore.ValidatePlanetGeometry(ctx, document, latitude)
+// planetGeometryKey 职责：关联一次最终装配与生产清单。使用：传递至末段电杆修复的每个真实候选。边界：不跨星共享。
+type planetGeometryKey struct{}
+
+// planetGeometryReview 职责：提供单机毛流依据。使用：单次同步整星编码。边界：只读清单，不跨星共享。
+type planetGeometryReview struct {
+	rows []quant.Production
+}
+
+// validateNative 职责：复用局部生成器的游戏规则。使用：最终 Area 与编号冻结后。边界：工区初检不写回跨度，无清单发布时实测跨度增大则拒绝。
+func validateNative(ctx context.Context, document blueprint.Document, latitude int, publish bool) error {
+	if !publish {
+		return buildcore.ValidatePlanetPlacement(ctx, document, latitude)
+	}
+	review, _ := ctx.Value(planetGeometryKey{}).(*planetGeometryReview)
+	if review == nil {
+		review = &planetGeometryReview{}
+	}
+	return buildcore.PreparePlanetGeometry(ctx, document, latitude, review.rows)
 }
 
 // world 职责：映射存档球面端点；使用：建筑避让；边界：原版 200 半径及建筑层。

@@ -7,6 +7,7 @@ import {ArrowDownToLine, ArrowRight, Box, Crosshair, Focus, GitFork, Maximize2, 
 import type {industryworkspace, industryplan} from '../../../../wailsjs/go/models'
 import {buildFlowGraph, groupProductionBlocks, relatedFlowElements, type FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
 import type {IndustryReport} from '../../../services/industry-planner'
+import {delivered, demand, enteredRate, sumRates} from '../../../utils/industry-quantities'
 import ItemIcon from '../factory/item-icon.vue'
 import ReciprocalRouteEdge from './reciprocal-route-edge.vue'
 
@@ -56,15 +57,19 @@ const deliverySites = computed(() => {
   }
   return map
 })
-// 量化图的终点还包括电站燃料、接收透镜等内部需求。只有正式交付口能证明玩家可取的数量。
-function materialLabel(data: FlowNodeData): string {
-  if (data.group) return `制造 · ${data.group.blocks} 块`
-  if (data.externalSource) return '外部供应'
-  if (data.kind !== 'target' || !props.report?.exportable || !props.graph?.selected) return nodeLabels[data.kind]
-  const delivered = deliverySites.value.get(data.itemId)?.reduce((sum, site) => sum + site.rate, 0) ?? 0
-  if (!delivered) return '产线自用'
-  return delivered + 1e-7 < data.expectedRate ? '总需求 · 含自用' : '净交付'
+// 量化图还包括电站燃料和接收透镜等内部需求。只对净余料和正式交付口的可取量向下取整。
+function materialMetric(data: FlowNodeData) {
+  const flow = {label: nodeLabels[data.kind], rate: data.expectedRate, net: data.kind === 'leftover'}
+  if (data.group) return {...flow, label: `制造 · ${data.group.blocks} 块`}
+  if (data.externalSource) return {...flow, label: '外部供应'}
+  if (data.kind !== 'target' || !props.report?.exportable || !props.graph?.selected) return flow
+  const rate = sumRates((deliverySites.value.get(data.itemId) ?? []).map(site => site.rate))
+  if (!rate) return {...flow, label: '产线自用'}
+  return rate + 1e-7 < data.expectedRate ? {...flow, label: '总需求 · 含自用'} : {label: '净交付', rate, net: true}
 }
+const materialMetrics = computed(() => new Map(materials.value?.nodes.map(node => [node.id, materialMetric(node.data)])))
+const activeMetric = computed(() => activeMaterial.value && materialMetrics.value.get(activeMaterial.value.id))
+const formatFlow = (net: boolean | undefined, rate: number): string => net ? delivered(rate) : demand(rate)
 const targetLocations = computed(() => {
   const data = activeMaterial.value?.data
   if (data?.kind !== 'target') return []
@@ -103,7 +108,7 @@ const defaultFocus = computed(() => {
 })
 const focusPlanet = computed(() => routeFocus.value ?? defaultFocus.value)
 const focusDeliveries = computed(() => [...deliverySites.value].flatMap(([item, sites]) => {
-  const rate = sites.filter(row => row.id === focusPlanet.value).reduce((sum, row) => sum + row.rate, 0)
+  const rate = sumRates(sites.filter(row => row.id === focusPlanet.value).map(row => row.rate))
   return rate > 0 ? [{item, rate}] : []
 }))
 const activePlanet = computed(() => selected.value?.match(/^(?:planet|in|out):(\d+)$/)?.[1])
@@ -118,7 +123,7 @@ const focusLinks = computed(() => {
   const outbound: typeof inbound = []
   for (const [id, group] of routeGroups.value) {
     const direction = group.to === focusPlanet.value ? inbound : group.from === focusPlanet.value ? outbound : null
-    if (direction) direction.push({id, group, rate: group.routes.reduce((sum, route) => sum + route.ratePerMinute, 0)})
+    if (direction) direction.push({id, group, rate: sumRates(group.routes.map(route => route.ratePerMinute))})
   }
   const order = (a: typeof inbound[number], b: typeof inbound[number]) => b.rate - a.rate || a.group.from - b.group.from || a.group.to - b.group.to
   return {inbound: inbound.sort(order), outbound: outbound.sort(order)}
@@ -159,8 +164,8 @@ const localRouteNodes = computed(() => {
 const autoNodes = computed(() => mode.value === 'materials'
   ? (materials.value?.nodes ?? []).map(node => ({
     id: node.id, position: node.position, type: 'telemetry', selected: selected.value === node.id,
-    data: {title: node.data.title, item: node.data.itemId, label: materialLabel(node.data),
-      rate: node.data.expectedRate, kind: node.data.kind, alert: gapIds.value.has(node.data.itemId),
+    data: {title: node.data.title, item: node.data.itemId, ...materialMetrics.value.get(node.id),
+      kind: node.data.kind, alert: gapIds.value.has(node.data.itemId),
       dimmed: Boolean(related.value && !related.value.nodeIds.has(node.id)),
     },
   }))
@@ -199,7 +204,7 @@ function edge(id: string, source: string, target: string, label: string, active:
 }
 const edges = computed(() => mode.value === 'materials'
   ? (materials.value?.edges ?? []).map(row => edge(row.id, row.source, row.target,
-    related.value?.edgeIds.has(row.id) ? `${row.name} ${number(row.rate)} /分` : '',
+    related.value?.edgeIds.has(row.id) ? `${row.name} ${formatFlow(materialMetrics.value.get(row.target)?.net, row.rate)} /分` : '',
     related.value?.edgeIds.has(row.id) ?? false, Boolean(related.value && !related.value.edgeIds.has(row.id)), row.cycle))
   : scopedRoutes.value ? focusGroups.value.map(({id, group: row}) => edge(id,
     row.from === focusPlanet.value ? focusNodeId.value : `in:${row.from}`,
@@ -210,7 +215,7 @@ const edges = computed(() => mode.value === 'materials'
     let label = ''
     if (active || routeGroups.value.size <= routePlanets.value.length) {
       const route = row.routes[0]!
-      label = row.routes.length === 1 ? `${props.itemName(route.itemId)} ${number(route.ratePerMinute)} /分` : `${row.routes.length} 项物料`
+      label = row.routes.length === 1 ? `${props.itemName(route.itemId)} ${demand(route.ratePerMinute)} /分` : `${row.routes.length} 项物料`
     }
     const side = routeGroups.value.has(`${row.to}>${row.from}`) ? (row.from < row.to ? -1 : 1) : 0
     return edge(id, `planet:${row.from}`, `planet:${row.to}`, label, active, Boolean(relevantRoutes.value.length && !active), false, side)
@@ -386,7 +391,7 @@ async function focusGap(itemId: number): Promise<void> {
       </div>
       <button type="button" :aria-pressed="!scopedRoutes" @click="changeRouteScope">{{scopedRoutes?'查看全网':'返回焦点'}}</button>
       <div v-if="scopedRoutes && focusDeliveries.length" class="focus-delivery">
-        <span>本星净交付</span><span v-for="row in focusDeliveries" :key="row.item">{{itemName(row.item)}} <b>{{number(row.rate)}}</b> 件/分</span>
+        <span>本星净交付</span><span v-for="row in focusDeliveries" :key="row.item">{{itemName(row.item)}} <b>{{delivered(row.rate)}}</b> 件/分</span>
       </div>
     </div>
     <div ref="viewport" class="graph-viewport">
@@ -401,10 +406,10 @@ async function focusGap(itemId: number): Promise<void> {
             <Handle type="target" :position="Position.Left" :connectable="false"/>
             <div class="node-type"><span>{{data.label}}</span><TriangleAlert v-if="data.alert" :size="12" aria-label="存在资源缺口"/></div>
             <div class="node-title"><ItemIcon v-if="data.item" :name="data.title" :size="21"/><Orbit v-else-if="!data.shortTitle" :size="17" aria-hidden="true"/><strong :title="data.title">{{data.shortTitle ?? data.title}}</strong></div>
-            <span v-if="data.rate!==undefined" class="node-rate">{{number(data.rate)}} <small>件/分</small></span>
+            <span v-if="data.rate!==undefined" class="node-rate">{{formatFlow(data.net, data.rate)}} <small>件/分</small></span>
             <span v-if="data.flow" class="node-flow">
               <span>{{itemName(data.flow.itemId)}}</span><small v-if="data.extra">另 {{data.extra}} 项</small>
-              <b>{{number(data.flow.ratePerMinute)}}</b><small>件/分</small>
+              <b>{{demand(data.flow.ratePerMinute)}}</b><small>件/分</small>
             </span>
             <span v-else-if="data.focal && !directRouteCount" class="no-local-route">本星无跨星航路</span>
             <Handle type="source" :position="Position.Right" :connectable="false"/>
@@ -415,7 +420,7 @@ async function focusGap(itemId: number): Promise<void> {
         <GitFork :size="34" :stroke-width="1" aria-hidden="true"/>
         <strong>{{mode==='routes'?'没有可展示的运输站点':taskId?'等待物料关系':'从净交付目标出发'}}</strong>
         <p>{{mode==='routes'?'当前报告中没有可连接的星球。':materials?.notice || (taskId?'求解得到物料平衡后，原料、制造与交付会在此连起来。':'选定存档与目标并生成后，这里会显示实际求解的供需关系。')}}</p>
-        <div v-if="targets.length && mode==='materials'" class="target-chips"><span v-for="target in targets" :key="target.key"><ItemIcon :name="itemName(target.item!)" :size="15"/>{{itemName(target.item!)}} <b>{{number(target.rate!)}}/分</b></span></div>
+        <div v-if="targets.length && mode==='materials'" class="target-chips"><span v-for="target in targets" :key="target.key"><ItemIcon :name="itemName(target.item!)" :size="15"/>{{itemName(target.item!)}} <b>{{enteredRate(target.rate!)}}/分</b></span></div>
       </div>
     </div>
     <div v-if="mode==='materials' && gaps.length" class="graph-gaps" aria-label="图中资源缺口">
@@ -424,14 +429,14 @@ async function focusGap(itemId: number): Promise<void> {
     </div>
     <section v-if="mode==='materials' && (activeMaterial || gapData)" class="relation-info" aria-label="物料关系详情">
       <p v-if="gapData">
-        <strong>{{itemName(gapData.itemId)}} · {{gapData.pendingPlanets || gapData.unknownPlanets ? '已查矿源每分钟差' : '每分钟至少缺'}} {{number(gapData.shortfallPerMinute ?? Math.max(0, gapData.requiredPerMinute - gapData.availablePerMinute))}} 件</strong>
-        <span>需求 {{number(gapData.requiredPerMinute)}} 件/分 · 已查采速上限 {{number(gapData.availablePerMinute)}} 件/分<span v-if="gapData.pendingPlanets || gapData.unknownPlanets"> · {{gapData.pendingPlanets}} 颗待精算 · {{gapData.unknownPlanets}} 颗尚无法确认</span></span>
+        <strong>{{itemName(gapData.itemId)}} · {{gapData.pendingPlanets || gapData.unknownPlanets ? '已查矿源每分钟差' : '每分钟至少缺'}} {{demand(gapData.shortfallPerMinute ?? Math.max(0, gapData.requiredPerMinute - gapData.availablePerMinute))}} 件</strong>
+        <span>需求 {{demand(gapData.requiredPerMinute)}} 件/分 · 已查采速上限 {{number(gapData.availablePerMinute)}} 件/分<span v-if="gapData.pendingPlanets || gapData.unknownPlanets"> · {{gapData.pendingPlanets}} 颗待精算 · {{gapData.unknownPlanets}} 颗尚无法确认</span></span>
       </p>
-      <template v-if="activeMaterial">
-        <p><strong>{{activeMaterial.data.title}} · {{materialLabel(activeMaterial.data)}}</strong><span>物料流量 {{number(activeMaterial.data.expectedRate)}} 件/分<template v-if="activeMaterial.data.group"> · {{activeMaterial.data.group.machines}} 台 {{itemName(activeMaterial.data.group.machineId)}}</template><template v-else-if="activeMaterial.data.production"> · {{activeMaterial.data.production.machineCount}} 台 {{itemName(activeMaterial.data.production.machineId)}}</template></span></p>
-        <p v-if="activeMaterial.data.inputs.length"><strong>消耗</strong><span>{{activeMaterial.data.inputs.map(row=>`${row.name} ${number(row.rate)}`).join(' · ')}} /分</span></p>
-        <p v-if="activeMaterial.data.outputs.length"><strong>{{activeMaterial.data.kind === 'source' ? '下游需要' : '计划供给'}}</strong><span>{{activeMaterial.data.outputs.map(row=>`${row.name} ${number(row.rate)}`).join(' · ')}} /分</span></p>
-        <button v-for="location in targetLocations" :key="location.id" type="button" class="relation-locate" @click="emit('locate',location.id)"><ArrowDownToLine :size="13" aria-hidden="true"/> {{isReport?'交付星球':'指定交付星球'}} · {{siteName(location.id)}} · {{number(location.rate)}} 件/分</button>
+      <template v-if="activeMaterial && activeMetric">
+        <p><strong>{{activeMaterial.data.title}} · {{activeMetric.label}}</strong><span>物料流量 {{formatFlow(activeMetric.net, activeMetric.rate)}} 件/分<template v-if="activeMaterial.data.group"> · {{demand(activeMaterial.data.group.machines)}} 台 {{itemName(activeMaterial.data.group.machineId)}}</template><template v-else-if="activeMaterial.data.production"> · {{demand(activeMaterial.data.production.machineCount)}} 台 {{itemName(activeMaterial.data.production.machineId)}}</template></span></p>
+        <p v-if="activeMaterial.data.inputs.length"><strong>{{activeMetric.net?'净流入':'消耗'}}</strong><span>{{activeMaterial.data.inputs.map(row=>`${row.name} ${formatFlow(activeMetric?.net, row.rate)}`).join(' · ')}} /分</span></p>
+        <p v-if="activeMaterial.data.outputs.length"><strong>{{activeMaterial.data.kind === 'source' ? '下游需要' : '计划供给'}}</strong><span>{{activeMaterial.data.outputs.map(row=>`${row.name} ${demand(row.rate)}`).join(' · ')}} /分</span></p>
+        <button v-for="location in targetLocations" :key="location.id" type="button" class="relation-locate" @click="emit('locate',location.id)"><ArrowDownToLine :size="13" aria-hidden="true"/> {{isReport?'交付星球':'指定交付星球'}} · {{siteName(location.id)}} · {{isReport?delivered(location.rate):enteredRate(location.rate)}} 件/分</button>
       </template>
     </section>
     <section v-if="mode==='routes' && (selectedPlanetId !== undefined || relevantRoutes.length || !routeGroups.size)" class="relation-info" aria-label="运输关系详情">
@@ -442,7 +447,7 @@ async function focusGap(itemId: number): Promise<void> {
       <p v-if="!routeGroups.size"><span>报告没有跨星运输路线。</span></p>
       <div v-for="[id,row] in relevantRoutes" :key="id" class="route-info">
         <div><button type="button" class="relation-locate" @click="emit('locate',row.from)">{{siteName(row.from)}}</button><ArrowRight :size="13" aria-label="运输至"/><button type="button" class="relation-locate" @click="emit('locate',row.to)">{{siteName(row.to)}}</button></div>
-        <span v-for="(route,i) in row.routes" :key="i">{{itemName(route.itemId)}} {{number(route.ratePerMinute)}} 件/分</span>
+        <span v-for="(route,i) in row.routes" :key="i">{{itemName(route.itemId)}} {{demand(route.ratePerMinute)}} 件/分</span>
       </div>
     </section>
   </section>

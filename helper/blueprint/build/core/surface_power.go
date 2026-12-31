@@ -87,6 +87,7 @@ func (encoding *surfaceEncoding) validateSurfacePowerNodeSpacing(ctx context.Con
 		return err
 	}
 	if left >= 0 {
+		encoding.placementConflict.remember(placementPower, records, left, right)
 		limit := math.Sqrt(float64(surfacePowerDistanceLimit(records[left].ItemID, records[right].ItemID)))
 		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("电力设施相隔太近：建筑 %d（物品 %d）与建筑 %d（物品 %d），球面间距小于 %g 米", records[left].Index, records[left].ItemID, records[right].Index, records[right].ItemID, limit)}
 	}

@@ -55,6 +55,14 @@ func (e *executor) candidateCutoff(ctx context.Context, spec *Candidates, starte
 			}
 		}
 	}
+	// 短时独立试摆的父时窗可能小于工作台的固定收尾预留。仅允许一次的塔精修可以
+	// 使用现有时窗的四分之一以内，保留至少八分之一给后处理。父任务即将截止时仍跳过。
+	if hasDeadline && e.options.FirstVerifiedLayout && spec.IncludeCurrent && spec.Comparator == "station-refinement" &&
+		timeout > 0 && timeout <= int64(e.options.FirstStationRefinementMS) {
+		if left := parent.Sub(started).Milliseconds(); reserve >= left && timeout <= left/4 {
+			reserve = max(timeout, left/8)
+		}
+	}
 	var cutoff time.Time
 	if timeout > 0 {
 		cutoff = started.Add(time.Duration(timeout) * time.Millisecond)

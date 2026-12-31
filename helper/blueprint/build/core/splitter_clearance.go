@@ -14,6 +14,11 @@ import (
 
 // validateSplitterClearance 职责：拒绝无关设施或带段穿过分流器的保守选择体积；使用：最终共同规则出口；边界：原生细分建造盒继续独立执行，不把本检查报告成游戏内放置验收。
 func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, original []blueprint.Building) error {
+	return encoding.splitterClearanceWithArms(ctx, original, nil)
+}
+
+// splitterClearanceWithArms 职责：检查保守选择体积。使用：整星复用本次测距生成的臂盒。边界：局部候选未传入臂盒时仍从原始端点重新计算。
+func (encoding *surfaceEncoding) splitterClearanceWithArms(ctx context.Context, original []blueprint.Building, arms []placement.OwnedBox) error {
 	count := 0
 	for _, record := range original {
 		if record.ItemID == 2020 {
@@ -71,18 +76,41 @@ func (encoding *surfaceEncoding) validateSplitterClearance(ctx context.Context, 
 			}
 		}
 	}
-	left, right, err := placement.FirstConflict(ctx, static)
-	if err != nil {
-		return err
-	}
-	if left >= 0 {
-		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("建筑%d与%d侵占分流器保守选择体积；该净空在原生细分建造盒之外独立保留", left, right)}
+	// 原生静态碰撞已独立检查。额外净空只取选择盒与其他实体的相交，不能把两座无关建筑送去移杆。
+	visited := make([]int, len(selections))
+	for index, candidate := range static {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var collision error
+		packingShapeCells(boxPackingShape("static", candidate.Geometry), func(cell [3]int) bool {
+			for _, n := range cells[cell] {
+				if visited[n] == index+1 {
+					continue
+				}
+				visited[n] = index + 1
+				selection := selections[n]
+				gate := int(records[selection.Owner].Index)
+				if candidate.Owner == gate || !candidate.Geometry.Overlaps(selection.Geometry) {
+					continue
+				}
+				reportPlanetStaticConflict(ctx, candidate.Owner, gate)
+				collision = &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("建筑%d与分流器%d的保守选择体积相交，请保留额外净空", candidate.Owner, gate)}
+				return false
+			}
+			return true
+		})
+		if collision != nil {
+			return collision
+		}
 	}
 	// 选择包络是额外排布约束，不沿用原生同批次分拣器/静态物体互免。
 	// 必须使用游戏slot修正和belt端拉伸后的OBB，原始记录轴线不能证明臂体净空。
-	arms, err := encoding.surfaceInserterBoxes(ctx, original)
-	if err != nil {
-		return err
+	if arms == nil {
+		arms, err = encoding.surfaceInserterBoxes(ctx, original)
+		if err != nil {
+			return err
+		}
 	}
 	for _, arm := range arms {
 		seen := map[int]bool{}

@@ -553,3 +553,98 @@ func improveVerifiedFreight(ctx context.Context, incumbent Result, initial assig
 	incumbent.Repairs = repairs
 	return incumbent
 }
+
+// moveFactoryTail 依照原合同的整行标识安排迁移。只生成候选，保留的工序也必须通过新一轮施工。
+func moveFactoryTail(policy assignment, previous Result, badSite int64, first int, planets map[int64]Planet, buildable []int64) (assignment, bool) {
+	used := map[int64]bool{}
+	var failed *PlanetPlan
+	for i := range previous.Planets {
+		site := &previous.Planets[i]
+		used[site.PlanetID] = true
+		if site.PlanetID == badSite {
+			failed = site
+		}
+	}
+	if failed == nil || first < 0 || first >= len(failed.Plan.Productions) || len(failed.BlockIDs) != len(failed.Plan.Productions) {
+		return policy, false
+	}
+	selected := connectedFactoryDestination(badSite, failed.Plan.Productions[first:], previous, used, policy.fullFactories, planets, buildable)
+	if selected == 0 {
+		return policy, false
+	}
+	policy.moves = map[string]int64{}
+	for _, site := range previous.Planets {
+		for _, blockID := range site.BlockIDs {
+			policy.moves[blockID] = site.PlanetID
+		}
+	}
+	for _, blockID := range failed.BlockIDs[first:] {
+		policy.moves[blockID] = selected
+	}
+	policy.fullFactories = maps.Clone(policy.fullFactories)
+	if policy.fullFactories == nil {
+		policy.fullFactories = map[int64]bool{}
+	}
+	policy.fullFactories[badSite] = true
+	return policy, true
+}
+
+// timedFactoryFallback 保留多试一块前的整段迁移报价。只有紧接着实摆同一块又失败时才提前试用。
+type timedFactoryFallback struct {
+	site     int64
+	block    string
+	original assignment
+}
+
+// failedBlockID 用稳定行标识匹配两次施工反馈，避免把改派后的相同序号误认为同一块。
+func (e *FactoryPlacementError) failedBlockID(book Result, site int64) string {
+	if e == nil || e.FirstUnplaced < 0 || e.MinimumPowerMW != 0 {
+		return ""
+	}
+	for _, p := range book.Planets {
+		if p.PlanetID == site && len(p.BlockIDs) == len(p.Plan.Productions) && e.FirstUnplaced < len(p.BlockIDs) {
+			return p.BlockIDs[e.FirstUnplaced]
+		}
+	}
+	return ""
+}
+
+// offer 对二次退件优先恢复原切点的分工。试留一块会改变所有承接星的容量估计，
+// 所以不能只把该块搬走。原分工仍须重新结算燃料、矿源、运输并通过完整施工。
+func (f *timedFactoryFallback) offer(book Result, site int64, issue *FactoryPlacementError) (assignment, bool) {
+	if f == nil || f.site != site || f.block == "" || issue.failedBlockID(book, site) != f.block {
+		return assignment{}, false
+	}
+	return f.original, true
+}
+
+// retryTimedFactoryBlock 在连续同规格工序的第一整块未完成模板搜索时，多试保留该块。
+// 本次只迁其余后缀。原切点及完整选区仍是独立候选，超时行不能当作已落位。
+func retryTimedFactoryBlock(policy assignment, previous Result, badSite int64, placement *FactoryPlacementError, planets map[int64]Planet, buildable []int64) (assignment, bool) {
+	if placement == nil || !placement.TemplateTimedOut || placement.MinimumPowerMW != 0 || placement.FirstUnplaced <= 0 ||
+		policy.retainedWorksites || policy.fullFactories[badSite] {
+		return policy, false
+	}
+	for _, site := range previous.Planets {
+		if site.PlanetID != badSite {
+			continue
+		}
+		i := placement.FirstUnplaced
+		rows := site.Plan.Productions
+		if len(site.BlockIDs) != len(rows) || i >= len(rows)-1 ||
+			site.BlockIDs[i] == "" || site.BlockIDs[i+1] == "" || site.BlockIDs[i] == site.BlockIDs[i+1] {
+			return policy, false
+		}
+		x := rows[i]
+		same := func(y quant.Production) bool {
+			return x.RecipeID == y.RecipeID && x.MainItemID == y.MainItemID && x.MachineID == y.MachineID && x.MachineCount == y.MachineCount &&
+				x.ProliferatorMode == y.ProliferatorMode && x.IncreaseLv == y.IncreaseLv && x.IncreasePoints == y.IncreasePoints &&
+				x.ProductionMode == y.ProductionMode && x.BeltLv == y.BeltLv
+		}
+		if x.RecipeID <= 0 || x.MachineCount <= 0 || !same(rows[i+1]) || same(rows[i-1]) {
+			return policy, false
+		}
+		return moveFactoryTail(policy, previous, badSite, i+1, planets, buildable)
+	}
+	return policy, false
+}

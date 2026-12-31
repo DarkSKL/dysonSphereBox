@@ -301,7 +301,7 @@ func expansionAssignment(previous Result, base quant.Result) assignment {
 			if policy.miningWitnesses == nil {
 				policy.miningWitnesses = make(map[int64]any)
 			}
-			policy.miningWitnesses[site.PlanetID] = actual.Artifact
+			policy.miningWitnesses[site.PlanetID] = expansionMiningHandle(actual.Artifact)
 		}
 		for _, mine := range site.Mines {
 			if connected := previous.Actuals[site.PlanetID].ConnectedMining[mine.ItemID]; connected > 0 {

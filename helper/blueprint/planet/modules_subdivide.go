@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"DysonSphereBox/helper/blueprint/build"
+	buildcore "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/industryplan/search"
@@ -17,14 +18,56 @@ import (
 	"DysonSphereBox/helper/transport"
 )
 
-// subdivideWideRecipes 职责：用经实测较易布线的尺寸试摆宽工区；使用：原星施工前；边界：机组和产耗仍对应原块，原尺寸仍可重试。
-func subdivideWideRecipes(ctx context.Context, site industryplan.PlanetPlan, beltLevel int, tryNarrowLayout bool) (industryplan.PlanetPlan, []int, error) {
+// CanCompactManufacturing 先沿用本星已有的工区拆分与带速设置，再核对有无值得重排的制造行。
+// 实际派机和落位还可能继续分块，是否接收仍由制造、矿路及逐塔实装决定。
+func (in ProductionRequest) CanCompactManufacturing(ctx context.Context) bool {
+	if slices.ContainsFunc(in.Plan.Plan.Productions, func(p quant.Production) bool {
+		return buildcore.CanRaiseLabStack(p, in.Options.Setting)
+	}) {
+		return true
+	}
+	paired, err := combineAdjacentWorks(ctx, in.Plan, in.Options.Setting)
+	if err != nil {
+		return false
+	}
+	if in.Plan.SinglePlanet {
+		return len(paired.Plan.Productions) < len(in.Plan.Plan.Productions) || buildcore.CompactRowOpportunity(paired.Plan, in.Options.Setting)
+	}
+	parts, _, err := subdivideWorks(ctx, in.Plan, in.Options.Setting, true, nil)
+	if err != nil {
+		return false
+	}
+	if len(paired.Plan.Productions) < len(in.Plan.Plan.Productions) {
+		// 相邻合并后仍可能被带宽或工区上限重新拆开，只按实际保留下来的工区估算。
+		repacked, _, err := subdivideWorks(ctx, paired, in.Options.Setting, true, nil)
+		if err != nil {
+			return false
+		}
+		if len(repacked.Plan.Productions) < len(parts.Plan.Productions) {
+			return true
+		}
+		parts = repacked
+	}
+	return buildcore.CompactRowOpportunity(parts.Plan, in.Options.Setting)
+}
+
+// compactLabWork 让可高叠的多原料研究站先按整块计算列数，避免把一列拆到两个独立工区。
+// 每列的带速、分拣器能力和侧向出料仍由模板逐项限制，失败后可恢复原小工区。
+func compactLabWork(p quant.Production, setting build.Setting) bool {
+	return buildcore.CanRaiseLabStack(p, setting) && p.MachineCount > 8 && p.Capacity != nil && len(p.Inputs) >= 7
+}
+
+// subdivideWorks 职责：按带路和同星配送给出的较小机组上限分块。使用：本星制造施工前。边界：父行和流量仍按原合同核对，保留原尺寸后备。
+func subdivideWorks(ctx context.Context, site industryplan.PlanetPlan, setting build.Setting, tryNarrowLayout bool, fleet map[int]int) (industryplan.PlanetPlan, []int, error) {
+	beltLevel := setting.BeltLv
 	beltRate, _ := transport.BeltCapacityPerMinute(beltLevel)
 	limitFor := func(p quant.Production) int {
 		if p.Capacity == nil {
 			return p.MachineCount
 		}
 		switch {
+		case tryNarrowLayout && compactLabWork(p, setting):
+			return p.MachineCount
 		case len(p.Inputs) >= 7 || p.RecipeID == 58:
 			return 8
 		case p.RecipeID == 16:
@@ -82,7 +125,7 @@ func subdivideWideRecipes(ctx context.Context, site industryplan.PlanetPlan, bel
 			return p.MachineCount
 		}
 	}
-	if !slices.ContainsFunc(site.Plan.Productions, func(p quant.Production) bool { return p.MachineCount > limitFor(p) }) {
+	if len(fleet) == 0 && !slices.ContainsFunc(site.Plan.Productions, func(p quant.Production) bool { return p.MachineCount > limitFor(p) }) {
 		return site, nil, nil
 	}
 	rows := make([]quant.Production, 0, len(site.Plan.Productions))
@@ -90,7 +133,11 @@ func subdivideWideRecipes(ctx context.Context, site industryplan.PlanetPlan, bel
 	ids := make([]string, 0, len(site.BlockIDs))
 	for i, p := range site.Plan.Productions {
 		pieces := []quant.Production{p}
-		if limit := limitFor(p); p.MachineCount > limit {
+		limit := limitFor(p)
+		if size := fleet[i]; size > 0 {
+			limit = min(limit, size)
+		}
+		if p.MachineCount > limit {
 			line, err := manufacturingMaterial(ctx, site.Plan, pieces, i)
 			if err != nil {
 				return site, nil, err
@@ -134,10 +181,10 @@ func wideFeedRecipe(recipeID int) bool {
 
 // isolateNarrowFeedWorks 保住宽带工序的小工区边界，避免首次组合重新合成比原块更难布线的模板。
 // 边界：只改变本轮直连分组，规范物料图仍提供真实流量；其它组合与原整块回退不变。
-func isolateNarrowFeedWorks(groups directModules, originals, parts []quant.Production, parents []int) {
+func isolateNarrowFeedWorks(groups directModules, originals, parts []quant.Production, parents []int, fleet map[int]int) {
 	for i, neighbors := range groups {
 		original := originals[parents[i]]
-		if (!wideFeedRecipe(original.RecipeID) && !retryableNarrowRecipe(original.RecipeID)) || parts[i].MachineCount >= original.MachineCount {
+		if (fleet[parents[i]] == 0 && !wideFeedRecipe(original.RecipeID) && !retryableNarrowRecipe(original.RecipeID)) || parts[i].MachineCount >= original.MachineCount {
 			continue
 		}
 		for neighbor := range neighbors {
@@ -152,10 +199,17 @@ func retryableNarrowRecipe(recipeID int) bool { return recipeID == 61 || recipeI
 
 // moduleSubdivision 职责：保留同一次整星核验中的小工区使用状态和进度上界；使用：几何通过后仍需重试整块时；边界：每次整星核验独立持有。
 type moduleSubdivision struct {
+	quotedParts *quotedFleetParts // 只在当前一份实装中把超载塔追溯到原工序。
+	quotedRetry bool              // 同一布局只补试一次，失败时继续原后备。
+	// measured 保存本星实装的带口试拆上限，仅试用一次，不传给扩采或其它星球。
+	measured map[int]int
 	// avoidFinalPole 保留同一仓杆撞对的失败落点，不对其它模板或星球产生限制。
 	avoidFinalPole   *storagePolePlacementFailure
+	avoidFinalBelt   *moduleBeltContact
 	used, retryWhole bool
-	placed, reported int
+	// 整块后备含多份相同工序时先接其中一支。换序后整星仍失败则恢复原搜索。
+	probeForks, changedFork bool
+	placed, reported        int
 	// replayed 记录已采用的制造落位；后续实体校验失败可清除并回到原搜索。
 	replayed manufacturingPlacementKey
 	// 直连工区复用导致后续失败时，整星按原摆放流程再核验一次。
@@ -184,6 +238,76 @@ func subdivisionBands(regions []build.DensityLatitudeOption) []build.DensityLati
 	return slices.DeleteFunc(equatorialPlacementRegions(regions, false), func(region build.DensityLatitudeOption) bool { return region.Tier > 3 })
 }
 
+// subdivisionTemplate 职责：让半块和同档独立工区共享首个合规形状；使用：按额定合同和实际并发取图；边界：不共享失败、选优图和落点。
+func subdivisionTemplate(ctx context.Context, templates *sync.Map, input ProductionRequest, material quant.Result, workers int, region build.DensityLatitudeOption, identity string) (moduleTemplate, bool) {
+	if ctx.Err() != nil {
+		return moduleTemplate{}, false
+	}
+	options := input.independentOptions(material)
+	options.firstVerifiedLayout = true
+	suffix := region.Value + "/" + identity
+	key, shared := "subdivided/"+suffix, ""
+	if options.settleVerifiedLayout {
+		key = "settled/" + key
+	} else if !input.Plan.CenterRegionsOnly && !buildcore.CandidateBudgetLimited(ctx) {
+		switch {
+		case input.Plan.SinglePlanet && region.Value == "equator":
+			shared = "single-verified/" + suffix
+		case input.Plan.CanRelocate && !input.Plan.SinglePlanet:
+			shared = "relocate/" + suffix
+		}
+	}
+	valid := func(template moduleTemplate) bool {
+		return template.err == nil && template.generated.SurfacePlan != nil && template.generated.LogisticsSummary != nil
+	}
+	for _, candidate := range [...]string{key, shared} {
+		if candidate == "" {
+			continue
+		}
+		if saved, ok := templates.Load(candidate); ok && valid(saved.(moduleTemplate)) {
+			noteTemplateHit(ctx)
+			return saved.(moduleTemplate), true
+		}
+	}
+	template := buildSubdivisionTemplateOnce(ctx, templates, key, workers, func() (moduleTemplate, error) {
+		return generateIndependentTemplate(ctx, options, material, workers, region, false)
+	})
+	if ctx.Err() != nil || !valid(template) {
+		return moduleTemplate{}, false
+	}
+	if shared != "" {
+		// 独立工区先前的试摆结果仍由它自己的回退流程处理。
+		templates.LoadOrStore(shared, template)
+	}
+	return template, true
+}
+
+// buildSubdivisionTemplateOnce 职责：合并多星同档半块的冷生成；使用：只传入未经过协调的纯模板生成器。
+// 边界：只在当前任务发布成功形状。先发星的时窗耗尽时，仍有时间的等待星可接手生成。
+func buildSubdivisionTemplateOnce(ctx context.Context, templates *sync.Map, key string, workers int, generate func() (moduleTemplate, error)) moduleTemplate {
+	task := WithTemplateSession(ctx, nil)
+	buildKey := templateBuildKey{key, workers, "subdivided"}
+	generateChecked := func() moduleTemplate {
+		template, err := generate()
+		if ctx.Err() != nil {
+			return moduleTemplate{err: ctx.Err()}
+		}
+		if err != nil {
+			return moduleTemplate{err: err}
+		}
+		if template.generated.SurfacePlan == nil || template.generated.LogisticsSummary == nil {
+			return moduleTemplate{err: fmt.Errorf("半块制造模板缺少纬度或物流核验")}
+		}
+		return template
+	}
+	// 半块沿用预取的成功发布规则，失败不写入缓存，也不占用独立工区的完整搜索机会。
+	template, started := buildTemplateOnce(task, templates, buildKey, key, true, generateChecked)
+	if !started && ctx.Err() == nil && (template.err == context.Canceled || template.err == context.DeadlineExceeded) {
+		template, _ = buildTemplateOnce(task, templates, buildKey, key, true, generateChecked)
+	}
+	return template
+}
+
 // placeSubdividedModule 职责：在原占用之后试摆两个独立半块；使用：整块低纬试摆失败后；边界：两块都落位才提交，保留整数设备和合同净流，整星仍须复核。
 func placeSubdividedModule(ctx context.Context, req *Request, input ProductionRequest, index, workers int, region build.DensityLatitudeOption, catalog *placement.Catalog, templates *sync.Map, boundary *[]build.BoundaryPort, adjacent ...build.DensityLatitudeOption) (obstacleIndex, bool) {
 	window := initialTemplateWindow
@@ -205,34 +329,30 @@ func placeSubdividedModule(ctx context.Context, req *Request, input ProductionRe
 
 	trial := *req
 	trial.manufacturingOccupancy = nil
-	obstacles := extendOccupancy(trial, catalog)
-	occupied := newObstacleIndex(append(obstacles, trial.minerals...))
-	if len(adjacent) > 0 {
-		occupied.manufacturingPrefix = validPlacementObstacles(obstacles)
+	var occupied obstacleIndex
+	indexed := false
+	var scope offAnchorScope
+	if jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs); jobs != nil && !buildcore.CandidateBudgetLimited(ctx) {
+		scope = offAnchorScope{proofs: &jobs.offAnchorProofs, snapshot: input.Resources.SHA256, tick: input.Resources.Tick}
 	}
-	// 普通占位不包含高架带及其邻边。两半块和后续工区仍须与前序实体双向避让。
-	occupied.addElevatedBeltObstacles(trial.Objects, catalog)
-	options := input.Options
-	options.firstVerifiedLayout = true
 	var ports []build.BoundaryPort
 	place := func(ctx context.Context, region build.DensityLatitudeOption, part quant.Production, material quant.Result, identity, label string) bool {
-		key := "subdivided/" + region.Value + "/" + identity
-		var template moduleTemplate
-		if cached, ok := templates.Load(key); ok {
-			template = cached.(moduleTemplate)
-		} else {
-			var err error
-			template, err = generateIndependentTemplate(ctx, options, material, workers, region, false)
-			if err != nil {
-				return false
-			}
-			templates.Store(key, template)
-		}
-		generated := template.generated
-		if generated.SurfacePlan == nil || generated.LogisticsSummary == nil {
+		template, ok := subdivisionTemplate(ctx, templates, input, material, workers, region, identity)
+		if !ok {
 			return false
 		}
-		objects, err := placeManufacturingTemplate(ctx, trial, template.document, generated.SurfacePlan.AnchorLatitudeGrid, region, label, &moduleSiteCursor{}, occupied, catalog)
+		if !indexed {
+			// 原模板未能生成时不用复制整星占地。两块及后续工区仍按原规则查高架带和地面。
+			occupied = manufacturingObstacles(&trial, catalog, input.Plan.MaterialQuote())
+			occupied.addElevatedBeltObstacles(trial.Objects, catalog)
+			indexed = true
+		}
+		generated := template.generated
+		cursor := &moduleSiteCursor{}
+		if occupied.manufacturingPrefix {
+			cursor.offAnchor = scope
+		}
+		objects, err := placeManufacturingTemplate(ctx, trial, template.document, generated.SurfacePlan.AnchorLatitudeGrid, region, label, cursor, occupied, catalog)
 		if err != nil || len(objects) == 0 || ctx.Err() != nil {
 			return false
 		}
@@ -245,7 +365,7 @@ func placeSubdividedModule(ctx context.Context, req *Request, input ProductionRe
 		if err != nil {
 			return obstacleIndex{}, false
 		}
-		identity, err := independentTemplateIdentity(material, options.Setting, workers)
+		identity, err := independentTemplateIdentity(material, input.independentOptions(material).manufacturingSettings(), workers)
 		if err != nil {
 			return obstacleIndex{}, false
 		}

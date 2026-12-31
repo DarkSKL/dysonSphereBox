@@ -36,12 +36,16 @@ func (env *transportEnvironment) transportFootprintOverflow(point vector) float6
 
 // transportElevationLowerBound 职责：给出水平高度成本与必要升降的联合一致下界；使用：单目标、多目标及反向合流共用；边界：放松障碍后比较原高度与下到地面，不计外绕罚项，保持可采纳性。
 func (env *transportEnvironment) transportElevationLowerBound(from, to vector) float64 {
-	vertical := math.Abs(from.z-to.z) * 1.5
-	if env.densePorts == nil || env.densePorts.strictBelts {
-		return vertical
-	}
 	horizontal := math.Abs(from.x-to.x) + math.Abs(from.y-to.y)
-	return min(vertical+denseRouteHeightPenalty*horizontal*min(from.z, to.z), (from.z+to.z)*1.5)
+	return elevationCostBound(from.z, to.z, horizontal, math.Abs(from.z-to.z), env.densePorts != nil && !env.densePorts.strictBelts)
+}
+
+// elevationCostBound 复用寻路已算出的平面和垂直距离。水平距离必须取原网格距离，不能混入走廊势能。
+func elevationCostBound(fromZ, toZ, horizontal, vertical float64, penalizeHeight bool) float64 {
+	if !penalizeHeight {
+		return vertical * 1.5
+	}
+	return min(vertical*1.5+denseRouteHeightPenalty*horizontal*min(fromZ, toZ), (fromZ+toZ)*1.5)
 }
 
 // beltColumn 职责：获得真实带格的平面投影；使用：跨高度走廊索引；边界：不代替三维碰撞或连接核验。

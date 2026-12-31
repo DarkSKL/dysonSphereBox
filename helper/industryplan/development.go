@@ -20,13 +20,21 @@ type developmentSeed struct {
 	base    quant.Result
 	planets map[int64]Planet
 	profile transport.VesselProfile
+	// layoutWarnings 记下本次分工自带的说明条数，迁厂重价时只延续后附的配方与加工档位说明。
+	layoutWarnings int
+	// warmCandidate 只在上次已验的同单紧凑分工副本上开启，允许重做全部工地。
+	warmCandidate bool
+	// connectedTrial 允许一次已接矿量足够的单站候选限时复核，仍需完整回执。
+	connectedTrial bool
+	recipeTrial    bool // 仅对换配方的候选逐项复核净交付、外供和持续去向。
 }
 
 // planOrder 生成并核验一份订单。充分开发沿用同一份基准，在撤站候选中选择更少的已验工地。
 func planOrder(ctx context.Context, req Request, world World, validate Validator, progress func(Progress)) (Result, error) {
 	develop := req.DevelopFully && validate != nil
 	req.DevelopFully, req.retainDevelopmentSeed = false, develop
-	if develop {
+	// 副产物降档已在同一订单内建好逐星回执，充分开发只在独立入口补建。
+	if develop && ctx.Value(verifiedLayoutsKey{}) == nil {
 		ctx = context.WithValue(ctx, verifiedLayoutsKey{}, map[int64]verifiedLayout{})
 		ctx = context.WithValue(ctx, siteCheckStatsKey{}, map[int64]siteCheckStats{})
 	}
@@ -68,6 +76,8 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 	if trialProgress == nil {
 		trialProgress = func(Progress) {}
 	}
+	var seen developmentPrefixes
+	connectedTried := false
 	accept := func(next Result, drop int64, moves ...DevelopmentRelocation) bool {
 		if !next.Verified || ctx.Err() != nil || !retainsByproductOutput(best.Plan, next.Plan) {
 			report.UnresolvedTrials++
@@ -77,6 +87,7 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 		next.miningSnapshotID = best.miningSnapshotID
 		next.ResourcesInspected = best.ResourcesInspected
 		best = next
+		seen = nil
 		report.Relocations = append(report.Relocations, moves...)
 		report.FinalPlanets = len(best.Planets)
 		publishConsolidationTrace(progress, "consolidate-accepted", drop, len(best.Planets), len(baseline), &best.Plan)
@@ -90,7 +101,7 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 		if err := search.Checkpoint(ctx); err != nil {
 			return false, err
 		}
-		if len(ids) == 0 {
+		if len(ids) == 0 || !seen.first(ids) {
 			return false, nil
 		}
 		policy, ok := factoryConsolidationPolicy(ctx, seed.request, initial, best, ids)
@@ -107,7 +118,12 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 		}
 		if narrow, ok := connectedSourceConsolidationPolicy(seed.request, initial, best, ids, policy); ok {
 			start(ids[0])
-			if accept(seed.tryWorksites(ctx, initial, best, ids, narrow, validate, trialProgress), ids[0]) || ctx.Err() != nil {
+			trial := *seed
+			if len(ids) == 1 && !connectedTried {
+				// 每轮只为一座已有接带余量的矿场保留扩大复核机会，不为每个撤站前缀重复重建全线。
+				connectedTried, trial.connectedTrial = true, true
+			}
+			if accept(trial.tryWorksites(ctx, initial, best, ids, narrow, validate, trialProgress), ids[0]) || ctx.Err() != nil {
 				return ctx.Err() == nil, ctx.Err()
 			}
 		}
@@ -125,7 +141,8 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 		if warm := compactWarmState(ctx); warm != nil {
 			if trial, ok := warm.previous.candidate(seed.request, best, compact); ok {
 				variant := *seed
-				variant.request, variant.base = trial.Request, trial.Base
+				variant.request, variant.base, variant.recipeTrial = trial.Request, trial.Base, true
+				variant.warmCandidate = true
 				start(trial.Drops[0])
 				traceExpansionProcess(progress, "process-trial", trial.Process)
 				compactAccepted = accept(variant.tryCompactWorksites(compactCtx, initial, best, trial, !warm.previous.fullPlacement, validate, trialProgress), trial.Drops[0])
@@ -139,7 +156,7 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 		if !compactAccepted && len(compact) > 0 && compactCtx.Err() == nil {
 			trial := compact[0]
 			variant := *seed
-			variant.request, variant.base = trial.Request, trial.Base
+			variant.request, variant.base, variant.recipeTrial = trial.Request, trial.Base, true
 			start(trial.Drops[0])
 			traceExpansionProcess(progress, "process-trial", trial.Process)
 			compactAccepted = accept(variant.tryCompactWorksites(compactCtx, initial, best, trial, true, validate, trialProgress), trial.Drops[0])
@@ -197,13 +214,18 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 			if len(recipes) > 0 {
 				trial := recipes[0]
 				variant := *seed
-				variant.request, variant.base = trial.Request, trial.Base
+				variant.request, variant.base, variant.recipeTrial = trial.Request, trial.Base, true
 				start(trial.Drops[0])
 				traceExpansionProcess(progress, "process-trial", trial.Process)
 				accept(variant.tryWorksites(ctx, initial, best, trial.Drops, trial.Policy, validate, trialProgress), trial.Drops[0])
 			}
 		}
 	}
+	if err := search.Checkpoint(ctx); err != nil {
+		return Result{}, err
+	}
+	// 先确定实际工地，再检查同种货物是否有可以对调的远运合同。
+	best = seed.reviewWarpRoutes(ctx, initial, best, validate, trialProgress)
 	if err := search.Checkpoint(ctx); err != nil {
 		return Result{}, err
 	}
@@ -215,7 +237,10 @@ func consolidateWorksites(ctx context.Context, submitted Request, world World, b
 	}
 	report.Completed = true
 	best.Development = report
-	best.developmentSeed, best.expansionSeed = nil, nil
+	// 未撤站的物料报价仍可在原工地间调整副产物的消耗端。实装入口取走分工，普通结果不持有搜索现场。
+	if !isMaterialQuote(ctx) || len(final) != len(baseline) || len(best.Plan.ByproductTargets) == 0 {
+		best.developmentSeed, best.expansionSeed = nil, nil
+	}
 	publishConsolidationTrace(progress, "consolidate-finished", 0, len(final), len(baseline), &best.Plan)
 	return best, ctx.Err()
 }
@@ -288,8 +313,36 @@ func (seed *developmentSeed) checkDevelopmentWorksites(ctx context.Context, worl
 	if slices.ContainsFunc(next.Planets, func(site PlanetPlan) bool { return !kept[site.PlanetID] }) || !respectsExplicitStorage(seed.request, next) {
 		return Result{}
 	}
+	// 燃料重算会改变可加工余量。普通缩域已定稿，逐星施工无法补回少交的副产物；
+	// 紧凑工艺仍可能根据实摆退件调整分工并重新结算，保留其修复机会和最终验收。
+	if feedback == nil && !retainsByproductOutput(prior.Plan, next.Plan) {
+		progress(Progress{Phase: "consolidate", PlanetID: drops[0], Trace: &ProgressTrace{Kind: "consolidate-screened", Reason: "byproduct-output"}})
+		return Result{}
+	}
 	if feedback != nil && !compactWorksiteTerms(req, prior, next) {
 		return Result{}
+	}
+	// 对比量化和供电重新结清后的实际合同。全线燃料尾差有时会牵动几乎每一座工厂。
+	// 已成功过的同单热提示有额外可行性证据，仍交给原验证器重新派工。
+	if !seed.warmCandidate {
+		screen := newDevelopmentScreen(prior)
+		work := foldRebuildWork(next, prior, screen.rows)
+		if !screen.localWork(work, len(prior.Planets)-len(next.Planets)) {
+			if !seed.connectedTrial {
+				progress(Progress{Phase: "consolidate", PlanetID: drops[0], Trace: &ProgressTrace{Kind: "consolidate-screened", Reason: "rebuild-work"}})
+				return Result{}
+			}
+			var stop context.CancelFunc
+			ctx, stop = search.WithActiveTimeout(ctx, 15*time.Second)
+			defer stop()
+			// 撤掉矿站可能改写整线航路。沿用未改派工厂的初排搜索提示，
+			// 新合同仍逐星实摆，失败时在同一活动时窗内恢复原搜索。
+			validate = retryUnchangedFactories(validate, screen.rows)
+		}
+	}
+	if feedback == nil {
+		// 本候选没有批量修复步骤，首个退件已经否决整份报价。仅取消其后的工地，维持退件优先序。
+		ctx = context.WithValue(ctx, stopAfterFirstImprovementFailure{}, true)
 	}
 	if id, err := verifyCandidate(ctx, &next, prior, policy, world, validate, progress); err != nil {
 		progress(Progress{Phase: "consolidate", PlanetID: id, RepairReason: err.Error(), Trace: repairTrace(err)})
@@ -298,9 +351,31 @@ func (seed *developmentSeed) checkDevelopmentWorksites(ctx context.Context, worl
 		}
 		return Result{}
 	}
+	if ctx.Err() != nil {
+		return Result{}
+	}
 	next.Verified, next.expansionSeed = true, &policy
 	finalizeVerifiedFleet(&next)
+	if seed.recipeTrial {
+		// 与报价不同，本轮已重新量化实际供电。新配方只能在原图仍可回退时获选。
+		if !processKeepsSupply(prior, next) {
+			progress(Progress{Phase: "consolidate", PlanetID: drops[0], Trace: &ProgressTrace{Kind: "consolidate-screened", Reason: "process-supply"}})
+			return Result{}
+		}
+		if err := CheckContinuousDelivery(req, next); err != nil {
+			progress(Progress{Phase: "consolidate", PlanetID: drops[0], Trace: &ProgressTrace{Kind: "consolidate-screened", Reason: err.Error()}})
+			return Result{}
+		}
+	}
 	return next
+}
+
+// ReconcileExpandedFleet 在同堆扩采完成后按获选蓝图结算船单和评分。
+// 使用：扩采工位已全部回收、生成施工摘要之前。边界：不重选工地，不修改各塔实装。
+func (next *Result) ReconcileExpandedFleet() {
+	finalizeVerifiedFleet(next)
+	c := candidate{req: Request{Preference: next.Preference}, result: *next}
+	next.Score, next.ScoreBasis = c.score()
 }
 
 // finalizeVerifiedFleet 用逐塔实配船数结算工包，未提供实物船单的工地沿用已查额定量。

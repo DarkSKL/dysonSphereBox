@@ -23,7 +23,7 @@ func (b *builder) pairFlySurfaceBlocks(ctx context.Context) error {
 	rotated := 0
 	for start := 0; start < len(b.surfaceBlocks); start += 2 {
 		rows := b.surfaceBlocks[start:min(start+2, len(b.surfaceBlocks))]
-		packing := &packingIndex{cells: map[[3]int][]int{}}
+		packing := &packingIndex{}
 		nextY := 0.
 		for index, block := range rows {
 			if ctx.Err() != nil {

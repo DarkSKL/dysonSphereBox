@@ -51,14 +51,22 @@ func (env *transportEnvironment) reservedSpanClear(first, second vector, source,
 	if len(env.reservedSpans) == 0 || env.densePorts == nil {
 		return true
 	}
-	a, b := env.densePorts.world(first), env.densePorts.world(second)
-	low, high := beltPackingBounds(a, b)
-	bounds := transportReservedBounds{low, high}
-	if bounds.disjoint(env.reservedSpanBounds) {
-		return true
+	return env.reservedWorldSpanClear(env.densePorts.world(first), env.densePorts.world(second), source, target)
+}
+
+// reservedWorldSpanClear 职责：以当前环境的带中心核验连续预留。使用：接驳试探复用同一次投影，普通寻路由 reservedSpanClear 转入。
+// 边界：仍按原 .23 米半径逐轴构造包围盒，只有严格分离才提前返回；相切时保留完整段距和所有权检查。
+func (env *transportEnvironment) reservedWorldSpanClear(a, b placement.Vector, source, target *placed) bool {
+	var bounds transportReservedBounds
+	for axis := range a {
+		bounds.low[axis] = min(a[axis], b[axis]) - .23
+		bounds.high[axis] = max(a[axis], b[axis]) + .23
+		if bounds.low[axis] > env.reservedSpanBounds.high[axis] || bounds.high[axis] < env.reservedSpanBounds.low[axis] {
+			return true
+		}
 	}
 	span := surfaceBeltSpan{ends: [2]placement.Vector{a, b}}
-	return !env.reservedSpanIndex.any(worldSpatialBounds(low, high, 4), func(number int) bool {
+	return !env.reservedSpanIndex.any(worldSpatialBounds(bounds.low, bounds.high, 4), func(number int) bool {
 		reserved := &env.reservedSpans[number]
 		if reserved.owner == source || reserved.owner == target || bounds.disjoint(reserved.bounds) {
 			return false

@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
+	"sync"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/geometry"
@@ -84,8 +86,20 @@ func foundation(ctx context.Context, req Request, bands []band, areas []blueprin
 			})
 		}
 	}
+	var cache *sync.Map
+	if full && longitudeOrigin == 0 && req.foundationSource.digest != "" && req.PlanetID > 0 {
+		cache, _ = ctx.Value(foundationCacheKey{}).(*sync.Map)
+		if cache != nil {
+			if value, ok := cache.Load(req.PlanetID); ok {
+				p := value.(*foundationProjection)
+				if p.matches(req.foundationSource, step, bands, areas, obstacles) {
+					return p.result(ctx, req)
+				}
+			}
+		}
+	}
 	protected := newObstacleIndex(obstacles)
-	used := map[[2]int]bool{}
+	used := newReformCells()
 	result := &blueprint.ReformData{}
 	count := 0
 	for area, b := range bands {
@@ -104,7 +118,7 @@ func foundation(ctx context.Context, req Request, bands []band, areas []blueprin
 			}
 			for col := 0; col < int(areas[area].Width); col++ {
 				key, pos, known := reformGridPosition(b.low, row, col, step, longitudeOrigin)
-				include := known && !used[key] && (req.isReformed == nil || !req.isReformed(key[0], key[1]))
+				include := known && !used.contains(key) && (req.isReformed == nil || !req.isReformed(key[0], key[1]))
 				if include && req.wet != nil {
 					water, valid := req.wet(pos)
 					include = valid && !water
@@ -120,7 +134,7 @@ func foundation(ctx context.Context, req Request, bands []band, areas []blueprin
 					flush()
 					continue
 				}
-				used[key] = true
+				used.add(key)
 				if length == 0 {
 					start = col
 				}
@@ -131,6 +145,21 @@ func foundation(ctx context.Context, req Request, bands []band, areas []blueprin
 			}
 			flush()
 		}
+	}
+	if count == 0 {
+		used = nil
+	}
+	if err := checkFinalSupport(ctx, req, used, step); err != nil {
+		return nil, 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if cache != nil {
+		cache.Store(req.PlanetID, &foundationProjection{
+			source: req.foundationSource, step: step, bands: slices.Clone(bands), areas: slices.Clone(areas),
+			obstacles: obstacles, cells: used, rects: slices.Clone(result.Rects), count: count,
+		})
 	}
 	if count == 0 {
 		return nil, 0, nil

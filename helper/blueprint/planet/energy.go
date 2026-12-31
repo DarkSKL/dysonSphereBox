@@ -9,6 +9,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build"
 	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/factory/statistics/facts"
@@ -147,7 +148,7 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 	}
 	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	firstCandidate, previousBatch := 0, 0
-	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
+	occupied := req.siteOccupancy(catalog)
 	spacing := newEnergySpacing(req, input, facility)
 	next := nextObjectIndex(req.Objects)
 	for unit := 0; unit < count; {
@@ -212,9 +213,7 @@ func placeEnergyUnits(ctx context.Context, req *Request, input ProductionRequest
 					}
 					req.Objects = append(req.Objects, objects...)
 					// 只增加本轮机组的占用。其余设备、已有建筑、矿点及专用站距仍由同一索引检查。
-					for _, obstacle := range extendOccupancy(Request{Objects: objects}, catalog) {
-						occupied.add(obstacle)
-					}
+					visitObjectOccupancy(objects, catalog, occupied.add)
 					next = nextObjectIndex(objects)
 					if facility == 2213 {
 						for _, sample := range geothermalPoints(p) {
@@ -270,6 +269,39 @@ func creditEnergyPorts(plan industryplan.PlanetPlan, actual *industryplan.Planet
 	}
 }
 
+// recordEnergyInputs 职责：将能源消耗分给本批实物进料塔。使用：射线接收器和能量枢纽落位后。
+// 边界：每台设备必须有独立出塔带路，尾批按实际接带条数分摊，不使用整星平均塔数。
+func recordEnergyInputs(req *Request, start, count, item int, total float64) error {
+	if item == 0 {
+		return nil
+	}
+	if count <= 0 || !(total > 0) || math.IsInf(total, 0) {
+		return fmt.Errorf("能源物品 %d 的机组数或进料速率无效", item)
+	}
+	connected := 0
+	for _, obj := range req.Objects[start:] {
+		b := obj.Building
+		if b.ItemID != 2104 || len(b.Parameters) != 2048 || int(b.Parameters[0]) != item || b.Parameters[1] != 2 {
+			continue
+		}
+		lanes := 0
+		for i := range 12 {
+			if b.Parameters[192+i*4] == 1 && b.Parameters[193+i*4] == 1 {
+				lanes++
+			}
+		}
+		if lanes > 0 {
+			connected += lanes
+			req.localPorts = append(req.localPorts, build.BoundaryPort{BuildingIndex: int(b.Index), Kind: "external-input",
+				ItemID: item, RatePerMinute: total * float64(lanes) / float64(count)})
+		}
+	}
+	if connected != count {
+		return fmt.Errorf("能源物品 %d 需要 %d 条供料带，实际接通 %d 条", item, count, connected)
+	}
+	return nil
+}
+
 func appendPhotons(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, catalog *placement.Catalog) error {
 	p := input.Plan.Photons
 	if p == nil {
@@ -279,6 +311,7 @@ func appendPhotons(ctx context.Context, req *Request, input ProductionRequest, a
 	if p.LensRatePerMinute > 0 {
 		lens = 1209
 	}
+	start := len(req.Objects)
 	if err := placeEnergyUnits(ctx, req, input, catalog, 2208, p.Count, 1208, lens, 1208); err != nil {
 		var site *industryplan.PowerSiteError
 		if errors.As(err, &site) && site.FacilityID == 2208 && site.Placed >= 0 {
@@ -289,6 +322,9 @@ func appendPhotons(ctx context.Context, req *Request, input ProductionRequest, a
 			return &industryplan.SourcePlacementError{ItemID: 1208, AvailableRatePerMinute: float64(site.Placed) * perReceiver * p.Uptime, Err: err}
 		}
 		return &industryplan.SourcePlacementError{ItemID: 1208, Err: err}
+	}
+	if err := recordEnergyInputs(req, start, p.Count, lens, p.LensRatePerMinute); err != nil {
+		return err
 	}
 	creditEnergyPorts(input.Plan, actual, 1208, p.RatePerMinute, false)
 	if lens != 0 {
@@ -325,17 +361,25 @@ func appendEnergy(ctx context.Context, req *Request, input ProductionRequest, ac
 				incoming, outgoing = 2206, 2207
 			}
 		}
+		start := len(req.Objects)
 		if err := placeEnergyUnits(ctx, req, input, catalog, source.FacilityID, source.Count, mode, incoming, outgoing); err != nil {
 			return err
 		}
+		rate := source.FuelRatePerMinute
 		if source.FacilityID == 2209 {
-			rate := float64(source.Count) * 6
+			rate = float64(source.Count) * 6
+		}
+		if incoming > 0 {
+			if err := recordEnergyInputs(req, start, source.Count, incoming, rate); err != nil {
+				return err
+			}
 			creditEnergyPorts(input.Plan, actual, incoming, rate, true)
+		}
+		if source.FacilityID == 2209 {
 			creditEnergyPorts(input.Plan, actual, outgoing, rate, false)
-		} else if incoming > 0 {
-			creditEnergyPorts(input.Plan, actual, incoming, source.FuelRatePerMinute, true)
 		}
 	}
+	var draw float64
 	if fuel != nil {
 		copy := input
 		one := *power
@@ -348,6 +392,8 @@ func appendEnergy(ctx context.Context, req *Request, input ProductionRequest, ac
 		if err := appendPower(ctx, req, copy, actual, catalog); err != nil {
 			return err
 		}
+		// 单燃料副本只改电源合同，负荷读取的制造、船机和联网实体均相同。
+		draw = actual.Power.RequiredMW
 	} else {
 		if err := appendTransit(ctx, req, input, actual, catalog); err != nil {
 			return err
@@ -362,7 +408,7 @@ func appendEnergy(ctx context.Context, req *Request, input ProductionRequest, ac
 		if err := connectPowerGrid(ctx, req, catalog, facts); err != nil {
 			return err
 		}
-		draw := actualElectricalDemand(*req, input.Plan, facts)
+		draw = actualElectricalDemand(*req, input.Plan, facts)
 		if draw > power.PowerMW+power.ExternalGridMW+1e-6 {
 			return &industryplan.PowerLoadError{RequiredMW: draw, Err: &Error{PlanetID: req.PlanetID, Code: "PLANET_POWER", Message: "实装辅助设备耗电超出供电能力，需要增加电源"}}
 		}
@@ -394,11 +440,8 @@ func appendEnergy(ctx context.Context, req *Request, input ProductionRequest, ac
 			return &Error{PlanetID: req.PlanetID, Code: "PLANET_POWER", Message: "实装发电或储能设备没有满足供电方案"}
 		}
 	}
-	factCatalog, err := facts.Load()
-	if err != nil {
-		return err
-	}
-	copy.RequiredMW = actualElectricalDemand(*req, input.Plan, factCatalog)
+	// 逐源核数没有改变装配和派机，沿用联网后实测值，仍按完整电源合同验收。
+	copy.RequiredMW = draw
 	if copy.RequiredMW > copy.PowerMW+copy.ExternalGridMW+1e-6 {
 		return &industryplan.PowerLoadError{RequiredMW: copy.RequiredMW, Err: &Error{PlanetID: req.PlanetID, Code: "PLANET_POWER", Message: "实装设备及充电端负荷超出供电能力"}}
 	}

@@ -1,6 +1,6 @@
 package planet
 
-// 文件职责：重用同任务已经终检的制造实体前缀；使用：同星原样保留制造行，仅追加工区。
+// 文件职责：重用同任务已经终检的制造实体；使用：同星制造行保持不变，或仅在末尾追加工区。
 // 边界：当前矿/光子和地形仍实查，所有带口、塔站、电力和原版终检沿用本档合同。
 
 import (
@@ -45,11 +45,13 @@ func manufacturingPrefixInput(input ProductionRequest, rows int) manufacturingPr
 	data, err := json.Marshal(struct {
 		Snapshot, Dataset, DataVersion, DataGameVersion, GameVersion, Foundation, Profile string
 		Tick                                                                              int64
-		Setting                                                                           build.Setting
+		Setting                                                                           manufacturingSettings
+		DroneCargo                                                                        int
+		DroneSpeed                                                                        float64
 		Blocks                                                                            []string
 		Rows                                                                              []quant.Production
 	}{input.Resources.SHA256, p.Plan.Dataset, p.Plan.DataVersion, p.Plan.GameVersion, options.GameVersion, options.Foundation, options.Profile,
-		input.Resources.Tick, options.Setting, p.BlockIDs[:rows], p.Plan.Productions[:rows]})
+		input.Resources.Tick, options.manufacturingSettings(), options.DroneCargo, options.DroneSpeed, p.BlockIDs[:rows], p.Plan.Productions[:rows]})
 	if err != nil {
 		return manufacturingPrefix{}
 	}
@@ -61,11 +63,12 @@ func (c *manufacturingPlacementCache) lookupManufacturingPrefix(key manufacturin
 	c.mu.Lock()
 	entry, ok := c.entries[key.slot()]
 	c.mu.Unlock()
-	if !ok || entry.prefix.rows <= 0 || entry.prefix.rows >= len(input.Plan.Plan.Productions) ||
+	// 扩采改变了制造前的矿机和塔位时，整段制造仍可能原样可用。回放前按当前实物重查占地。
+	if !ok || entry.prefix.rows <= 0 || entry.prefix.rows > len(input.Plan.Plan.Productions) ||
 		entry.prefix != manufacturingPrefixInput(input, entry.prefix.rows) {
 		return manufacturingPlacement{}, false
 	}
-	return decodeManufacturingPlacement(entry)
+	return decodeManufacturingPlacement(entry, nil)
 }
 
 // rebaseManufacturingPrefix 保证原局部实体及带口只指向所复放的对象，然后消去旧前序号偏移。
@@ -107,8 +110,15 @@ func rebaseManufacturingPrefix(saved *manufacturingPlacement) bool {
 	return true
 }
 
+// replayManufacturingPrefix 职责：按当前占地回放已验工区。使用：同向优先，反向矿路没有对应前缀时可借用同星正向布局。
+// 边界：只借制造实体，沿用重编号、障碍与地形检查；后续校验失败仍由原工区回退路径重新搜索。
 func replayManufacturingPrefix(ctx context.Context, req *Request, input ProductionRequest, cache *manufacturingPlacementCache, key manufacturingPlacementKey, occupied *obstacleIndex, catalog *placement.Catalog, boundary *[]build.BoundaryPort) (manufacturingPlacement, bool) {
 	saved, ok := cache.lookupManufacturingPrefix(key, input)
+	if !ok && key.reverse && input.Options.reverseMineHeading && ctx.Err() == nil {
+		forward := key
+		forward.reverse = false
+		saved, ok = cache.lookupManufacturingPrefix(forward, input)
+	}
 	if !ok || ctx.Err() != nil || !rebaseManufacturingPrefix(&saved) || req.siteOccupied(ctx, saved.objects, *occupied, catalog) ||
 		req.terrainConflict(saved.objects, catalog) || ctx.Err() != nil {
 		return manufacturingPlacement{}, false

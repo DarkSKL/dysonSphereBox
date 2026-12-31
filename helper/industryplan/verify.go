@@ -25,9 +25,46 @@ type stationKey struct {
 
 // finalize 职责：核实星球槽位和船队上限后构建蓝图切片；使用：逐候选终检；边界：端口实物验证交给生成器。
 func (c *candidate) finalize(ctx context.Context, base quant.Result) error {
+	if err := c.sizeFreight(isMaterialQuote(ctx)); err != nil {
+		return err
+	}
+	for _, id := range c.ids {
+		site := c.world[id]
+		if len(site.plan.Ports) == 0 && len(site.plan.Plan.Productions) == 0 {
+			continue
+		}
+		if err := project(ctx, base, site, fmt.Sprintf("industry-%d", id)); err != nil {
+			return fmt.Errorf("星球 %d 物料复核失败：%w", id, err)
+		}
+		c.result.Planets = append(c.result.Planets, site.plan)
+	}
+	return nil
+}
+
+// sizeFreight 职责：按同一份航线计算逐星货槽、船时和补给。使用：分工报价及最终施工。
+// 边界：分工报价仍按完整去程试算，但此时不决定预订槽和补给槽的摆放。只有实装合同能交付。
+func (c *candidate) sizeFreight(quote bool) error {
 	manualRoutes := needsStationRoutes(c.result.Routes)
+	orbitRoutes := map[int64][]Route{}
+	if !quote {
+		for _, r := range c.result.Routes {
+			if r.OrbitMaxMeters > 0 && r.VesselLoad > 0 {
+				orbitRoutes[r.FromPlanetID] = append(orbitRoutes[r.FromPlanetID], r)
+			}
+		}
+	}
 	warpers := map[int64]float64{}
 	loads := map[int64]map[int]FleetCargo{}
+	sailings := map[int64]map[int][]sailingPoint{}
+	inbound, err := inboundContracts(c.result.Routes, c.profile.Cargo)
+	if err != nil {
+		return err
+	}
+	capacity, err := transport.StationItemCapacity(2104)
+	if err != nil {
+		return err
+	}
+	perSlot := transport.SlotBatches(capacity, c.profile.Cargo)
 	const warperID = 1210
 	for _, route := range c.result.Routes {
 		warpers[route.FromPlanetID] += route.WarperRatePerMinute
@@ -38,7 +75,17 @@ func (c *candidate) finalize(ctx context.Context, base quant.Result) error {
 			cargo := loads[route.FromPlanetID][route.ItemID]
 			cargo.ItemID = route.ItemID
 			cargo.VesselLoad += route.VesselLoad
+			if !quote {
+				cargo.WarperRatePerMinute += route.WarperRatePerMinute
+				if sailings[route.FromPlanetID] == nil {
+					sailings[route.FromPlanetID] = map[int][]sailingPoint{}
+				}
+				byItem := sailings[route.FromPlanetID]
+				byItem[route.ItemID] = append(byItem[route.ItemID], sailingPoint{route.RoundTripSeconds, route.VesselEnergyMJ})
+			}
 			if route.RoundTripSeconds > 0 {
+				cargo.TripsPerShipSecond += route.VesselLoad / route.RoundTripSeconds
+				cargo.MaxTripEnergyMJ = max(cargo.MaxTripEnergyMJ, route.VesselEnergyMJ)
 				cargo.MaxVesselMW = max(cargo.MaxVesselMW, route.VesselEnergyMJ/route.RoundTripSeconds)
 			}
 			loads[route.FromPlanetID][route.ItemID] = cargo
@@ -46,8 +93,14 @@ func (c *candidate) finalize(ctx context.Context, base quant.Result) error {
 	}
 	for _, id := range c.ids {
 		site := c.world[id]
+		site.plan.materialQuote = quote && len(c.result.Routes) > 0
 		site.plan.ManualRoutes = manualRoutes
+		site.plan.OrbitRoutes = orbitRoutes[id]
+		site.plan.DirectChargeMW = 0
 		site.plan.WarpDistance = c.req.Logistics.WarpDistance
+		site.plan.WarpDisabled = c.profile.WarpSpeed <= 0
+		site.plan.Inbound = nil
+		site.plan.SplitFreightQuote = site.plan.materialQuote && site.plan.SplitFreightQuote
 		if len(site.plan.Ports) == 0 && len(site.plan.Plan.Productions) == 0 {
 			continue
 		}
@@ -73,11 +126,29 @@ func (c *candidate) finalize(ctx context.Context, base quant.Result) error {
 			}
 			site.plan.VesselCount = int(math.Ceil(site.fleet))
 			slotDemand := len(kinds)
+			minReceivers := 0
+			for _, item := range slices.Sorted(maps.Keys(inbound[id])) {
+				cargo := inbound[id][item]
+				if perSlot == 0 {
+					return fmt.Errorf("星球 %d 物品 %d 单槽装不下一整船 %.6g 件", id, item, cargo.Cargo)
+				}
+				extra := (cargo.Batches - 1) / perSlot
+				if extra > math.MaxInt-slotDemand {
+					return fmt.Errorf("星球 %d 物流塔收货槽数量超出计算范围", id)
+				}
+				slotDemand += extra
+				minReceivers = max(minReceivers, 1+extra)
+				if !quote || site.plan.SplitFreightQuote {
+					site.plan.Inbound = append(site.plan.Inbound, cargo)
+				}
+			}
 			shipsPerStation := c.req.Logistics.VesselsPerStation
 			site.plan.VesselsPerStation = shipsPerStation
 			site.plan.FleetStationLimit = c.req.Logistics.MaxStationsPerPlanet
 			for _, item := range slices.Sorted(maps.Keys(loads[id])) {
 				cargo := loads[id][item]
+				cargo.TripsPerShipSecond /= cargo.VesselLoad
+				cargo.FlowVesselMW = mixedPowerLimit(cargo, sailings[id][item])
 				site.plan.OutboundFleet = append(site.plan.OutboundFleet, cargo)
 				// 用多塔为同一种货物发货时，每座发送塔都需实际的该物品供给槽。
 				slotsForCargo := int(math.Ceil(cargo.VesselLoad / float64(shipsPerStation)))
@@ -86,15 +157,20 @@ func (c *candidate) finalize(ctx context.Context, base quant.Result) error {
 				}
 				slotDemand += slotsForCargo - 1
 			}
-			site.plan.StationCount = max(1+(slotDemand-1)/slots, 1+(max(site.plan.VesselCount, 1)-1)/shipsPerStation)
-			if limit := c.req.Logistics.MaxStationsPerPlanet; limit > 0 && site.plan.StationCount > limit {
-				return fmt.Errorf("星球 %d 需要至少 %d 座物流塔，设定上限是 %d", id, site.plan.StationCount, limit)
+			actualMinimum := max(minReceivers, 1+(slotDemand-1)/slots, 1+(max(site.plan.VesselCount, 1)-1)/shipsPerStation)
+			if limit := c.req.Logistics.MaxStationsPerPlanet; limit > 0 && actualMinimum > limit {
+				return fmt.Errorf("星球 %d 需要至少 %d 座物流塔，设定上限是 %d", id, actualMinimum, limit)
+			}
+			site.plan.StationCount = actualMinimum
+			if quote {
+				site.plan.DirectChargeMW = c.quotedDirectChargeMW(site)
+				// 附加收货槽须等实际带路完成后再定用途，不能先把补塔当成整星普通进口。
+				for _, cargo := range inbound[id] {
+					slotDemand -= (cargo.Batches - 1) / perSlot
+				}
+				site.plan.StationCount = max(1+(slotDemand-1)/slots, 1+(max(site.plan.VesselCount, 1)-1)/shipsPerStation)
 			}
 		}
-		if err := project(ctx, base, site, fmt.Sprintf("industry-%d", id)); err != nil {
-			return fmt.Errorf("星球 %d 物料复核失败：%w", id, err)
-		}
-		c.result.Planets = append(c.result.Planets, site.plan)
 	}
 	return nil
 }
@@ -107,9 +183,20 @@ func needsStationRoutes(routes []Route) bool {
 		multipleFrom, multipleTo bool
 	}
 	items := map[int]endpoints{}
+	var classes map[[2]int64]bool
 	for _, route := range routes {
 		if route.VesselLoad <= 0 {
 			continue
+		}
+		if route.OrbitMaxMeters > 0 {
+			if classes == nil {
+				classes = make(map[[2]int64]bool)
+			}
+			key := [2]int64{route.FromPlanetID, int64(route.ItemID)}
+			if warped, exists := classes[key]; exists && warped != (route.WarperRatePerMinute > 0) {
+				return true
+			}
+			classes[key] = route.WarperRatePerMinute > 0
 		}
 		e, ok := items[route.ItemID]
 		if !ok {
@@ -178,11 +265,20 @@ func (c *candidate) score() (float64, string) {
 
 // verifyPorts 职责：把实际端口吞吐和库存与合同对账；使用：选中前；边界：容量不足即尝试剩余候选。
 func verifyPorts(site PlanetPlan, actual PlanetActual) error {
+	if actual.InboundCapacity != nil {
+		if err := checkInbound(site, actual); err != nil {
+			return err
+		}
+	}
 	if expected := site.Power; expected != nil {
 		got := actual.Power
 		if got == nil || got.FacilityID != expected.FacilityID || got.FuelItemID != expected.FuelItemID || got.Count < expected.Count ||
 			!finite(got.PowerMW) || !finite(got.ExternalGridMW) || got.ExternalGridMW != expected.ExternalGridMW || !finite(got.FuelRatePerMinute) || got.PowerMW+got.ExternalGridMW+1e-6 < expected.RequiredMW || got.FuelRatePerMinute+1e-6 < expected.FuelRatePerMinute {
 			return fmt.Errorf("发电设施或燃料供给不足，需要 %d 台、%.6g MW 和 %.6g 燃料/分钟", expected.Count, expected.RequiredMW, expected.FuelRatePerMinute)
+		}
+		// 补塔、扩采或换线后的实装负荷可能高于报价，复用旧回执时也须覆盖当前负荷。
+		if !finite(got.RequiredMW) || got.RequiredMW < 0 || got.RequiredMW > got.PowerMW+got.ExternalGridMW+1e-6 {
+			return fmt.Errorf("星球 %d 的实装负荷 %.6g MW 无法由 %.6g MW 可用供电承担", site.PlanetID, got.RequiredMW, got.PowerMW+got.ExternalGridMW)
 		}
 	}
 	capacities := map[portKey]Port{}
@@ -210,5 +306,10 @@ func verifyPorts(site PlanetPlan, actual PlanetActual) error {
 
 // CheckSiteWitness 使用规划器相同的端口累加和供电合同核验本星实物证明。
 func CheckSiteWitness(site PlanetPlan, actual PlanetActual) error {
+	if actual.InboundCapacity == nil {
+		if err := checkInbound(site, actual); err != nil {
+			return err
+		}
+	}
 	return verifyPorts(site, actual)
 }

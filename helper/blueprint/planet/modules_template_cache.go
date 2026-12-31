@@ -53,6 +53,7 @@ type templateJobs struct {
 	placements                           manufacturingPlacementCache
 	directPlacements                     placedDirectCache
 	offAnchorProofs                      offAnchorProofs
+	fuelProofs                           fuelBatchProofs
 	placementHits, placementMisses       atomic.Int64
 	placementBlocks, placementObjects    atomic.Int64
 	placementPrefixes                    atomic.Int64

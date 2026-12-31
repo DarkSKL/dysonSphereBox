@@ -41,14 +41,18 @@ type assignment struct {
 	factoryLand map[int64]float64
 	// verifyFirst 优先复核上一轮失败星球，避免为尚未修好的方案先重建其他星球。
 	verifyFirst int64
-	// verifyFleetFirst 在上一轮只有本地机位超额时先核完这一星，再派其它工地。
+	// verifyFleetFirst 在首要退件为本地机位超额时先核完这一星，再派其它工地。
 	verifyFleetFirst bool
 	// canOpenHost 表示跨星方案还有新的建设星可承接制造，候选仍须通过真实布局。
 	canOpenHost bool
 	// completeFeedback 为该后备分工及其修复保留原来的整批等待。
 	completeFeedback bool
-	// completeMeasuredPower 保留同一施工合同的完整制造后备，不把快速布局的一次实测负荷当作下限。
+	// completeMeasuredPower 保留同一施工合同的完整制造后备，不把快速布局的用电或机位负荷当作下限。
 	completeMeasuredPower bool
+	// nearbyExportSite 在下游迁出后的原星报价中就近转运新增外销，实装时重新选塔。
+	nearbyExportSite int64
+	// splitFreightSite 只在工序改派的报价中预排分货发船与收货隔离，换线后依照新航向重算。
+	splitFreightSite int64
 	// fullSearch 记录已恢复完整选优的星球和查到的纬区。
 	fullSearch map[int64]factorySearchDepth
 	moves      map[string]int64
@@ -143,6 +147,8 @@ func (e *PowerLoadError) Unwrap() error { return e.Err }
 type FactoryPlacementError struct {
 	FirstUnplaced   int
 	DeferredRegions bool
+	// TemplateTimedOut 表示当前工序的候选模板曾触发限时，不能据此认定本星无空间。
+	TemplateTimedOut bool
 	// DeferredTemplates 表示原模板尚未试放，复查须保留同星、同合同与同选区。
 	DeferredTemplates bool
 	// MinimumPowerMW 记录当前整份合同必需的持续负荷下限，修正分工之外还可在原星补电。
@@ -258,10 +264,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			}
 			if out.Verified || validate == nil && (out.Status == "ready" || out.Status == "conditional") {
 				if cracking {
-					if out.Status == "ready" {
-						out.Status = "conditional"
-					}
-					out.Warnings = append(out.Warnings, "采用已解锁的 X 射线裂解消纳精炼油并生产氢和高能石墨。启动时给各裂解炼油厂预充氢，每台开始一轮需 2 个，之后由优先回氢带循环供料。")
+					warnOilCracking(&out)
 				}
 				return
 			}
@@ -279,7 +282,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 	}
 	if req.byproductTrial != nil {
 		// 重排配方后原工地的库存、矿口和供电退件已不对应本次量化；保留本档的重试规则。
-		*req.byproductTrial = byproductTrial{last: req.byproductTrial.last, quant: req.Quant, plan: base}
+		*req.byproductTrial = byproductTrial{last: req.byproductTrial.last, quant: req.Quant, plan: base, priorSources: req.byproductTrial.priorSources}
 	}
 	if opening.photonFallback {
 		defer func() {
@@ -289,6 +292,9 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 				out.Warnings = append(out.Warnings, "原自动配方的临界光子用量超过所选戴森球的余量，已按可用供给重新选择配方。")
 			}
 		}()
+	}
+	if len(base.UnsupportedInputs) != 0 {
+		return unsupportedInputs(base), nil
 	}
 	if status, message := photonPrecondition(req, base); status != "" {
 		// 主单已按光子上限选定配方；仅额外加工超出时，由上层缩量或回退主单。
@@ -370,9 +376,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 	if err != nil {
 		return Result{}, err
 	}
-	defer func() {
-		out.ResourcesInspected = inspected
-	}()
+	defer func() { out.ResourcesInspected += inspected }()
 	if world.ResolveResources != nil && enabled(req.EnableMining, true) {
 		if gaps := miningSupplyGaps(req, base, planets, ids); len(gaps) > 0 {
 			// 矿点总供给已经是分工与运输能达到的上界，重排星球无法填平这个缺口。
@@ -392,6 +396,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 	centers := centerOrder(req, base, planets, buildable)
 	// 单星、重分工和换位共享最终量化配置。回退配方会重新调用 planOnce，并建立独立量化器。
 	fuel := fuelQuantifier{request: req.Quant, ratedBlocks: ratedBlocks}
+	defer func() { out.ResourcesInspected += fuel.extraInspected }()
 	// 自动仓可将自产余料留在制造星。比较实际燃料与运输的新分工，原合同交给调用方保留。
 	localWarehouse := func(seed evaluated) (evaluated, bool) {
 		policy := seed.policy
@@ -569,7 +574,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 		}
 		orderSeeds()
 	}
-	defer func() { out.Candidates = inspectedAssignments + singleEvaluations }()
+	defer func() { out.Candidates += inspectedAssignments + singleEvaluations }()
 	current, single, err := nextSingle(nil)
 	if err != nil {
 		return Result{}, err
@@ -676,6 +681,17 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			}
 		}
 		if len(candidates) == 0 {
+			if incumbent == nil && !opening.replaced && ctx.Err() == nil {
+				if retry, cracking, ok := fuelConflictRetry(ctx, submitted, req, world, unsplitBase, rejected); ok {
+					progress(Progress{Trace: &ProgressTrace{Kind: "fuel-conflict-retry", ItemID: retry.conserveFuelRaw}})
+					result, err := planWithFactoryBlocks(ctx, retry, world, validate, progress, incumbent, ratedAttempt)
+					if err == nil && cracking && (result.Verified || validate == nil && rank(result.Status) <= rank("conditional")) &&
+						slices.ContainsFunc(result.Plan.Productions, func(p quant.Production) bool { return p.RecipeID == 58 }) {
+						warnOilCracking(&result)
+					}
+					return result, err
+				}
+			}
 			if limited && rejected.Status == "missing_data" {
 				rejected.Status, rejected.LimitStage = "budget_exhausted", "resources"
 			}
@@ -703,6 +719,10 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			}
 		}
 		current, next = candidates[0], 1
+		if req.conserveFuelRaw != 0 {
+			// 供电自用可能让整线达到批量矿区预检规模，即使主单本身未达到。
+			ctx = withBatchSourceSurvey(ctx, req, current.result.Plan.MachineCount)
+		}
 		if incumbent == nil && validate != nil && req.Preference == "construction" {
 			if priority := tightestSolidInput(req, base, planets, ids); priority != 0 {
 				preferred := current.policy
@@ -733,17 +753,45 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			}
 		}
 	}
+	var sameRateSources, surveyedFallback *evaluated
+	var priorShortfalls map[int64]bool
+	if !ratedFuelTrial && incumbent == nil && req.Preference == "construction" && validate != nil {
+		if warmed, ok := req.byproductTrial.replaySources(ctx, current, world, planets, func(p assignment, known map[int64]Planet) Result {
+			return fuel.evaluateEnergy(ctx, req, base, world, known, ids, buildable, profile, p, progress)
+		}); ok {
+			original := current
+			sameRateSources = &original
+			priorShortfalls = measuredShortfallSites(ctx)
+			candidates = slices.Insert(candidates, next, original)
+			current = warmed
+			trace := &ProgressTrace{Kind: "byproduct-source-replay"}
+			if n := len(req.byproductTrial.sourceSteps); n > 0 {
+				trace.Kind = "byproduct-source-prefix"
+				trace.Reason = fmt.Sprintf("分段复核后从第 %d 次矿源调整继续", n+1)
+			}
+			progress(Progress{PlanetID: current.policy.center, Trace: trace})
+		}
+	}
 	initialSeed = false
+	// 待验队列只向后读取。已取出的候选可能携带完整工地和采矿实物，不再让队列持有它们。
+	clear(candidates[:next])
 	var expansionRepairEnergy repairEnergyAttempts
 	var retainedSourceHistory retainedSourceRepairs
+	fleetExportHistory := map[resourceSite]fleetExportTrial{}
 	retainedSurveyMerged := false
 	var previous, failed Result
 	var retainedFullSearch []evaluated
 	var singlePowerFallbacks []evaluated
 	retainedGrowthMoved := map[string]bool{}
 	var retainedPrefix retainedPrefixRepair
+	var nextFactoryFallback *timedFactoryFallback
 	var lastFailure int64
-	lastSingleFleet := false
+	lastFleetOverflow := false
+	sameRateFleet := supplyFallbacks{}
+	// 分流后有时先要修正其它星球的矿口。修矿不会复核原工地的机位。
+	var nextFleetSite int64
+	// 只有紧接原地补电的下一份分工可以使用上轮的风险顺序，换候选即失效。
+	var nextPowerCheck *powerCheckOrder
 	warehouseShifts := map[int64]bool{}
 	originalBatches := map[int64]bool{}
 	originalMeasuredBatches := map[string]bool{}
@@ -803,6 +851,12 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 		return verifyCandidate(ctx, item, previous, policy, world, validate, progress)
 	}
 	for repairs := 0; ; repairs++ {
+		factoryFallback := nextFactoryFallback
+		nextFactoryFallback = nil
+		divertedSite := nextFleetSite
+		nextFleetSite = 0
+		powerCheck := nextPowerCheck
+		nextPowerCheck = nil
 		finishRepair()
 		if err := search.Checkpoint(ctx); err != nil {
 			return Result{}, err
@@ -816,7 +870,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			return item, nil
 		}
 		current.policy.verifyFirst = lastFailure
-		current.policy.verifyFleetFirst = lastSingleFleet
+		current.policy.verifyFleetFirst = lastFleetOverflow
 		if item.autoWarehouseID != 0 && (lastFailure == 0 || current.policy.warehouseAvoid[lastFailure]) {
 			current.policy.verifyFirst, current.policy.verifyFleetFirst = item.autoWarehouseID, false
 		}
@@ -828,6 +882,9 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 				sites[i].CanRelocate = current.policy.canOpenHost && current.policy.fullSearch[sites[i].PlanetID] == quickFactorySearch
 			}
 			id, err := surveySourceSites(withMiningArtifacts(ctx, current.policy.miningWitnesses), sites, world)
+			if err == nil {
+				req.byproductTrial.rememberSources(current.policy)
+			}
 			observeExpansionOil(ctx, id, err)
 			return err
 		})
@@ -877,16 +934,30 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 						layout, grouped = alternatives[last].result, alternatives[last].policy
 						key := grouped.searchFingerprint(layout)
 						if !tried[key] {
-							// 在新分工和它的正常修复走尽后继续这份已通过采集预检的原分工。
-							pending := []evaluated{current}
-							for i := 0; i < last; i++ {
-								pending = append([]evaluated{alternatives[i]}, pending...)
+							// 从最后一次改善开始，按原有顺序逐个退回前一方案。
+							slices.Reverse(alternatives)
+							// 换档补齐尾段以后，制造重新聚类可能又使已接足的矿区超额。
+							// 此时先在已勘查的分工上试分散制造，原聚类仍可在队列里恢复。
+							deferred := false
+							if sameRateSources != nil {
+								if id, shortage := preferCurrentSources(ctx, world, alternatives[0]); shortage {
+									deferred = true
+									progress(Progress{PlanetID: id, Trace: &ProgressTrace{Kind: "byproduct-source-deferred", Reason: "分组后出现新矿口缺额，先复核已接通的分工"}})
+								} else {
+									original := current
+									surveyedFallback = &original
+								}
 							}
-							candidates = slices.Insert(candidates, next, pending...)
-							delete(tried, current.policy.searchFingerprint(item))
-							tried[key] = true
-							current = evaluated{result: layout, policy: grouped}
-							continue
+							if deferred {
+								candidates = slices.Insert(candidates, next, alternatives...)
+							} else {
+								pending := append(alternatives[1:], current)
+								candidates = slices.Insert(candidates, next, pending...)
+								delete(tried, current.policy.searchFingerprint(item))
+								tried[key] = true
+								current = alternatives[0]
+								continue
+							}
 						}
 					}
 				}
@@ -961,6 +1032,25 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 									dry, layout, key = distributed.policy, distributed.result, localKey
 								}
 							}
+							if sameRateSources != nil && surveyErr == nil && mode == balanceDryFactories && !freightCapped {
+								// 聚集度下降不保证真实航程变短。先验已接通的分工，
+								// 另留一份不增加工地、通过新矿口勘查的分流后备。
+								original := evaluated{policy: dry, result: layout}
+								known := maps.Clone(planets)
+								spread, ok := spreadDryFactoryFreight(ctx, original, known, func(p assignment) Result {
+									return fuel.evaluateEnergy(ctx, req, base, world, known, ids, buildable, profile, p, progress)
+								})
+								if ok {
+									changed := spread.policy.searchFingerprint(spread.result)
+									if changed != key && !tried[changed] {
+										if _, err := surveySourceReplay(ctx, world, spread.policy, spread.result); err == nil && ctx.Err() == nil {
+											maps.Copy(planets, known)
+											candidates = slices.Insert(candidates, next, spread)
+											surveyedFallback = &spread
+										}
+									}
+								}
+							}
 							tried[key] = true
 							current = evaluated{result: layout, policy: dry}
 							continue
@@ -972,10 +1062,32 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 		var badSite int64
 		var verifyErr error
 		verifyCtx, measuredReview := distributedPowerReview(ctx, current.policy, item.Planets)
+		if trial := req.byproductTrial; trial != nil && trial.passedSources == nil && !current.single && !ratedFuelTrial && !current.policy.completeFeedback {
+			verifyCtx = context.WithValue(verifyCtx, sourceTrialKey{}, trial)
+		}
+		if measuredReview != nil {
+			measuredReview.allowFleet = !current.single && (req.byproductTrial == nil || req.byproductTrial.last)
+			if !current.policy.completeFeedback && current.policy.verifyFirst == lastFailure {
+				measuredReview.divertedSite = divertedSite
+			}
+			measuredReview.priorShortfalls = priorShortfalls
+			measuredReview.rebalancing = sameRateSources != nil && !current.policy.completeFeedback &&
+				!current.single && len(item.Planets) > max(world.LayoutWorkers, world.LayoutVerificationWorkers) &&
+				world.LayoutWorkers > 1 && req.byproductTrial.passedSources != nil
+			measuredReview.probeFleet = measuredReview.rebalancing && !current.policy.verifyFleetFirst
+			// 对保留完整合同的可调档工地，实测共塔争机时先核另一种发货分工。
+			measuredReview.checkSharedTower = !isMaterialQuote(ctx) && !current.policy.completeFeedback &&
+				!current.single && req.byproductTrial != nil && !req.byproductTrial.last && !current.policy.verifyFleetFirst
+			measuredReview.powerCheck = powerCheck
+		}
 		if current.single && !current.policy.completeMeasuredPower {
 			verifyCtx = context.WithValue(verifyCtx, measuredPowerReviewKey{}, &measuredPowerReview{})
 		}
 		originalMeasured := current
+		if measuredReview != nil && !measuredReview.allowFleet && !measuredReview.rebalancing && !current.single &&
+			!ratedFuelTrial && !current.policy.completeFeedback && !isMaterialQuote(ctx) {
+			measuredReview.keepSupplyFallback = func() bool { return sameRateFleet.keep(originalMeasured, tried) }
+		}
 		current, item, badSite, verifyErr = verifyMeasuredPowerFirst(verifyCtx, current, item,
 			func(checkCtx context.Context, candidate *Result, policy assignment) (int64, error) {
 				id, err := verifyCandidate(checkCtx, candidate, previous, policy, world, validate, progress)
@@ -1057,15 +1169,15 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 				item.expansionSeed = &seed
 			}
 			if req.retainDevelopmentSeed {
-				item.developmentSeed = &developmentSeed{request: req, base: base, planets: planets, profile: profile}
+				item.developmentSeed = &developmentSeed{request: req, base: base, planets: planets, profile: profile, layoutWarnings: len(item.Warnings)}
 			}
 			finalizeVerifiedFleet(&item)
 			progress(Progress{Phase: "verified", Completed: len(item.Planets), Total: len(item.Planets)})
 			return item, nil
 		}
 		lastFailure = badSite
-		var batchFailure *siteFeedbackBatch
-		lastSingleFleet = overCapacityLocalFleet(verifyErr) && !errors.As(verifyErr, &batchFailure)
+		// 联合修正也可能仍让首颗星的同一带口满载。先复核该星，未解决时保留完整反馈后备。
+		lastFleetOverflow = overCapacityLocalFleet(verifyErr)
 		if timing != nil {
 			timing.recordAdjustment(verifyErr)
 			repairElapsed = search.ActiveTimer(ctx)
@@ -1145,15 +1257,38 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			}
 			continue
 		}
-		if req.byproductTrial != nil && len(item.Plan.ByproductTargets) != 0 &&
+		// 尚有完整原图可验的试摆机位不能单独触发降档。
+		probe := measuredReview != nil && measuredReview.probeFleet && measuredReview.deferred.Load() && overCapacityLocalFleet(verifyErr)
+		var shared *sharedTowerProbe
+		probe = probe || errors.As(verifyErr, &shared)
+		if !probe && req.byproductTrial != nil && len(item.Plan.ByproductTargets) != 0 &&
 			req.byproductTrial.shouldRetune(ctx, req, item, badSite, verifyErr) {
-			if req.byproductTrial.retrySameRate(sameRateLocal, current.policy.center, tried) {
-				current, sameRateLocal = *sameRateLocal, nil
-				lastFailure, lastSingleFleet = 0, false
+			if fallback := sameRateFleet[current.policy.center]; req.byproductTrial.retrySameRate(fallback, current.policy.center, tried) {
+				delete(sameRateFleet, current.policy.center)
+				current = *fallback
+				lastFailure, lastFleetOverflow = 0, false
 				continue
 			}
-			req.byproductTrial.reduce = true
-			return failed, nil
+			if req.byproductTrial.retrySameRate(sameRateLocal, current.policy.center, tried) {
+				current, sameRateLocal = *sameRateLocal, nil
+				lastFailure, lastFleetOverflow = 0, false
+				continue
+			}
+			// 旧矿口只是同档试算的捷径。普通分工尚未试过时，不能因旧限量产生的退件再降一档。
+			if req.byproductTrial.retrySameRate(surveyedFallback, current.policy.center, tried) {
+				current, surveyedFallback = *surveyedFallback, nil
+			} else if req.byproductTrial.retrySameRate(sameRateSources, current.policy.center, tried) {
+				current, sameRateSources, surveyedFallback = *sameRateSources, nil, nil
+			} else {
+				req.byproductTrial.reduce = true
+				return failed, nil
+			}
+			req.byproductTrial.passedSources = nil
+			delete(surveyedCenters, current.policy.center)
+			delete(dryCenters, current.policy.center)
+			delete(preliminaryDryCenters, current.policy.center)
+			lastFailure, lastFleetOverflow = 0, false
+			continue
 		}
 		if current.single {
 			if powered, ok := priceSinglePower(current, previous, badSite, verifyErr); ok {
@@ -1233,6 +1368,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 		current.policy.fullSearch = nil
 		policy, ok := repairAssignment(current.policy, previous, badSite, verifyErr, planets, buildable)
 		var options []assignment
+		var retryFallback *timedFactoryFallback
 		var batch *siteFeedbackBatch
 		if errors.As(verifyErr, &batch) && batch.storage.planetID != 0 {
 			if local, distributed := repairWarehouseBatch(req, current.policy, previous, batch, planets, buildable); distributed {
@@ -1246,6 +1382,8 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			options = append(options, alternative)
 		}
 		deferPartialSource := -1
+		var intakeItem int
+		var sharedMove string
 		if ok {
 			repairs := []assignment{policy}
 			var source *SourcePlacementError
@@ -1269,6 +1407,62 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 				}
 				if errors.As(verifyErr, &source) && source.ItemID > 0 {
 					deferPartialSource = len(options)
+				}
+			}
+			var fleet *LocalFleetError
+			if !ratedFuelTrial && errors.As(verifyErr, &fleet) {
+				// 额定燃料试探不排队未选分工。只在能保留原单块后备时优先试批量疏解。
+				if grouped, moved := fleet.extendFactoryMove(current.policy, combined, previous, badSite); moved {
+					repairs = slices.Insert(repairs, 0, grouped)
+				} else if diverted, applied := fleet.divertRemainingExports(fleetExportHistory, req.byproductTrial, current.policy, combined, previous, badSite); applied {
+					repairs = slices.Insert(repairs, 0, diverted)
+				}
+				if grouped, changed := fleet.combineFleetLoads(repairs[0], previous, badSite, planets, buildable); changed {
+					repairs = slices.Insert(repairs, 0, grouped)
+				}
+				if spread, ok := fleet.spreadFactoryLoad(current.policy, repairs[0], previous, badSite, planets, buildable); ok {
+					repairs = slices.Insert(repairs, 0, spread)
+				}
+				// 矿塔与制造共塔在同一次实摆各自阻塞时，同时试迁已核实的父块。
+				// 原矿源分流不变，联合候选仍需燃料重价、矿口预检和整星施工。
+				if joint, moved := fleet.combineSharedFactory(current.policy, repairs[0], previous, badSite, planets, buildable); moved {
+					sharedMove = fleet.SharedFactoryBlock
+					repairs = slices.Insert(repairs, 0, joint)
+				}
+				if held, changed := retainSharedMineExports(current.policy, repairs[0], batch); changed {
+					repairs = slices.Insert(repairs, 0, held)
+				}
+				// 报价阶段先试疏解对端收发共塔。原迁移、比例分流与完整合同仍可回退。
+				if batch == nil && isMaterialQuote(ctx) && measuredReview != nil && !measuredReview.allowFleet {
+					if moved, ok := fleet.quoteMovedIntake(current.policy, policy, previous, badSite); ok {
+						intakeItem = fleet.ItemID
+						repairs = slices.Insert(repairs, 0, moved)
+					}
+					if reserved, ok := fleet.reserveRelayMargin(policy, previous, badSite); ok {
+						repairs = slices.Insert(repairs, 0, reserved)
+						if aligned, ok := fleet.alignRelayMining(req, reserved, previous, badSite, planets); ok {
+							repairs = slices.Insert(repairs, 0, aligned)
+						}
+					}
+					if next, block := fleet.moveDownstream(current.policy, policy, previous, badSite, planets, buildable); block != "" {
+						sharedMove = block
+						repairs = slices.Insert(repairs, 0, next)
+					}
+				}
+				if measuredReview != nil && measuredReview.rebalancing {
+					if relieved, changed := relieveFleetHosts(ctx, current.policy, repairs[0], previous, badSite, planets); changed {
+						repairs = slices.Insert(repairs, 0, relieved)
+					}
+					if batch == nil {
+						if supply, changed := fleet.rebalanceMineSupply(current.policy, policy, previous, badSite); changed {
+							// 单独缩矿不解除另一座制造塔的超额。让已核实的联合候选先报价。
+							at := 0
+							for sharedMove != "" && at < len(repairs) && repairs[at].changed[sharedMove] {
+								at++
+							}
+							repairs = slices.Insert(repairs, at, supply)
+						}
+					}
 				}
 			}
 			if incumbent != nil && policy.retainedWorksites && len(coalExchangesProbed) < 4 {
@@ -1335,6 +1529,21 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 					deferPartialSource = -1
 				}
 			}
+			if batch == nil && !ratedFuelTrial && placement != nil && placement.TemplateTimedOut && isMaterialQuote(ctx) {
+				if retry, ok := retryTimedFactoryBlock(current.policy, previous, badSite, placement, planets, buildable); ok {
+					retryFallback = &timedFactoryFallback{site: badSite, block: placement.failedBlockID(previous, badSite), original: repairs[0]}
+					repairs = slices.Insert(repairs, 0, retry)
+					if spread, ok := distributeFactoryOverflow(retry, previous, badSite, planets); ok {
+						repairs = slices.Insert(repairs, 0, spread)
+					}
+				}
+			}
+			if batch == nil && !ratedFuelTrial {
+				if original, restore := factoryFallback.offer(previous, badSite, placement); restore {
+					// 连续迁移作为后备，保留已排队的完整选区和其它候选。
+					repairs = slices.Insert(repairs, 0, original)
+				}
+			}
 			if batch != nil && len(batch.factoryCuts) > 0 {
 				if grouped, ok := repairFactoryWorksites(current.policy, previous, batch, planets, buildable); ok {
 					repairs = append([]assignment{grouped}, repairs...)
@@ -1382,6 +1591,14 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 					}
 				}
 			}
+			var parallel *fleetWithSupply
+			if !ratedFuelTrial && !current.single && batch == nil && len(inFlightPower) == 0 && errors.As(verifyErr, &parallel) {
+				peer := parallel.supply
+				if adjusted, applied := repairAssignment(current.policy, previous, peer.planetID, peer.err, planets, buildable); applied {
+					options = slices.Insert(options, 0, adjusted)
+					inFlightPower = []siteFailure{peer}
+				}
+			}
 			repaired := false
 			for i, option := range options {
 				if BatchSourceSurvey(ctx) {
@@ -1400,12 +1617,60 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 				} else {
 					local = evaluateRepair()
 				}
+				// 完整模板复查只针对发出退件的那份合同。迁厂或补电后先试新方案的实测值，
+				// 已核验过该快图才直接恢复完整模式。新方案一旦延后，仍有自己的完整后备。
+				if option.completeMeasuredPower && !option.retainedWorksites && world.LayoutWorkers > 1 &&
+					local.Plan.MachineCount >= parallelRepairMachines && len(local.Planets) > max(world.LayoutWorkers, world.LayoutVerificationWorkers) {
+					quick := option
+					quick.completeMeasuredPower, quick.completeFeedback = false, false
+					if !tried[quick.searchFingerprint(local)] {
+						option = quick
+					}
+				}
 				key := option.searchFingerprint(local)
 				if (local.Status != "ready" && local.Status != "conditional") || len(local.Planets) == 0 || tried[key] {
 					continue
 				}
 				if i == 0 && len(inFlightPower) != 0 && !supportsEarlyPowerQuote(previous, local, inFlightPower) {
 					continue
+				}
+				// 联合迁出在原星试分货，单块改派仅核对承接星的新增报价。
+				if intakeItem > 0 && option.splitFreightSite != 0 && option.splitFreightSite != badSite &&
+					!option.keepsMovedIntake(current.policy, local, intakeItem) {
+					continue
+				}
+				if sharedMove != "" && option.changed[sharedMove] {
+					to := option.moves[sharedMove]
+					if to == 0 || to == badSite || !option.keepsFactoryMoves(current.policy, local) {
+						continue
+					}
+					if move := retainedFactoryMoveTrace(previous, badSite, to, sharedMove); move != nil {
+						progress(Progress{Phase: "blueprint", PlanetID: badSite, Trace: move})
+					}
+				}
+				if i == 0 && len(inFlightPower) == 1 && parallel != nil {
+					// 实耗已经补足，但机位尚未确认。同档重查原合同的机会先于副产物缩量。
+					sameRateFleet.keep(originalMeasured, tried)
+					lastFailure, lastFleetOverflow = parallel.supply.planetID, false
+					nextPowerCheck = &powerCheckOrder{supplySite: lastFailure, fleetSite: badSite}
+					publishLayoutTrace(progress, Progress{Phase: "blueprint", PlanetID: lastFailure}, "power-before-redispatch", false)
+				}
+				// 已保存机位原合同而改用同批欠电首退时，也要在补足实耗后安排联合复核。
+				// 合同改派、联合补电和未补足的报价不能沿用这份顺序。
+				if i == 0 && len(inFlightPower) <= 1 && parallel == nil && measuredReview != nil &&
+					measuredReview.pairedRecheck != nil && measuredReview.pairedRecheck.supplySite == badSite {
+					if load := measuredEarlyLoad(verifyErr); load != nil && increasedMeasuredSupply(previous, local, badSite, load.RequiredMW) {
+						nextPowerCheck = measuredReview.pairedRecheck
+					}
+				}
+				if i == 0 && len(inFlightPower) > 1 {
+					nextPowerCheck = &powerCheckOrder{jointSite: badSite}
+					for _, paired := range inFlightPower[:len(inFlightPower)-1] {
+						if progress != nil {
+							progress(Progress{Phase: "blueprint", PlanetID: paired.planetID,
+								Trace: &ProgressTrace{Kind: "joint-power-trial", ToPlanetID: badSite}})
+						}
+					}
 				}
 				if !ratedFuelTrial {
 					// 额定先核验本分工的可闭合修复，不展开未选中的组合。
@@ -1417,6 +1682,24 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 					}
 				}
 				option.relayoutPower = nil
+				if !current.policy.completeFeedback && !option.completeFeedback && !option.completeMeasuredPower &&
+					!option.retainedWorksites && option.center == current.policy.center {
+					nextFleetSite = measuredReview.pendingFleetSite(badSite, verifyErr)
+				}
+				if req.byproductTrial != nil && req.byproductTrial.last && !current.single && !ratedFuelTrial &&
+					!option.completeMeasuredPower && !option.completeFeedback && !option.retainedWorksites {
+					nextPowerCheck = repairedPowerOrder(previous, local, option, badSite, verifyErr)
+				} else if measuredReview != nil && measuredReview.interrupted != nil &&
+					measuredReview.interrupted.first == badSite && measuredEarlyLoad(verifyErr) != nil {
+					// 只调整紧跟这份退件的短批等待策略。其它工地的燃料报价变化不影响同批识别。
+					nextPowerCheck = &powerCheckOrder{interrupted: measuredReview.interrupted}
+				}
+				if !current.single && !ratedFuelTrial && !BatchSourceSurvey(ctx) {
+					req.byproductTrial.recordSourceStep(option, badSite, verifyErr)
+				}
+				if retryFallback != nil && option.moves[retryFallback.block] == badSite && option.fullFactories[badSite] {
+					nextFactoryFallback = retryFallback
+				}
 				current = evaluated{result: local, policy: option}
 				tried[key], repaired = true, true
 				break
@@ -1446,19 +1729,23 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 				current = retainedFullSearch[0]
 				retainedFullSearch[0] = evaluated{}
 				retainedFullSearch = retainedFullSearch[1:]
-				lastFailure, lastSingleFleet, pickedRetainedFullSearch = current.policy.verifyFirst, false, true
+				lastFailure, lastFleetOverflow, pickedRetainedFullSearch = current.policy.verifyFirst, false, true
 				break
 			}
 			if next == len(candidates) {
 				candidate, ok := nextCandidate(len(assignments))
 				if !ok {
-					break
+					candidate, ok = sameRateFleet.take(tried)
+					if !ok {
+						break
+					}
 				}
 				candidates = append(candidates, candidate)
 			}
 			if !tried[candidates[next].policy.searchFingerprint(candidates[next].result)] {
 				break
 			}
+			candidates[next] = evaluated{}
 			next++
 		}
 		if err := ctx.Err(); err != nil {
@@ -1471,6 +1758,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			break
 		}
 		current = candidates[next]
+		candidates[next] = evaluated{}
 		tried[current.policy.searchFingerprint(current.result)] = true
 		next++
 	}
@@ -1500,6 +1788,7 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			(!previous.Verified || compactDevelopmentCheck(ctx)) && canDeferFactoryDuringReview(ctx)
 		site.RetryFactoryTemplates = depth == retryQuickFactorySearch
 		site.SinglePlanet = len(item.Planets) == 1
+		site.NearbyExportRelays = site.MaterialQuote() && site.PlanetID == policy.nearbyExportSite && !policy.completeMeasuredPower
 		site.CenterRegionsOnly = depth == centerFactorySearch && !site.SinglePlanet
 		return site
 	}
@@ -1512,6 +1801,9 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			surveys[i] = layoutInput(site)
 		}
 		id, failure := surveySourceSites(ctx, surveys, world, proven)
+		if trial, _ := ctx.Value(sourceTrialKey{}).(*byproductTrial); failure == nil && trial != nil && ctx.Err() == nil {
+			trial.rememberSources(policy)
+		}
 		if opening, ok := ctx.Value(openingSurveyKey{}).(*openingSurvey); ok && ctx.Err() == nil {
 			opening.observe(failure)
 		}
@@ -1524,6 +1816,10 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	if !reuseSurvey {
 		// 普通分工先查矿，避免大量矿口不成立时反复比较尚未能动工的制造合同。
 		if id, err := survey(nil); err != nil {
+			if r, _ := ctx.Value(measuredPowerReviewKey{}).(*measuredPowerReview); r != nil && r.divertedSite != 0 && ctx.Err() == nil {
+				var source *SourcePlacementError
+				r.surveyRejected = errors.As(err, &source) && source.ItemID > 0
+			}
 			return id, err
 		}
 	}
@@ -1544,12 +1840,16 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	}
 	timing, _ := ctx.Value(layoutTimingKey{}).(*layoutTiming)
 	checks, _ := ctx.Value(siteCheckStatsKey{}).(map[int64]siteCheckStats)
+	review, _ := ctx.Value(measuredPowerReviewKey{}).(*measuredPowerReview)
+	reviewSites := review != nil && !policy.completeMeasuredPower && !policy.completeFeedback && !policy.retainedWorksites
+	fleetTrial := reviewSites && review.allowFleet
 	foldHosts, _ := ctx.Value(foldHostsKey{}).(map[int64]bool)
 	sites := item.Planets
 	workers := max(world.LayoutWorkers, world.LayoutVerificationWorkers)
 	compact := compactDevelopmentCheck(ctx)
 	serialPower := workers <= 1 && len(sites) > 1 && BatchSourceSurvey(ctx) && len(policy.powerMultipliers) > 0 &&
 		!previous.Verified && !policy.retainedWorksites && !policy.verifyFleetFirst && !compact && len(foldHosts) == 0
+	preferUnchecked := false
 	if (policy.verifyFirst != 0 || previous.Verified || policy.retainedWorksites) && len(sites) > 1 {
 		sites = slices.Clone(sites)
 		_, checkedWarehouse := verified[item.autoWarehouseID]
@@ -1562,6 +1862,8 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 				}
 			}
 		}
+		preferUnchecked = workers <= 1 && fleetTrial && BatchSourceSurvey(ctx) && !previous.Verified &&
+			canDeferFactoryDuringReview(ctx) && !compact && len(foldHosts) == 0 && warehouseWork == 0
 		// 锁定退件优先级。并行发工可以提前开始慢工地，不得用发工次序解释失败。
 		sort.SliceStable(sites, func(i, j int) bool {
 			a, b := sites[i], sites[j]
@@ -1593,12 +1895,12 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	for i, site := range sites {
 		old, ok := verified[site.PlanetID]
 		if ok {
-			old.actual, ok = old.actualFor(site, policy.retainedWorksites && previous.Verified)
+			old.actual, ok = old.actualFor(site)
 		}
 		if !ok {
 			old, ok = incumbent[site.PlanetID]
 			if ok {
-				old.actual, ok = old.actualFor(site, policy.retainedWorksites && previous.Verified)
+				old.actual, ok = old.actualFor(site)
 			}
 		}
 		input := layoutInput(site)
@@ -1610,14 +1912,39 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			provenSources[site.PlanetID] = true
 		}
 		if !ok && policy.miningWitnesses[site.PlanetID] == nil {
-			for _, saved := range checks[site.PlanetID].powerFailures {
+			stats := checks[site.PlanetID]
+			for _, saved := range stats.powerFailures {
 				if saved.err != nil && reflect.DeepEqual(saved.input, input) {
 					job.err, job.reused = saved.err, true
 					break
 				}
 			}
+			if fleetTrial && !job.reused {
+				for _, saved := range stats.deferredFleet {
+					if saved != nil && reflect.DeepEqual(saved.input, input) {
+						job.err, job.reused = saved.err, true
+						break
+					}
+				}
+			}
 		}
 		jobs[i] = job
+	}
+	var originalOrder map[int64]int
+	if preferUnchecked {
+		// 大单单工位先查尚未通过的工地，避免每修一星都重摆前面已通过但报价有变的工地。
+		// 上轮刚通过可以覆盖更早的失败史。首验星和精确回执不推迟，组内保留原顺序。
+		originalOrder = make(map[int64]int, len(jobs))
+		for i, job := range jobs {
+			originalOrder[job.input.PlanetID] = i
+		}
+		postpone := func(job siteLayoutCheck) bool {
+			id := job.input.PlanetID
+			_, passed := verified[id]
+			_, recent := previous.Actuals[id]
+			return id != policy.verifyFirst && !job.reused && (recent || passed && checks[id].failures == 0)
+		}
+		sort.SliceStable(jobs, func(i, j int) bool { return !postpone(jobs[i]) && postpone(jobs[j]) })
 	}
 	if reuseSurvey {
 		// 只复用本轮完整匹配的成功回执，失败缓存不能跳过独立预检。
@@ -1634,7 +1961,11 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	}
 	// 大单初排与沿用工地的扩产均收齐各星独立的欠电回执，换厂时再合并在途工位的失败前缀。
 	openBatchFeedback := !previous.Verified && !policy.completeFeedback && BatchSourceSurvey(ctx) && workers > 1 && len(jobs) > workers
-	batchFeedback := compact || openBatchFeedback
+	// 副产物非末档也可先验新工地和改派工序，但不能拿快图机位退件直接降档。
+	// 仅末档的 fleetTrial 允许延后原图，其他档仍在本星实摆完整后备。
+	revised := reviewSites && (fleetTrial || len(item.Plan.ByproductTargets) != 0) && !previous.Verified && !compact && world.LayoutWorkers > 1 &&
+		len(jobs) > workers && item.Plan.MachineCount >= parallelRepairMachines && canDeferFactoryDuringReview(ctx)
+	batchFeedback := compact || openBatchFeedback || revised
 	checkBatch := func(shortGeometry bool) []siteLayoutCheck {
 		if workers > 1 && len(jobs) > 1 && policy.verifyFirst != 0 && !previous.Verified && !policy.retainedWorksites && !policy.verifyFleetFirst && !compact {
 			return checkTimedRepairBatch(ctx, jobs, workers, policy.verifyFirst, checks, validate, p, progress, shortGeometry)
@@ -1663,17 +1994,70 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 			}
 			checked = append(checked, checkLayoutBatch(ctx, jobs[n:], workers, validate, p, progress)...)
 		}
+	} else if revised {
+		if !fleetTrial {
+			validate = retryMeasuredFleetBlocks(validate, checks)
+		}
+		checked, early, inFlightPower = checkRevisedLayout(ctx, jobs, workers, policy, verified, validate, p, progress)
 	} else if batchFeedback {
-		if policy.verifyFleetFirst && jobs[0].input.PlanetID == policy.verifyFirst && !jobs[0].reused {
+		if policy.verifyFleetFirst && jobs[0].input.PlanetID == policy.verifyFirst && (!jobs[0].reused || overCapacityLocalFleet(jobs[0].err)) {
 			checked, early = checkFleetRepairBatch(ctx, jobs, workers, validate, p, progress)
 		} else {
 			shortGeometry = openBatchFeedback && !policy.retainedWorksites && !compact
 			checked = checkBatch(shortGeometry)
 		}
-	} else if !policy.completeFeedback && world.LayoutWorkers > 1 && len(jobs) > world.LayoutWorkers && item.Plan.MachineCount >= 2048 && !previous.Verified {
-		checked, early, inFlightPower = checkEarlyLayoutBatch(ctx, jobs, workers, validate, p, progress)
+	} else if !policy.completeFeedback && world.LayoutWorkers > 1 && len(jobs) > world.LayoutWorkers && item.Plan.MachineCount >= parallelRepairMachines && !previous.Verified {
+		// 先复核刚分流的星。验证工位足够时，已知更快的运力退件可与慢工地同时复核。
+		// 仍使用原来的提前取消和完整后备，首批通过后其余工地立即恢复并发。
+		first, later := jobs, []siteLayoutCheck(nil)
+		focused := policy.verifyFleetFirst && jobs[0].input.PlanetID == policy.verifyFirst && !jobs[0].reused
+		canPair := reviewSites && !fleetTrial && len(item.Plan.ByproductTargets) != 0 && len(jobs) <= workers && canDeferFactoryDuringReview(ctx)
+		if focused {
+			first, later = jobs[:1], jobs[1:]
+			if canPair {
+				first, later = fleetRepairGroup(jobs, checks)
+			}
+		} else if canPair && !policy.verifyFleetFirst && checks[policy.verifyFirst].hadMeasuredShortfall {
+			first, later = resumeFleetGroup(jobs, checks)
+		}
+		if !policy.verifyFleetFirst && len(jobs) <= workers && len(later) == 0 && checks[policy.verifyFirst].unplacedFactory {
+			first, later = deferExpandedFactories(jobs, policy.verifyFirst, checks, verified)
+			if len(later) != 0 {
+				publishLayoutTrace(progress, Progress{Phase: p.Phase, PlanetID: policy.verifyFirst, Total: p.Total}, "factory-before-expansion", false)
+			}
+		}
+		checked, early, inFlightPower = checkEarlyLayoutBatch(ctx, first, workers, validate, p, progress)
+		if focused && early && ctx.Err() == nil && !slices.ContainsFunc(checked, func(job siteLayoutCheck) bool {
+			return job.input.PlanetID == policy.verifyFirst
+		}) {
+			// 工位已全部收回。未完成不是新退件，只记住尚未完成的首星复核。
+			stats := checks[policy.verifyFirst]
+			stats.interruptedFleet = true
+			checks[policy.verifyFirst] = stats
+		}
+		var rebuild []siteLayoutCheck
+		if focused && canPair && !early && ctx.Err() == nil {
+			later, rebuild = supplyBeforeRebuild(later, checks)
+			if len(rebuild) > 0 {
+				publishLayoutTrace(progress, p, "power-before-rebuild", false)
+			}
+		}
+		completed := checked
+		for _, group := range [][]siteLayoutCheck{later, rebuild} {
+			if len(group) == 0 || early || ctx.Err() != nil {
+				break
+			}
+			for _, job := range completed {
+				p.Completed++
+				p.WorkDone += layoutWork(job.input)
+			}
+			completed, early, inFlightPower = checkEarlyLayoutBatch(ctx, group, workers, validate, p, progress)
+			checked = append(checked, completed...)
+		}
 	} else if previous.Verified && world.LayoutWorkers > 1 && item.Plan.MachineCount >= 2048 {
 		checked = checkImprovedLayout(ctx, jobs, world.LayoutWorkers, validate, p, progress)
+	} else if prefix := fleetBlockerPrefix(jobs, workers, policy, checks); prefix > 0 && !previous.Verified {
+		checked = checkFleetBlockerBatch(ctx, jobs, prefix, workers, validate, p, progress)
 	} else {
 		checked = checkBatch(false)
 	}
@@ -1685,23 +2069,53 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	for _, result := range checked {
 		// 失败批次中的取消工位可能留下非连续回执，按工地身份取其原始合同。
 		site := byID[result.input.PlanetID]
+		if s := checks[site.PlanetID]; s.interruptedFleet {
+			s.interruptedFleet = false
+			checks[site.PlanetID] = s
+		}
 		if result.reused {
+			if fleetTrial && result.err != nil {
+				// 只为实际取用的退件恢复完整后备，排在失败工地之后尚未执行的任务不计。
+				DeferFastLayoutFleet(ctx, result.err)
+			}
 			if timing != nil {
 				timing.Reuses++
 			}
 		} else {
+			// 分货、试拆均可能被本星后备替换。只采信实际归还的共塔退件。
+			var shared *sharedTowerProbe
+			if review != nil && ctx.Err() == nil && errors.As(result.err, &shared) {
+				review.deferred.Store(true)
+			}
 			if checks != nil {
 				s := checks[site.PlanetID]
 				s.elapsed += result.elapsed
+				var unplaced *FactoryPlacementError
+				s.fleetAfterRebuild = s.unplacedFactory && s.lastSuccess == 0 && overCapacityLocalFleet(result.err)
+				s.unplacedFactory = errors.As(result.err, &unplaced) && unplaced.MinimumPowerMW == 0
+				if revised && !fleetTrial {
+					s.fleetBlock = measuredFleetBlock(site, result.err)
+				}
 				if result.err == nil {
 					s.lastSuccess = result.elapsed
+					clear(s.deferredFleet[:])
 				} else {
 					s.failures++
+					if ctx.Err() == nil && measuredEarlyLoad(result.err) != nil {
+						s.hadMeasuredShortfall = true
+					}
+					if reviewSites && !fleetTrial && ctx.Err() == nil && overCapacityLocalFleet(result.err) {
+						s.lastFleetFailure = result.elapsed
+					}
 					var power *PowerLoadError
 					// 只有确定的实装缺电可复用。制造模板受限时可能改用另一版布局，仍走原核验。
 					if ctx.Err() == nil && policy.miningWitnesses[site.PlanetID] == nil && len(result.input.Plan.Productions) == 0 && errors.As(result.err, &power) && power.AvailableMW == nil {
 						s.powerFailures[1] = s.powerFailures[0]
-						s.powerFailures[0] = sitePowerFailure{input: result.input, err: result.err}
+						s.powerFailures[0] = siteLayoutFailure{input: result.input, err: result.err}
+					} else if fleetTrial && ctx.Err() == nil && policy.miningWitnesses[site.PlanetID] == nil && review.deferred.Load() && overCapacityLocalFleet(result.err) {
+						// 分流和迁厂交替尝试时，不让相邻的另一份合同立刻覆盖原回执。
+						copy(s.deferredFleet[1:], s.deferredFleet[:])
+						s.deferredFleet[0] = &siteLayoutFailure{input: result.input, err: result.err}
 					}
 				}
 				checks[site.PlanetID] = s
@@ -1725,6 +2139,15 @@ func verifyCandidate(ctx context.Context, item *Result, previous Result, policy 
 	id, failure := layoutBatchFailure(checked)
 	if serialPower {
 		id, failure = serialPowerBatchFailure(checked, id, failure)
+	}
+	if failure != nil && originalOrder != nil {
+		// 只有退件越过了原本排在它前面且尚未核验的工地，才保留同合同原序完整后备。
+		for _, pending := range jobs[len(checked):] {
+			if !pending.reused && originalOrder[pending.input.PlanetID] < originalOrder[id] {
+				review.deferred.Store(true)
+				break
+			}
+		}
 	}
 	var geometry *SiteGeometryError
 	early = early || shortGeometry && errors.As(failure, &geometry)
@@ -1812,38 +2235,21 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 	}
 	var factoryError *FactoryPlacementError
 	if errors.As(cause, &factoryError) {
-		used := map[int64]bool{}
-		var failed *PlanetPlan
-		for i := range previous.Planets {
-			site := &previous.Planets[i]
-			used[site.PlanetID] = true
-			if site.PlanetID == badSite {
-				failed = site
-			}
-		}
-		if failed == nil || factoryError.FirstUnplaced < 0 || factoryError.FirstUnplaced >= len(failed.Plan.Productions) || len(failed.BlockIDs) != len(failed.Plan.Productions) {
-			return policy, false
-		}
-		selected := connectedFactoryDestination(badSite, failed.Plan.Productions[factoryError.FirstUnplaced:], previous, used, policy.fullFactories, planets, buildable)
-		if selected == 0 {
-			return policy, false
-		}
-		policy.moves = map[string]int64{}
-		for _, site := range previous.Planets {
-			for _, blockID := range site.BlockIDs {
-				policy.moves[blockID] = site.PlanetID
-			}
-		}
-		for _, blockID := range failed.BlockIDs[factoryError.FirstUnplaced:] {
-			policy.moves[blockID] = selected
-		}
-		policy.fullFactories = maps.Clone(policy.fullFactories)
-		if policy.fullFactories == nil {
-			policy.fullFactories = map[int64]bool{}
-		}
-		policy.fullFactories[badSite] = true
-		return policy, true
+		return moveFactoryTail(policy, previous, badSite, factoryError.FirstUnplaced, planets, buildable)
 	}
+	next, moved := moveFactoryBlock(policy, previous, badSite, planets, buildable, func(line quant.Production) float64 {
+		if freight != nil && freight.ItemID > 0 {
+			// 物流反馈优先迁移真实占用该物料带口的工序。
+			return math.Abs(recipeItemRate(line.Outputs, freight.ItemID) - recipeItemRate(line.Inputs, freight.ItemID))
+		}
+		return float64(line.MachineCount)
+	})
+	return next, moved != ""
+}
+
+// moveFactoryBlock 从未迁移的工序中选取影响最大的正权重块，按物料关联选承接星。
+// 使用：原机位退件和下游消费改派共用。边界：只复制候选分工，不改写已排队的后备。
+func moveFactoryBlock(policy assignment, previous Result, badSite int64, planets map[int64]Planet, buildable []int64, weight func(quant.Production) float64) (assignment, string) {
 	var move quant.Production
 	moveID := ""
 	var impact float64
@@ -1853,13 +2259,12 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 		if site.PlanetID != badSite {
 			continue
 		}
+		if len(site.BlockIDs) != len(site.Plan.Productions) {
+			return policy, ""
+		}
 		for i, line := range site.Plan.Productions {
 			blockID := site.BlockIDs[i]
-			score := float64(line.MachineCount)
-			if freight != nil && freight.ItemID > 0 {
-				// 物流反馈优先迁移真实占用该物料带口的工序。
-				score = math.Abs(recipeItemRate(line.Outputs, freight.ItemID) - recipeItemRate(line.Inputs, freight.ItemID))
-			}
+			score := weight(line)
 			if !policy.changed[blockID] && score > impact {
 				move = line
 				moveID = blockID
@@ -1867,12 +2272,12 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 			}
 		}
 	}
-	if move.MachineCount == 0 {
-		return policy, false
+	if moveID == "" || move.MachineCount == 0 {
+		return policy, ""
 	}
 	selected := connectedFactoryDestination(badSite, []quant.Production{move}, previous, used, policy.fullFactories, planets, buildable)
 	if selected == 0 {
-		return policy, false
+		return policy, ""
 	}
 	policy.moves = policy.fixedBlockMoves(previous)
 	policy.moves[moveID] = selected
@@ -1881,7 +2286,7 @@ func repairAssignment(policy assignment, previous Result, badSite int64, cause e
 		policy.changed = map[string]bool{}
 	}
 	policy.changed[moveID] = true
-	return policy, true
+	return policy, moveID
 }
 
 // powerCapacityPrefix 职责：按实际可放供电容量保留制造前缀；使用：燃料机组空间反馈；边界：仅扣除迁移必定释放的机器额定负荷，辅助设备和其他基础设施仍保留在固定需求中，下一轮重新核算并严格布局。
@@ -2041,6 +2446,9 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 		req.ConstructionBeltLevel = 0
 	}
 	result := Result{CenterPlanetID: assignment.center, Plan: base, Preference: req.Preference, Status: "ready", Logistics: req.Logistics}
+	if len(base.UnsupportedInputs) != 0 {
+		return unsupportedInputs(base)
+	}
 	c := candidate{ctx: ctx, req: req, center: assignment.center, ids: ids, world: make(map[int64]*location, len(ids)), profile: profile, result: result}
 	if shared, _ := ctx.Value(unitFuelQuantifierKey{}).(*fuelQuantifier); shared != nil {
 		c.geometry = shared.geometryFor(ids, planets)
@@ -2064,6 +2472,7 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 	c.remoteRules = rules
 	for _, id := range ids {
 		c.world[id] = &location{planet: planets[id], balance: map[int]float64{}, plan: PlanetPlan{PlanetID: id}}
+		c.world[id].plan.SplitFreightQuote = id == assignment.splitFreightSite && isMaterialQuote(ctx)
 	}
 	items, raw, explicit := map[int]bool{}, map[int]bool{}, map[int]bool{}
 	for _, item := range base.RawInputs {
@@ -2255,7 +2664,7 @@ func evaluate(ctx context.Context, req Request, base quant.Result, planets map[i
 		}
 	}
 	if len(c.result.Routes) > 0 {
-		c.result.Warnings = append(c.result.Warnings, "航时和船队吞吐采用存档坐标及可调船运参数估算")
+		c.result.Warnings = append(c.result.Warnings, "航线按存档与船运科技估算。请保留各发货塔的曲速距离，飞船排队、转向和避障会影响实际到货时间。")
 	}
 	if sitesWithStorage > 0 {
 		c.result.Warnings = append(c.result.Warnings, fmt.Sprintf("副产物仓储覆盖 %.4g 分钟，装满前须清理或持续消耗", req.StorageMinutes))
@@ -2355,7 +2764,10 @@ func fingerprint(item Result, fullSearch map[int64]factorySearchDepth) string {
 		fmt.Fprintf(&key, "/选区%d=%d", id, fullSearch[id])
 	}
 	for _, site := range item.Planets {
-		fmt.Fprint(&key, "/", site.PlanetID, ":", site.Plan.PlanID, site.BlockIDs, site.Ports, site.Power, site.Photons, site.OutboundFleet)
+		fmt.Fprint(&key, "/", site.PlanetID, ":", site.Plan.PlanID, site.BlockIDs, site.Ports, site.Power, site.Photons, site.OutboundFleet, site.Inbound, site.WarpDisabled)
+		if site.SplitFreightQuote {
+			key.WriteString("/分货报价")
+		}
 	}
 	return key.String()
 }

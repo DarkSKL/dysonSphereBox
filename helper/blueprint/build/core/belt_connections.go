@@ -62,37 +62,53 @@ type connectionPoolLink struct {
 	output   bool
 }
 
-// connectionPoolValue 职责：保留实际连接对端及输入/输出方向；使用：重放后的双向一致性核对；边界：同样两端但相反方向不能互相冒充存续。
-type connectionPoolValue struct {
-	other  connectionPoolPort
-	output bool
-}
-
 // validatePastedConnections 职责：按游戏粘贴的逐记录输出/输入顺序重放独占槽写入；使用：最终编码前；边界：只模拟连接池清除/回写和动态4..11分拣器槽，不声称已运行Unity或验证物料时序。
 func validatePastedConnections(ctx context.Context, records []blueprint.Building) error {
-	byIndex := make(map[int32]blueprint.Building, len(records))
-	for _, record := range records {
-		byIndex[record.Index] = record
+	// 整星连续编号可直接定位双端槽位。局部规则允许稀疏原编号，仅在此时建立编号到切片下标的映射。
+	var byIndex map[int32]int
+	for i := range records {
+		if records[i].Index == int32(i) {
+			continue
+		}
+		byIndex = make(map[int32]int, len(records))
+		for j := range records {
+			byIndex[records[j].Index] = j
+		}
+		break
 	}
-	pool := make(map[connectionPoolPort]connectionPoolValue)
-	expected := make([]connectionPoolLink, 0, len(records))
+	resolve := func(index int32) int {
+		if byIndex == nil {
+			if index < 0 || int(index) >= len(records) {
+				return -1
+			}
+			return int(index)
+		}
+		if i, ok := byIndex[index]; ok {
+			return i
+		}
+		return -1
+	}
+	// 两端都保存同一条写入记录的一基编号，零表示空槽。清除时同时撤销对端，仍按原顺序逐项核对最终方向。
+	pool := make([][16]int32, len(records))
+	expected := make([]connectionPoolLink, 1, len(records)+1)
 	clear := func(port connectionPoolPort) {
-		if other, exists := pool[port]; exists {
-			delete(pool, port)
-			delete(pool, other.other)
+		if id := pool[resolve(port.building)][port.slot]; id != 0 {
+			old := expected[id]
+			pool[resolve(old.from.building)][old.from.slot] = 0
+			pool[resolve(old.to.building)][old.to.slot] = 0
 		}
 	}
 	write := func(source int32, slot int8, output bool, target int32, otherSlot int8) error {
-		other, exists := byIndex[target]
-		if !exists || target == source || slot < 0 || slot > 15 || otherSlot < -1 || otherSlot > 15 {
+		other := resolve(target)
+		if other < 0 || target == source || slot < 0 || slot > 15 || otherSlot < -1 || otherSlot > 15 {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("建筑%d槽%d到建筑%d槽%d的游戏连接池引用无效", source, slot, target, otherSlot)}
 		}
 		if otherSlot == -1 {
-			if !surfaceIsBelt(other.ItemID) {
+			if !surfaceIsBelt(records[other].ItemID) {
 				return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "动态分拣器连接槽只能用于传送带"}
 			}
 			for candidate := int8(4); candidate < 12; candidate++ {
-				if _, occupied := pool[connectionPoolPort{target, candidate}]; !occupied {
+				if pool[other][candidate] == 0 {
 					otherSlot = candidate
 					break
 				}
@@ -104,7 +120,8 @@ func validatePastedConnections(ctx context.Context, records []blueprint.Building
 		from, to := connectionPoolPort{source, slot}, connectionPoolPort{target, otherSlot}
 		clear(from)
 		clear(to)
-		pool[from], pool[to] = connectionPoolValue{to, output}, connectionPoolValue{from, !output}
+		id := int32(len(expected))
+		pool[resolve(source)][slot], pool[other][otherSlot] = id, id
 		expected = append(expected, connectionPoolLink{from, to, output})
 		return nil
 	}
@@ -116,7 +133,7 @@ func validatePastedConnections(ctx context.Context, records []blueprint.Building
 			if surfaceIsBelt(record.ItemID) && record.OutputFromSlot != 0 {
 				return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("传送带%d必须从输出槽0出货", record.Index)}
 			}
-			if other, exists := byIndex[record.OutputObjIdx]; surfaceIsBelt(record.ItemID) && exists && surfaceIsBelt(other.ItemID) && (record.OutputToSlot < 1 || record.OutputToSlot > 3) {
+			if other := resolve(record.OutputObjIdx); surfaceIsBelt(record.ItemID) && other >= 0 && surfaceIsBelt(records[other].ItemID) && (record.OutputToSlot < 1 || record.OutputToSlot > 3) {
 				return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("传送带%d汇入带%d必须使用输入槽1..3", record.Index, record.OutputObjIdx)}
 			}
 			if err := write(record.Index, record.OutputFromSlot, true, record.OutputObjIdx, record.OutputToSlot); err != nil {
@@ -125,7 +142,7 @@ func validatePastedConnections(ctx context.Context, records []blueprint.Building
 		}
 		if record.InputObjIdx >= 0 {
 			// 游戏预览会清除带到带的临时input，只由上游output写入实际连接。
-			if other, exists := byIndex[record.InputObjIdx]; surfaceIsBelt(record.ItemID) && exists && surfaceIsBelt(other.ItemID) {
+			if other := resolve(record.InputObjIdx); surfaceIsBelt(record.ItemID) && other >= 0 && surfaceIsBelt(records[other].ItemID) {
 				continue
 			}
 			if err := write(record.Index, record.InputToSlot, false, record.InputObjIdx, record.InputFromSlot); err != nil {
@@ -133,8 +150,10 @@ func validatePastedConnections(ctx context.Context, records []blueprint.Building
 			}
 		}
 	}
-	for _, link := range expected {
-		if other, exists := pool[link.from]; !exists || other != (connectionPoolValue{link.to, link.output}) || pool[link.to] != (connectionPoolValue{link.from, !link.output}) {
+	for _, link := range expected[1:] {
+		from := pool[resolve(link.from.building)][link.from.slot]
+		to := pool[resolve(link.to.building)][link.to.slot]
+		if from == 0 || from != to || expected[from] != link && expected[from] != (connectionPoolLink{link.to, link.from, !link.output}) {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("建筑%d槽%d与建筑%d槽%d的连接会被游戏后续写入覆盖，存在实际断带", link.from.building, link.from.slot, link.to.building, link.to.slot)}
 		}
 	}

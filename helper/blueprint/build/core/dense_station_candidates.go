@@ -11,6 +11,9 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// bufferedStationSpan 启用中间缓存时普通物流塔采用的行跨度，供预估和实际候选共用。
+const bufferedStationSpan = 32
+
 // resolveStationPlan 职责：按请求事实解析一个具名布局的有效几何；使用：候选枚举唯一解析入口；边界：只读配方与父上下文，不改变布局的拓扑修饰或高度选择。
 func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stationCandidatePlan, recipes []quant.Recipe, recycle bool) StationCandidateSpec {
 	spec := plan.spec
@@ -22,7 +25,7 @@ func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stat
 		}
 	}
 	if b.setting.EnableIntermediateBuffer && !spec.MaterialOrder {
-		spec.MaxSpan = 32
+		spec.MaxSpan = bufferedStationSpan
 	}
 	// 街道资格依赖当前策略上下文；共用请求配方，但不能复用其它候选的资格结果。
 	probe := &builder{setting: b.setting, policy: b.policy, generationCtx: ctx}

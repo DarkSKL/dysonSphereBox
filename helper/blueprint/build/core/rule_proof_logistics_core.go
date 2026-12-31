@@ -10,6 +10,55 @@ import (
 	"math"
 )
 
+// stationRowPort 标识一座直连塔实际服务的机器行及用途，同一行拆出的多条运输边共用一份充电余量。
+type stationRowPort struct {
+	row   *transportRow
+	tower *placed
+	item  int
+	input bool
+	role  productionInputRole
+}
+
+// stationChargeMargin 只给接塔的机器行预留从合同负荷增加到额定负荷的差值。
+// 整行的合同流量已经包含内部直连，不能再把这部分算作派机。每座实接塔独立验峰值，不改运量。
+func stationChargeMargin(route *transportRoute, seen map[stationRowPort]bool) (float64, error) {
+	row, input := route.from, route.from == nil
+	if input {
+		row = route.to
+	}
+	if row == nil || route.from != nil && route.to != nil || route.edge.FlowKind == "internal" {
+		return 0, nil
+	}
+	p, item := row.info, route.edge.ItemID
+	c := p.Capacity
+	if c == nil || c.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || p.MachineCount <= 0 || row.count <= 0 || row.count > p.MachineCount {
+		return 0, nil
+	}
+	key := stationRowPort{row: row, tower: route.boundary, item: item, input: input}
+	if input {
+		key.role = route.inputRole
+	}
+	if seen[key] {
+		return 0, nil
+	}
+	seen[key] = true
+	planned, rated := productionItemRate(p.Outputs, item), productionItemRate(c.Outputs, item)
+	if input {
+		// 同一货物既作原料又作喷涂剂时，两个端口只取各自用途的净需求。
+		var err error
+		planned, err = productionRoleInputRate(p, row.recipe, item, key.role)
+		if err != nil {
+			return 0, err
+		}
+		p.Inputs, p.OutputCount = c.Inputs, c.OutputPerMinute
+		rated, err = productionRoleInputRate(p, row.recipe, item, key.role)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return max(0, rated-planned) * float64(row.count) / float64(p.MachineCount), nil
+}
+
 // checkLogisticsRoutes 职责：核对真实路线并输出实体负载与边份额；使用：路线规则；边界：不执行缓存、回流、总量守恒或指标度量。
 func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed]float64, map[string]float64, error) {
 	summary := b.logistics
@@ -21,6 +70,7 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 	// 同一实体带可能承载多个规范边（例如合流或过滤干线）；按建筑链累计，防止每条 lane 单独合格而共享带超载。
 	sharedBeltRates := map[*placed]float64{}
 	externalInputs := map[*placed]bool{}
+	charged := map[stationRowPort]bool{}
 	// mode3/4 在塔端核验阶段已经按具体 stationLink 写入 lanes/边界；
 	// finish 这里只补空间与索引指标，不能把已核验的实体 lane 清空。
 	if !policy.preserveStationLanes {
@@ -49,7 +99,7 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 				sharedBeltRates[p] += route.rate
 			}
 		}
-		if b.denseProducerLeafFor(route) != nil || route.priorityInput != nil || route.from != nil && route.from.buffers[route.edge.ItemID] != nil {
+		if b.stationPairMember(route) != nil || b.denseProducerLeafFor(route) != nil || route.priorityInput != nil || route.from != nil && route.from.buffers[route.edge.ItemID] != nil {
 			seen := map[int]bool{}
 			for _, index := range lane.BuildingIndices {
 				seen[index] = true
@@ -105,7 +155,17 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization) (map[*placed
 				return nil, nil, transportAllocationError(route.edge, route.rate, "外部接口引用了蓝图外建筑")
 			}
 			point := route.boundary.a
-			summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, Kind: route.edge.FlowKind, RatePerMinute: route.rate, BuildingIndex: index, X: point.x, Y: point.y, Z: point.z})
+			port := BoundaryPort{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, Kind: route.edge.FlowKind, RatePerMinute: route.rate, BuildingIndex: index, X: point.x, Y: point.y, Z: point.z}
+			if b.directBoundaryUnits != nil && route.boundary.record.ItemID == 2104 {
+				extra, err := stationChargeMargin(route, charged)
+				if err != nil {
+					return nil, nil, err
+				}
+				if extra > 0 {
+					port.RatedPerMinute = route.rate + extra
+				}
+			}
+			summary.ExternalPorts = append(summary.ExternalPorts, port)
 			if route.from == nil && !externalInputs[route.boundary] {
 				summary.Metrics.ExternalInputCount++
 				externalInputs[route.boundary] = true

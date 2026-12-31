@@ -7,7 +7,8 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
-const traceCapacity = 160
+// 合并工地会在一次轮询间隔内连续给出数百次迁移试排。整项任务只持有一个有界环形缓冲。
+const traceCapacity = 1024
 
 // TraceEvent 是实际规划或状态回执。用时不含暂停，计数只属于当前工批或调查。
 type TraceEvent struct {
@@ -73,7 +74,7 @@ func (t *Task) observeTrace(p industryplan.Progress, now time.Time) {
 		e.ToPlanetID, e.MachineCount = p.Trace.ToPlanetID, p.Trace.MachineCount
 	} else {
 		switch p.Phase {
-		case "quant", "resources", "verified", "develop-resources", "packaging":
+		case "quant", "resources", "verified", "packaging":
 			e.Kind = p.Phase
 		default:
 			return // 不为制造模块的落位计数分配事件。
@@ -121,6 +122,7 @@ func (t *Task) TraceSince(after int64, now time.Time) Trace {
 	}
 	first := max(0, trace.sequence-traceCapacity)
 	result.Truncated = after < first
+	result.Events = make([]TraceEvent, 0, trace.sequence-max(after, first))
 	if trace.graphSequence > after {
 		result.Graph = trace.graph
 	}

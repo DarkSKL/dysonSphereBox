@@ -1,5 +1,8 @@
 package industryworkspace
 
+// 文件职责：将存档科技与模拟参数合并为本单的有效配置。使用：副产试算与正式施工开始前。
+// 边界：仅更新请求副本，存档本身和已解锁的科技不变。
+
 import (
 	"fmt"
 	"math"
@@ -24,7 +27,7 @@ func applyTechnology(req *Request, tech *saveanalysis.PlanningTechnology) (chang
 		if req.Options.TechnologyMode == "save" {
 			return nil, fmt.Errorf("未能读取此存档的采矿、运输和施工科技")
 		}
-		return nil, nil
+		return nil, req.Planning.NormalizeVesselCargo()
 	}
 	saved := req.Options.TechnologyMode == "save"
 	p := &req.Planning
@@ -32,8 +35,15 @@ func applyTechnology(req *Request, tech *saveanalysis.PlanningTechnology) (chang
 	if saved || l.SpeedMultiplier == 0 {
 		l.SpeedMultiplier = 1
 	}
-	if saved || l.CargoMultiplier == 0 {
+	if saved {
 		l.CargoMultiplier = 1
+	}
+	if saved || l.CargoPerVessel == 0 {
+		l.CargoPerVessel = float64(tech.ShipCargo)
+	}
+	// 先套用科技再校验。施工与备货会直接读取这里的请求，不能只归一化求解器内部副本。
+	if err := p.NormalizeVesselCargo(); err != nil {
+		return nil, err
 	}
 	if !saved && p.Mining.SpeedMultiplier == 0 {
 		p.Mining.SpeedMultiplier = p.Quant.Settings.MiningSpeedMultiple
@@ -48,7 +58,9 @@ func applyTechnology(req *Request, tech *saveanalysis.PlanningTechnology) (chang
 	}
 	set(&p.Mining.SpeedMultiplier, 1, tech.MiningSpeed, "采矿倍率")
 	p.Quant.Settings.MiningSpeedMultiple = p.Mining.SpeedMultiplier
-	set(&l.CargoPerVessel, l.CargoMultiplier, float64(tech.ShipCargo), "单船运量")
+	if cargo := l.CargoPerVessel * l.CargoMultiplier; (p.EnableLogistics == nil || *p.EnableLogistics) && cargo != float64(tech.ShipCargo) {
+		changes = append(changes, fmt.Sprintf("单船运量，存档 %d，模拟 %g", tech.ShipCargo, cargo))
+	}
 	set(&l.CruiseSpeed, l.SpeedMultiplier, tech.CruiseSpeed, "运输船巡航速度")
 	set(&l.WarpSpeed, l.SpeedMultiplier, tech.WarpSpeed, "运输船曲速")
 	if saved || l.WarpEnabled == nil {

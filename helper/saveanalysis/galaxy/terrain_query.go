@@ -68,22 +68,36 @@ func terrainPositionHash(p terrainPoint, corner int) int {
 
 // TerrainHeightAt 职责：按局部方向查询改造后高度；使用：球面布局；边界：不支持的网格精度返回未知。
 func TerrainHeightAt(grid HeightGrid, modData []byte, direction Vector) (float64, bool) {
+	h, _, ok := terrainHeightSpan(grid, modData, direction, false)
+	return h, ok
+}
+
+// TerrainReformHeightRange 给出露矿所在方向在铺地前后可能取得的地高区间。
+// 使用：选址时尚不确定最终笔刷边界。各顶点只允许向自身改造平面提高改造等级，三级旧平台不变。
+// 边界：与 TerrainHeightAt 共用原版权重和单精度累加顺序，不用支脚的三角面高度代替矿脉高度。
+func TerrainReformHeightRange(grid HeightGrid, modData []byte, direction Vector) (float64, float64, bool) {
+	return terrainHeightSpan(grid, modData, direction, true)
+}
+
+// terrainHeightSpan 逐顶点加权求当前高度或可能的高程下界与上界。
+func terrainHeightSpan(grid HeightGrid, modData []byte, direction Vector, span bool) (float64, float64, bool) {
 	length := math.Hypot(math.Hypot(direction.X, direction.Y), direction.Z)
 	if length <= 0 || math.IsNaN(length) || math.IsInf(length, 0) {
-		return 0, false
+		return 0, 0, false
 	}
 	if grid.Precision == 64 && len(grid.Heights) > 0 {
-		return float64(grid.Heights[0]) / 100, true
+		h := float64(grid.Heights[0]) / 100
+		return h, h, true
 	}
 	vertices := terrainVertices()
 	if grid.Precision != 200 || len(grid.Heights) != len(vertices) {
-		return 0, false
+		return 0, 0, false
 	}
 	p := terrainPoint{float32(direction.X), float32(direction.Y), float32(direction.Z)}.unit()
 	indexMap := terrainIndex()
 	start := indexMap[terrainPositionHash(p, 0)]
 	radius := float32(float64(float32(math.Pi)) / 400 * float64(float32(1.2)))
-	var weightSum, heightSum float32
+	var weightSum, heightSum, upperSum float32
 	for x := -1; x <= 3; x++ {
 		for y := -1; y <= 3; y++ {
 			index := start + x + y*402
@@ -97,14 +111,27 @@ func TerrainHeightAt(grid HeightGrid, modData []byte, direction Vector) (float64
 			}
 			weight := float32(1 - float64(float32(math.Sqrt(float64(squared))))/float64(radius))
 			height := modifiedHeightCM(grid, modData, index)
+			if span {
+				plane := byte(0)
+				if index/2 < len(modData) {
+					plane = modData[index/2] >> (4*(index%2) + 2) & 3
+				}
+				flat := float64(20020 + 133*int(plane))
+				upperSum = float32(float64(upperSum) + max(height, flat)*float64(weight))
+				height = min(height, flat)
+			}
 			weightSum += weight
 			heightSum = float32(float64(heightSum) + height*float64(weight))
 		}
 	}
 	if weightSum == 0 {
-		return 0, false
+		return 0, 0, false
 	}
-	return single(float64(heightSum) / float64(weightSum) * single(.01)), true
+	lo := single(float64(heightSum) / float64(weightSum) * single(.01))
+	if !span {
+		return lo, lo, true
+	}
+	return lo, single(float64(upperSum) / float64(weightSum) * single(.01)), true
 }
 
 // modifiedHeightCM 职责：解开一个顶点的改造等级与高度平面；使用：平滑高度和施工碰撞面；边界：无改造记录时取原始厘米高度。

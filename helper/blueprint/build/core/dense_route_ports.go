@@ -191,10 +191,19 @@ func (index *denseRoutePortIndex) addBeltSpan(p *placed) {
 
 // beltSpanClear 职责：拒绝普通布局及密铺接口区的独立带段交叉；使用：低轨接驳及整数寻路；边界：共同端点由节点身份/连通性检查处理，静态净空另行检查。
 func (index *denseRoutePortIndex) beltSpanClear(first, second vector) bool {
+	return index.projectedBeltSpanClear(first, second, nil)
+}
+
+// projectedBeltSpanClear 职责：复核已铺带与当前候选段的距离。使用：静态盒与动态带检查共用同一对世界点。
+// 边界：未提供投影时仍从当前索引计算；共同端点和边界规则不变，不跨候选复用碰撞结论。
+func (index *denseRoutePortIndex) projectedBeltSpanClear(first, second vector, projected *[2]placement.Vector) bool {
 	if !index.strictBelts && !index.boundarySegment(first, second) {
 		return true
 	}
-	a, c := index.world(first), index.world(second)
+	if projected == nil {
+		projected = &[2]placement.Vector{index.world(first), index.world(second)}
+	}
+	a, c := projected[0], projected[1]
 	candidate := beltPackingShape(a, c)
 	index.beltQuery.begin(len(index.belts))
 	clear := packingShapeCells(candidate, func(cell [3]int) bool {
@@ -222,12 +231,12 @@ func (index *denseRoutePortIndex) beltSpanClear(first, second vector) bool {
 }
 
 // checkedBeltEdge 复用当前已铺带段下的无向整数邻边净空。新增真实带段会使旧结果失效；节点、端口和通行权限仍分别核对。
-func (index *denseRoutePortIndex) checkedBeltEdge(first, second vector, slot int, shift uint) bool {
+func (index *denseRoutePortIndex) checkedBeltEdge(first, second vector, slot int, shift uint, projected *[2]placement.Vector) bool {
 	if len(index.belts) == 0 || !index.strictBelts && !index.boundarySegment(first, second) {
 		return true
 	}
 	if slot < 0 {
-		return index.beltSpanClear(first, second)
+		return index.projectedBeltSpanClear(first, second, projected)
 	}
 	cache := index.integerEdges
 	if cache.beltStates == nil {
@@ -239,14 +248,19 @@ func (index *denseRoutePortIndex) checkedBeltEdge(first, second vector, slot int
 	if state := cache.beltStates[slot] >> shift & 3; state != 0 {
 		return state == 2
 	}
-	free := index.beltSpanClear(first, second)
+	free := index.projectedBeltSpanClear(first, second, projected)
 	storeEdgeState(cache.beltStates, slot, shift, free)
 	return free
 }
 
 // nodeClear 职责：检查新节点不会被现有带自动合并；使用：分数接驳；边界：只豁免明确复用的已有端点自身，不豁免其它同物料节点。
 func (index *denseRoutePortIndex) nodeClear(p vector, reused *placed) bool {
-	world := index.world(p)
+	return index.projectedNodeClear(p, reused, index.world(p))
+}
+
+// projectedNodeClear 职责：用当前节点的真实投影核验邻桶。使用：接驳点同时参与节点与带段检查。
+// 边界：只省略重复投影，节点身份和净距检查仍逐个执行。
+func (index *denseRoutePortIndex) projectedNodeClear(p vector, reused *placed, world placement.Vector) bool {
 	padding := placement.Vector{denseRouteNodeClearance, denseRouteNodeClearance, denseRouteNodeClearance}
 	low, high := denseRouteNodeCell(world.Sub(padding)), denseRouteNodeCell(world.Add(padding))
 	for x := low[0]; x <= high[0]; x++ {
@@ -282,6 +296,12 @@ func (index *denseRoutePortIndex) spanClear(first, second vector) bool {
 
 // spanClearWithLinks 职责：只为真实原生端口的有限连接跳数应用逐端点豁免；使用：portal端部；边界：无端口身份时仍按完整静态带段检查，许可不进入无权限缓存。
 func (index *denseRoutePortIndex) spanClearWithLinks(first, second vector, links map[*placed][2]bool) bool {
+	return index.projectedSpanClear(first, second, links, nil)
+}
+
+// projectedSpanClear 职责：复用同一次接驳试探的带中心对。使用：按原顺序执行边界、静态、动态三层检查。
+// 边界：普通整数边可传 nil 保持按需投影，带权限边仍不得使用无权限的静态缓存。
+func (index *denseRoutePortIndex) projectedSpanClear(first, second vector, links map[*placed][2]bool, projected *[2]placement.Vector) bool {
 	if !index.boundarySpanAllowed(first, second) {
 		return false
 	}
@@ -290,7 +310,7 @@ func (index *denseRoutePortIndex) spanClearWithLinks(first, second vector, links
 		slot, shift = index.integerEdges.slot(first, second)
 		if slot >= 0 {
 			if state := index.integerEdges.states[slot] >> shift & 3; state != 0 {
-				return state == 2 && index.checkedBeltEdge(first, second, slot, shift)
+				return state == 2 && index.checkedBeltEdge(first, second, slot, shift, projected)
 			}
 		}
 	}
@@ -301,10 +321,13 @@ func (index *denseRoutePortIndex) spanClearWithLinks(first, second vector, links
 			key[0], key[1] = second, first
 		}
 		if clear, known := index.edges[key]; known && len(links) == 0 {
-			return clear && index.beltSpanClear(first, second)
+			return clear && index.projectedBeltSpanClear(first, second, projected)
 		}
 	}
-	a, c := index.world(first), index.world(second)
+	if projected == nil {
+		projected = &[2]placement.Vector{index.world(first), index.world(second)}
+	}
+	a, c := projected[0], projected[1]
 	delta := a.Sub(c)
 	lengthSquared := delta.Dot(delta)
 	clear := lengthSquared >= denseRouteNodeClearance*denseRouteNodeClearance-1e-9 && lengthSquared <= denseRouteMaximumSpan*denseRouteMaximumSpan+1e-9
@@ -352,7 +375,7 @@ func (index *denseRoutePortIndex) spanClearWithLinks(first, second vector, links
 			index.edges[key] = clear
 		}
 	}
-	return clear && index.checkedBeltEdge(first, second, slot, shift)
+	return clear && index.checkedBeltEdge(first, second, slot, shift, projected)
 }
 
 // denseRouteCurvedPoint 职责：把候选点投影到建筑原点的200米局部球面切平面；使用：高架擦顶复核；边界：保留真实径向高度和横向展开，最终选区坐标仍由球面终检决定，低轨不走此附加分支。
@@ -416,6 +439,39 @@ func denseRouteLength(points []vector) float64 {
 	return length
 }
 
+// densePortalPrefix 职责：共享同一端口的已验前缀。使用：逐层扩展时仅追加新节点，出口入选后才还原坐标切片。
+// 边界：世界点仅用于净距，计价仍按 denseRouteLength 原有的平面米制和逐段累加顺序。
+type densePortalPrefix struct {
+	previous *densePortalPrefix
+	point    vector
+	world    placement.Vector
+	length   int
+	cost     float64
+}
+
+// extendedCost 职责：计算前缀延长一段后的米制长度。使用：比较同出口的不同接驳。边界：不以球面碰撞坐标替代原有计价坐标。
+func (prefix *densePortalPrefix) extendedCost(p vector) float64 {
+	delta := denseRouteWorld(p).Sub(denseRouteWorld(prefix.point))
+	return prefix.cost + math.Sqrt(delta.Dot(delta))
+}
+
+// densePortalExit 职责：保留候选末段和完整排序键。使用：逐出口择优及逐层筛选。边界：前缀不含出口，路径长度等于前缀长度加一。
+type densePortalExit struct {
+	prefix       *densePortalPrefix
+	point        vector
+	cost, height float64
+}
+
+// portal 职责：回溯入选出口的真实接驳链。使用：层内排序结束后。边界：每条路径拥有独立切片，不向后续阶段暴露共享前缀。
+func (exit densePortalExit) portal() denseRoutePortal {
+	points := make([]vector, exit.prefix.length+1)
+	points[len(points)-1] = exit.point
+	for node := exit.prefix; node != nil; node = node.previous {
+		points[node.length-1] = node.point
+	}
+	return denseRoutePortal{points: points, cost: exit.cost, height: exit.height}
+}
+
 // densePortals 职责：先尝试直接短接，再按高度建立连续抬升的有限候选；使用：密铺端口，可按完整整数高度层延迟展开源端；边界：最多保留每高度两个不同出口，省略高度上限时覆盖全部层，所有新增节点逐个验净距。
 func (env *transportEnvironment) densePortals(endpoint, source, target *placed, preferred vector, sourceSide, fixedGroundStem bool, heightLimits ...float64) []denseRoutePortal {
 	index := env.densePorts
@@ -425,108 +481,112 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 	}
 	outward := index.outward(endpoint, preferred, sourceSide)
 	linked := index.linkedPortBuildings(endpoint, sourceSide)
-	base := []vector{endpoint.a}
+	base := &densePortalPrefix{point: endpoint.a, world: index.world(endpoint.a), length: 1}
 	if fixedGroundStem {
 		stem := vector{endpoint.a.x + 1, endpoint.a.y, endpoint.a.z}
 		if !index.nodeClear(stem, nil) || !index.spanClear(endpoint.a, stem) || env.reservedByOther(stem, source, target) {
 			return nil
 		}
-		base = append(base, stem)
+		base = &densePortalPrefix{previous: base, point: stem, world: index.world(stem), length: 2, cost: base.extendedCost(stem)}
 		outward = vector{x: 1}
 	}
 	inside := func(p vector) bool {
 		return p.x >= env.minimum.x && p.x <= env.maximum.x && p.y >= env.minimum.y && p.y <= env.maximum.y && p.z >= 0 && p.z <= maximumHeight && p.z <= env.routeHeightLimit(p, source, target)
 	}
-	clearNew := func(path []vector, p vector) bool {
-		permissions := densePortalLinkPermissions(linked, len(path)-1, len(path))
-		if !inside(p) || !index.nodeClear(p, nil) || env.reservedByOther(p, source, target) || !env.reservedSpanClear(path[len(path)-1], p, source, target) || !index.spanClearWithLinks(path[len(path)-1], p, permissions) {
-			return false
+	clearNew := func(path *densePortalPrefix, p vector) (placement.Vector, bool) {
+		if !inside(p) {
+			return placement.Vector{}, false
 		}
 		world := index.world(p)
-		for _, previous := range path {
-			delta := index.world(previous).Sub(world)
+		if !index.projectedNodeClear(p, nil, world) || env.reservedByOther(p, source, target) ||
+			len(env.reservedSpans) != 0 && !env.reservedWorldSpanClear(path.world, world, source, target) {
+			return world, false
+		}
+		permissions := densePortalLinkPermissions(linked, path.length-1, path.length)
+		if !index.projectedSpanClear(path.point, p, permissions, &[2]placement.Vector{path.world, world}) {
+			return world, false
+		}
+		for previous := path; previous != nil; previous = previous.previous {
+			delta := previous.world.Sub(world)
 			if delta.Dot(delta) < denseRouteNodeClearance*denseRouteNodeClearance-1e-9 {
-				return false
+				return world, false
 			}
 		}
-		return true
+		return world, true
 	}
-	byExit := map[vector]denseRoutePortal{}
-	appendCandidate := func(path []vector, pathCost float64, p vector) {
+	byExit := map[vector]densePortalExit{}
+	appendCandidate := func(path *densePortalPrefix, p vector) {
 		if !denseIntegerNode(p) {
 			return
 		}
-		if len(path) == 1 && (p.x-endpoint.a.x)*outward.x+(p.y-endpoint.a.y)*outward.y < -1e-6 {
+		if path.length == 1 && (p.x-endpoint.a.x)*outward.x+(p.y-endpoint.a.y)*outward.y < -1e-6 {
 			return
 		}
-		delta := denseRouteWorld(p).Sub(denseRouteWorld(path[len(path)-1]))
-		cost := pathCost + math.Sqrt(delta.Dot(delta))
+		cost := path.extendedCost(p)
 		old, exists := byExit[p]
 		// 一个出口只保留代价最小的可接路径，同代价择短。已有可行解时才跳过不会入选的几何试探。
-		if exists && !(cost < old.cost-1e-9 || math.Abs(cost-old.cost) <= 1e-9 && len(path)+1 < len(old.points)) {
+		if exists && !(cost < old.cost-1e-9 || math.Abs(cost-old.cost) <= 1e-9 && path.length < old.prefix.length) {
 			return
 		}
-		if !clearNew(path, p) {
+		if _, clear := clearNew(path, p); !clear {
 			return
 		}
-		candidate := denseRoutePortal{cost: cost, height: p.z, points: make([]vector, len(path)+1)}
-		for _, point := range path {
-			candidate.height = math.Max(candidate.height, point.z)
-		}
-		copy(candidate.points, path)
-		candidate.points[len(path)] = p
-		byExit[p] = candidate
+		// 前缀先平移再单调上升，最后一个前缀节点即其最高点。
+		byExit[p] = densePortalExit{prefix: path, point: p, cost: cost, height: math.Max(path.point.z, p.z)}
 	}
-	last := base[len(base)-1]
+	last := base.point
 	// 老整数口优先保持原有短接，分数口允许邻近整格，但不能退回低轨内部。
-	appendCandidate(base, denseRouteLength(base), vector{math.Round(last.x + outward.x), math.Round(last.y + outward.y), math.Round(last.z)})
-	stems := [][]vector{base}
+	appendCandidate(base, vector{math.Round(last.x + outward.x), math.Round(last.y + outward.y), math.Round(last.z)})
+	stems := []*densePortalPrefix{base}
 	if !fixedGroundStem {
 		for _, length := range []float64{.5, 1} {
 			stem := vector{last.x + outward.x*length, last.y + outward.y*length, last.z}
-			if clearNew(base, stem) {
-				stems = append(stems, append(append([]vector{}, base...), stem))
+			if world, clear := clearNew(base, stem); clear {
+				stems = append(stems, &densePortalPrefix{previous: base, point: stem, world: world, length: base.length + 1, cost: base.extendedCost(stem)})
 			}
 		}
 	}
 	for _, stem := range stems {
-		origin := stem[len(stem)-1]
-		reachable := [][]vector{stem}
+		origin := stem.point
+		reachable := []*densePortalPrefix{stem}
 		for z := math.Ceil(origin.z*2) / 2; z <= maximumHeight; z += .5 {
 			path := stem
 			if z > origin.z+1e-9 {
 				point := vector{origin.x, origin.y, z}
-				path = nil
+				var next densePortalPrefix
 				for i := len(reachable) - 1; i >= 0; i-- {
 					previous := reachable[i]
-					if z-previous[len(previous)-1].z > denseRouteMaximumSpan/1.3333333 {
+					if z-previous.point.z > denseRouteMaximumSpan/1.3333333 {
 						break
 					}
-					if (path == nil || len(previous)+1 < len(path)) && clearNew(previous, point) {
-						path = append(append([]vector{}, previous...), point)
+					if next.previous != nil && previous.length+1 >= next.length {
+						continue
+					}
+					if world, clear := clearNew(previous, point); clear {
+						next = densePortalPrefix{previous: previous, point: point, world: world, length: previous.length + 1, cost: previous.extendedCost(point)}
 					}
 				}
-				if path == nil {
+				if next.previous == nil {
 					continue
 				}
+				path = &next
 				reachable = append(reachable, path)
 			}
-			point := path[len(path)-1]
-			pathCost := denseRouteLength(path)
-			if denseIntegerNode(point) && len(path) > 1 {
-				candidate := denseRoutePortal{points: path, cost: pathCost, height: point.z}
+			point := path.point
+			if denseIntegerNode(point) && path.length > 1 {
+				candidate := densePortalExit{prefix: path.previous, point: point, cost: path.cost, height: point.z}
 				if old, exists := byExit[point]; !exists || candidate.cost < old.cost {
 					byExit[point] = candidate
 				}
 			}
 			for dx := -1.; dx <= 1; dx++ {
 				for dy := -1.; dy <= 1; dy++ {
-					appendCandidate(path, pathCost, vector{math.Round(point.x) + dx, math.Round(point.y) + dy, math.Round(z)})
+					appendCandidate(path, vector{math.Round(point.x) + dx, math.Round(point.y) + dy, math.Round(z)})
 				}
 			}
 		}
 	}
-	portals := make([]denseRoutePortal, 0, len(byExit))
+	portals := make([]densePortalExit, 0, len(byExit))
 	for _, portal := range byExit {
 		portals = append(portals, portal)
 	}
@@ -538,10 +598,10 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 		if math.Abs(a.cost-c.cost) > 1e-9 {
 			return a.cost < c.cost
 		}
-		if len(a.points) != len(c.points) {
-			return len(a.points) < len(c.points)
+		if a.prefix.length != c.prefix.length {
+			return a.prefix.length < c.prefix.length
 		}
-		x, y := a.points[len(a.points)-1], c.points[len(c.points)-1]
+		x, y := a.point, c.point
 		// 外供接口同距离先保留直出，避免被两条侧移挤掉形成 U 形绕路；厂内接驳及目标端保留原有候选次序。
 		if sourceSide && index.boundarySegment(endpoint.a, endpoint.a) {
 			forwardA := (x.x-endpoint.a.x)*outward.x + (x.y-endpoint.a.y)*outward.y
@@ -558,12 +618,12 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 		}
 		return x.z < y.z
 	})
-	limited := make([]denseRoutePortal, 0, 2*(transportMaxHeight+1))
+	limited := make([]denseRoutePortal, 0, min(len(portals), 2*(transportMaxHeight+1)))
 	levels := map[int]int{}
 	for _, portal := range portals {
 		level := int(math.Ceil(portal.height))
 		if levels[level] < 2 {
-			limited = append(limited, portal)
+			limited = append(limited, portal.portal())
 			levels[level]++
 		}
 	}

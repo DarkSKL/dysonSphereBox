@@ -98,15 +98,28 @@ func (seed *developmentSeed) rankedHosts(prior Result, drop int64, pool sourceCo
 		result = append(result, s.id)
 	}
 	if len(choices) > len(result) {
-		// 近路可能都落在大厂中。加一个同等采矿条件下占地负荷最小的工地，留给实摆比较。
-		light := choices[0]
-		for _, s := range choices[1:] {
-			if s.newMining == light.newMining && s.density < light.density {
-				light = s
+		// 最近几条航路可能都指向同一批满载大厂。额外报价几颗较空的工地，
+		// 优先已有接带余量的矿场，负荷相同时保持原航程和星号顺序。
+		slices.SortStableFunc(choices, func(a, b score) int {
+			if (a.newMining == 0) != (b.newMining == 0) {
+				if a.newMining == 0 {
+					return -1
+				}
+				return 1
 			}
-		}
-		if !slices.Contains(result, light.id) {
-			result = append(result, light.id)
+			if a.density < b.density {
+				return -1
+			}
+			if a.density > b.density {
+				return 1
+			}
+			return 0
+		})
+		width := int(math.Ceil(math.Sqrt(float64(len(choices)))))
+		for _, s := range choices[:width] {
+			if !slices.Contains(result, s.id) {
+				result = append(result, s.id)
+			}
 		}
 	}
 	return result
@@ -338,6 +351,14 @@ func (seed *developmentSeed) absorbWorksitesCore(ctx context.Context, world Worl
 			}
 		}
 	}
+	return c.finishRetainedRoutes(ctx, prior, byID, donors, growByHost, len(moves))
+}
+
+// finishRetainedRoutes 职责：在原产量下复核撤站或改线后的局部合同。
+// 使用：逐对派船及各项非运输端口齐备后调用。边界：仅产出报价，不能代替整星施工验收。
+func (c *candidate) finishRetainedRoutes(ctx context.Context, prior Result, byID map[int64]PlanetPlan,
+	donors map[int64][]int64, growByHost map[int64]map[int]float64, dropped int) (Result, bool) {
+	var fail Result
 	catalog, err := facts.Load()
 	if err != nil {
 		return fail, false
@@ -384,7 +405,7 @@ func (seed *developmentSeed) absorbWorksitesCore(ctx context.Context, world Worl
 			power := *loc.plan.Power
 			power.RequiredMW = baseline
 			loc.plan.Power = &power
-		} else if req.EnablePower && (len(donors[id]) > 0 || demand > previousCore+1e-6) && demand > 1e-6 {
+		} else if c.req.EnablePower && (len(donors[id]) > 0 || demand > previousCore+1e-6) && demand > 1e-6 {
 			return fail, false
 		}
 		if sameAbsorbPorts(loc.plan.Ports, prev.Ports) {
@@ -415,7 +436,7 @@ func (seed *developmentSeed) absorbWorksitesCore(ctx context.Context, world Worl
 			c.result.Planets = append(c.result.Planets, site)
 		}
 	}
-	if len(c.result.Planets) != len(prior.Planets)-len(moves) || c.checkGrid() != nil || ctx.Err() != nil {
+	if len(c.result.Planets) != len(prior.Planets)-dropped || c.checkGrid() != nil || ctx.Err() != nil {
 		return fail, false
 	}
 	for _, x := range c.result.External {

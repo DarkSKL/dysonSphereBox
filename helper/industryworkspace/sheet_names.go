@@ -5,46 +5,32 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/planet"
+	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/quant"
 )
 
 // productionName 按玩家的交付顺序合并同一物品，扩产时同时保留目标和可以净交付的产量。
 func productionName(data *quant.Dataset, targets, achieved []quant.Target) string {
-	requested, produced := map[int]float64{}, map[int]float64{}
-	var order []int
-	for _, t := range targets {
-		if _, found := requested[t.ItemID]; !found {
-			order = append(order, t.ItemID)
-		}
-		requested[t.ItemID] += t.RatePerMinute
-	}
-	for _, t := range achieved {
-		produced[t.ItemID] += t.RatePerMinute
-	}
+	want, got := totalsForTargets(targets), totalsForTargets(achieved)
+	requested, produced, order := want.amounts, got.amounts, want.order
 	names := make([]string, 0, len(order))
 	for _, id := range order {
 		item := data.ByID[id].Name
 		if item == "" {
 			item = fmt.Sprintf("物品%d", id)
 		}
-		r := constructionRate(requested[id])
-		if net, found := produced[id]; found && constructionRate(net) != r {
-			r = "目标" + r + "-净产" + constructionRate(net)
+		r := exactFreightRate(requested[id])
+		if net, found := produced[id]; found && industryplan.DeliveryText(net) != r {
+			r = "目标" + r + "-净产" + industryplan.DeliveryText(net)
 		}
 		names = append(names, item+"-"+r+"每分钟")
 	}
 	return cleanName(strings.Join(names, "＋"), 90)
-}
-
-// constructionRate 让文件名与施工说明采用相同的每分钟净产量精度。
-func constructionRate(v float64) string {
-	return strconv.FormatFloat(math.Round(v*10000)/10000, 'f', -1, 64)
 }
 
 // cleanName 保留中文星名，替换不能在 Windows 文件名里使用的字符。
@@ -68,10 +54,18 @@ func (b *Bundle) addSheets(ctx context.Context, site *PlanetSheet, parts []Const
 }
 
 // publishSheets 逐张检查原版区域和光标，整颗星验证成功后才发布。
-// 边界：任一分图不能共用零度落点时，丢弃本轮编码，全星使用原始图和原始落点。
 func (b *Bundle) publishSheets(ctx context.Context, site *PlanetSheet, parts []ConstructionPart, tryOrigin bool) error {
+	p, err := b.prepareSheets(ctx, site, parts, tryOrigin)
+	if err != nil {
+		return err
+	}
+	return p.install(ctx, b, site)
+}
+
+// prepareSheets 生成带标题的分图和未配载的塔。任一分图不能共用零度落点时整星恢复原始落点。
+func (b *Bundle) prepareSheets(ctx context.Context, site *PlanetSheet, parts []ConstructionPart, tryOrigin bool) (*sheetPublication, error) {
 	if math.IsNaN(site.Longitude) || math.IsInf(site.Longitude, 0) || math.IsNaN(site.Latitude) || math.Abs(site.Latitude) > 90 {
-		return fmt.Errorf("%s 的施工原点经纬度无效", site.Name)
+		return nil, fmt.Errorf("%s 的施工原点经纬度无效", site.Name)
 	}
 	location := fmt.Sprintf("%s-%d", cleanName(site.Name, 20), site.ID)
 	stationPeakMW := 0.0
@@ -81,9 +75,13 @@ func (b *Bundle) publishSheets(ctx context.Context, site *PlanetSheet, parts []C
 	var primary int32
 	codes := make([]string, len(parts))
 	sheets := make([]BlueprintSheet, len(parts))
+	var towers []*freightTower
+	var localEnds []freightTower
+	var planetary []int64
+	charging := b.Plan.Actuals[site.ID].Charging
 	for i, part := range parts {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		title := location
 		if len(parts) > 1 {
@@ -96,7 +94,7 @@ func (b *Bundle) publishSheets(ctx context.Context, site *PlanetSheet, parts []C
 		title += "-" + b.Report.ExportName
 		doc, envelope, err := blueprint.ReadVerifiedEnvelope(part.Code)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if tryOrigin {
 			pos, switches, ok := originCursor(site, &doc)
@@ -107,14 +105,30 @@ func (b *Bundle) publishSheets(ctx context.Context, site *PlanetSheet, parts []C
 					areas, primary, offset = doc.Areas, doc.PrimaryAreaIndex, pos
 				}
 			} else if !ok || pos != offset || switches != guide.Switches || primary != doc.PrimaryAreaIndex || !slices.Equal(areas, doc.Areas) {
-				return b.publishSheets(ctx, site, parts, false)
+				return b.prepareSheets(ctx, site, parts, false)
 			}
 		}
-		peak, err := planet.StationChargingMW(doc.Buildings)
+		peak, settings, err := planet.StationChargingProfile(doc.Buildings)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		stationPeakMW += peak
+		planetary = append(planetary, settings...)
+		if b.freight != nil && len(settings) > 0 {
+			ends, err := readLocalReceivers(ctx, site, i+1, doc)
+			if err != nil {
+				return nil, err
+			}
+			localEnds = append(localEnds, ends...)
+		}
+		if b.freight != nil || len(charging) > 0 {
+			// 重试原锚点时整批丢弃，避免将未发布分图中的塔重复计入。
+			rows, err := readFreightTowers(ctx, site, i+1, doc)
+			if err != nil {
+				return nil, err
+			}
+			towers = append(towers, rows...)
+		}
 		stage := "整星施工"
 		if part.Kind == "foundation" {
 			stage = "先铺地基"
@@ -128,37 +142,17 @@ func (b *Bundle) publishSheets(ctx context.Context, site *PlanetSheet, parts []C
 			doc.CursorOffset, doc.Name, doc.Description, doc.OriginalGzip = offset, title, description, nil
 			encoded, err = blueprint.Encode(doc, doc.EnvelopeVersion)
 			if err != nil {
-				return b.publishSheets(ctx, site, parts, false)
+				return b.prepareSheets(ctx, site, parts, false)
 			}
 		} else {
 			encoded, err = envelope.Rewrite(title, description)
 		}
 		if err != nil {
-			return fmt.Errorf("%s 的蓝图标题核验失败：%w", title, err)
-		}
-		id := site.ID
-		// 兼容整星预览入口：星球编号指向最后粘贴的建筑图，其余编号在本任务中唯一。
-		if i != len(parts)-1 {
-			id = -int64(b.Report.BlueprintCount + i + 1)
+			return nil, fmt.Errorf("%s 的蓝图标题核验失败：%w", title, err)
 		}
 		file := b.Report.ExportName + "/" + title + ".txt"
-		sheets[i] = BlueprintSheet{ID: id, Name: title, File: file, Kind: part.Kind, Buildings: part.Buildings, FoundationCells: part.FoundationCells}
+		sheets[i] = BlueprintSheet{Name: title, File: file, Kind: part.Kind, Buildings: part.Buildings, FoundationCells: part.FoundationCells}
 		codes[i] = encoded.Blueprint
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	for i, s := range sheets {
-		b.Codes[s.ID] = codes[i]
-		site.File = s.File
-	}
-	for i := range site.MinePlacements {
-		m := &site.MinePlacements[i]
-		m.PositionText = mineLocationText(m.Longitude, m.Latitude)
-	}
-	site.Placement = &guide
-	site.Sheets = append(site.Sheets, sheets...)
-	b.Report.BlueprintCount += len(parts)
-	b.recordStationCharging(site, stationPeakMW)
-	return nil
+	return &sheetPublication{guide: guide, sheets: sheets, codes: codes, towers: towers, localEnds: localEnds, planetary: planetary, peak: stationPeakMW}, nil
 }

@@ -1,9 +1,6 @@
 package industryplan
 
-import (
-	"reflect"
-	"slices"
-)
+import "slices"
 
 // orderManualImportPorts 保留已验工地逐口消费的顺序，只接受完全相同的端口或一对一重签的手动进口。
 // 使用：同一工地的工艺、采矿与供电合同未改变时，在按端口重新投影物料账之前调用。
@@ -77,9 +74,11 @@ func (old verifiedLayout) rebindImportPeers(next PlanetPlan) (PlanetActual, bool
 	if !old.site.ManualRoutes || !next.ManualRoutes || len(old.site.Ports) != len(next.Ports) {
 		return PlanetActual{}, false
 	}
-	previous := old.site
-	previous.Ports = next.Ports
-	if !reflect.DeepEqual(previous, next) {
+	// 先沿用原对端核验其它合同，包括实装余量可覆盖的名义功耗变化。
+	withOldPeers := next
+	withOldPeers.Ports = old.site.Ports
+	withOldPeers.Inbound = old.site.Inbound
+	if !sameInboundCargo(old.site.Inbound, next.Inbound) || !old.matches(withOldPeers) {
 		return PlanetActual{}, false
 	}
 

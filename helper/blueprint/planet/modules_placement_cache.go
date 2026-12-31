@@ -3,9 +3,6 @@ package planet
 // 职责：保留整星制造阶段已经通过的实体和带口；使用：同任务同占地重新核验时；边界：制造配料、接收、供电和终检继续使用当前合同。
 
 import (
-	"bufio"
-	"bytes"
-	"compress/flate"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -19,7 +16,6 @@ import (
 	"DysonSphereBox/helper/industryplan"
 	"DysonSphereBox/helper/industryplan/search"
 	"DysonSphereBox/helper/quant"
-	gojson "github.com/goccy/go-json"
 )
 
 // manufacturingPlacementKey 职责：核对固定存档、当前制造子图和实物前缀；使用：超限前先匹配摘要；边界：外运对端和供电量只通过实际占地及搜索规则影响键。
@@ -81,16 +77,20 @@ func manufacturingPlacementInput(ctx context.Context, req *Request, input Produc
 		Productions                                                                             []quant.Production
 		BlockIDs                                                                                []string
 		Direct                                                                                  directModules
-		Setting                                                                                 build.Setting
+		Setting                                                                                 manufacturingSettings
 		Preplaced                                                                               []Object
 		Occupancy                                                                               [sha256.Size]byte
+		DroneCargo                                                                              int
+		DroneSpeed                                                                              float64
 		Parallel, Workers, QuickTiers, Machines                                                 int
 		Single, CanRelocate, Center, PowerBlocked, Subdivision, Controlled, Fast, PairFirst     bool
+		ReuseDirect                                                                             bool
 	}{
 		input.Resources.SHA256, plan.Plan.Dataset, plan.Plan.DataVersion, plan.Plan.GameVersion, req.GameVersion, options.Profile, req.Foundation, req.Name,
-		input.Resources.Tick, plan.Plan.Productions, plan.BlockIDs, direct, options.Setting, manufacturingPrefixGeometry(req.Objects), directSiteOccupancy(*req),
-		parallel, workers, quickTiers, plan.Plan.MachineCount, plan.SinglePlanet, plan.CanRelocate, plan.CenterRegionsOnly, powerBlocked, subdivision, search.Controlled(ctx),
+		input.Resources.Tick, plan.Plan.Productions, plan.BlockIDs, direct, options.manufacturingSettings(), manufacturingPrefixGeometry(req.Objects), directSiteOccupancy(*req),
+		options.DroneCargo, options.DroneSpeed, parallel, workers, quickTiers, plan.Plan.MachineCount, plan.SinglePlanet, plan.CanRelocate, plan.CenterRegionsOnly, powerBlocked, subdivision, search.Controlled(ctx),
 		!powerBlocked && fastSiteFirstPass(input, direct, parallel, 0, false) || direct != nil && singleVerifiedSitePass(input, parallel, false), pairFirstSitePass(input, parallel, powerBlocked),
+		reuseDirectOnRepair(input, false),
 	})
 	if err != nil {
 		return manufacturingPlacementKey{}
@@ -134,31 +134,28 @@ func cloneManufacturingObjects(objects []Object) []Object {
 	return cloned
 }
 
-// lookup 职责：查找相同前置实体和制造子图的结果；使用：每星开始制造时；边界：先前已经匹配的记录离开锁后只读。
-func (c *manufacturingPlacementCache) lookup(key manufacturingPlacementKey) (manufacturingPlacement, bool) {
+// lookup 职责：按完整施工键接续当前矿区和光子设备。使用：精确命中时直接还原整段实体。
+// 边界：命中后使用当前前置实体的真实参数，缓存记录离开锁后只读。
+func (c *manufacturingPlacementCache) lookup(key manufacturingPlacementKey, preplaced []Object) (manufacturingPlacement, bool) {
 	c.mu.Lock()
 	entry, ok := c.entries[key.slot()]
 	c.mu.Unlock()
 	if !ok || entry.key != key {
 		return manufacturingPlacement{}, false
 	}
-	return decodeManufacturingPlacement(entry)
+	return decodeManufacturingPlacement(entry, preplaced)
 }
 
-func decodeManufacturingPlacement(entry manufacturingPlacement) (manufacturingPlacement, bool) {
-	// 每个读取者恢复独立的实体、参数及对象列表；压缩数据始终只读。
-	stream := flate.NewReader(bytes.NewReader(entry.payload))
-	defer stream.Close()
-	reader := bufio.NewReader(stream)
-	entry.objects = make([]Object, 0, entry.objectCount)
-	for len(entry.objects) < entry.objectCount {
-		page, err := reader.ReadBytes('\n')
-		var objects []Object
-		if err != nil || gojson.Unmarshal(page, &objects) != nil || len(objects) == 0 || len(objects) > entry.objectCount-len(entry.objects) {
-			return manufacturingPlacement{}, false
-		}
-		entry.objects = append(entry.objects, objects...)
+// decodeManufacturingPlacement 将制造实体直接放在前置实体之后，避免解码和追加各分配一整段。
+// 只有整页校验通过后才交给调用方，不能借用当前占地的空余容量暂存尚未通过的实体。
+func decodeManufacturingPlacement(entry manufacturingPlacement, preplaced []Object) (manufacturingPlacement, bool) {
+	n := len(preplaced) + entry.objectCount
+	objects := make([]Object, n, n+len(entry.boundary))
+	if !decodePlacementPages(entry.payload, objects[len(preplaced):]) {
+		return manufacturingPlacement{}, false
 	}
+	copy(objects, preplaced)
+	entry.objects = objects
 	return entry, true
 }
 
@@ -166,40 +163,26 @@ func decodeManufacturingPlacement(entry manufacturingPlacement) (manufacturingPl
 func manufacturingPlacementBytes(objects []Object, boundary []build.BoundaryPort) int {
 	bytes := 2048 + len(objects)*288 + len(boundary)*128
 	for _, object := range objects {
-		bytes += len(object.Building.Parameters)*4 + len(object.Building.RawTail) + len(object.Building.Content) + len(object.Module)
+		bytes += len(object.Building.Parameters)*4 + len(object.Building.RawTail) + len(object.Building.Content) + len(object.Module) + len(object.Building.RecordLayout)
 	}
 	return bytes
 }
 
 // compactManufacturingPlacement 保存全精度实体；先限制展开大小，再按实际压缩容量记账。
-func compactManufacturingPlacement(objects []Object, boundary []build.BoundaryPort) ([]byte, int) {
-	if manufacturingPlacementBytes(objects, boundary) > manufacturingPlacementLimit {
+func compactManufacturingPlacement(ctx context.Context, objects []Object, boundary []build.BoundaryPort) ([]byte, int) {
+	if ctx.Err() != nil || manufacturingPlacementBytes(objects, boundary) > manufacturingPlacementLimit {
 		return nil, 0
 	}
-	var buffer bytes.Buffer
-	// 同一批实物回放中，三级压缩少占约一成额度，耗时与最快档相近。
-	writer, err := flate.NewWriter(&buffer, 3)
-	if err != nil {
+	payload := encodePlacementPages(ctx, objects)
+	if payload == nil {
 		return nil, 0
 	}
-	encoder := gojson.NewEncoder(writer)
-	// 分批序列化，单个工位不会另行持有展开后的整星 JSON。
-	for batch := range slices.Chunk(objects, 512) {
-		if err := encoder.Encode(batch); err != nil {
-			_ = writer.Close()
-			return nil, 0
-		}
-	}
-	if err := writer.Close(); err != nil {
-		return nil, 0
-	}
-	payload := bytes.Clone(buffer.Bytes())
 	return payload, 2048 + cap(payload) + len(boundary)*128
 }
 
 // manufacturingPlacementRecord 编码一次，后续可尝试不同的缓存准入路径。
-func manufacturingPlacementRecord(key manufacturingPlacementKey, objects []Object, boundary []build.BoundaryPort, version string, groups, items int, subdivision, usedFast bool) *manufacturingPlacement {
-	payload, count := compactManufacturingPlacement(objects, boundary)
+func manufacturingPlacementRecord(ctx context.Context, key manufacturingPlacementKey, objects []Object, boundary []build.BoundaryPort, version string, groups, items int, subdivision, usedFast bool) *manufacturingPlacement {
+	payload, count := compactManufacturingPlacement(ctx, objects, boundary)
 	if payload == nil {
 		return nil
 	}
@@ -223,7 +206,7 @@ func (c *manufacturingPlacementCache) rememberPrepared(entry *manufacturingPlace
 
 // remember 职责：存储普通精确合同；使用：配料前冻结；边界：未终检记录不提供跨档前缀。
 func (c *manufacturingPlacementCache) remember(key manufacturingPlacementKey, objects []Object, boundary []build.BoundaryPort, version string, groups, items int, subdivision bool) {
-	if entry := manufacturingPlacementRecord(key, objects, boundary, version, groups, items, subdivision, false); entry != nil {
+	if entry := manufacturingPlacementRecord(context.Background(), key, objects, boundary, version, groups, items, subdivision, false); entry != nil {
 		c.rememberPrepared(entry)
 	}
 }
@@ -243,7 +226,7 @@ func (c *manufacturingPlacementCache) holdPrepared(entry *manufacturingPlacement
 
 // prepareFast 冻结配料前的几何，但只有整星完整原版校验成功才允许其它候选读到。
 func (c *manufacturingPlacementCache) prepareFast(key manufacturingPlacementKey, objects []Object, boundary []build.BoundaryPort, version string, groups, items int, subdivision, usedFast bool) *manufacturingPlacement {
-	entry := manufacturingPlacementRecord(key, objects, boundary, version, groups, items, subdivision, usedFast)
+	entry := manufacturingPlacementRecord(context.Background(), key, objects, boundary, version, groups, items, subdivision, usedFast)
 	if entry == nil || !c.holdPrepared(entry) {
 		return nil
 	}
@@ -314,7 +297,7 @@ func shouldRetryManufacturingPlacement(err error) bool {
 		return false
 	}
 	switch geometry.Code {
-	case "PLANET_PORT_SITE", "PLANET_STORAGE_SITE", "PLANET_FLEET_SITE", "PLANET_POWER_SITE", "PLANET_POWER_GRID", "PLANET_OCCUPIED":
+	case "PLANET_PORT_SITE", "PLANET_STORAGE_SITE", "PLANET_FLEET_SITE", "PLANET_LOCAL_FLEET", "PLANET_POWER_SITE", "PLANET_POWER_GRID", "PLANET_OCCUPIED":
 		return true
 	default:
 		return false

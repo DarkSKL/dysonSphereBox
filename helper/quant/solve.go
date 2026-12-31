@@ -175,10 +175,11 @@ func Solve(parent context.Context, req Request) (Result, error) {
 		typ, lv := MachineKind(n.factory.ID)
 		if n.raw || typ < 0 {
 			out.RawInputs = append(out.RawInputs, ItemRate{ItemID: d.ByName[name].ID, Name: name, RatePerMinute: amount})
-			if n.raw && !n.directResource && (!d.ExternalOnly[name] || g.settings.MineralizeList[name]) {
+			if n.raw && !n.directResource && !n.unsupportedFactory && (!d.ExternalOnly[name] || g.settings.MineralizeList[name]) {
 				out.ExternalInputItemIDs = append(out.ExternalInputItemIDs, d.ByName[name].ID)
 			}
 			if n.unsupportedFactory {
+				out.UnsupportedInputs = append(out.UnsupportedInputs, out.RawInputs[len(out.RawInputs)-1])
 				out.Warnings = append(out.Warnings, fmt.Sprintf("%s 的设施 %s 不在六类可生成制造设备中，需外部供应；其功耗未计入制造功耗", name, n.factory.Name))
 			}
 			continue

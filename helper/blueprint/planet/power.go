@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build"
@@ -19,7 +20,7 @@ import (
 // maxFuelBatchSize 职责：限定共用一条燃料带的机组数；使用：实装和最低负荷核算；边界：较窄场地或带速限制仍可缩小分组。
 const maxFuelBatchSize = industryplan.FuelFeedMaxGenerators
 
-// fuelBatchSiteRows 返回旧位置走廊和只在大型人造恒星工区失败后使用的第二组选址行。
+// fuelBatchSiteRows 返回原位置走廊和多组燃料电厂放不下时使用的补充选址行。
 func fuelBatchSiteRows(dense bool) []int {
 	if !dense {
 		return []int{0, 10, -10, 35, -35, 65, -65, 110, -110, 160, -160}
@@ -99,11 +100,11 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 	perGenerator := power.FuelRatePerMinute / float64(power.Count)
 	armCapacity, err := transport.InserterCapacityPerMinute(sorterLevel, 1)
 	if err != nil || armCapacity+1e-6 < perGenerator {
-		return fail(fmt.Sprintf("单台%s所需 %.3f 件%s/分钟超出选用的分拣器容量", generator.Name, perGenerator, fuel.Name))
+		return fail(fmt.Sprintf("单台%s所需 %g 件%s/分钟超出选用的分拣器容量", generator.Name, perGenerator, fuel.Name))
 	}
 	beltCapacity, err := transport.BeltCapacityPerMinute(1)
 	if err != nil || beltCapacity+1e-6 < perGenerator {
-		return fail(fmt.Sprintf("单台%s所需 %.3f 件%s/分钟超出燃料输入带容量", generator.Name, perGenerator, fuel.Name))
+		return fail(fmt.Sprintf("单台%s所需 %g 件%s/分钟超出燃料输入带容量", generator.Name, perGenerator, fuel.Name))
 	}
 	remote := 0
 	for _, p := range input.Plan.Ports {
@@ -113,14 +114,25 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 		}
 	}
 	batchLimit := industryplan.FuelFeedBatchLimit(perGenerator)
+	jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
+	var proofs *fuelBatchProofs
+	if jobs != nil {
+		proofs = &jobs.fuelProofs
+	}
+	shape := fuelBatchShape{facility: generator.ID, model: int(generator.ModelIndex), fuel: power.FuelItemID,
+		sorter: sorterLevel, remote: remote, warpers: input.Options.Setting.RequestStationWarpers}
 	firstFuelObject := len(req.Objects)
-	occupied := newObstacleIndex(append(extendOccupancy(*req, catalog), req.minerals...))
+	occupied := req.siteOccupancy(catalog)
+	candidates := fuelBatchBuilder{catalog: catalog, facility: generator}
+	tower := Object{Building: blueprint.Building{ItemID: 2104, ModelIndex: 50}}
+	towerRadius := groundRadius(catalog, tower.Building)
+	var projection geometry.SurfaceProjection32
 	startIndex := nextObjectIndex(req.Objects)
 	gridStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
 	// 新机组只增加占用。各组大小独立保留原顺序的搜索前缀，缩组时仍会查较小组自己的可用空隙。
 	var scanned [2][maxFuelBatchSize + 1]int
 	gridRows := [2][]int{fuelBatchSiteRows(false)}
-	allowExtra := power.FacilityID == 2210 && power.Count > batchLimit
+	allowExtra := power.Count > batchLimit
 	for i := 0; i < power.Count; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -157,11 +169,17 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 						}
 						scanned[phase][batch] = candidate
 						p := Position{Latitude: latitude, Longitude: float64(x) * float64(step)}
-						layout, err := fuelBatch(startIndex, p, float64(step), batch, generator, int32(power.FuelItemID), sorterLevel, remote, input.Options.Setting.RequestStationWarpers, catalog)
+						// 各组都以同一燃料塔起头。先排除塔位必撞的格点，余下候选仍逐件复核全组。
+						tower.First, tower.Second = p, p
+						if occupiedObject(&tower, towerRadius, occupied, &projection) {
+							continue
+						}
+						shape.at, shape.step, shape.count = p, float64(step), batch
+						layout, err := candidates.batch(startIndex, shape.at, shape.step, shape.count, int32(shape.fuel), shape.sorter, shape.remote, shape.warpers)
 						if err != nil {
 							return fail(err.Error())
 						}
-						if req.terrainConflict(layout, catalog) || req.siteOccupied(ctx, layout, occupied, catalog) {
+						if placementConflict(layout, occupied, catalog) || req.terrainConflict(layout, catalog) || req.siteOccupiedAfterPlacement(ctx, layout, occupied, catalog) {
 							continue
 						}
 						valid := true
@@ -178,18 +196,16 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 						if !valid {
 							continue
 						}
-						if _, err := Build(ctx, Request{PlanetID: req.PlanetID, Objects: layout}); err != nil {
+						if err := proofs.check(ctx, req.PlanetID, shape, layout); err != nil {
 							if ctx.Err() != nil {
 								return ctx.Err()
 							}
 							continue
 						}
-						req.Objects = append(req.Objects, layout...)
+						req.Objects = candidates.accept(req.Objects, layout)
 						req.localPorts = append(req.localPorts, build.BoundaryPort{BuildingIndex: int(layout[0].Building.Index),
 							ItemID: power.FuelItemID, Kind: "external-input", RatePerMinute: float64(batch) * perGenerator})
-						for _, obstacle := range extendOccupancy(Request{Objects: layout}, catalog) {
-							occupied.add(obstacle)
-						}
+						visitObjectOccupancy(layout, catalog, occupied.add)
 						startIndex = nextObjectIndex(layout)
 						placed = batch
 						break
@@ -222,19 +238,48 @@ func appendPower(ctx context.Context, req *Request, input ProductionRequest, act
 	}
 	draw := actualElectricalDemand(*req, input.Plan, factCatalog)
 	available := ratedMW * float64(power.Count)
+	if draw > available+1e-6 && req.dronePowerMW > 0 && !input.Plan.MaterialQuote() {
+		// 两端独立取最远会把互斥的货运重复算进峰值。逐塔配机及充电保持原上界。
+		if upper := tightLocalDronePowerMW(req, input.Plan, actual, input.Options.DroneCargo); upper < req.dronePowerMW {
+			req.dronePowerMW = upper
+			draw = actualElectricalDemand(*req, input.Plan, factCatalog)
+			for i, note := range actual.Warnings {
+				if strings.HasPrefix(note, "本地无人机持续用电已预留 ") {
+					if j := strings.Index(note, " MW（"); j >= 0 {
+						actual.Warnings[i] = fmt.Sprintf("本地无人机持续用电已预留 %.3f", upper) + note[j:]
+					}
+				}
+			}
+		}
+	}
+	// 燃料模块自身的回执只报机组额定值。混合供电还须按已联网的实物计入其他电源，
+	// 不得把计划总出力当作已装出力。外层 appendEnergy 仍会复核逐源台数和整星合同。
+	fuelMW := available
+	if draw > available+1e-6 && len(power.Sources) > 1 {
+		placed := 0
+		for _, object := range req.Objects[firstFuelObject:lastFuelObject] {
+			if int(object.Building.ItemID) == power.FacilityID {
+				placed++
+			}
+		}
+		if placed != power.Count {
+			return fail("已装燃料机组数量与供电合同不符")
+		}
+		available = installedPowerCapacity(*req, power, placed, ratedMW)
+	}
 	if draw > available+1e-6 {
 		load := &industryplan.PowerLoadError{RequiredMW: draw, MeasuredLayout: true, Err: fail(fmt.Sprintf("实际已落位设施的持续额定负荷 %.3f MW 超出 %.3f MW，需增加电厂和燃料", draw, available))}
 		industryplan.ObserveEarlyLayoutPower(ctx, load)
 		return load
 	}
 	actual.Power = &industryplan.PowerPlan{FacilityID: power.FacilityID, FuelItemID: power.FuelItemID, Count: power.Count,
-		PowerMW: available, FuelRatePerMinute: ratedFuel * float64(power.Count), RequiredMW: draw}
+		PowerMW: fuelMW, FuelRatePerMinute: ratedFuel * float64(power.Count), RequiredMW: draw}
 	actual.FuelFeedMW = actualElectricalDemand(Request{Objects: req.Objects[firstFuelObject:lastFuelObject]}, industryplan.PlanetPlan{}, factCatalog)
-	actual.Warnings = append(actual.Warnings, fmt.Sprintf("%s已装配 %d 台，可供 %.3f MW，持续额定负荷 %.3f MW，消耗%s %.3f 件/分钟。启动时需接电并配置物流机队。", generator.Name, power.Count, available, draw, fuel.Name, ratedFuel*float64(power.Count)))
+	actual.Warnings = append(actual.Warnings, fmt.Sprintf("%s已装配 %d 台，可供 %.3f MW，消耗%s %g 件/分钟。持续负荷见最终供电表，启动时需接电并配置物流机队。", generator.Name, power.Count, fuelMW, fuel.Name, ratedFuel*float64(power.Count)))
 	return nil
 }
 
-// installedPowerCapacity 职责：记录燃料机组空间失败前实际放下的供电能力；使用：按容量迁移制造负荷；边界：其他电源只计匹配模式的已落位实体，外接电网沿用玩家声明，部分电厂仍不作为成功蓝图交付。
+// installedPowerCapacity 职责：按机组实装数量核算供电能力；使用：燃料机组空间反馈和混合供电负荷复核；边界：其他电源只计匹配模式的已落位实体，外接电网沿用玩家声明，部分电厂仍不作为成功蓝图交付。
 func installedPowerCapacity(req Request, power *industryplan.PowerPlan, fuelCount int, ratedMW float64) float64 {
 	available := float64(fuelCount)*ratedMW + power.ExternalGridMW
 	type sourceKey struct{ facility, mode int }
@@ -247,15 +292,23 @@ func installedPowerCapacity(req Request, power *industryplan.PowerPlan, fuelCoun
 		installed[sourceKey{int(object.Building.ItemID), mode}]++
 	}
 	for _, source := range power.Sources {
-		if source.FacilityID == power.FacilityID || source.PowerMW <= 0 || source.Count <= 0 {
+		if source.FacilityID == power.FacilityID || !(source.PowerMW > 0) || math.IsInf(source.PowerMW, 0) || source.Count <= 0 {
 			continue
 		}
+		// 只计入已签约的持续电源。光子模式、充电端、蓄电器以及未核燃料的其他机组均不抵扣。
 		mode := 0
-		if source.FacilityID == 2209 {
-			mode = -1
-			if source.Mode == "charge" {
-				mode = 1
+		switch source.FacilityID {
+		case 2203, 2205, 2208, 2213:
+			if source.Mode != "" {
+				continue
 			}
+		case 2209:
+			if source.Mode != "discharge" {
+				continue
+			}
+			mode = -1
+		default:
+			continue
 		}
 		key := sourceKey{source.FacilityID, mode}
 		count := min(installed[key], source.Count)
@@ -349,12 +402,43 @@ func thermalBlock(index int32, start Position, step float64, fuel int32, sorterL
 	return objects
 }
 
-// fuelBlock 职责：生成燃料塔、输入带、分拣器和电厂原版实体；使用：远离存量的同纬带；边界：零度电厂取朝西居中的真实插口，不代用火电几何。
-func fuelBlock(index int32, start Position, step float64, facility facts.Item, fuel int32, sorterLevel, remote int, warpers bool, catalog *placement.Catalog) ([]Object, error) {
-	ports, err := catalog.Geometry(int16(facility.ID), int16(facility.ModelIndex))
-	if err != nil {
-		return nil, err
+// fuelBatchBuilder 职责：在同一轮逐格选址中复用端口、候选对象和带点缓冲。
+// 使用：每次 batch 返回的对象只借用至下一次试摆。边界：同一工地、同一机型，成功必须先由 accept 收走。
+type fuelBatchBuilder struct {
+	catalog     *placement.Catalog
+	facility    facts.Item
+	ports       *placement.PrefabGeometry
+	objects     []Object
+	points      []Position
+	towerParams []int32
+}
+
+// begin 先写共用塔。其余对象按本轮编号逐个覆盖，分拣器和带首仍各有自己的参数。
+func (b *fuelBatchBuilder) begin(index int32, start Position, fuel int32, remote int, warpers bool, size int) []Object {
+	if cap(b.objects) < size {
+		b.objects = make([]Object, 1, size)
 	}
+	tower := stationObjectWithParams(index, start, int(fuel), 2, remote, warpers, b.towerParams)
+	b.towerParams = tower.Building.Parameters
+	b.towerParams[192+10*4], b.towerParams[193+10*4] = 1, 1
+	b.objects[0] = tower
+	return b.objects[:1]
+}
+
+// accept 将入选实体复制进工地并转交整张塔参数，后续选址只能重用对象外层切片。
+func (b *fuelBatchBuilder) accept(dst, layout []Object) []Object {
+	b.towerParams = nil
+	return append(dst, layout...)
+}
+
+// fuelBlock 生成独立持有的单台燃料机组。
+func fuelBlock(index int32, start Position, step float64, facility facts.Item, fuel int32, sorterLevel, remote int, warpers bool, catalog *placement.Catalog) ([]Object, error) {
+	return fuelBatch(index, start, step, 1, facility, fuel, sorterLevel, remote, warpers, catalog)
+}
+
+// single 职责：生成燃料塔、输入带、分拣器和电厂原版实体；使用：远离存量的同纬带；边界：零度电厂取朝西居中的真实插口，不代用火电几何。
+func (builder *fuelBatchBuilder) single(index int32, start Position, step float64, fuel int32, sorterLevel, remote int, warpers bool) ([]Object, error) {
+	facility, ports := builder.facility, builder.ports
 	intakeSlot := -1
 	for i, pose := range ports.SlotPoses {
 		if pose.Position[0] < 0 && math.Abs(float64(pose.Position[2])) < 1e-6 {
@@ -373,11 +457,10 @@ func fuelBlock(index int32, start Position, step float64, facility facts.Item, f
 	object := func(b blueprint.Building, a, z Position) Object {
 		return Object{Building: b, First: a, Second: z, Item: int(fuel), Module: "燃料电厂"}
 	}
-	tower := stationObject(index, start, int(fuel), 2, remote, warpers)
-	tower.Building.Parameters[192+10*4], tower.Building.Parameters[193+10*4] = 1, 1
+	result := builder.begin(index, start, fuel, remote, warpers, 12)
 	genIndex := index + 1
 	generator := object(blueprint.Building{Index: genIndex, ItemID: int16(facility.ID), ModelIndex: int16(facility.ModelIndex), InputObjIdx: -1, OutputObjIdx: -1}, offset(12), offset(12))
-	result := []Object{tower, generator}
+	result = append(result, generator)
 	var lastBelt int32
 	for cell := 2; cell <= 9; cell++ {
 		beltIndex := index + int32(len(result))
@@ -414,16 +497,27 @@ func fuelBlock(index int32, start Position, step float64, facility facts.Item, f
 
 // fuelBatch 职责：让同燃料电厂共用一座塔和连续带路；使用：最多八台的两列机组；边界：各台保持独立分拣器，单台沿用已验证模块，吞吐由装配入口核对。
 func fuelBatch(index int32, start Position, step float64, count int, facility facts.Item, fuel int32, sorterLevel, remote int, warpers bool, catalog *placement.Catalog) ([]Object, error) {
+	builder := fuelBatchBuilder{catalog: catalog, facility: facility}
+	return builder.batch(index, start, step, count, fuel, sorterLevel, remote, warpers)
+}
+
+// batch 按原顺序生成整个候选，独立几何检查、地形、塔距和吞吐核算仍由选址流程逐项执行。
+func (builder *fuelBatchBuilder) batch(index int32, start Position, step float64, count int, fuel int32, sorterLevel, remote int, warpers bool) ([]Object, error) {
 	if count < 1 || count > maxFuelBatchSize {
 		return nil, fmt.Errorf("共享燃料模块须包含一至八台电厂")
 	}
+	facility := builder.facility
+	if builder.ports == nil {
+		ports, err := builder.catalog.Geometry(int16(facility.ID), int16(facility.ModelIndex))
+		if err != nil {
+			return nil, err
+		}
+		builder.ports = &ports
+	}
 	if count == 1 {
-		return fuelBlock(index, start, step, facility, fuel, sorterLevel, remote, warpers, catalog)
+		return builder.single(index, start, step, fuel, sorterLevel, remote, warpers)
 	}
-	ports, err := catalog.Geometry(int16(facility.ID), int16(facility.ModelIndex))
-	if err != nil {
-		return nil, err
-	}
+	ports := builder.ports
 	slots := [2]int{-1, -1}
 	for i, pose := range ports.SlotPoses {
 		if math.Abs(float64(pose.Position[2])) > 1e-6 {
@@ -452,11 +546,11 @@ func fuelBatch(index int32, start Position, step float64, count int, facility fa
 	object := func(b blueprint.Building, a, z Position) Object {
 		return Object{Building: b, First: a, Second: z, Item: int(fuel), Module: "燃料电厂"}
 	}
-	tower := stationObject(index, start, int(fuel), 2, remote, warpers)
-	tower.Building.Parameters[192+10*4], tower.Building.Parameters[193+10*4] = 1, 1
-	objects := []Object{tower}
 	// 共用一条燃料带的两台电厂各取一格，避免两把分拣器的原版取料碰撞体重合。
 	generatorRow := func(i int) int { return 8 + 8*(i/2) + i%2 }
+	lastRow := generatorRow(count - 1)
+	beltCount := 8 + lastRow
+	objects := builder.begin(index, start, fuel, remote, warpers, 1+2*count+beltCount)
 	for i := 0; i < count; i++ {
 		sign := 1.0
 		if i%2 != 0 {
@@ -467,7 +561,7 @@ func fuelBatch(index int32, start Position, step float64, count int, facility fa
 		latitude := offset(9, row).Latitude
 		width := 200 * math.Cos(latitude) * step
 		gap := math.Ceil((math.Abs(float64(slot.Position[0])) + 2.4) / width)
-		if facility.ID == 2204 && fuel == 1006 && sorterLevel == 1 {
+		if facility.ID == 2204 && sorterLevel == 1 {
 			// 火电东西插口不对称。按该行实际经格让两侧各跨 1.2 格，处于一级爪单格范围中间。
 			rowStep, err := geometry.PasteLongitudeStep32(geometry.Radians(latitude), geometry.Vanilla200)
 			if err != nil {
@@ -478,11 +572,13 @@ func fuelBatch(index int32, start Position, step float64, count int, facility fa
 		p := offset(9+sign*gap, row)
 		objects = append(objects, object(blueprint.Building{Index: index + int32(len(objects)), ItemID: int16(facility.ID), ModelIndex: int16(facility.ModelIndex), InputObjIdx: -1, OutputObjIdx: -1}, p, p))
 	}
-	points := []Position{offset(2-.1464, 0)}
+	if cap(builder.points) < beltCount {
+		builder.points = make([]Position, 0, beltCount)
+	}
+	points := append(builder.points[:0], offset(2-.1464, 0))
 	for x := 3; x <= 9; x++ {
 		points = append(points, offset(float64(x), 0))
 	}
-	lastRow := generatorRow(count - 1)
 	for row := 1; row <= lastRow; row++ {
 		points = append(points, offset(9, float64(row)))
 	}

@@ -37,6 +37,7 @@ type moduleTemplate struct {
 type moduleSiteCursor struct {
 	row, x      int
 	last        error
+	recheckAt   *Position // 提前退件的原落点。续扫穷尽时仍需还原该点的首项错误。
 	exhausted   bool
 	placedAt    Position
 	certified   bool
@@ -143,15 +144,33 @@ func moduleBoundaryPorts(production quant.Production, ports []build.BoundaryPort
 	for _, output := range production.Outputs {
 		net[output.ItemID] += output.RatePerMinute
 	}
+	// 经校验的单工序额定模板中，每条独立供料带都承担同一比例的负荷。
+	// 顺序填满会让首塔超收、末塔缺货。旧快照没有额定能力，端口只代表上限。
+	remaining := map[int]float64{}
+	if production.Capacity != nil && production.Capacity.Utilization < 1 {
+		for _, port := range ports {
+			if (port.Kind == "external-input") == (net[port.ItemID] < 0) {
+				remaining[port.ItemID] += port.RatePerMinute
+			}
+		}
+	}
 	bounded := append([]build.BoundaryPort(nil), ports...)
 	for i := range bounded {
 		port := &bounded[i]
+		rated, id := port.RatePerMinute, port.ItemID
+		direction := 1.0
 		if port.Kind == "external-input" {
-			port.RatePerMinute = min(port.RatePerMinute, max(0, -net[port.ItemID]))
-			net[port.ItemID] += port.RatePerMinute
-		} else {
-			port.RatePerMinute = min(port.RatePerMinute, max(0, net[port.ItemID]))
-			net[port.ItemID] -= port.RatePerMinute
+			direction = -1
+		}
+		need := max(0, direction*net[id])
+		port.RatePerMinute = min(rated, need)
+		if rest := remaining[id]; need > 0 && rest > rated {
+			port.RatePerMinute = min(port.RatePerMinute, need*(rated/rest))
+			remaining[id] -= rated
+		}
+		net[id] -= direction * port.RatePerMinute
+		if rated > port.RatePerMinute {
+			port.RatedPerMinute = max(port.RatedPerMinute, rated)
 		}
 	}
 	return bounded
@@ -159,13 +178,49 @@ func moduleBoundaryPorts(production quant.Production, ports []build.BoundaryPort
 
 // appendManufacturing 职责：遍历支持的选区装配制造模块，再反馈未落位后缀；使用：每块真实碰撞与液面校验；边界：有限候选失败不证明整星已满，也不发布半成品。
 func appendManufacturing(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, catalog *placement.Catalog) error {
+	if trial := input.Options.subdivision; trial != nil {
+		req.avoidFinalBelt = trial.avoidFinalBelt
+	}
 	rows := input.Plan.Plan.Productions
 	reported := make([]int, len(rows))
 	var subdivided *industryplan.FactoryPlacementError
 	if !input.Plan.SinglePlanet {
 		state := input.Options.subdivision
+		if state != nil {
+			state.quotedParts = nil
+		}
 		// 特定大流量工序先试窄工区；整星后置校验失败时仍试原尺寸。
-		parts, parents, err := subdivideWideRecipes(ctx, input.Plan, input.Options.Setting.BeltLv, state != nil && !state.retryWhole)
+		var fleet map[int]int
+		if state != nil && !state.retryWhole && input.Plan.CanRelocate && !buildcore.CandidateBudgetLimited(ctx) {
+			fleet = localFleetBlockSizes(rows, localContractLimits(req, input.Plan, actual), input.Options.DroneCargo, input.Options.DroneSpeed)
+			fleet = industryplan.ApplyMeasuredFleetSplit(ctx, input.Plan, fleet)
+		}
+		if state != nil && (!state.retryWhole || state.quotedRetry) && len(state.measured) != 0 {
+			if fleet == nil {
+				fleet = make(map[int]int)
+			}
+			for row, n := range state.measured {
+				if fleet[row] == 0 || n < fleet[row] {
+					fleet[row] = n
+				}
+			}
+		}
+		if repair := input.Options.CompactFleet; input.Options.CompactMachineRows && repair != nil && repair.Limit > 0 {
+			if !repair.matches(input.Plan) {
+				return &Error{PlanetID: req.PlanetID, Code: "PLANET_FACTORY_SITE", Message: "制造工序与已验分塔依据不符"}
+			}
+			if fleet == nil {
+				fleet = make(map[int]int)
+			}
+			if n := fleet[repair.Row]; n == 0 || n > repair.Limit {
+				fleet[repair.Row] = repair.Limit
+			}
+		}
+		tryLayout := state != nil && !state.retryWhole
+		if tryLayout && slices.ContainsFunc(rows, func(p quant.Production) bool { return compactLabWork(p, input.Options.Setting) }) {
+			state.used = true
+		}
+		parts, parents, err := subdivideWorks(ctx, input.Plan, input.Options.Setting, tryLayout, fleet)
 		if err != nil {
 			return err
 		}
@@ -174,17 +229,23 @@ func appendManufacturing(ctx context.Context, req *Request, input ProductionRequ
 			local.Plan = parts
 			partCounts := make([]int, len(parents))
 			groups := newDirectModules(ctx, parts.Plan)
-			isolateNarrowFeedWorks(groups, rows, parts.Plan.Productions, parents)
+			isolateNarrowFeedWorks(groups, rows, parts.Plan.Productions, parents, fleet)
 			err := appendManufacturingRows(ctx, &trial, local, actual, catalog, groups, partCounts)
 			if err == nil {
 				for i, parent := range parents {
-					if state != nil && retryableNarrowRecipe(rows[parent].RecipeID) && parts.Plan.Productions[i].MachineCount < rows[parent].MachineCount {
+					if state != nil && (fleet[parent] != 0 || retryableNarrowRecipe(rows[parent].RecipeID)) && parts.Plan.Productions[i].MachineCount < rows[parent].MachineCount {
 						state.used = true
 						break
 					}
 				}
+				if state != nil && !state.quotedRetry && (input.Plan.MaterialQuote() || input.Options.repairMeasuredBlocks(ctx)) && !buildcore.CandidateBudgetLimited(ctx) {
+					state.quotedParts = &quotedFleetParts{rows: parts.Plan.Productions, parents: parents, ids: parts.BlockIDs, begin: len(req.Objects), end: len(trial.Objects)}
+				}
 				*req = trial
 				return nil
+			}
+			if state != nil && state.quotedRetry || input.Options.CompactMachineRows && input.Options.CompactFleet != nil && input.Options.CompactFleet.Limit > 0 {
+				return err
 			}
 			var failed *industryplan.FactoryPlacementError
 			if !errors.As(err, &failed) || ctx.Err() != nil {
@@ -238,8 +299,24 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	cursors := map[string]*moduleSiteCursor{}
 	// 单块也可迁往其他建设星。初筛遗漏的纬带仍由原合同的中心档与全纬区后备复查。
 	relocatable := input.Plan.CanRelocate && !input.Plan.SinglePlanet
+	// 被其他星的退件中断时只保留同占地、同搜索起点的精确记录。
+	// 换占地后的优先落点和纬带提示等本轮试摆结束再发布，避免由中断时机改变新塔的位置。
+	var pendingRegions map[moduleRegionHintKey]string
+	if relocatable && industryplan.ConcurrentLayout(ctx) {
+		published := &atomic.Bool{}
+		req.manufacturingOccupancy.published = published
+		pendingRegions = make(map[moduleRegionHintKey]string)
+		defer func() {
+			if ctx.Err() == nil {
+				published.Store(true)
+				for key, region := range pendingRegions {
+					hints.Store(key, region)
+				}
+			}
+		}()
+	}
 	singleBlockTrial := relocatable && len(input.Plan.Plan.Productions) == 1
-	input.Options.firstVerifiedLayout = relocatable || input.Plan.CenterRegionsOnly
+	input.Options.firstVerifiedLayout = relocatable || input.Plan.CenterRegionsOnly || input.Options.CompactMachineRows && !input.Plan.SinglePlanet
 	// 原星低纬试摆仍给出真实前缀。整份电力合同已不可能供电时，不为它新建高纬模板。
 	powerFloor := 0.
 	if !input.Plan.SinglePlanet {
@@ -261,23 +338,28 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	jobs, _ := ctx.Value(templateJobsKey{}).(*templateJobs)
 	limited := buildcore.CandidateBudgetLimited(ctx)
 	fastPlan := fastSiteFirstPass(input, direct, parallel, powerFloor, limited)
+	reuseDirect := reuseDirectOnRepair(input, limited)
 	pairFirst := !fastPlan && !limited && pairFirstSitePass(input, parallel, powerFloor > 0)
 	singleVerified := direct != nil && singleVerifiedSitePass(input, parallel, limited)
 	var placementKey manufacturingPlacementKey
 	replayPrefix := manufacturingPrefixEnabled(ctx)
-	if jobs != nil && input.Options.subdivision != nil && req.avoidFinalPole == nil {
+	if probe := input.Options.compactProbe; probe != nil {
+		probe.splits = nil
+	}
+	repeatSplit := input.Options.movingCompactModule() && input.Options.CompactFleet.Mine != nil && len(input.Options.CompactFleet.Mine.Splits) > 0
+	if !repeatSplit && jobs != nil && input.Options.subdivision != nil && req.avoidFinalPole == nil && req.avoidFinalBelt == nil {
 		keyStart := time.Now()
 		placementKey = manufacturingPlacementInput(ctx, req, input, direct, parallel, independentWorkers, quickCenterTiers, powerFloor > 0)
 		jobs.placementKeyNS.Add(time.Since(keyStart).Nanoseconds())
 		if placementKey.planetID != 0 {
-			if saved, hit := jobs.placements.lookup(placementKey); hit {
+			if saved, hit := jobs.placements.lookup(placementKey, req.Objects); hit {
 				if err := search.Checkpoint(ctx); err != nil {
 					return err
 				}
 				jobs.placementHits.Add(1)
 				jobs.placementBlocks.Add(int64(len(input.Plan.Plan.Productions)))
-				jobs.placementObjects.Add(int64(len(saved.objects)))
-				req.Objects = append(req.Objects, saved.objects...)
+				jobs.placementObjects.Add(int64(saved.objectCount))
+				req.Objects = saved.objects
 				req.GameVersion = saved.version
 				trial := input.Options.subdivision
 				trial.used = trial.used || saved.usedSubdivision
@@ -294,22 +376,36 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			jobs.placementMisses.Add(1)
 		}
 	}
-	obstacles := extendOccupancy(*req, catalog)
-	occupied := newObstacleIndex(append(obstacles, req.minerals...))
-	occupied.manufacturingPrefix = validPlacementObstacles(obstacles)
+	occupied := manufacturingObstacles(req, catalog, input.Plan.MaterialQuote())
 	directGroups := 0
 	directItems := map[int]bool{}
 	largeDirect := input.Plan.Plan.MachineCount > directModuleMachines
+	var localLimits map[int]*localCargoLimit
+	// 不能根据同一合同连续改派时，先验原直连，避免额外的独立端口引发提前换档。
+	separateSupply := (fastPlan || reuseDirect) && input.Plan.MaterialQuote() && industryplan.CanReassignFleet(ctx)
+	if (singleVerified || fastPlan || separateSupply) && input.Options.DroneCargo > 0 && input.Options.DroneSpeed > 0 {
+		localLimits = localContractLimits(req, input.Plan, actual)
+	}
 	misses := directSiteSearch(ctx, input, pairFirst)
+	if misses != nil && req.avoidFinalBelt != nil {
+		// 该次避让产生的直连退件不消耗正常搜索的机会。
+		local := &atomic.Int32{}
+		local.Store(misses.Load())
+		misses = local
+	}
 	trial := input.Options.subdivision
-	if singleVerified && misses != nil {
+	probeForks := trial != nil && trial.probeForks
+	if (singleVerified || pendingRegions != nil || probeForks) && misses != nil {
 		// 采用不同形状后，后续工区的退件只属于这一轮。原档重试从原来未被快试改写的额度开始。
 		baseline := misses
 		before := baseline.Load()
 		misses = &atomic.Int32{}
 		misses.Store(before)
 		defer func() {
-			if !trial.usedFastSite {
+			if probeForks && trial.changedFork {
+				return
+			}
+			if singleVerified && !trial.usedFastSite || !singleVerified && ctx.Err() == nil {
 				baseline.CompareAndSwap(before, misses.Load())
 			}
 		}()
@@ -318,7 +414,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	var ahead *directTemplateAhead
 	placedRows := make([]bool, len(input.Plan.Plan.Productions))
 	prefixRows, prefixItems := 0, 0
-	if replayPrefix && placementKey.planetID != 0 && trial != nil && !trial.retryGroupReplay && !trial.retryWhole && powerFloor == 0 {
+	if replayPrefix && placementKey.planetID != 0 && trial != nil && !trial.retryFastSite && !trial.retryGroupReplay && !trial.retryWhole && powerFloor == 0 {
 		if saved, ok := replayManufacturingPrefix(ctx, req, input, &jobs.placements, placementKey, &occupied, catalog, &boundary); ok {
 			prefixRows, prefixItems = saved.prefix.rows, saved.directItems
 			trial.usedGroupReplay = true
@@ -332,7 +428,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			jobs.placementObjects.Add(int64(len(saved.objects)))
 		}
 	}
-	if !fastPlan && relocatable && direct != nil && largeDirect && parallel > 1 && runtime.GOMAXPROCS(0) >= 8 && !buildcore.CandidateBudgetLimited(ctx) {
+	if !fastPlan && !reuseDirect && relocatable && direct != nil && largeDirect && parallel > 1 && runtime.GOMAXPROCS(0) >= 8 && !buildcore.CandidateBudgetLimited(ctx) {
 		aheadCtx, cancel := context.WithCancel(ctx)
 		ahead = &directTemplateAhead{ctx: aheadCtx}
 		defer func() {
@@ -345,9 +441,21 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 	cacheDirect := jobs != nil && trial != nil && !trial.retryGroupReplay &&
 		len(placedRows) >= 8 && powerFloor == 0 && input.Resources.SHA256 != "" &&
 		!buildcore.CandidateBudgetLimited(ctx)
+	placedMachines := 0
+	reserve := func(count int, group ...int) {
+		if cap(req.Objects)-len(req.Objects) >= count {
+			return
+		}
+		machines := placedMachines
+		for _, i := range group {
+			machines += input.Plan.Plan.Productions[i].MachineCount
+		}
+		req.Objects = reserveManufacturing(req.Objects, initialObjects, count, machines, input.Plan.Plan.MachineCount)
+	}
 	markPlaced := func(index int) {
 		placedRows[index] = true
 		count := input.Plan.Plan.Productions[index].MachineCount
+		placedMachines += count
 		if count > reported[index] {
 			input.Options.subdivision.reportPlaced(ctx, count-reported[index])
 			reported[index] = count
@@ -366,15 +474,26 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 		groups := direct.groups(index, placedRows, input.Plan.Plan.Productions)
 		preferredPair := pairFirst && preferSiblingPair(direct, groups, input.Plan.Plan.Productions) &&
 			!hasFastSiteDirectTemplate(ctx, input, groups[0], parallel, regions[0], templates)
+		if probeForks && preferForkPair(ctx, input, direct, groups, parallel, regions[0], templates) {
+			preferredPair, trial.changedFork = true, true
+		}
 		if preferredPair {
 			groups[0], groups[1] = groups[1], groups[0]
 		}
 		for groupIndex, group := range groups {
+			// 多路合供仍要跨星补料时，报价先保留各自的带口。不能因为同批工地
+			// 被中止时少生成了一张独立图，就在不同工地间传播另一种直连布局。
+			if fastPlan && relocatable && input.Plan.Plan.MachineCount >= fastSiteMinMachines && input.Plan.MaterialQuote() &&
+				incompleteParallelFeed(input.Plan.Plan.Productions, group, localLimits) {
+				trial.usedFastSite = true
+				continue
+			}
 			var seal placedDirectKey
 			if cacheDirect {
 				seal = directPlacementSeal(input, group, parallel, regions[0])
 				if saved, ok := jobs.directPlacements.replay(ctx, seal, req, occupied, catalog); ok {
 					trial.usedFastSite = trial.usedFastSite || preferredPair && groupIndex == 0
+					reserve(len(saved.objects), group...)
 					attachManufacturing(req, saved.objects, saved.ports, saved.version, &occupied, catalog, &boundary)
 					trial.usedGroupReplay = true
 					jobs.placementHits.Add(1)
@@ -397,16 +516,38 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			buildCtx, cancel := ctx, func() {}
 			attemptMisses := misses
 			short := false
-			if fastPlan && !hasFastSiteDirectTemplate(ctx, input, group, parallel, regions[0], templates) {
+			if singleVerified && largeDirect && len(group) > 2 &&
+				!hasFastSiteDirectTemplate(ctx, input, group, parallel, regions[0], templates) {
+				// 大型单星的相邻工序会反复组成不同的满额大组。首轮先试同一分支的双行，
+				// 整星退件由 retryFastSite 恢复全部原组，已验大组仍可直接使用。
 				trial.usedFastSite = true
+				continue
+			}
+			// 双行仍需分流或补料时，先试独立带口。其它星的直连模板只证明形状可用，原星落点回放仍优先。
+			separate := separateSupply && sharedPartialPair(input.Plan.Plan.Productions, group, localLimits)
+			if (fastPlan || reuseDirect) && (fastPlan && separate || !hasFastSiteDirectTemplate(ctx, input, group, parallel, regions[0], templates)) {
+				// 同星重摆优先复用已验图，只给这类分叉恢复限时快试。
+				if reuseDirect && !separate {
+					continue
+				}
+				trial.usedFastSite = trial.usedFastSite || fastPlan
 				if len(group) != 2 || coldPairs >= fastSiteColdPairs {
 					continue
 				}
-				// 单工位在同一区域已有两行的独立实图时，留出工位直接落位。完整后备仍可搜索直连。
-				if parallel == 1 && independentPairAvailable(ctx, templates, input, group, parallel, regions[0]) {
+				if fastPlan && independentPairAvailable(ctx, templates, input, group, parallel, regions[0]) {
+					// 两套独立图先入缓存不代表分塔派机后仍能用原机组供电。
+					// 重复支路只占一次原有直连机会，实际模板逐份按完整流量核验。
+					if separate || !industryplan.InterruptedFactoryQuote(ctx) ||
+						parallelCoProductFeed(input.Plan.Plan.Productions, group, localLimits) ||
+						!direct.repeatedPair(group, placedRows, input.Plan.Plan.Productions) {
+						continue
+					}
+				}
+				// 先按组合顺序选定要试的双行，再决定带口形式，避免把本组名额转给后续陌生组合。
+				coldPairs++
+				if fastPlan && (separate || parallelCoProductFeed(input.Plan.Plan.Productions, group, localLimits)) {
 					continue
 				}
-				coldPairs++
 				short = true
 				buildCtx, cancel = context.WithTimeoutCause(ctx, fastSitePairWindow, errFastSitePairWindow)
 				attemptMisses = nil
@@ -434,12 +575,24 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					if misses != nil {
 						misses.Store(0)
 					}
+				} else if largeDirect {
+					// 同一冷组合快试刚退回，先把本行独立落位，完整时窗留给整星后备。
+					trial.usedFastSite = true
+					if misses != nil {
+						misses.Add(1)
+					}
+					continue
 				}
 			}
 			if len(objects) == 0 {
 				objects, template, err = placeDirectModules(buildCtx, *req, input, group, parallel, regions[0], occupied, catalog, templates, cursors, attemptMisses, short)
 			}
+			retryPair := fastPlan && short && len(objects) == 0 && retryTailPair(ctx, buildCtx, group, input.Plan.Plan.Productions, template.err)
 			cancel()
+			if retryPair {
+				// 直连首轮的局部时窗耗尽。按同一工区和原模板复核，不挪用下一组的快试机会。
+				objects, template, err = placeDirectModules(ctx, *req, input, group, parallel, regions[0], occupied, catalog, templates, cursors, nil, false)
+			}
 			if err != nil && short && ctx.Err() == nil {
 				continue
 			}
@@ -456,6 +609,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				jobs.directPlacements.remember(seal, objects, template)
 			}
 			summary := template.generated.LogisticsSummary
+			reserve(len(objects), group...)
 			attachManufacturing(req, objects, summary.ExternalPorts, template.document.GameVersion, &occupied, catalog, &boundary)
 			directGroups++
 			for _, lane := range summary.Lanes {
@@ -480,7 +634,8 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 		}
 		placed, deferredRegions, deferredPower := false, false, false
 		var last error
-		identity, err := independentTemplateIdentity(material, input.Options.Setting, parallel)
+		blockOptions := input.independentOptions(material)
+		identity, err := independentTemplateIdentity(material, blockOptions.manufacturingSettings(), parallel)
 		if err != nil {
 			return err
 		}
@@ -518,8 +673,8 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				return false, placeCtx.Err()
 			}
 			// 不将快直连造成的新占地提示写回原档。此前原工区的成功提示仍可读取。
-			originalSite := !verifiedTrial && (!input.Plan.SinglePlanet || trial == nil || !trial.usedFastSite)
-			if originalSite && recordSite != nil && !cursor.shiftedPole {
+			originalSite := req.avoidFinalBelt == nil && !verifiedTrial && (!input.Plan.SinglePlanet || trial == nil || !trial.usedFastSite)
+			if originalSite && recordSite != nil {
 				recordSite(len(objects) > 0)
 			}
 			if err != nil {
@@ -528,9 +683,14 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			if len(objects) == 0 {
 				return false, nil
 			}
+			reserve(len(objects), index)
 			attachManufacturing(req, objects, moduleBoundaryPorts(production, generated.LogisticsSummary.ExternalPorts), document.GameVersion, &occupied, catalog, &boundary)
 			if originalSite && hintKey.blockID != "" {
-				hints.Store(hintKey, region.Value)
+				if pendingRegions != nil {
+					pendingRegions[hintKey] = region.Value
+				} else {
+					hints.Store(hintKey, region.Value)
+				}
 			}
 			markPlaced(index)
 			return true, nil
@@ -565,6 +725,29 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			return false
 		}
 		triedEquatorialRegions, equatorialUnplaced, triedSubdivision := false, false, false
+		// 单星和可迁星首轮共用同一机位预判。只拆独立块，避免打断已接通的直连带。
+		canSplitFast := (singleVerified || fastPlan) && production.Capacity != nil && production.MachineCount > 16
+		crowded := func(shape moduleTemplate) bool {
+			return canSplitFast && !triedSubdivision && len(localLimits) > 0 && shape.generated.LogisticsSummary != nil &&
+				crowdedModuleTower(moduleBoundaryPorts(production, shape.generated.LogisticsSummary.ExternalPorts), localLimits, input.Options.DroneCargo, input.Options.DroneSpeed)
+		}
+		tryFastSplit := func() bool {
+			if triedSubdivision || !canSplitFast {
+				return false
+			}
+			var bands []build.DensityLatitudeOption
+			if singleVerified {
+				bands = subdivisionBands(ordered)
+			}
+			divided, ok := placeSubdividedModule(ctx, req, input, index, independentWorkers, regions[0], catalog, templates, &boundary, bands...)
+			// 可迁星的赤道尝试未摆齐时，原有中纬分块机会仍须保留。
+			triedSubdivision = singleVerified || ok
+			if ok {
+				occupied, trial.usedFastSite = divided, true
+				markPlaced(index)
+			}
+			return ok
+		}
 		var timedRegion build.DensityLatitudeOption
 		trySubdivision := func(region build.DensityLatitudeOption) bool {
 			if triedSubdivision || powerFloor > 0 || input.Plan.SinglePlanet || trial == nil || trial.retryWhole ||
@@ -576,11 +759,26 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			if ok {
 				occupied = divided
 				trial.used = true
+				input.Options.compactProbe.noteSplit(index, region.Value, identity)
 				markPlaced(index)
 			}
 			return ok
 		}
+		// 热缓存新增了整块模板也不得影响已验分块的优先顺序。失败仍按原先的完整区域列表搜索。
+		if repeatSplit {
+			if preferred := input.Options.CompactFleet.splitRegion(index, identity); preferred != "" {
+				for _, region := range ordered {
+					if region.Value == preferred {
+						placed = trySubdivision(region)
+						break
+					}
+				}
+			}
+		}
 		for _, region := range ordered {
+			if placed {
+				break
+			}
 			if err := search.Checkpoint(ctx); err != nil {
 				return err
 			}
@@ -713,7 +911,7 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				!hasVerifiedTemplate(ctx, templates, templateBuildKey{key, independentWorkers, "independent"}) {
 				// 赤道先取首个合规图。中纬需要换形时，先在已验证的候选里限时选优。
 				// 两种试摆各用独立形状键，任一未落位仍在同一个纬区完整搜索。
-				quick, quickKey, window := input.Options, "single-verified/"+key, singleVerifiedBlockWindow
+				quick, quickKey, window := blockOptions, "single-verified/"+key, singleVerifiedBlockWindow
 				if equator {
 					quick.firstVerifiedLayout = true
 				} else {
@@ -727,6 +925,14 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					shape = value.(moduleTemplate)
 				} else {
 					shape = cachedIndependentTemplate(quickCtx, templates, quickKey, quickKey, quick, material, independentWorkers, region, false, false)
+				}
+				if equator && shape.err == nil && quickCtx.Err() == nil && crowded(shape) {
+					stop()
+					if tryFastSplit() {
+						placed = true
+						break
+					}
+					quickCtx, stop = search.WithActiveTimeout(ctx, window)
 				}
 				priorFailure := last
 				knownUnplaced := false
@@ -750,13 +956,9 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					}
 					// 原块已用尽赤道落点及同形迁纬，才短试把额定整数设备放到不同中心纬带。
 					// 装不齐时本纬区、原形状和整星后备都不改变。
-					if exhaustedSingleRotations && production.Capacity != nil && production.MachineCount > 16 {
-						if divided, ok := placeSubdividedModule(ctx, req, input, index, independentWorkers, region, catalog, templates, &boundary, subdivisionBands(ordered)...); ok {
-							occupied, trial.usedFastSite = divided, true
-							markPlaced(index)
-							placed = true
-							break
-						}
+					if exhaustedSingleRotations && tryFastSplit() {
+						placed = true
+						break
 					}
 				}
 				if err := ctx.Err(); err != nil {
@@ -774,11 +976,11 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				if reusableTrialKey != "" {
 					successKey = reusableTrialKey
 				}
-				template = cachedIndependentTemplate(generateCtx, templates, key, successKey, input.Options, material, independentWorkers, region, timedTrial, false)
+				template = cachedIndependentTemplate(generateCtx, templates, key, successKey, blockOptions, material, independentWorkers, region, timedTrial, false)
 				// 多个工作区共享内存预算。执行器拒绝派发时回到原并发核验，不能把资源限额记作纬区无解。
 				var execution *blueprint.Error
 				if independentWorkers > parallel && ctx.Err() == nil && errors.As(template.err, &execution) && execution.Code == "GEN_E_WORKFLOW" {
-					template = cachedIndependentTemplate(generateCtx, templates, key, successKey, input.Options, material, parallel, region, timedTrial, false)
+					template = cachedIndependentTemplate(generateCtx, templates, key, successKey, blockOptions, material, parallel, region, timedTrial, false)
 				}
 				if reusableTrialKey != "" {
 					key = reusableTrialKey
@@ -793,6 +995,10 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					timedRegion = region
 				}
 				continue
+			}
+			if equator && crowded(template) && tryFastSplit() {
+				placed = true
+				break
 			}
 			placed, err = place(ctx, template, key, region, false)
 			if err != nil {
@@ -832,7 +1038,12 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 				minimumMW = powerFloor
 				message += fmt.Sprintf("。本合同至少需 %.3f MW，已规划 %.3f MW，补电或重新分工后再试其余纬区", powerFloor, input.Plan.Power.PowerMW+input.Plan.Power.ExternalGridMW)
 			}
-			failure := &industryplan.FactoryPlacementError{FirstUnplaced: index, DeferredRegions: deferredRegions || deferredPower, MinimumPowerMW: minimumMW, Err: &Error{PlanetID: req.PlanetID, Item: production.MainItemID, Code: "PLANET_FACTORY_SITE", Message: message}}
+			failure := &industryplan.FactoryPlacementError{
+				FirstUnplaced: index, TemplateTimedOut: timedRegion.Value != "",
+				DeferredTemplates: reuseDirect, DeferredRegions: deferredRegions || deferredPower,
+				MinimumPowerMW: minimumMW,
+				Err:            &Error{PlanetID: req.PlanetID, Item: production.MainItemID, Code: "PLANET_FACTORY_SITE", Message: message},
+			}
 			if prefixRows > 0 || directGroups == 0 || trial != nil && trial.usedFastSite {
 				return failure
 			}
@@ -844,12 +1055,12 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 			return err
 		}
 	}
-	if placementKey.planetID != 0 && ctx.Err() == nil {
+	if placementKey.planetID != 0 && ctx.Err() == nil && !trial.changedFork {
 		var prefix manufacturingPrefix
 		if replayPrefix {
 			prefix = manufacturingPrefixInput(input, len(input.Plan.Plan.Productions))
 		}
-		trial.stageManufacturingPlacement(&jobs.placements, placementKey, req.Objects[initialObjects:], boundary, req.GameVersion, directGroups, prefixItems+len(directItems), fastPlan, prefix)
+		trial.stageManufacturingPlacement(ctx, &jobs.placements, placementKey, req.Objects[initialObjects:], boundary, req.GameVersion, directGroups, prefixItems+len(directItems), fastPlan, prefix)
 	}
 	return finishManufacturing(req, input, actual, boundary, directGroups, prefixItems+len(directItems))
 }
@@ -868,10 +1079,10 @@ func templateTimedOut(err error) bool {
 }
 
 // stageManufacturingPlacement 只在整星终检后发布快试结果及跨档前缀；普通精确合同保留原准入，重用同一次编码。
-func (trial *moduleSubdivision) stageManufacturingPlacement(cache *manufacturingPlacementCache, key manufacturingPlacementKey, objects []Object, boundary []build.BoundaryPort, version string, groups, items int, fastPlan bool, prefix manufacturingPrefix) {
+func (trial *moduleSubdivision) stageManufacturingPlacement(ctx context.Context, cache *manufacturingPlacementCache, key manufacturingPlacementKey, objects []Object, boundary []build.BoundaryPort, version string, groups, items int, fastPlan bool, prefix manufacturingPrefix) {
 	needsFinal := fastPlan || trial.usedFastSite || trial.usedGroupReplay
-	entry := manufacturingPlacementRecord(key, objects, boundary, version, groups, items, trial.used, trial.usedFastSite)
-	if entry == nil {
+	entry := manufacturingPlacementRecord(ctx, key, objects, boundary, version, groups, items, trial.used, trial.usedFastSite)
+	if entry == nil || ctx.Err() != nil {
 		return
 	}
 	if (needsFinal || prefix.rows > 0) && cache.holdPrepared(entry) {
@@ -886,18 +1097,16 @@ func (trial *moduleSubdivision) stageManufacturingPlacement(cache *manufacturing
 
 // finishManufacturing 职责：按当前运输合同分配已落位工区；使用：原搜索及制造回放共用；边界：当前端口和塔参数总是重新核验。
 func finishManufacturing(req *Request, input ProductionRequest, actual *industryplan.PlanetActual, boundary []build.BoundaryPort, directGroups, directItems int) error {
-	buildings := make([]blueprint.Building, len(req.Objects))
-	for i := range req.Objects {
-		buildings[i] = req.Objects[i].Building
-	}
-	ports, err := configureProductionFeeds(input.Plan, buildings, boundary, req.addFleetFeed, actual.Ports...)
+	ports, err := configureManufacturingTowers(input.Plan, len(req.Objects), func(i int) *blueprint.Building {
+		return &req.Objects[i].Building
+	}, boundary, req.addFleetFeed, actual.Ports...)
 	if err != nil {
 		return err
 	}
-	req.localPorts = append(req.localPorts, boundary...)
-	for i := range req.Objects {
-		req.Objects[i].Building = buildings[i]
+	if input.Options.PlanetaryReceivers {
+		req.manufacturingReceivers = slices.Clone(boundary)
 	}
+	req.localPorts = append(req.localPorts, boundary...)
 	for _, port := range ports {
 		addActualPort(actual, port)
 	}
@@ -907,11 +1116,47 @@ func finishManufacturing(req *Request, input ProductionRequest, actual *industry
 	return nil
 }
 
+// manufacturingSettings 区分常规报价和紧凑施工的模板、工区落点和前缀缓存。
+type manufacturingSettings struct {
+	build.Setting
+	CompactMachineRows bool `json:",omitempty"`
+	AllowStationPair   bool `json:",omitempty"`
+}
+
+func (o ProductionOptions) manufacturingSettings() manufacturingSettings {
+	return manufacturingSettings{o.Setting, o.CompactMachineRows, o.CompactMachineRows && o.AllowStationPair}
+}
+
+// independentOptions 为紧凑复排中的独立小工区沿用常规模板。
+// 普通缓存塔的首选跨度已容得下整行时没有第二行可合带。使用同一套参数生成与查找，
+// 真实落位、带口和供电照常重验。研究站、组合直连与无法判断的机组维持原搜索。
+func (in ProductionRequest) independentOptions(material quant.Result) ProductionOptions {
+	o := in.Options
+	if !o.CompactMachineRows || !o.Setting.EnableIntermediateBuffer || len(material.Productions) != 1 {
+		return o
+	}
+	p := material.Productions[0]
+	if p.MachineType == 6 {
+		return o
+	}
+	d, err := quant.LoadDataset(material.Dataset)
+	if err != nil {
+		return o
+	}
+	if rows, _, ok := buildcore.CompactModuleSize(d, p, o.Setting); ok && rows == 1 {
+		o.CompactMachineRows = false
+		if o.Setting.MaxLays >= buildcore.DefaultLabLayers {
+			o.Setting.MaxLays = 0
+		}
+	}
+	return o
+}
+
 // independentTemplateIdentity 让按需生成与并行准备使用同一个额定合同、版本及设备设置。
-func independentTemplateIdentity(material quant.Result, setting build.Setting, parallel int) (string, error) {
+func independentTemplateIdentity(material quant.Result, setting manufacturingSettings, parallel int) (string, error) {
 	b, err := json.Marshal(struct {
 		Production  quant.Production
-		Setting     build.Setting
+		Setting     manufacturingSettings
 		Dataset     string
 		DataVersion string
 		GameVersion string
@@ -927,10 +1172,11 @@ func prepareIndependentBatch(ctx context.Context, cache *sync.Map, input Product
 		return
 	}
 	type job struct {
-		key  string
-		plan quant.Result
+		key     string
+		plan    quant.Result
+		options ProductionOptions
 	}
-	jobs := []job{{key, material}}
+	jobs := []job{{key, material, input.independentOptions(material)}}
 	seen := map[string]bool{key: true}
 	rows := input.Plan.Plan.Productions
 	for i := index + 1; i < min(len(rows), index+9) && len(jobs) < limit; i++ {
@@ -941,7 +1187,8 @@ func prepareIndependentBatch(ctx context.Context, cache *sync.Map, input Product
 		if err != nil {
 			continue
 		}
-		id, err := independentTemplateIdentity(plan, input.Options.Setting, parallel)
+		options := input.independentOptions(plan)
+		id, err := independentTemplateIdentity(plan, options.manufacturingSettings(), parallel)
 		if err != nil {
 			continue
 		}
@@ -957,7 +1204,7 @@ func prepareIndependentBatch(ctx context.Context, cache *sync.Map, input Product
 		if _, ok := cache.Load(fast); ok {
 			continue
 		}
-		jobs = append(jobs, job{fast, plan})
+		jobs = append(jobs, job{fast, plan, options})
 	}
 	if len(jobs) < 2 {
 		return
@@ -967,7 +1214,7 @@ func prepareIndependentBatch(ctx context.Context, cache *sync.Map, input Product
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			cachedIndependentTemplate(ctx, cache, j.key, j.key, input.Options, j.plan, parallel, region, false, j.key != key)
+			cachedIndependentTemplate(ctx, cache, j.key, j.key, j.options, j.plan, parallel, region, false, j.key != key)
 		}()
 	}
 	workers.Wait()
@@ -1002,7 +1249,9 @@ const initialTemplateWindow = 12 * time.Second
 // generateManufacturingTemplate 复用原版塔模式的路由与严格编解码，缓存只保存落位所需的数据。
 func generateManufacturingTemplate(ctx context.Context, options ProductionOptions, material quant.Result, parallel int, region build.DensityLatitudeOption, keepAlternative bool) (moduleTemplate, error) {
 	request := build.Request{Plan: material, Mode: 4, Setting: options.Setting, Name: options.Name, CandidateConcurrency: parallel, FirstVerifiedLayout: options.firstVerifiedLayout, SettleVerifiedLayout: options.settleVerifiedLayout,
-		SurfaceLayout: &build.SurfaceLayout{Mode: "explicitTropic", GridSegment: 200, LatitudeZone: region.Value, ExpandAdjacent: true}}
+		CompactMachineRows: options.CompactMachineRows,
+		AllowStationPair:   options.CompactMachineRows && options.AllowStationPair,
+		SurfaceLayout:      &build.SurfaceLayout{Mode: "explicitTropic", GridSegment: 200, LatitudeZone: region.Value, ExpandAdjacent: true}}
 	if !keepAlternative {
 		return decodedModuleTemplate(build.Generate(ctx, request))
 	}
@@ -1030,11 +1279,29 @@ func decodedModuleTemplate(generated build.Result, err error) (moduleTemplate, e
 	if err != nil {
 		return moduleTemplate{}, err
 	}
-	document, err := blueprint.Decode(generated.Blueprint, true)
+	document, err := decodeModulePlacement(generated.Blueprint)
 	if err != nil {
 		return moduleTemplate{}, err
 	}
 	return moduleTemplate{generated: build.Result{SurfacePlan: generated.SurfacePlan, LogisticsSummary: generated.LogisticsSummary}, document: document}, nil
+}
+
+// reserveManufacturing 职责：在必然扩容时，按已实摆的每台设备实体量估算下一段空间。
+// 使用：只为已经选定的制造块预留追加容量。边界：最多多留一个已建制造前缀，不改变可见实体和编号。
+func reserveManufacturing(objects []Object, initial, count, machines, total int) []Object {
+	if count <= cap(objects)-len(objects) || machines <= 0 || total <= machines {
+		return objects
+	}
+	need := len(objects) + count
+	placed := need - initial
+	remaining := min(machines, total-machines)
+	extra := int(float64(placed) * float64(remaining) / float64(machines))
+	if extra <= need/3 || extra > math.MaxInt-need {
+		return objects
+	}
+	grown := make([]Object, len(objects), need+extra)
+	copy(grown, objects)
+	return grown
 }
 
 // attachManufacturing 在整个模块通过落位后提交真实建筑、引用和边界，用同一偏移保留内部传送带链。
@@ -1052,11 +1319,7 @@ func attachManufacturing(req *Request, objects []Object, ports []build.BoundaryP
 	}
 	req.Objects = append(req.Objects, objects...)
 	occupied.addElevatedBeltObstacles(objects, catalog)
-	obstacles := extendOccupancy(Request{Objects: objects}, catalog)
-	occupied.manufacturingPrefix = occupied.manufacturingPrefix && validPlacementObstacles(obstacles)
-	for _, obstacle := range obstacles {
-		occupied.add(obstacle)
-	}
+	occupied.addManufacturing(objects, catalog)
 	for _, port := range ports {
 		port.BuildingIndex += int(start)
 		*boundary = append(*boundary, port)
@@ -1069,6 +1332,10 @@ func attachManufacturing(req *Request, objects []Object, ports []build.BoundaryP
 // placeManufacturingTemplate 职责：在模板许可纬行内搜索真实落点；使用：制造模块装配；边界：平移后的球面线路须重新通过完整几何与编码自检，模板本身只读。
 func placeManufacturingTemplate(ctx context.Context, req Request, document blueprint.Document, anchor int, region build.DensityLatitudeOption, module string, cursor *moduleSiteCursor, occupied obstacleIndex, catalog *placement.Catalog) ([]Object, error) {
 	cursor.shiftedPole = false
+	avoidBelt := req.avoidFinalBelt.avoidAt(req, module)
+	repeats := func(objects []Object) bool {
+		return repeatsStoragePolePlacement(req.avoidFinalPole, module, objects) || avoidBelt != nil && avoidBelt(objects)
+	}
 	if cursor.certified {
 		cursor.certified = false
 		if err := search.Checkpoint(ctx); err != nil {
@@ -1078,7 +1345,7 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 		if err == nil && !cursor.outOfOrder {
 			cursor.x += moduleLongitudeStride
 		}
-		if err != nil || !repeatsStoragePolePlacement(req.avoidFinalPole, module, objects) {
+		if err != nil || !repeats(objects) {
 			return objects, err
 		}
 	}
@@ -1098,10 +1365,13 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 	}
 	var beltConflict buildcore.PlanetBeltConflict
 	probeCtx := buildcore.WithPlanetBeltConflict(ctx, &beltConflict)
-	verifyProjected := func(checkCtx context.Context, objects []Object, position Position) ([]Object, error) {
+	placementConflict := buildcore.PlanetPlacementConflict{
+		AfterStatic: req.projectedPoleRepair && slices.ContainsFunc(document.Buildings, storagePoleObstacle),
+	}
+	probeCtx = buildcore.WithPlanetPlacementConflict(probeCtx, &placementConflict)
+	verifyProjected := func(checkCtx context.Context, objects []Object, position Position, checked bool) ([]Object, error) {
 		beltConflict.Rechecked = false
-		// 施工地基可放过设备脚，重锚后的临时独立 Build 原本不附带地基。
-		checked := completePlacement && (req.Foundation == "" || req.Foundation == "none" || !local.terrainConflict(objects, catalog))
+		placementConflict.Rechecked = false
 		if !checked && local.placementIndices == nil {
 			local.Obstacles = extendOccupancy(req, catalog)
 			indices, err := indexPlacement(local)
@@ -1130,9 +1400,9 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 			return nil, err
 		}
 		objects, err := ProjectDocument(ctx, document, *p, module)
-		if err == nil && !repeatsStoragePolePlacement(req.avoidFinalPole, module, objects) && !req.siteOccupied(ctx, objects, occupied, catalog) && !req.terrainConflict(objects, catalog) {
+		if err == nil && !repeats(objects) && !req.siteOccupied(ctx, objects, occupied, catalog) && !req.terrainConflict(objects, catalog) {
 			if p.Latitude != float64(float32(anchor)*float32(latitudeStep)) {
-				objects, err = verifyProjected(probeCtx, objects, *p)
+				objects, err = verifyProjected(probeCtx, objects, *p, completePlacement && req.nativePadsAfterTerrain(objects))
 			}
 			if err == nil {
 				cursor.placedAt, cursor.outOfOrder = *p, true
@@ -1162,8 +1432,7 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 	}
 	// 本次试摆中，抽样和完整模板各自沿用原顺序的静态半径。地形、敌盒与端点始终按当前姿态复核。
 	var samplePlacement, fullPlacement templatePlacementRadii
-	var lastRechecked error
-	var lastRecheckedAt Position
+	var recheckedAt Position
 	for ; cursor.row < len(rows); cursor.row, cursor.x = cursor.row+1, 0 {
 		row := rows[cursor.row]
 		latitude := float64(float32(row) * float32(latitudeStep))
@@ -1197,18 +1466,18 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				cursor.last = err
+				cursor.last, cursor.recheckAt = err, nil
 				break
 			}
 			previous = objects
-			if repeatsStoragePolePlacement(req.avoidFinalPole, module, objects) || fullPlacement.conflicts(objects, occupied, catalog) ||
+			if fullPlacement.conflicts(objects, occupied, catalog) || repeats(objects) ||
 				req.siteOccupiedAfterPlacement(ctx, objects, occupied, catalog) || req.terrainConflict(objects, catalog) {
 				continue
 			}
 			if row != anchor {
 				// Build 复核球面几何，内部 Encode 已严格解码并逐字节比对，无需重复解码。
 				var err error
-				if objects, err = verifyProjected(probeCtx, objects, position); err != nil {
+				if objects, err = verifyProjected(probeCtx, objects, position, completePlacement && req.nativePadsAfterTerrain(objects)); err != nil {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
@@ -1216,9 +1485,10 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 					if errors.As(err, &invalid) && invalid.Code == "PLANET_OBSTACLE" {
 						return nil, err
 					}
-					cursor.last = err
-					if beltConflict.Rechecked {
-						lastRechecked, lastRecheckedAt = err, position
+					cursor.last, cursor.recheckAt = err, nil
+					if beltConflict.Rechecked || placementConflict.Rechecked {
+						recheckedAt = position
+						cursor.recheckAt = &recheckedAt
 					}
 					continue
 				}
@@ -1232,17 +1502,27 @@ func placeManufacturingTemplate(ctx context.Context, req Request, document bluep
 		}
 	}
 	cursor.exhausted = true
-	if lastRechecked != nil && cursor.last == lastRechecked {
+	if at := cursor.recheckAt; at != nil {
 		// 多个规则可同时拒绝同一落点。整块退回时复走原检查次序，把原先的第一项原因交给分工修复。
-		objects, err := ProjectDocument(ctx, document, lastRecheckedAt, module)
+		objects, err := ProjectDocument(ctx, document, *at, module)
 		if err == nil {
-			objects, err = verifyProjected(ctx, objects, lastRecheckedAt)
-			if err == nil {
-				cursor.placedAt, cursor.outOfOrder, cursor.exhausted = lastRecheckedAt, true, false
+			// 续扫时此前落点可能已有新占地，只还原诊断，不从历史退件直接签发成功。
+			current := at == &recheckedAt
+			checked := current && completePlacement && (req.Foundation == "" || req.Foundation == "none" || !local.terrainConflict(objects, catalog))
+			objects, err = verifyProjected(ctx, objects, *at, checked)
+			if err == nil && current {
+				cursor.placedAt, cursor.outOfOrder, cursor.exhausted = *at, true, false
+				cursor.last, cursor.recheckAt = nil, nil
 				return objects, nil
 			}
 		}
-		cursor.last = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			cursor.last = err
+		}
+		cursor.recheckAt = nil
 	}
 	return nil, cursor.last
 }

@@ -145,5 +145,10 @@ func (b *Bundle) writePlacementPage(ctx context.Context, w io.Writer, id int64, 
 		Sites      []mapSite
 		Names      map[int]string
 		Columns    [251]int
-	}{b.Report.ExportName, text, sites, names, columns})
+		// 下载入口只依据实际生成的表启用，不能由用户星名或警告文本伪造。
+		HasRoutes, HasFeeds, HasTransfers bool
+	}{b.Report.ExportName, text, sites, names, columns,
+		text != "" && b.freight != nil && len(b.freight.rows) > 0,
+		text != "" && b.freight != nil && len(b.freight.feeds) > 0,
+		text != "" && b.freight != nil && len(b.freight.transfers) > 0})
 }

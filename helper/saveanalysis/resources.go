@@ -109,6 +109,8 @@ type PlanetVeinGroup struct {
 
 // PlanetBuilding 职责：保存建筑两端位姿；使用：避让和连接；边界：预建造和已建实体各有独立 ID 域。
 type PlanetBuilding struct {
+	// beltOutput 指向同星已建带的实际出口位置，供施工净空复核，独立于预建造的第二端点。
+	beltOutput  *galaxy.Vector
 	ID          int64         `json:"id"`
 	ItemID      int64         `json:"itemId"`
 	Prebuild    bool          `json:"prebuild"`
@@ -116,6 +118,14 @@ type PlanetBuilding struct {
 	Rotation    [4]float64    `json:"rotation"`
 	EndPosition galaxy.Vector `json:"endPosition"`
 	EndRotation [4]float64    `json:"endRotation"`
+}
+
+// BeltOutputPosition 职责：返回已建带的双向核实出口。使用：复核存档旧带的实际线段。边界：不暴露底层指针，缺边或预建只按节点检查。
+func (b PlanetBuilding) BeltOutputPosition() (galaxy.Vector, bool) {
+	if b.Prebuild || b.beltOutput == nil {
+		return galaxy.Vector{}, false
+	}
+	return *b.beltOutput, true
 }
 
 // PlanetTerrain 职责：保留存档地形改造和观测信息；使用：地表布局；边界：压缩阵列遵循存档原格式。
@@ -156,6 +166,10 @@ type planetSurface struct {
 	buildings       []PlanetBuilding
 	geothermalHoles []galaxy.Vector
 	terrain         PlanetTerrain
+	// pendingRemoteGroups 汇总本星预建塔可能占用的站组位，不把预建塔计入在用运力。
+	pendingRemoteGroups uint64
+	// pendingStationSlots 只供规划检查建成后可能新增的配对，独立于库存、统计和已投用站点。
+	pendingStationSlots []PendingStationSlot
 }
 
 // scannedPlanet 职责：保留扫描数据；使用：概要查询；边界：开采后的实时矿量优先取厂区。

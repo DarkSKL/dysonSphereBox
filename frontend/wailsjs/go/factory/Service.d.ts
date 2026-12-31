@@ -26,10 +26,14 @@ export function Inspect(arg1:factorycontract.InspectRequest):Promise<factorycont
 
 export function ListDatasets():Promise<factorycontract.DatasetResponse>;
 
+export function PrepareBlueprintPreview(arg1:string):Promise<factorycontract.EncodeResponse>;
+
 export function ReadBlueprintChunk(arg1:factorycontract.ChunkRequest):Promise<factorycontract.ChunkResponse>;
 
 export function ReadGenerationProgress(arg1:string,arg2:number):Promise<progressjournal.Page>;
 
 export function ReadWorkflowEvents(arg1:string,arg2:number,arg3:number):Promise<workflowjournal.Page>;
+
+export function RenameBlueprint(arg1:string,arg2:string):Promise<factorycontract.EncodeResponse>;
 
 export function Solve(arg1:quant.Request):Promise<factorycontract.QuantResponse>;

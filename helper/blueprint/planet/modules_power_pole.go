@@ -1,12 +1,13 @@
 package planet
 
-// 文件职责：修复原版离锚后小型储物仓与特斯拉塔的真实撞对，不改变储物仓、接带或制造设备。
+// 文件职责：修复储物仓建造盒或分流器净空与特斯拉塔的冲突，不改变固定设施、接带或制造设备。
 
 import (
 	"context"
 	"math"
 	"slices"
 
+	"DysonSphereBox/helper/blueprint"
 	buildcore "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
@@ -47,14 +48,14 @@ func repairProjectedStoragePole(ctx context.Context, req, local Request, hit bui
 	})
 }
 
-// buildProductionGeometry 只有整星输出明确报告仓杆撞对时才局部避让。移动后从真实发电根重新布网并完整编码，失败保留原始诊断。
+// buildProductionGeometry 只有整星输出明确报告仓杆或分流器与电杆的冲突时才局部避让。移动后从真实发电根重新布网并完整编码，失败保留原始诊断。
 func buildProductionGeometry(ctx context.Context, req Request, plan industryplan.PlanetPlan, catalog *placement.Catalog) (Result, Request, error) {
 	if !req.projectedPoleRepair || plan.Power == nil {
-		result, err := Build(ctx, req)
+		result, err := buildWithModuleBeltContact(ctx, req)
 		return result, req, err
 	}
 	var hit buildcore.PlanetStaticConflict
-	result, originalErr := Build(buildcore.WithPlanetStaticConflict(ctx, &hit), req)
+	result, originalErr := buildWithModuleBeltContact(buildcore.WithPlanetStaticConflict(ctx, &hit), req)
 	if originalErr == nil || ctx.Err() != nil {
 		return result, req, originalErr
 	}
@@ -96,7 +97,12 @@ func buildProductionGeometry(ctx context.Context, req Request, plan industryplan
 	return result, req, originalErr
 }
 
-// storagePolePair 只识别录像及原型终检已经点名的仓与杆。外部索引和带路一律不得改变。
+// storagePoleObstacle 与换锚复查共用允许移杆的固定设施集合。
+func storagePoleObstacle(b blueprint.Building) bool {
+	return b.ItemID == 2101 && b.ModelIndex == 51 || b.ItemID == 2020
+}
+
+// storagePolePair 只识别终检点名的仓库或分流器与电杆。外部索引和带路一律不得改变。
 func storagePolePair(objects []Object, hit buildcore.PlanetStaticConflict) (int, int, bool) {
 	if !hit.Found || hit.First < 0 || hit.Second < 0 || hit.First >= len(objects) || hit.Second >= len(objects) {
 		return 0, 0, false
@@ -106,7 +112,7 @@ func storagePolePair(objects []Object, hit buildcore.PlanetStaticConflict) (int,
 		poleIndex, boxIndex = boxIndex, poleIndex
 	}
 	pole, box := objects[poleIndex], objects[boxIndex]
-	if pole.Building.ItemID != 2201 || pole.Building.ModelIndex != 44 || box.Building.ItemID != 2101 || box.Building.ModelIndex != 51 ||
+	if pole.Building.ItemID != 2201 || pole.Building.ModelIndex != 44 || !storagePoleObstacle(box.Building) ||
 		pole.First != pole.Second || pole.Building.InputObjIdx != -1 || pole.Building.OutputObjIdx != -1 ||
 		slices.ContainsFunc(objects, func(object Object) bool {
 			return object.Building.InputObjIdx == pole.Building.Index || object.Building.OutputObjIdx == pole.Building.Index

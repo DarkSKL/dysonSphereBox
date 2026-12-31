@@ -8,6 +8,7 @@
 import editorUrl from '../../../packages/dsp-blueprint-editor/dsp-blueprint-editor.esm.js?url'
 import {claimBlueprintPreview} from './blueprint-preview-host'
 import {enableBlueprintPreviewInteraction} from './blueprint-preview-interaction'
+import {prepareBlueprintPreview} from './factory'
 import type {
   BlueprintLoadOutcome,
   BlueprintViewer as BlueprintViewerInstance,
@@ -149,6 +150,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   private readonly host: BlueprintEditorBridgeHost
 
   private viewer: BlueprintViewerInstance | null = null
+  private parseBlueprint: BlueprintEditorModule['parseBlueprint'] | null = null
   private loading = false
   private error = ''
   private buildingCount = 0
@@ -168,6 +170,8 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
   //       discardPreview 时用快照恢复旧蓝图。
   // 边界：只在 viewer 实例就绪时操作；快照随 commit/discard 清除，释放实例时统一清空。
   private previewSnapshot: {code: string; buildingCount: number} | null = null
+  // 恢复时仍使用已成功加载的兼容副本，避免把旧图原串重新交给只认整图版本的预览库。
+  private displayedCode = ''
   // commitPreview 成功后正式场景已替换为新蓝图，code 变化触发的全量重载应跳过，避免闪白与多余加载遮罩
   private committedCode: string | null = null
 
@@ -195,7 +199,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.active = true
     if (!this.resizeObserver) {
       this.resizeObserver = new ResizeObserver(() => {
-        if (!this.viewer && this.hasRenderableSize()) void this.loadCurrentBlueprint()
+        if (!this.viewer && !this.loading && this.hasRenderableSize()) void this.loadCurrentBlueprint()
         else this.resizeViewer()
       })
       const container = this.host.inputs.container()
@@ -289,7 +293,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.replayingDeltas = false
     this.pendingCommitBlueprint = null
     // 保存旧蓝图快照（编码 + 建筑数），供 discardPreview 恢复
-    this.previewSnapshot = {code: this.host.inputs.blueprint().code, buildingCount: this.buildingCount}
+    this.previewSnapshot = {code: this.displayedCode, buildingCount: this.buildingCount}
     // 清空正式场景：库的 beginPreview 保留旧场景，这里用空白蓝图清场，避免与预览层叠加
     // 关键：清空失败时正式场景还是旧蓝图，不能继续 beginPreview
     if (!this.loadBlankBlueprint()) {
@@ -340,7 +344,12 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.previewSnapshot = null
     if (snapshot && this.viewer) {
       const restoreCode = snapshot.code || BLANK_BLUEPRINT
-      this.isolate(() => this.viewer!.loadBlueprint(restoreCode))
+      const outcome = this.loadDisplayBlueprint(restoreCode)
+      if (!outcome.ok) {
+        this.setError(outcome.error.message)
+        this.host.events.onError({code: 'PREVIEW_E_RENDER', message: outcome.error.message})
+        return
+      }
       this.setBuildingCount(this.viewer?.getBlueprintData()?.buildings.length ?? snapshot.buildingCount)
       this.selectBuildings(this.host.inputs.selectedBuildings())
       this.host.events.onReady({buildingCount: this.buildingCount, blank: !snapshot.code})
@@ -418,16 +427,39 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     return true
   }
 
+  /** 只解析一次预览副本。库把分拣器次端俯仰角当成水平角，建模前从原始姿态恢复水平角，保留全部七个浮点值。 */
+  private loadDisplayBlueprint(code: string): BlueprintLoadOutcome {
+    return this.isolate<BlueprintLoadOutcome>(() => {
+      try {
+        const data = this.parseBlueprint!(code.trim())
+        if (data.version >= 2) {
+          for (const building of data.buildings) {
+            const pose = building.v2ExtraPose
+            // 顺序为首端俯仰、次端 XYZ、次端水平角、倾角和俯仰角。
+            if (pose?.length === 7) building.yaw[1] = pose[4]
+          }
+        }
+        return this.viewer!.loadBlueprintData(data)
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        return {ok: false, error: {code: 'parse-failed', phase: 'parse', message, cause}}
+      }
+    })
+  }
+
   /** 完整蓝图原子替换：成功后正式场景即新蓝图，跳过 code 变化触发的全量重载 */
   private commitBlueprint(blueprint: string): BlueprintLoadOutcome | undefined {
-    const outcome = this.isolate(() => this.viewer?.commitPreview(blueprint))
-    const ok = outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === true
-    if (!ok) {
+    if (!this.viewer) return
+    // 生成器只提交已自检的紧凑整图，按库的 commitPreview 顺序先建后换，失败也要释放临时层。
+    const outcome = this.loadDisplayBlueprint(blueprint)
+    this.isolate(() => this.viewer?.discardPreview())
+    if (!outcome.ok) {
       // commit 失败：不设跳过标记，code 变化会触发全量重载作为兜底
       return outcome
     }
-    // commitPreview 内部先建后换，正式场景已替换为新蓝图；跳过 code 变化触发的全量重载
+    // 正式场景已替换为新蓝图，跳过 code 变化触发的全量重载。
     this.committedCode = blueprint
+    this.displayedCode = blueprint
     this.setBuildingCount(this.viewer?.getBlueprintData()?.buildings.length ?? 0)
     this.previewSnapshot = null
     const maxBuildings = this.host.inputs.maxBuildings()
@@ -445,6 +477,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.releaseInteraction = null
     this.isolate(() => this.viewer?.dispose())
     this.viewer = null
+    this.parseBlueprint = null
     const context = canvas?.getContext('webgl2') ?? canvas?.getContext('webgl')
     context?.getExtension('WEBGL_lose_context')?.loseContext()
   }
@@ -463,6 +496,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
     this.releaseHost = null
     this.previewSnapshot = null
     this.committedCode = null
+    this.displayedCode = ''
     this.replayingDeltas = false
     this.pendingCommitBlueprint = null
     this.setLoading(false)
@@ -515,7 +549,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
 
     try {
       // 加载蓝图编辑器
-      const {BlueprintViewer} = await ensureBlueprintEditor()
+      const [{BlueprintViewer, parseBlueprint}, displayCode] = await Promise.all([ensureBlueprintEditor(), prepareBlueprintPreview(code)])
       // 检查状态
       if (!this.active || version !== this.loadVersion) return
       const currentContainer = this.host.inputs.container()
@@ -525,6 +559,7 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
       if (!this.viewer) {
         // 登记释放函数，保持全站唯一预览实例
         this.releaseHost = claimBlueprintPreview(this.disposeRef)
+        this.parseBlueprint = parseBlueprint
         this.viewer = this.isolate(() => new BlueprintViewer(
           {container: currentContainer, theme: this.host.theme.read()},
           {
@@ -544,9 +579,10 @@ export class BlueprintEditorBridge implements BlueprintViewerBridgeApi {
       if (blank) {
         if (!this.loadBlankBlueprint()) return
       } else {
-        const outcome = this.isolate(() => this.viewer!.loadBlueprint(code))
+        const outcome = this.loadDisplayBlueprint(displayCode)
         if (!outcome.ok) throw new Error(outcome.error.message)
       }
+      this.displayedCode = displayCode
       this.setBuildingCount(this.viewer.getBlueprintData()?.buildings.length ?? 0)
       // 强制重置尺寸并同步画布尺寸
       this.applyViewerSize()

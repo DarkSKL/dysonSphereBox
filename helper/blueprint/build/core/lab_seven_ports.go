@@ -7,9 +7,14 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// stackableLab 识别共用垂直连接槽和底层供电规则的原版矩阵研究站、自演化研究站。
+func stackableLab(itemID int) bool {
+	return itemID == 2901 || itemID == 2902
+}
+
 // labSevenPorts 职责：限定已覆盖的原版研究站七物料结构；使用：端口门禁与规划；边界：其它多物料机器仍须独立实现。
 func labSevenPorts(p quant.Production, r quant.Recipe) bool {
-	return p.MachineType == 6 && (p.MachineID == 2901 || p.MachineID == 2902) && len(r.Items) == 6 && len(r.Results) == 1
+	return p.MachineType == 6 && stackableLab(p.MachineID) && len(r.Items) == 6 && len(r.Results) == 1
 }
 
 // planLabSevenInserters 职责：保留南北六原料口并从西侧出货；使用：通用规划前；边界：逐层核算所选分拣器能力，不提升等级。

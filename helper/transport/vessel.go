@@ -18,18 +18,25 @@ type VesselProfile struct {
 
 // VesselTrip 职责：估算往返船时和曲速器；使用：将不同货物折算为可加总的船队占用；边界：采用普通星球与快照中心距离，周转等待另加。
 func (profile VesselProfile) VesselTrip(distance float64) (seconds float64, warped bool, err error) {
-	return profile.vesselTrip(distance, distance)
+	seconds, _, warped, err = profile.vesselTrip(distance, distance)
+	return
 }
 
 // VesselDispatch 按原版 DetermineDispatch 使用中心距加两端半径核算一次派遣扣电和曲速门槛。飞行时长采用中心距模型。
 func (profile VesselProfile) VesselDispatch(distance, originRadius, destinationRadius float64) (seconds float64, warped bool, energyMJ float64, err error) {
+	seconds, _, warped, energyMJ, err = profile.VesselDispatchTimes(distance, originRadius, destinationRadius)
+	return
+}
+
+// VesselDispatchTimes 职责：同一次派船计算返回往返与去程秒数。使用：船时和在途占仓报价。边界：回程与周转不占目的仓。
+func (profile VesselProfile) VesselDispatchTimes(distance, originRadius, destinationRadius float64) (seconds, outboundSeconds float64, warped bool, energyMJ float64, err error) {
 	trip := distance + originRadius + destinationRadius
 	if originRadius <= 0 || destinationRadius <= 0 || math.IsNaN(trip) || math.IsInf(trip, 0) {
-		return 0, false, 0, fmt.Errorf("需要有效的物流起讫星球半径与航程")
+		return 0, 0, false, 0, fmt.Errorf("需要有效的物流起讫星球半径与航程")
 	}
-	seconds, warped, err = profile.vesselTrip(distance, trip)
+	seconds, outboundSeconds, warped, err = profile.vesselTrip(distance, trip)
 	if err != nil {
-		return 0, false, 0, err
+		return 0, 0, false, 0, err
 	}
 	sail := float32(profile.CruiseSpeed)
 	// CalcTripEnergyCost 对完整派遣扣一次整数焦耳，曲速附加费使用严格大于。
@@ -40,19 +47,20 @@ func (profile VesselProfile) VesselDispatch(distance, originRadius, destinationR
 	}
 	joules := 6e6 + trip*30 + propulsion
 	if math.IsInf(joules, 0) || joules >= float64(math.MaxInt64) {
-		return 0, false, 0, fmt.Errorf("物流船每次派遣用电超出计算范围")
+		return 0, 0, false, 0, fmt.Errorf("物流船每次派遣用电超出计算范围")
 	}
-	return seconds, warped, math.Trunc(joules) / 1e6, nil
+	return seconds, outboundSeconds, warped, math.Trunc(joules) / 1e6, nil
 }
 
-func (profile VesselProfile) vesselTrip(distance, dispatchDistance float64) (seconds float64, warped bool, err error) {
+// vesselTrip 职责：按原版分段模型计算去回程。使用：统一派遣门槛。边界：不以往返一半近似去程。
+func (profile VesselProfile) vesselTrip(distance, dispatchDistance float64) (seconds, outboundSeconds float64, warped bool, err error) {
 	for _, value := range []float64{distance, profile.Cargo, profile.CruiseSpeed, profile.WarpSpeed, profile.WarpDistance, profile.TurnaroundSeconds} {
 		if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
-			return 0, false, fmt.Errorf("船运参数必须为有限非负数")
+			return 0, 0, false, fmt.Errorf("船运参数必须为有限非负数")
 		}
 	}
 	if profile.Cargo == 0 || profile.CruiseSpeed == 0 || distance == 0 {
-		return 0, false, fmt.Errorf("缺少有效航程、巡航速度或货舱容量")
+		return 0, 0, false, fmt.Errorf("缺少有效航程、巡航速度或货舱容量")
 	}
 	canWarp := profile.WarpDistance > 0 && dispatchDistance >= profile.WarpDistance && float32(profile.WarpSpeed) > float32(profile.CruiseSpeed)+1
 	outbound, outwardWarp := vesselSingleTripTicks(distance, float32(profile.CruiseSpeed), float32(profile.WarpSpeed), canWarp, true)
@@ -60,9 +68,9 @@ func (profile VesselProfile) vesselTrip(distance, dispatchDistance float64) (sec
 	seconds = (outbound+inbound)/60 + profile.TurnaroundSeconds
 	warped = outwardWarp || inwardWarp
 	if seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
-		return 0, false, fmt.Errorf("航时超出计算范围")
+		return 0, 0, false, fmt.Errorf("航时超出计算范围")
 	}
-	return seconds, warped, nil
+	return seconds, outbound / 60, warped, nil
 }
 
 // vesselSingleTripTicks 职责：保留原版 CalcRemoteSingleTripTime 的起降、加减速和曲速阶段；使用：分别计算去回程；边界：原版普通物流塔的星球半径为 200，未模拟公转、绕障和排队。

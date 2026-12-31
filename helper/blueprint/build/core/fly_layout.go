@@ -32,7 +32,7 @@ func (b *builder) assembleFlyLayout(ctx context.Context, req Request, dataset *q
 		sort.SliceStable(zone.ProductionIndices, func(i, j int) bool { return rank[zone.ProductionIndices[i]] < rank[zone.ProductionIndices[j]] })
 		zoneBegin := len(b.all)
 		nextX, nextY, columnWidth := zoneX, 0., 0.
-		packing := &packingIndex{cells: map[[3]int][]int{}}
+		packing := &packingIndex{}
 		for _, owner := range zone.ProductionIndices {
 			if err := b.checkGeneration("配送机器行规划"); err != nil {
 				return err

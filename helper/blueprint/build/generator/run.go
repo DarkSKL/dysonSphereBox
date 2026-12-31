@@ -163,7 +163,11 @@ func generateDetailed(parent context.Context, req core.Request, placements *core
 			return core.ObserveCandidate(ctx, event.Kind, event.Path, event.Ordinal, verified, event.Failure)
 		},
 	}
-	if req.SettleVerifiedLayout {
+	if req.Mode == 4 && req.CompactMachineRows && req.AllowStationPair && req.FirstVerifiedLayout {
+		// 限制每个已有独立带基线的模板最多一次短试装，沿用可暂停任务的有效计时。
+		runOptions.FirstStationRefinementMS = 300
+	}
+	if req.SettleVerifiedLayout || runOptions.FirstStationRefinementMS > 0 {
 		runOptions.ActiveTimeout = search.WithActiveTimeout
 	}
 	trace, err = workflow.Run(ctx, r.plan, instance, runOptions)

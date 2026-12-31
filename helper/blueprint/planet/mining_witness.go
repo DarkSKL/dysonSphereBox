@@ -60,11 +60,11 @@ type miningWitnessMine struct {
 	speed, setting float64
 }
 
-// miningWitnessRoute 包含从矿机到直属库存塔的完整原版实体与验证矿点。
+// miningWitnessRoute 职责：冻结完整矿路与验证矿点；使用：跨合同回放；边界：端口按原值核对，直属塔供需按新合同重建。
 type miningWitnessRoute struct {
-	objects []Object
-	veins   []int64
-	rate    float64
+	frozenMineObjects
+	veins []int64
+	rate  float64
 }
 
 // miningWitnessControl 允许启用捕获，但只在提供上一档凭证时尝试回放。
@@ -117,7 +117,7 @@ func captureMiningWitness(ctx context.Context, input ProductionRequest, request 
 	}
 	witness := &MiningWitness{identity: miningWitnessIdentityFor(input), routes: make(map[miningWitnessMine][]miningWitnessRoute)}
 	for _, row := range mining {
-		if row.ReserveStorage > 0 || row.FacilityID != 2301 && row.FacilityID != 2316 {
+		if row.FacilityID != 2301 && row.FacilityID != 2316 {
 			continue
 		}
 		key, found := mineKeys[[2]int{row.ItemID, row.FacilityID}]
@@ -134,7 +134,7 @@ func captureMiningWitness(ctx context.Context, input ProductionRequest, request 
 			math.Abs(belts.rate(key, len(row.VeinIDs))-row.RatePerMinute) > 1e-6 {
 			continue
 		}
-		witness.routes[key] = append(witness.routes[key], miningWitnessRoute{copyMineObjects(request.Objects[start : start+belts.end]), slices.Clone(row.VeinIDs), row.RatePerMinute})
+		witness.routes[key] = append(witness.routes[key], miningWitnessRoute{freezeMineObjects(request.Objects[start : start+belts.end]), slices.Clone(row.VeinIDs), row.RatePerMinute})
 	}
 	if len(witness.routes) == 0 {
 		return nil
@@ -278,8 +278,8 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 		!input.Options.multiBeltMining && bits.OnesCount16(belts.stationSlots) != 1 {
 		return nil, nil, 0, errMiningWitnessMiss
 	}
-	layout := copyMineObjects(previous.objects)
-	miner := layout[0]
+	// 覆盖、地形与沿线冲突检查只读凭证，全部通过后再复制可变记录。
+	miner := previous.objects[0]
 	large := mine.FacilityID == 2316
 	shapes, err := catalog.Shapes(miner.Building.ItemID, miner.Building.ModelIndex)
 	center, pointErr := world(miner.First)
@@ -292,7 +292,8 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 		owners = 1
 	}
 	ids := minerCoverage(miner.First, center, yaw, large, mine.ItemID, points, neighborhoods, owners)
-	if len(ids) == 0 || len(ids) != len(previous.veins) {
+	if len(ids) == 0 || len(ids) != len(previous.veins) ||
+		!stableMinerCoverage(miner.First, center, yaw, large, ids, points, neighborhoods, 0) {
 		return nil, nil, 0, errMiningWitnessMiss
 	}
 	for i, id := range ids {
@@ -304,7 +305,7 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 	if math.Abs(rate-previous.rate) > 1e-6 {
 		return nil, nil, 0, errMiningWitnessMiss
 	}
-	for i, obj := range layout {
+	for i, obj := range previous.objects {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err
 		}
@@ -323,17 +324,18 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 			return nil, nil, 0, errMiningWitnessMiss
 		}
 	}
-	if req.terrainConflict(layout, catalog) || surface.occupied.surfaceRouteConflict(layout, catalog) >= 0 {
+	if req.terrainConflict(previous.objects, catalog) || surface.occupied.surfaceRouteConflict(previous.objects, catalog) >= 0 {
 		return nil, nil, 0, errMiningWitnessMiss
 	}
 	number := surface.nextIndex
-	offsets := make(map[int32]int32, len(layout))
-	for i, obj := range layout {
+	offsets := make(map[int32]int32, len(previous.objects))
+	for i, obj := range previous.objects {
 		if _, exists := offsets[obj.Building.Index]; exists {
 			return nil, nil, 0, errMiningWitnessMiss
 		}
 		offsets[obj.Building.Index] = number + int32(i)
 	}
+	layout := slices.Clone(previous.objects)
 	for i := range layout {
 		b := &layout[i].Building
 		for _, ref := range []*int32{&b.InputObjIdx, &b.OutputObjIdx} {
@@ -346,6 +348,10 @@ func (replay *miningWitnessReplay) take(ctx context.Context, req *Request, input
 			}
 		}
 		b.Index = number + int32(i)
+		b.RawTail = slices.Clone(b.RawTail)
+		if i != 1 { // 直属塔的整张参数表在下方按本次供需及已核验的带路重建。
+			b.Parameters = previous.cloneParameters(i)
+		}
 	}
 	remote := 0
 	if exporting {

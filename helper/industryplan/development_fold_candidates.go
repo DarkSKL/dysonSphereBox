@@ -20,7 +20,7 @@ type foldOption struct {
 }
 
 // selectFolds 同时考虑矿场和工厂。多个撤站共用承接星时按累计矿量和电力核对。
-func (seed *developmentSeed) selectFolds(ctx context.Context, world World, prior Result, sites []int64, rows map[int64]PlanetPlan) ([]developmentFold, error) {
+func (seed *developmentSeed) selectFolds(ctx context.Context, world World, prior Result, sites []int64, screen developmentScreen) ([]developmentFold, error) {
 	pool := newSourceConsolidationPool(seed.request, world, prior)
 	protected := consolidationProtectedSites(seed.request, prior)
 	var options []foldOption
@@ -39,7 +39,13 @@ func (seed *developmentSeed) selectFolds(ctx context.Context, world World, prior
 					option.host = site
 				}
 			}
-			option.work = foldRebuildWork(quote, prior, rows)
+			if !screen.hostFits(ctx, option.host, pool) {
+				continue
+			}
+			option.work = foldRebuildWork(quote, prior, screen.rows)
+			if !screen.localWork(option.work, 1) {
+				continue
+			}
 			options = append(options, option)
 		}
 	}
@@ -56,23 +62,25 @@ func (seed *developmentSeed) selectFolds(ctx context.Context, world World, prior
 		if moves[drop] != 0 || used[drop] || moves[host] != 0 {
 			continue
 		}
-		if world.CheckSourceSites != nil && world.CheckSourceSites(ctx, option.host) != nil {
-			continue
-		}
 		moves[drop] = host
+		receiver := option.host
 		if len(moves) > 1 {
 			combined, ok := seed.absorbWorksites(ctx, world, prior, moves)
-			if !ok {
+			if !ok || !screen.localWork(foldRebuildWork(combined, prior, screen.rows), len(moves)) {
 				delete(moves, drop)
 				continue
 			}
-			if used[host] && world.CheckSourceSites != nil {
-				i := slices.IndexFunc(combined.Planets, func(p PlanetPlan) bool { return p.PlanetID == host })
-				if i < 0 || world.CheckSourceSites(ctx, combined.Planets[i]) != nil {
-					delete(moves, drop)
-					continue
-				}
+			i := slices.IndexFunc(combined.Planets, func(p PlanetPlan) bool { return p.PlanetID == host })
+			if i < 0 || !screen.hostFits(ctx, combined.Planets[i], pool) {
+				delete(moves, drop)
+				continue
 			}
+			receiver = combined.Planets[i]
+		}
+		// 只预检会实际派发的累计合同，单项旧报价不能替代合并后的矿区。
+		if world.CheckSourceSites != nil && world.CheckSourceSites(ctx, receiver) != nil {
+			delete(moves, drop)
+			continue
 		}
 		used[host] = true
 		result = append(result, option.move)
@@ -88,7 +96,8 @@ func foldRebuildWork(next, prior Result, rows map[int64]PlanetPlan) int {
 	work := 0
 	for _, site := range next.Planets {
 		old := verifiedLayout{site: rows[site.PlanetID], actual: prior.Actuals[site.PlanetID]}
-		if _, reusable := old.actualFor(site, true); !reusable {
+		_, recorded := prior.Actuals[site.PlanetID]
+		if _, reusable := old.actualFor(site); !recorded || !reusable {
 			work += layoutWork(site)
 		}
 	}
@@ -96,7 +105,7 @@ func foldRebuildWork(next, prior Result, rows map[int64]PlanetPlan) int {
 }
 
 // selectFoldSplit 再尝试用多颗已有矿场的实接余量共同撤掉一站，选择与本批合并后重建量最小的报价。
-func (seed *developmentSeed) selectFoldSplit(ctx context.Context, world World, prior Result, rows map[int64]PlanetPlan, moves map[int64]int64) developmentSplitTrial {
+func (seed *developmentSeed) selectFoldSplit(ctx context.Context, world World, prior Result, screen developmentScreen, moves map[int64]int64) developmentSplitTrial {
 	var picked developmentSplitTrial
 	bestWork := math.MaxInt
 	for _, trial := range developmentSplitCandidates(ctx, seed.request, world, prior) {
@@ -107,7 +116,7 @@ func (seed *developmentSeed) selectFoldSplit(ctx context.Context, world World, p
 		if !ok {
 			continue
 		}
-		if work := foldRebuildWork(quote, prior, rows); work < bestWork {
+		if work := foldRebuildWork(quote, prior, screen.rows); work < bestWork && screen.localWork(work, len(moves)+1) {
 			picked, bestWork = trial, work
 		}
 	}

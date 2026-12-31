@@ -3,6 +3,7 @@ package planet
 // 文件职责：配置星际物流角色及核对端口能力；使用：已生成的实际塔路线和单星规划；边界：飞船及燃料由玩家实际配置。
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -81,18 +82,25 @@ func configureProductionPorts(plan industryplan.PlanetPlan, buildings []blueprin
 
 // configureProductionFeeds 在同一次边界扣账中把实际交给每个制造塔的出口速率回传给配船计算。
 func configureProductionFeeds(plan industryplan.PlanetPlan, buildings []blueprint.Building, ports []build.BoundaryPort, feed func(int32, int, float64), prior ...industryplan.Port) ([]industryplan.Port, error) {
-	manufacturing := map[int]bool{}
+	return configureManufacturingTowers(plan, len(buildings), func(i int) *blueprint.Building {
+		return &buildings[i]
+	}, ports, feed, prior...)
+}
+
+// configureManufacturingTowers 职责：只索引当前制造边界实际引用的塔并重配远程角色。
+// 使用：装配实体和独立建筑列表共用。边界：仍按原合同和带口次序抵扣，只对实际使用的无效端口报错。
+func configureManufacturingTowers(plan industryplan.PlanetPlan, count int, at func(int) *blueprint.Building, ports []build.BoundaryPort, feed func(int32, int, float64), prior ...industryplan.Port) ([]industryplan.Port, error) {
+	towers := make(map[int]*blueprint.Building, len(ports))
 	for _, port := range ports {
-		manufacturing[port.BuildingIndex] = true
-	}
-	for i := range buildings {
-		if !manufacturing[i] {
+		i := port.BuildingIndex
+		if i < 0 || i >= count || towers[i] != nil {
 			continue
 		}
-		b := &buildings[i]
+		b := at(i)
 		if b.ItemID != 2104 || len(b.Parameters) != 2048 {
 			continue
 		}
+		towers[i] = b
 		for slot := 0; slot < 5; slot++ {
 			base := slot * 6
 			if b.Parameters[base+1] != 0 {
@@ -105,7 +113,7 @@ func configureProductionFeeds(plan industryplan.PlanetPlan, buildings []blueprin
 	for i, port := range ports {
 		left[i] = port.RatePerMinute
 	}
-	storageUsed := map[[2]int]int{}
+	storageUsed := map[[2]int]float64{}
 	for _, want := range plan.Ports {
 		input := want.Kind == "import" || want.Kind == "external"
 		output := want.Kind == "export" || want.Kind == "external-export" || want.Kind == "delivery" || want.Kind == "storage"
@@ -123,17 +131,19 @@ func configureProductionFeeds(plan industryplan.PlanetPlan, buildings []blueprin
 		if remaining <= 1e-8 {
 			continue
 		}
-		rate, capacity := 0.0, 0
-		seenSlots := map[[2]int]bool{}
+		rate, capacity := 0.0, 0.0
 		for i, port := range ports {
+			if rate+1e-8 >= remaining {
+				break
+			}
 			if port.ItemID != want.ItemID || (port.Kind == "external-input") != input || left[i] <= 0 {
 				continue
 			}
 			target := port.BuildingIndex
-			if target < 0 || target >= len(buildings) || buildings[target].ItemID != 2104 || len(buildings[target].Parameters) != 2048 {
+			tower := towers[target]
+			if tower == nil {
 				return nil, &Error{PlanetID: plan.PlanetID, Item: want.ItemID, Code: "PLANET_PORT_ROUTE", Message: "已有制造端口未指向有效星际塔"}
 			}
-			tower := &buildings[target]
 			slot := stationSlot(tower, want.ItemID)
 			if slot < 0 {
 				return nil, &Error{PlanetID: plan.PlanetID, Item: want.ItemID, Code: "PLANET_PORT_SLOT", Message: "制造端口在星际塔没有匹配物品槽"}
@@ -144,28 +154,24 @@ func configureProductionFeeds(plan industryplan.PlanetPlan, buildings []blueprin
 			if want.Kind == "export" {
 				tower.Parameters[slot*6+2] = 1
 			}
-			key := [2]int{target, slot}
-			if !seenSlots[key] {
-				available := max(0, int(tower.Parameters[slot*6+3])-storageUsed[key])
-				added := min(available, max(0, want.StorageItems-stored-capacity))
+			use := min(left[i], remaining-rate)
+			if want.StorageItems > stored && use > 0 {
+				key := [2]int{target, slot}
+				available := float64(tower.Parameters[slot*6+3]) - storageUsed[key]
+				added := storageCredit(want, use, available, float64(want.StorageItems-stored)-capacity)
 				capacity += added
 				storageUsed[key] += added
-				seenSlots[key] = true
 			}
-			use := min(left[i], remaining-rate)
 			if feed != nil && want.Kind == "export" && use > 0 {
 				feed(tower.Index, want.ItemID, use)
 			}
 			rate += use
 			left[i] -= use
-			if rate+1e-8 >= remaining && stored+capacity >= want.StorageItems {
-				break
-			}
 		}
 		if rate > 0 {
 			port := want
 			port.RatePerMinute = covered + rate
-			port.StorageItems = min(want.StorageItems, stored+capacity)
+			port.StorageItems = min(want.StorageItems, stored+int(math.Floor(capacity+1e-8)))
 			actual = append(actual, port)
 		}
 	}
@@ -184,7 +190,16 @@ func stationSlot(tower *blueprint.Building, item int) int {
 
 // stationObject 职责：创建标准星际塔记录；使用：独立物流或采矿转运；边界：单物品槽，燃料为补给请求。
 func stationObject(index int32, p Position, item, local, remote int, fuel bool) Object {
-	params := make([]int32, 2048)
+	return stationObjectWithParams(index, p, item, local, remote, fuel, nil)
+}
+
+// stationObjectWithParams 只接受调用方独占的临时参数。复用前清空整张表，避免带入已淘汰布局的槽位或端口。
+func stationObjectWithParams(index int32, p Position, item, local, remote int, fuel bool, params []int32) Object {
+	if len(params) != 2048 {
+		params = make([]int32, 2048)
+	} else {
+		clear(params)
+	}
 	capacity, _ := transport.StationItemCapacity(2104)
 	params[0], params[1], params[2], params[3] = int32(item), int32(local), int32(remote), int32(capacity)
 	if fuel && item != 1210 {
@@ -209,8 +224,56 @@ func nextObjectIndex(objects []Object) int32 {
 
 // extendOccupancy 职责：将已安放模块加入选址障碍；使用：后续设施的空间搜索；边界：新实体取水平包围，物流塔专用间距单独记录，已有存档范围保持原样。
 func extendOccupancy(req Request, catalog *placement.Catalog) []Obstacle {
-	obstacles := append([]Obstacle(nil), req.Obstacles...)
-	for _, o := range req.Objects {
+	size := len(req.Obstacles) + len(req.Objects)
+	for i := range req.Objects {
+		if req.Objects[i].First != req.Objects[i].Second {
+			size++
+		}
+	}
+	if size == 0 {
+		return nil
+	}
+	// 制造等调用方随后还会把矿点接到尾部，保留容量但不提前改变可见的障碍范围。
+	obstacles := append(make([]Obstacle, 0, size+len(req.minerals)), req.Obstacles...)
+	visitObjectOccupancy(req.Objects, catalog, func(o Obstacle) { obstacles = append(obstacles, o) })
+	return obstacles
+}
+
+// siteOccupancy 按存档、已落位实体、矿点的原顺序直接建索引，仅用于三类障碍合并选址的工序。
+func (req *Request) siteOccupancy(catalog *placement.Catalog) obstacleIndex {
+	index := newObstacleIndex(req.Obstacles)
+	visitObjectOccupancy(req.Objects, catalog, index.add)
+	for _, mineral := range req.minerals {
+		index.add(mineral)
+	}
+	return index
+}
+
+// manufacturingObstacles 直接按存档、制造前缀、矿点的原顺序登记，避免复制整星端点。
+// 前缀凭证只覆盖存档和已摆实体。矿点仍由专用判据逐项核验。
+func manufacturingObstacles(req *Request, catalog *placement.Catalog, quote bool) obstacleIndex {
+	index := newObstacleIndex(req.Obstacles)
+	index.quote = quote
+	index.manufacturingPrefix = validPlacementObstacles(req.Obstacles)
+	index.addManufacturing(req.Objects, catalog)
+	for _, mineral := range req.minerals {
+		index.add(mineral)
+	}
+	return index
+}
+
+// addManufacturing 追加实体并逐端点维护前缀有效性。已有退件不能由后续有效实体覆盖。
+func (idx *obstacleIndex) addManufacturing(objects []Object, catalog *placement.Catalog) {
+	visitObjectOccupancy(objects, catalog, func(obstacle Obstacle) {
+		idx.manufacturingPrefix = idx.manufacturingPrefix && validPlacementObstacle(obstacle)
+		idx.add(obstacle)
+	})
+}
+
+// visitObjectOccupancy 将首尾端点依次交给列表或索引，塔距与电力节点只登记首端。
+func visitObjectOccupancy(objects []Object, catalog *placement.Catalog, add func(Obstacle)) {
+	for i := range objects {
+		o := &objects[i]
 		radius := groundRadius(catalog, o.Building)
 		station := int16(0)
 		if placement.HasStationSpacing(o.Building.ItemID) {
@@ -220,12 +283,11 @@ func extendOccupancy(req Request, catalog *placement.Catalog) []Obstacle {
 		if placement.HasPowerNodeSpacing(o.Building.ItemID) {
 			anchor.plannedPowerItem = o.Building.ItemID
 		}
-		obstacles = append(obstacles, anchor)
+		add(anchor)
 		if o.Second != o.First {
-			obstacles = append(obstacles, Obstacle{Position: o.Second, Radius: radius})
+			add(Obstacle{Position: o.Second, Radius: radius})
 		}
 	}
-	return obstacles
 }
 
 // standaloneSite 找出常规独立塔候选，供可更换位置的辅助设施使用。
@@ -233,42 +295,123 @@ func (req *Request) standaloneSite(obstacles []Obstacle, catalog *placement.Cata
 	return req.stationGridSite(context.Background(), obstacles, catalog, false)
 }
 
-// dedicatedRelaySite 职责：为重排后的专用中继筛选靠近实际供货带口的地块；使用：可复用货槽仍不足时；
-// 边界：目标准则只排真实塔位，所有货种的配送与供电仍按新图复核。
-func (a *fleetDispatch) dedicatedRelaySite(ctx context.Context, obstacles []Obstacle, catalog *placement.Catalog, item int) (Position, bool) {
+// relaySite 记录供货端预计超出的机位数和按货量加权的航程。
+type relaySite struct {
+	position Position
+	cost     float64
+	overflow float64
+}
+
+// rankedRelaySites 优先让所有供货塔都能派出足够的无人机，再按总航程择近。
+// 使用：同一轮配船中供货带口不变，连续补塔只计算一次。边界：实际多货共享机位仍在配船后复核。
+func (a *fleetDispatch) rankedRelaySites(ctx context.Context, item int) []relaySite {
+	if sites, ok := a.relaySites[item]; ok {
+		return sites
+	}
 	peers := a.relaySources[item]
 	if len(peers) == 0 {
-		return Position{}, false
+		return nil
 	}
-	index := newObstacleIndex(obstacles)
-	tower := Object{Building: blueprint.Building{ItemID: 2104, ModelIndex: 50}}
-	radius := groundRadius(catalog, tower.Building)
+	// 专用中继可能从任一供货塔取到整槽货。只按平均距离选址，会把远端满带塔推到机位上限之外。
+	// 同一批货面对多个中继仅按最远一程记一次，已有其它货种的负载另计。
+	reserved := make([]float64, len(peers))
+	var pickup []droneDelivery
+	if a.pickupFirst && a.droneCargo > 0 && a.droneSpeed > 0 {
+		pickup = make([]droneDelivery, 0, len(peers))
+	}
+	for i, peer := range peers {
+		tower := a.req.Objects[peer.tower].Building.Index
+		for feed, load := range a.droneLoads {
+			if feed.building == tower && feed.item != item {
+				reserved[i] += load
+			}
+		}
+	}
 	latStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
-	best := math.Inf(1)
-	var result Position
-	for row := -225; row <= 225 && ctx.Err() == nil; row += 5 {
+	var sites []relaySite
+	for row := -225; row <= 225; row += 5 {
+		if ctx.Err() != nil {
+			return nil
+		}
 		lat := float64(float32(row) * float32(latStep))
 		lonStep, _ := geometry.PasteLongitudeStep32(geometry.Radians(lat), geometry.Vanilla200)
 		width := int(math.Round(2 * math.Pi / float64(lonStep)))
 		for col := 0; col < width; col += 5 {
 			p := Position{Latitude: lat, Longitude: float64(col) * float64(lonStep)}
-			var cost float64
-			for _, peer := range peers {
-				if peer.rate > 0 {
-					cost += min(peer.rate, a.rates[item]) * ilsDroneArc(p, a.req.Objects[peer.tower].First)
+			if pickup != nil {
+				// 保留原进口后，新增中继要自行从各供货口取料。按最远端先占满的上界比价，
+				// 不假定同货各中继按远程船时分摊矿机满带流量。
+				load := dispatchLoadAt(a.req, p, -1, peers, a.rates[item], a.droneCargo, a.droneSpeed, pickup)
+				if load < math.Inf(1) {
+					sites = append(sites, relaySite{position: p, cost: load})
 				}
-			}
-			if cost >= best {
 				continue
 			}
-			tower.First, tower.Second = p, p
-			pt, err := world(p)
-			if err == nil && !index.conflicts(pt, radius) && !index.stationConflict(pt, 2104) && !a.req.terrainConflict([]Object{tower}, catalog) {
-				best, result = cost, p
+			var cost, overflow float64
+			for i, peer := range peers {
+				if peer.rate > 0 {
+					flow := min(peer.rate, a.rates[item])
+					arc := ilsDroneArc(p, a.req.Objects[peer.tower].First)
+					cost += flow * arc
+					if a.droneCargo > 0 && a.droneSpeed > 0 {
+						required := reserved[i] + flow/a.droneCargo*droneTripMinutes(arc, a.droneSpeed)
+						overflow = max(overflow, math.Ceil(required)+1-100)
+					}
+				}
+			}
+			if cost < math.Inf(1) {
+				sites = append(sites, relaySite{p, cost, overflow})
 			}
 		}
 	}
-	return result, !math.IsInf(best, 1)
+	// 等价候选保持原来的纬行、经列顺序，无需稳定排序反复搬动整张选址表。
+	slices.SortFunc(sites, func(x, y relaySite) int {
+		if order := cmp.Compare(x.overflow, y.overflow); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(x.cost, y.cost); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(x.position.Latitude, y.position.Latitude); order != 0 {
+			return order
+		}
+		return cmp.Compare(x.position.Longitude, y.position.Longitude)
+	})
+	if a.relaySites == nil {
+		a.relaySites = make(map[int][]relaySite)
+	}
+	a.relaySites[item] = sites
+	return sites
+}
+
+// dedicatedRelaySite 职责：选择最近可建的专用中继。使用：同一轮配船只追加新塔，已冲突的位置无需重查。
+// 边界：候选仅在本次配船内共享，每次仍按当前占地、塔距和地形实查，最终机位与电耗由成图复核。
+func (a *fleetDispatch) dedicatedRelaySite(ctx context.Context, obstacles []Obstacle, catalog *placement.Catalog, item int) (Position, bool) {
+	return a.indexedRelaySite(ctx, newObstacleIndex(obstacles), catalog, item)
+}
+
+// indexedRelaySite 保留本货物的航程排序。只读取本轮占用，命中后由补塔调用方登记。
+func (a *fleetDispatch) indexedRelaySite(ctx context.Context, index obstacleIndex, catalog *placement.Catalog, item int) (Position, bool) {
+	sites := a.rankedRelaySites(ctx, item)
+	if len(sites) == 0 || ctx.Err() != nil {
+		return Position{}, false
+	}
+	tower := Object{Building: blueprint.Building{ItemID: 2104, ModelIndex: 50}}
+	radius := groundRadius(catalog, tower.Building)
+	for i, site := range sites {
+		if ctx.Err() != nil {
+			return Position{}, false
+		}
+		p := site.position
+		tower.First, tower.Second = p, p
+		pt, err := world(p)
+		if err == nil && !index.conflicts(pt, radius) && !index.stationConflict(pt, 2104) && !a.req.terrainConflict([]Object{tower}, catalog) {
+			a.relaySites[item] = sites[i+1:]
+			return p, true
+		}
+	}
+	a.relaySites[item] = nil
+	return Position{}, false
 }
 
 // stationGridSite 在指定交付时补查全部非极点整格；塔位仍须满足陆面、原有设施、矿点和塔间距要求。
@@ -319,9 +462,39 @@ func (req *Request) stationGridSite(ctx context.Context, obstacles []Obstacle, c
 	return Position{}, false
 }
 
-// stationGridSearch 职责：在选区中持续搜索独立塔位；使用：同一调用内逐次放塔；边界：返回的每个位点自动登记为新障碍，外部占地须保持不变。
-func (req *Request) stationGridSearch(obstacles []Obstacle, catalog *placement.Catalog, allRows bool) func(context.Context) (Position, bool) {
-	index := newObstacleIndex(obstacles)
+// stationSites 职责：同轮专用中继与普通选址共享一个占位索引。使用：只追加独立星际塔的循环。
+// 边界：成功即占位。移塔、删塔、回退和新一轮配船都必须重建，不得跨调用保留。
+type stationSites struct {
+	index obstacleIndex
+	next  func(context.Context) (Position, bool)
+}
+
+// take 优先检查当前货物的中继位置，普通候选只向前搜索。已失败的格点不会因追加新塔变得可用。
+func (s *stationSites) take(ctx context.Context, req *Request, catalog *placement.Catalog, relay *fleetDispatch, item int) (Position, bool) {
+	if ctx.Err() != nil {
+		return Position{}, false
+	}
+	if s.next == nil {
+		s.index = req.siteOccupancy(catalog)
+		s.next = req.stationGridSearchFrom(&s.index, catalog, true)
+	}
+	if relay != nil {
+		if p, ok := relay.indexedRelaySite(ctx, s.index, catalog, item); ok {
+			s.index.add(Obstacle{Position: p, Radius: groundRadius(catalog, blueprint.Building{ItemID: 2104, ModelIndex: 50}), stationItem: 2104, plannedStation: true})
+			return p, true
+		}
+	}
+	return s.next(ctx)
+}
+
+// stationGridSearch 为同一轮独立塔位创建私有索引和游标。返回的每个位点自动登记为新障碍。
+func (req *Request) stationGridSearch(catalog *placement.Catalog, allRows bool) func(context.Context) (Position, bool) {
+	index := req.siteOccupancy(catalog)
+	return req.stationGridSearchFrom(&index, catalog, allRows)
+}
+
+// stationGridSearchFrom 在给定索引内连续选址，专用中继追加的障碍也必须在后续选址中生效。
+func (req *Request) stationGridSearchFrom(index *obstacleIndex, catalog *placement.Catalog, allRows bool) func(context.Context) (Position, bool) {
 	tower := Object{Building: blueprint.Building{ItemID: 2104, ModelIndex: 50}}
 	towerRadius := groundRadius(catalog, tower.Building)
 	latitudeStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
@@ -372,8 +545,22 @@ func (req *Request) stationGridSearch(obstacles []Obstacle, catalog *placement.C
 	}
 }
 
-// appendReceiving 职责：为进口交付和本地余料补足连通库存；使用：跨星进口或玩家外供的直通物料；边界：纯收货不请求本地物料，混合仓储只连接已有真实供给槽。
+// receivingCopies 职责：给每种独立来源单独预留可达仓位；使用：本地余料、手供与进口分仓。
+// 边界：直通交付至少保留一槽；只吸收按速率分仓时的浮点尾差，整船在途另行核算。
+func receivingCopies(items float64, active bool, capacity int) int {
+	if !active {
+		return 0
+	}
+	return max(1, int(math.Ceil((items-1e-8)/float64(capacity))))
+}
+
+// appendReceiving 职责：分别配置本地溢出、玩家外供和星际进口可达的实际库容。使用：采矿和制造已登记实接量后。
+// 边界：只分摊尚未结清的进口与外供，已在本地产线扣账的库存不能抵扣直通仓的份额。
+// 逻辑流：1. 按来源和对端扣减已验流量 => 2. 核对剩余供需 => 3. 分来源建仓 => 4. 整单登记一次。
 func appendReceiving(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, catalog *placement.Catalog) error {
+	if req.receivingImports == nil {
+		req.receivingImports = make(map[int]float64)
+	}
 	var stations []blueprint.Building
 	for _, object := range req.Objects {
 		if object.Building.ItemID == 2103 || object.Building.ItemID == 2104 || object.Building.ItemID == 2316 {
@@ -395,9 +582,8 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 		}
 		handled[first.ItemID] = true
 		var incoming, demand []industryplan.Port
-		var remoteModes []int
-		var inboundRate, demandRate float64
-		storage, local := 0, 0
+		var inboundRate, demandRate, directRate, manualRate float64
+		var incomingStock, localStock float64
 		warehouseOnly := input.Plan.PackStorage && usableSlots > 1 && first.ItemID != 1210 && localModes[first.ItemID] == 0
 		for _, wanted := range input.Plan.Ports {
 			if wanted.ItemID != first.ItemID {
@@ -420,38 +606,66 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 			case "import", "external":
 				inboundRate += left
 				incoming = append(incoming, wanted)
-				remote := 0
 				if wanted.Kind == "import" {
-					remote = 2
-				}
-				if !slices.Contains(remoteModes, remote) {
-					remoteModes = append(remoteModes, remote)
+					directRate += left
+				} else {
+					manualRate += left
 				}
 			case "storage", "delivery":
 				demandRate += left
 				demand = append(demand, wanted)
-				storage += max(0, storageLeft)
-				// 已有本地余料与进口共用新增库存，必须让真实供给塔能用无人机送入。
-				if wanted.Kind == "storage" && wanted.RatePerMinute-left > 1e-8 && localModes[wanted.ItemID]&1 != 0 {
-					local = 2
+				if wanted.StorageItems > 0 {
+					// 本地实接量已经占用原库存。剩余速率分摊整段缓冲，只有本地溢出才另建本需仓。
+					stock := float64(wanted.StorageItems) * (left / wanted.RatePerMinute)
+					if localModes[wanted.ItemID]&1 != 0 {
+						localStock += req.mixedStockOverflow(wanted.ItemID, max(0, float64(storageLeft)-stock))
+					} else {
+						// 旧直通仓已承接部分进口时，余下库容仍由同类来源承接，不能新增本地请求。
+						stock = max(stock, float64(storageLeft))
+					}
+					incomingStock += stock
 				}
 			}
 		}
-		if len(demand) == 0 || math.Abs(inboundRate-demandRate) > 1e-8 {
+		if len(demand) == 0 || !(inboundRate > 0) || math.Abs(inboundRate-demandRate) > 1e-8 {
 			continue
 		}
 		capacity, _ := transport.StationItemCapacity(2104)
-		copies := max(len(remoteModes), 1+max(0, storage-1)/capacity)
-		if warehouseOnly && storage > 0 && local == 0 && len(remoteModes) == 1 && remoteModes[0] == 2 {
-			packed = append(packed, warehouseReceipt{item: first.ItemID, slots: copies, ports: append(incoming, demand...)})
+		manualCopies := receivingCopies(incomingStock*(manualRate/inboundRate), manualRate > 0, capacity)
+		remoteCopies := receivingCopies(incomingStock*(directRate/inboundRate), directRate > 0, capacity)
+		localCopies := receivingCopies(localStock, localStock > 1e-8, capacity)
+		// 混合用途时，制造已消耗的进口不能再次分给独立交付槽。独立分支按其进口份额准备完整在途容量。
+		var perDirect float64
+		for _, cargo := range input.Plan.Inbound {
+			if cargo.ItemID != first.ItemID || directRate <= 0 || directRate+1e-8 >= cargo.RatePerMinute {
+				continue
+			}
+			perSlot := transport.SlotBatches(capacity, cargo.Cargo)
+			if perSlot == 0 || cargo.Batches <= 0 {
+				return &Error{PlanetID: req.PlanetID, Item: first.ItemID, Code: "PLANET_FLEET_ROUTE", Message: "独立交付仓不能预留整船进口"}
+			}
+			needed := max(1, int(math.Ceil(float64(cargo.Batches)*(directRate/cargo.RatePerMinute)/float64(perSlot))))
+			remoteCopies = max(remoteCopies, needed)
+			add := input.Options.ArrivalWarehouses[first.ItemID]
+			if add < 0 || add > math.MaxInt-remoteCopies || input.Options.MiningStationLimit > 0 && remoteCopies+add > input.Options.MiningStationLimit {
+				return &Error{PlanetID: req.PlanetID, Item: first.ItemID, Code: "PLANET_FLEET_SITE", Message: "追加直通仓超过可用塔位上限"}
+			}
+			remoteCopies += add
+			perDirect = directRate / float64(remoteCopies)
+			warehouseOnly = false
+			break
+		}
+		if warehouseOnly && incomingStock > 0 && localCopies == 0 && manualCopies == 0 && remoteCopies > 0 {
+			packed = append(packed, warehouseReceipt{item: first.ItemID, slots: remoteCopies, ports: append(incoming, demand...), imported: directRate})
 			continue
 		}
+		copies := manualCopies + remoteCopies + localCopies
 		for i := 0; i < copies; i++ {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if nextSite == nil {
-				nextSite = req.stationGridSearch(append(extendOccupancy(*req, catalog), req.minerals...), catalog, true)
+				nextSite = req.stationGridSearch(catalog, true)
 			}
 			p, ok := nextSite(ctx)
 			if !ok {
@@ -459,13 +673,27 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 					return err
 				}
 				cause := &Error{PlanetID: input.Plan.PlanetID, Item: first.ItemID, Code: "PLANET_PORT_SITE", Message: fmt.Sprintf("可施工纬度的整格中未找到同时满足陆面、占用与塔距的星际收货塔位置，还需 %d 座", copies-i)}
-				if storage > 0 {
+				if incomingStock > 0 || localStock > 0 {
 					return &industryplan.StorageSiteError{ItemID: first.ItemID, MissingStations: copies - i, Err: cause}
 				}
 				return cause
 			}
-			remote := remoteModes[min(i, len(remoteModes)-1)]
+			local, remote := 0, 0
+			if i >= manualCopies+remoteCopies {
+				local = 2
+			} else if i >= manualCopies {
+				remote = 2
+			}
+			if remote == 2 && perDirect > 0 {
+				if req.directImports == nil {
+					req.directImports = map[fleetFeed]float64{}
+				}
+				req.directImports[fleetFeed{int32(len(req.Objects)), first.ItemID}] = perDirect
+			}
 			req.Objects = append(req.Objects, stationObject(nextObjectIndex(req.Objects), p, first.ItemID, local, remote, input.Options.Setting.RequestStationWarpers))
+		}
+		if directRate > 0 {
+			req.receivingImports[first.ItemID] = directRate
 		}
 		for _, port := range append(incoming, demand...) {
 			addActualPort(actual, port)
@@ -473,13 +701,18 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 	}
 	if len(packed) > 0 {
 		if nextSite == nil {
-			nextSite = req.stationGridSearch(append(extendOccupancy(*req, catalog), req.minerals...), catalog, true)
+			nextSite = req.stationGridSearch(catalog, true)
 		}
 		if err := appendPackedReceiving(ctx, req, input, actual, nextSite, packed, slots, usableSlots); err != nil {
 			return err
 		}
+		// 合并仓只有全部实装才登记。保留本次实际剩余量，不能从完整端口再次计入已使用的进口。
+		for _, receipt := range packed {
+			req.receivingImports[receipt.item] = receipt.imported
+		}
 	}
 	// 进口塔已经落位；本地补仓仍只查常用纬线，单独建立游标并逐塔登记。
+	firstStorage := len(req.Objects)
 	var nextStorageSite func(context.Context) (Position, bool)
 	for _, want := range input.Plan.Ports {
 		if want.Kind != "storage" || want.StorageItems <= 0 {
@@ -496,7 +729,7 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 					return err
 				}
 				if nextStorageSite == nil {
-					nextStorageSite = req.stationGridSearch(append(extendOccupancy(*req, catalog), req.minerals...), catalog, false)
+					nextStorageSite = req.stationGridSearch(catalog, false)
 				}
 				p, ok := nextStorageSite(ctx)
 				if !ok {
@@ -512,14 +745,18 @@ func appendReceiving(ctx context.Context, req *Request, input ProductionRequest,
 			break
 		}
 	}
+	if input.Options.NearbyFreight && len(req.Objects) > firstStorage {
+		return preferNearbyStorage(ctx, req, input, actual, catalog, firstStorage)
+	}
 	return nil
 }
 
 // warehouseReceipt 职责：保存已核对的纯进口余料收支；使用：同星新仓分槽；边界：无生产、发货、供电或人工交付用途。
 type warehouseReceipt struct {
-	item  int                 // 独立物品及远程需求身份。
-	slots int                 // 该物品必须占用的不同塔数。
-	ports []industryplan.Port // 各对端进口和本星仓储的原始合同。
+	item     int                 // 独立物品及远程需求身份。
+	slots    int                 // 该物品必须占用的不同塔数。
+	ports    []industryplan.Port // 各对端进口和本星仓储的原始合同。
+	imported float64             // 已扣除实接工序的本次直通进口量。
 }
 
 // appendPackedReceiving 职责：将纯进口余料分槽至实际独立塔；使用：自动单仓；

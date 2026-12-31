@@ -42,6 +42,10 @@ export function ListDatasets() {
   return window['go']['factory']['Service']['ListDatasets']();
 }
 
+export function PrepareBlueprintPreview(arg1) {
+  return window['go']['factory']['Service']['PrepareBlueprintPreview'](arg1);
+}
+
 export function ReadBlueprintChunk(arg1) {
   return window['go']['factory']['Service']['ReadBlueprintChunk'](arg1);
 }
@@ -52,6 +56,10 @@ export function ReadGenerationProgress(arg1, arg2) {
 
 export function ReadWorkflowEvents(arg1, arg2, arg3) {
   return window['go']['factory']['Service']['ReadWorkflowEvents'](arg1, arg2, arg3);
+}
+
+export function RenameBlueprint(arg1, arg2) {
+  return window['go']['factory']['Service']['RenameBlueprint'](arg1, arg2);
 }
 
 export function Solve(arg1) {

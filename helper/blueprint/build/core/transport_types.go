@@ -37,6 +37,8 @@ type BoundaryPort struct {
 	Kind string `json:"kind"`
 	// RatePerMinute 职责：记录该端口分配流量；使用：入口守恒；边界：总量严格匹配规范边。
 	RatePerMinute float64 `json:"ratePerMinute"`
+	// RatedPerMinute 保留制造端口限流前的额定速率，仅供逐塔充电复核，不能计为实际交付。
+	RatedPerMinute float64 `json:"-"`
 	// BuildingIndex 职责：定位可继续连接的端带；使用：预览与诊断；边界：最终编号后回填。
 	BuildingIndex int `json:"buildingIndex"`
 	// AreaIndex 职责：标识最终建筑所在蓝图区域；使用：结合本地坐标定位端点；边界：不是行星世界区域编号。

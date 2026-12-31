@@ -16,8 +16,17 @@ type beltTopology struct {
 	item                 int16
 }
 
+// PlanetThroughBeltContact 只记录整星终检命中的连续带和建筑在记录切片中的位置。
+// Input 使用按带出口顺序反填后的实接上游，不能用原记录的输入编号代替。
+type PlanetThroughBeltContact struct {
+	Belt, Building, Input, Output int
+	Found                         bool
+}
+
 // PlanetBeltConflict 只供一个制造模块的串行试摆使用。Rechecked 表示本次在新锚点查实了同一对冲突。
 type PlanetBeltConflict struct {
+	// Contact 非空时仅收集一次整星碰撞，不复制全图连接或用于离锚复查。
+	Contact                       *PlanetThroughBeltContact
 	topology                      []beltTopology
 	belt, building, input, output int
 	effectiveInput                int32
@@ -31,6 +40,12 @@ func WithPlanetBeltConflict(ctx context.Context, witness *PlanetBeltConflict) co
 }
 
 func (w *PlanetBeltConflict) remember(original []blueprint.Building, belt, building, input, output int, effectiveInput int32, through bool) {
+	if w.Contact != nil {
+		if through && original[building].RecipeID > 0 {
+			*w.Contact = PlanetThroughBeltContact{Belt: belt, Building: building, Input: input, Output: output, Found: true}
+		}
+		return
+	}
 	switch original[building].ItemID {
 	case 2020, 2030, 2313, 2201:
 		// 分流器、监测器和喷涂机的豁免依赖落点。电杆还能在另一处静态撞对的修复中移位。

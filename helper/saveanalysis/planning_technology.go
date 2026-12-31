@@ -15,6 +15,15 @@ type PlanningTechnology struct {
 	CruiseSpeed     float64 `json:"cruiseSpeed"`
 	WarpSpeed       float64 `json:"warpSpeed"`
 	WarpUnlocked    bool    `json:"warpUnlocked"`
+	labLevel        int     // 施工时采用存档实际层数，不改变前端科技配置协议。
+}
+
+// LabStackLimit 返回存档允许的研究站总层数。没有历史段时保留布局默认值，异常历史值不用于超高堆叠。
+func (t *PlanningTechnology) LabStackLimit() int {
+	if t == nil {
+		return 0
+	}
+	return min(15, max(1, t.labLevel))
 }
 
 // PlanningTechnology 返回独立副本；手工构造且没有历史段的快照返回 nil。
@@ -42,6 +51,8 @@ func (r *reader) readPlanningTechnology() {
 	t.ShipCargo = int(r.number(4, true))
 	r.skip(16) // 配送器速度、运量和配送角度。
 	t.MiningCostRate, t.MiningSpeed = float64(scalar()), float64(scalar())
+	r.skip(4) // storageLevel
+	t.labLevel = int(r.number(4, true))
 	r.technology = t
 	r.skip(170 - (r.offset - start))
 	r.darkFog.dropScale = scalar()

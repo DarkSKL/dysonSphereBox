@@ -127,7 +127,19 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 			return nil, err
 		}
 		capacityFill := b.denseCapacityFill && b.denseSpatial && req.Mode == 1 && req.Density == densityDense && b.policy != nil && b.policy.mode == 1
-		counts, err := layoutLineCountsWithStrategy(p, r, b.setting, dataset.ByID[p.MachineID].Speed, req.Density, capacityFill)
+		speed := dataset.ByID[p.MachineID].Speed
+		var counts []int
+		var err error
+		if req.CompactMachineRows && b.denseSpatial && b.denseMaxSpan > 0 && b.policy != nil && b.policy.density == densityStandard {
+			// 先合并同一工序的带速与几何上限，再分配流量。禁止在接带后拼接不同合同。
+			columns, columnErr := singleRowColumns(p, b.setting, b.denseMaxSpan)
+			if columnErr != nil {
+				return nil, columnErr
+			}
+			counts, err = lineCountsWithStrategy(p, r, b.setting, speed, false, columns)
+		} else {
+			counts, err = layoutLineCountsWithStrategy(p, r, b.setting, speed, req.Density, capacityFill)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -236,6 +248,12 @@ func (b *builder) planTransportRows(ctx context.Context, req Request, dataset *q
 				return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("机器行 %d 产物 %d 独立输出 %.3f/min，超过单带容量 %.3f/min", row.owner, item, rate, capacity)}
 			}
 		}
+	}
+	if ordinal, _ := ctx.Value(stationPairKey{}).(int); ordinal > 0 && req.Mode == 4 && req.CompactMachineRows && b.directBoundaryUnits != nil {
+		if err := b.planStationPair(rows, ordinal-1); err != nil {
+			return nil, err
+		}
+		return rows, nil
 	}
 	if err := b.planDenseMaterialNetworks(ctx, rows); err != nil {
 		return nil, err

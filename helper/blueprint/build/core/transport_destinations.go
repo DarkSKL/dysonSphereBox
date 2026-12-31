@@ -4,7 +4,6 @@ package build
 // 使用：普通邻格及密铺完整接驳选择；边界：显式计入调用方提供的真实后缀，不改变端口权限或固定展开预算。
 
 import (
-	"container/heap"
 	"context"
 	"math"
 )
@@ -17,7 +16,11 @@ type transportDestinationQueue struct{ transportPathQueue }
 
 // Less 职责：按代价估计、长度下界、已行代价和插入顺序排序；使用：稳定堆比较；边界：排序本身不证明最优性，代价界由搜索器核验。
 func (q transportDestinationQueue) Less(i, j int) bool {
-	a, b := q.transportPathQueue[i], q.transportPathQueue[j]
+	return destinationBefore(q.transportPathQueue[i], q.transportPathQueue[j])
+}
+
+// destinationBefore 保留原多终点优先级。节点入队次序在重开时不变。
+func destinationBefore(a, b *transportPathNode) bool {
 	if a.score != b.score {
 		return a.score < b.score
 	}
@@ -28,6 +31,84 @@ func (q transportDestinationQueue) Less(i, j int) bool {
 		return a.distance > b.distance
 	}
 	return a.order < b.order
+}
+
+// rise 将上行路径中的父节点各下移一次，最后写入新节点及其位置。
+func (q transportDestinationQueue) rise(i int, node *transportPathNode) {
+	items := q.transportPathQueue
+	for i > 0 {
+		parent := (i - 1) / 2
+		above := items[parent]
+		if !destinationBefore(node, above) {
+			break
+		}
+		items[i], above.index = above, i
+		i = parent
+	}
+	items[i], node.index = node, i
+}
+
+// fix 在代价或长度变化后恢复堆序。浮点代价相同时也要复查长度和已行距离。
+func (q transportDestinationQueue) fix(i int) {
+	items := q.transportPathQueue
+	node := items[i]
+	if i > 0 && destinationBefore(node, items[(i-1)/2]) {
+		q.rise(i, node)
+		return
+	}
+	for i < len(items)/2 {
+		child := i*2 + 1
+		if right := child + 1; right < len(items) && destinationBefore(items[right], items[child]) {
+			child = right
+		}
+		next := items[child]
+		if !destinationBefore(next, node) {
+			break
+		}
+		items[i], next.index = next, i
+		i = child
+	}
+	items[i], node.index = node, i
+}
+
+// pushDestination 收入新节点或重新开放的旧节点，使用调用方原有的堆空间。
+func (q *transportDestinationQueue) pushDestination(node *transportPathNode) {
+	index := len(q.transportPathQueue)
+	q.transportPathQueue = append(q.transportPathQueue, nil)
+	q.rise(index, node)
+}
+
+// popDestination 取出原堆顶，解除空槽的引用，关闭状态仍由寻路器维护。
+func (q *transportDestinationQueue) popDestination() *transportPathNode {
+	items := q.transportPathQueue
+	node := items[0]
+	last := len(items) - 1
+	items[0] = items[last]
+	items[last] = nil
+	q.transportPathQueue = items[:last]
+	if last > 0 {
+		q.fix(0)
+	}
+	node.index = -1
+	return node
+}
+
+// relaxDestination 更新可改进的路径。关闭节点可能已被其它分支引用，
+// 重新入队时保留其原有父链与长度，只有新一代节点进入查询索引。
+func (q *transportDestinationQueue) relaxDestination(arena *transportNodeArena, seen *transportSearchIndex, old, parent *transportPathNode, distance float64, length int, weight float64) {
+	reopened := old.closed
+	if reopened {
+		old = arena.add(*old)
+		old.closed = false
+		seen.set(old.point, old)
+	}
+	old.parent, old.distance, old.length = parent, distance, length
+	old.score, old.lengthEstimate = distance+weight*old.heuristicCost, length+old.heuristicLength
+	if reopened {
+		q.pushDestination(old)
+	} else {
+		q.fix(old.index)
+	}
 }
 
 // transportDestination 职责：把整数接驳点与其真实后缀代价绑定；使用：完整端口及合流路线比较；边界：length只计接驳点之后的节点，reused只允许在目标处复用已有带。
@@ -119,11 +200,11 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		return index, exists
 	}
 	// 去重后的目标及获选后缀在本次搜索内固定；按原目标顺序预取，避免每个节点重复哈希同一组浮点坐标。
-	goalSuffixes := make([]transportDestination, len(goals))
+	goalSuffixes := make([]transportGoalBound, len(goals))
 	for i, goal := range goals {
-		goalSuffixes[i] = candidates[goalSet[goal]]
+		suffix := &candidates[goalSet[goal]]
+		goalSuffixes[i] = transportGoalBound{point: suffix.point, cost: suffix.cost, length: suffix.length}
 	}
-	heuristicGoals := transportHeuristicGoals(goalSuffixes)
 	allowed := func(v vector) bool {
 		if !inside(v) {
 			return false
@@ -137,34 +218,13 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 	env.prepareTransportHeuristic(ctx, goals[0])
 	// 相邻目标共用势场；预取目标势能，避免每个三维节点重复查询五次目标。
 	field := env.corridorPotential
-	goalPotentials := make([]float64, len(goals))
-	goalHasPotential := make([]bool, len(goals))
-	if field != nil && field.version == env.version {
-		for _, i := range heuristicGoals {
-			goal := goals[i]
-			goalPotentials[i], goalHasPotential[i] = field.distanceAt(goal)
-		}
-	} else {
+	if field != nil && field.version != env.version {
 		field = nil
 	}
+	bounds := transportGoalBounds(goalSuffixes, field)
+	penalizeHeight := env.densePorts != nil && !env.densePorts.strictBelts
 	heuristic := func(point vector) (float64, int) {
-		cost, length := math.Inf(1), math.MaxInt
-		potential, hasPotential := 0., false
-		if field != nil {
-			potential, hasPotential = field.distanceAt(point)
-		}
-		for _, i := range heuristicGoals {
-			suffix := &goalSuffixes[i]
-			goal := suffix.point
-			horizontal := math.Abs(point.x-goal.x) + math.Abs(point.y-goal.y)
-			vertical := math.Abs(point.z - goal.z)
-			length = min(length, int(math.Ceil(horizontal+vertical))+suffix.length)
-			if hasPotential && goalHasPotential[i] {
-				horizontal = max(horizontal, math.Abs(potential-goalPotentials[i]))
-			}
-			cost = min(cost, horizontal+env.transportElevationLowerBound(point, goal)+suffix.cost)
-		}
-		return cost, length
+		return transportGoalEstimate(point, bounds, field, penalizeHeight)
 	}
 	cost, length := heuristic(start)
 	arena := &env.searchArena
@@ -186,7 +246,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		if best != nil && (queue.transportPathQueue[0].score > bestCost || queue.transportPathQueue[0].score == bestCost && queue.transportPathQueue[0].lengthEstimate >= bestLength) {
 			break
 		}
-		current := heap.Pop(queue).(*transportPathNode)
+		current := queue.popDestination()
 		current.closed = true
 		steps++
 		if selected, exists := goalAt(current.point); exists {
@@ -219,14 +279,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 				continue
 			}
 			if old != nil {
-				old.parent, old.distance, old.length = current, distance, length
-				old.score, old.lengthEstimate = distance+weight*old.heuristicCost, length+old.heuristicLength
-				if old.closed {
-					old.closed = false
-					heap.Push(queue, old)
-				} else {
-					heap.Fix(queue, old.index)
-				}
+				queue.relaxDestination(arena, seen, old, current, distance, length, weight)
 				continue
 			}
 			distance = current.distance + env.transportStepCost(current.point, point)
@@ -234,7 +287,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 			serial++
 			node := arena.add(transportPathNode{point: point, parent: current, distance: distance, score: distance + weight*remainingCost, order: serial, length: length, lengthEstimate: length + remainingLength, heuristicCost: remainingCost, heuristicLength: remainingLength})
 			seen.set(point, node)
-			heap.Push(queue, node)
+			queue.pushDestination(node)
 		}
 	}
 	if ctx.Err() != nil || best == nil {

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -84,7 +85,26 @@ func (r *reader) read(values ...interface{}) {
 	}
 }
 
-// content 职责：读取双长度 UTF-8 内容；使用：最新记录；边界：校验声明长度并拒绝错帧。
+// contentUnits 职责：计算游戏中 String.Length 的 UTF-16 代码单元数。使用：建筑文本读写。边界：调用方先校验 UTF-8，补充平面字符占两个单元。
+func contentUnits(s string) int32 {
+	var units int32
+	for _, ch := range s {
+		units += int32(utf16.RuneLen(ch))
+	}
+	return units
+}
+
+// ReadBuildingContent 职责：复用工厂的建筑文本读取规则。使用：蓝图库详情按返回字节数推进。边界：仅适用于 -102 及更新记录，失败不消耗输入。
+func ReadBuildingContent(data []byte) (string, int, error) {
+	r := reader{data: data}
+	content := r.content()
+	if r.err != nil {
+		return "", 0, r.err
+	}
+	return content, r.pos, nil
+}
+
+// content 职责：读取 UTF-16 单元数和带 7 位长度前缀的 UTF-8 文本。使用：新版建筑记录。边界：空文本只有四字节零值，非空按字节前缀定位下一条记录。
 func (r *reader) content() string {
 	var declared int32
 	r.read(&declared)
@@ -108,15 +128,25 @@ func (r *reader) content() string {
 		}
 		n |= uint32(b&127) << shift
 		if b&128 == 0 {
-			if n != uint32(declared) {
-				r.err = fail("BP_E_RECORD", "content 两个字节长度不一致")
+			if n == 0 || n > maxPayloadBytes {
+				r.err = fail("BP_E_RECORD", "content 字节长度无效")
 				return ""
 			}
 			data := r.take(int(n))
+			if r.err != nil {
+				return ""
+			}
 			if !utf8.Valid(data) {
 				r.err = fail("BP_E_RECORD", "content 不是合法 UTF-8")
+				return ""
 			}
-			return string(data)
+			content := string(data)
+			// 早期盒子在第一段也写了 UTF-8 字节数，仅兼容这两种可核对的长度。
+			if uint32(declared) != n && declared != contentUnits(content) {
+				r.err = fail("BP_E_RECORD", "content 声明长度与文本不一致")
+				return ""
+			}
+			return content
 		}
 	}
 	r.err = fail("BP_E_RECORD", "content 前缀未结束")
@@ -200,16 +230,25 @@ func decodeBinary(data []byte) (Document, error) {
 		return d, fail("BP_E_TRUNCATED", "建筑数量超出负载或安全上限")
 	}
 	d.Buildings = make([]Building, 0, int(count))
-	seen := map[int32]bool{}
+	// 连续前缀 [0,prefix) 已由顺序证明唯一。仅对首个乱序编号及其后的记录建表。
+	var prefix int32
+	var seen map[int32]struct{}
 	for i := uint32(0); i < count; i++ {
 		b := r.building()
 		if r.err != nil {
 			return d, fmt.Errorf("建筑 %d: %w", i, r.err)
 		}
-		if seen[b.Index] {
-			return d, fail("BP_E_RECORD", "建筑记录 index 重复")
+		if seen == nil && b.Index == prefix {
+			prefix++
+		} else {
+			if seen == nil {
+				seen = make(map[int32]struct{})
+			}
+			if _, ok := seen[b.Index]; ok || b.Index >= 0 && b.Index < prefix {
+				return d, fail("BP_E_RECORD", "建筑记录 index 重复")
+			}
+			seen[b.Index] = struct{}{}
 		}
-		seen[b.Index] = true
 		if err := validateBuilding(b); err != nil {
 			return d, err
 		}

@@ -41,7 +41,7 @@ func layoutLineCountsWithStrategy(p quant.Production, recipe quant.Recipe, setti
 		setting.WorkbenchMaxCount = min(10000, setting.WorkbenchMaxCount*2)
 		setting.ChemicalMaxCount = min(10000, setting.ChemicalMaxCount*2)
 	}
-	return lineCountsWithStrategy(p, recipe, setting, speed, capacityFill && density == densityDense)
+	return lineCountsWithStrategy(p, recipe, setting, speed, capacityFill && density == densityDense, 0)
 }
 
 // completeDensePair 职责：增加相向机器排与连续 U 形输入，共用已存在的独立产物带；使用：首排机器臂创建之后；边界：旋转机器与臂后按真实坐标重绑带引用，最后由完整终检验证。

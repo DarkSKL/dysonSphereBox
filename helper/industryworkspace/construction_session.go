@@ -143,17 +143,54 @@ type constructionLimits struct {
 	MaxBuildings, MaxFoundation int
 }
 
+// dispatchEnergy 职责：补齐 FleetCargo 不向前端传递的派船字段。使用：施工签名和元数据回放。边界：与原货物顺序一一对应。
+type dispatchEnergy struct {
+	WarperRate   float64 // 逐货曲速补给。
+	TripMJ       float64 // 单次派船最大扣电。
+	Frequency    float64 // 每单位船时的发船频率。
+	DirectRate   float64 // 按实际航向分组时已核实的直供出带量。
+	FlowVesselMW float64 // 逐货种受船时与货量共同约束的功率上界，零沿用最大单位船时功率。
+}
+
+// dispatchEvidence 职责：统一提取内部船运参数。使用：施工签名与逐塔回执。边界：不按槽位船时二次缩放。
+func dispatchEvidence(row industryplan.FleetCargo) dispatchEnergy {
+	return dispatchEnergy{WarperRate: row.WarperRatePerMinute, TripMJ: row.MaxTripEnergyMJ, Frequency: row.TripsPerShipSecond, FlowVesselMW: row.FlowVesselMW, DirectRate: row.DirectRatePerMinute}
+}
+
 // siteConstructionKey 职责：区分同一存档的实物合同和施工策略；使用：查询或保存逐星回执。
-// 边界：JSON 不输出的共塔、块编号与试摆控制仍参与键，避免同货量却不同施工的合同串用。
+// 边界：共塔、块编号与适用的试摆控制仍参与键，避免同货量却不同施工的合同串用。
 func siteConstructionKey(ctx context.Context, selection Selection, input planet.ProductionRequest, limits constructionLimits) (constructionKey, bool) {
 	if selection.SnapshotID == "" || input.Resources.SHA256 != selection.SnapshotID || input.Resources.Tick != selection.Tick {
 		return constructionKey{}, false
 	}
 	plan := input.Plan
+	if len(plan.Mines) > 0 && len(plan.Plan.Productions) == 0 {
+		// 无制造行时不选制造纬区或模板。可迁星与单星标记仍参与采集后的供电预审。
+		plan.CenterRegionsOnly, plan.DeferFactoryFallback, plan.RetryFactoryTemplates = false, false, false
+	}
+	// 内部轨道证据和逐目的星去程不出现在公开的 JSON，必须单独纳入实物复用键。
+	type routeProof struct {
+		Row                    industryplan.Route
+		Lower, Upper, Outbound float64
+	}
+	proof := make([]routeProof, len(plan.OrbitRoutes))
+	for i, r := range plan.OrbitRoutes {
+		proof[i] = routeProof{r, r.OrbitMinMeters, r.OrbitMaxMeters, r.OutboundSeconds}
+	}
+	dispatch := make([]dispatchEnergy, len(plan.OutboundFleet))
+	for i, row := range plan.OutboundFleet {
+		dispatch[i] = dispatchEvidence(row)
+	}
 	data, err := json.Marshal(struct {
 		Snapshot                                     string
 		Tick                                         int64
 		Plan                                         industryplan.PlanetPlan
+		Inbound                                      []industryplan.InboundCargo
+		Orbit                                        []routeProof
+		WarpDisabled                                 bool
+		MaterialQuote                                bool
+		DirectChargeMW                               float64
+		Dispatch                                     []dispatchEnergy
 		Options                                      planet.ProductionOptions
 		BlockIDs                                     []string
 		CanRelocate, SinglePlanet, CenterRegionsOnly bool
@@ -164,6 +201,9 @@ func siteConstructionKey(ctx context.Context, selection Selection, input planet.
 		Workers                                      int
 	}{
 		Snapshot: selection.SnapshotID, Tick: selection.Tick, Plan: plan, Options: input.Options, BlockIDs: plan.BlockIDs,
+		Inbound: plan.Inbound, WarpDisabled: plan.WarpDisabled, Dispatch: dispatch,
+		Orbit:         proof,
+		MaterialQuote: plan.MaterialQuote(), DirectChargeMW: plan.DirectChargeMW,
 		CanRelocate: plan.CanRelocate, SinglePlanet: plan.SinglePlanet, CenterRegionsOnly: plan.CenterRegionsOnly,
 		PackStorage:          plan.PackStorage,
 		DeferFactoryFallback: plan.DeferFactoryFallback, RetryFactoryTemplates: plan.RetryFactoryTemplates,
@@ -181,8 +221,18 @@ type constructionMetadata struct {
 	Parts  []ConstructionPart
 	// LocalFreight 和 FuelFeedMW 保存补电报价的内部实测凭证，不能通过对外的 Actual JSON 冻结。
 	// 保留 nil 与已核验零配送的区别，命中时重新绑定给逐星回执。
-	LocalFreight []quant.ItemRate
-	FuelFeedMW   float64
+	IntakeTransfers []planet.IntakeTransfer // 分图重新定位中转塔与末端、核对派机时仍需这些坐标。
+	LocalFreight    []quant.ItemRate
+	FuelFeedMW      float64
+	// 实物在途容量、直接接带上限和逐塔翘曲器均为跨候选重签的内部证据。
+	InboundCapacity       map[int]int
+	InboundSinks          []industryplan.InboundSink
+	Dispatch              []dispatchEnergy
+	Charging              []industryplan.StationCharge // 实装参数与船机补能依据。
+	StartupReserveMW      float64                      // 启动时其他设备待机和燃料供给预留。
+	PlanetaryChargeJoules int64                        // 行星站同步充电的每帧焦耳。
+	WarperFeed            *industryplan.FleetStation
+	SailingShares         map[int32]map[int]map[int64]float64
 }
 
 // load 优先读取本订单，再读取其他成功订单的回执；要求矿区凭证时，不计仅有蓝图的条目。
@@ -202,8 +252,31 @@ func (task *ConstructionTask) load(ctx context.Context, key constructionKey, req
 	if p := metadata.Layout.Actual.Power; p != nil && p.RequiredMW > p.PowerMW+p.ExternalGridMW+1e-6 {
 		return verifiedConstruction{}, false
 	}
+	metadata.Layout.IntakeTransfers = metadata.IntakeTransfers
 	metadata.Layout.Actual.LocalFreight = metadata.LocalFreight
 	metadata.Layout.Actual.FuelFeedMW = metadata.FuelFeedMW
+	metadata.Layout.Actual.InboundCapacity = metadata.InboundCapacity
+	metadata.Layout.Actual.InboundSinks = metadata.InboundSinks
+	metadata.Layout.Actual.WarperFeed = metadata.WarperFeed
+	metadata.Layout.Actual.SailingShares = metadata.SailingShares
+	metadata.Layout.Actual.Charging = metadata.Charging
+	metadata.Layout.Actual.StartupReserveMW = metadata.StartupReserveMW
+	metadata.Layout.Actual.PlanetaryChargeJoules = metadata.PlanetaryChargeJoules
+	dispatch := metadata.Dispatch
+	for _, station := range metadata.Layout.Actual.Fleet {
+		for i := range station.Cargo {
+			if len(dispatch) == 0 {
+				return verifiedConstruction{}, false
+			}
+			c := &station.Cargo[i]
+			c.WarperRatePerMinute, c.MaxTripEnergyMJ, c.TripsPerShipSecond = dispatch[0].WarperRate, dispatch[0].TripMJ, dispatch[0].Frequency
+			c.FlowVesselMW, c.DirectRatePerMinute = dispatch[0].FlowVesselMW, dispatch[0].DirectRate
+			dispatch = dispatch[1:]
+		}
+	}
+	if len(dispatch) > 0 {
+		return verifiedConstruction{}, false
+	}
 	for i, code := range entry.codes {
 		metadata.Parts[i].Code = code
 	}
@@ -225,8 +298,17 @@ func (task *ConstructionTask) remember(ctx context.Context, key constructionKey,
 		return
 	}
 	entry := constructionEntry{key: key, codes: make([]string, len(parts))}
-	metadata := constructionMetadata{Layout: built, Parts: make([]ConstructionPart, len(parts)),
-		LocalFreight: built.Actual.LocalFreight, FuelFeedMW: built.Actual.FuelFeedMW}
+	metadata := constructionMetadata{Layout: built, IntakeTransfers: built.IntakeTransfers, Parts: make([]ConstructionPart, len(parts)),
+		Charging: built.Actual.Charging, StartupReserveMW: built.Actual.StartupReserveMW,
+		PlanetaryChargeJoules: built.Actual.PlanetaryChargeJoules,
+		InboundCapacity:       built.Actual.InboundCapacity, InboundSinks: built.Actual.InboundSinks, WarperFeed: built.Actual.WarperFeed,
+		SailingShares: built.Actual.SailingShares,
+		LocalFreight:  built.Actual.LocalFreight, FuelFeedMW: built.Actual.FuelFeedMW}
+	for _, station := range built.Actual.Fleet {
+		for _, row := range station.Cargo {
+			metadata.Dispatch = append(metadata.Dispatch, dispatchEvidence(row))
+		}
+	}
 	metadata.Layout.Blueprint = ""
 	for i, part := range parts {
 		if part.Code == "" {

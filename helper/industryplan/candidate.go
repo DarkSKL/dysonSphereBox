@@ -136,7 +136,7 @@ func (c *candidate) transfer(from, to *location, item int, desired float64) floa
 		to.add(Port{ItemID: item, Kind: "external", RatePerMinute: desired, PeerPlanetID: from.planet.ID})
 		return desired
 	}
-	seconds, warped, energyMJ, err := c.profile.VesselDispatch(d, from.planet.dispatchRadius(), to.planet.dispatchRadius())
+	seconds, outbound, warped, energyMJ, err := c.profile.VesselDispatchTimes(d, from.planet.dispatchRadius(), to.planet.dispatchRadius())
 	if c.remoteRules != nil {
 		if _, banned := c.remoteRules(from.planet.ID, to.planet.ID, int64(item)); banned {
 			c.bannedRoute = fmt.Sprintf("存档禁止物品 %d 在星球 %d 与 %d 间运输", item, from.planet.ID, to.planet.ID)
@@ -147,6 +147,21 @@ func (c *candidate) transfer(from, to *location, item int, desired float64) floa
 		c.missing = true
 		return 0
 	}
+	// 分工报价阶段不改变搜索顺序。直接施工按同一快照的曲速类别和整轨道负荷计算。
+	var minTrip, maxTrip float64
+	if (c.ctx == nil || !isMaterialQuote(c.ctx)) && (from.planet.Orbit != nil || to.planet.Orbit != nil) {
+		raw := Route{FromPlanetID: from.planet.ID, ToPlanetID: to.planet.ID, ItemID: item, Distance: d, RatePerMinute: desired}
+		if warped {
+			raw.WarperRatePerMinute = 2 * desired / c.profile.Cargo
+		}
+		quote, err := RepriceOrbitRoute(c.profile, from.planet, to.planet, raw)
+		if err != nil {
+			c.bannedRoute = err.Error()
+			return 0
+		}
+		minTrip, maxTrip = quote.OrbitMinMeters, quote.OrbitMaxMeters
+		d, seconds, outbound, energyMJ = quote.Distance, quote.RoundTripSeconds, quote.OutboundSeconds, quote.VesselEnergyMJ
+	}
 	perVessel := c.profile.Cargo * 60 / seconds
 	if limit := c.req.Logistics.MaxStationsPerPlanet; limit > 0 {
 		fleetLimit := float64(limit) * float64(c.req.Logistics.VesselsPerStation)
@@ -156,6 +171,8 @@ func (c *candidate) transfer(from, to *location, item int, desired float64) floa
 		return 0
 	}
 	route := Route{FromPlanetID: from.planet.ID, ToPlanetID: to.planet.ID, ItemID: item, RatePerMinute: desired, Distance: d, RoundTripSeconds: seconds, VesselLoad: desired / perVessel, Interstellar: from.planet.StarID != to.planet.StarID}
+	route.OutboundSeconds = outbound
+	route.OrbitMinMeters, route.OrbitMaxMeters = minTrip, maxTrip
 	route.VesselEnergyMJ = energyMJ
 	route.VesselPowerMW = energyMJ * desired / c.profile.Cargo / 60
 	from.plan.OutboundVesselMW += route.VesselPowerMW
@@ -457,7 +474,7 @@ func (c *candidate) allocateSurplus(item int) {
 		}
 		if left := rate - sent; left > quant.FlowTolerance(rate, rate) {
 			if !distribute || !from.planet.Buildable {
-				c.failure = fmt.Sprintf("星球 %d 的余料（物品 %d）还有 %.6g 件/分钟无法入库，仓储地点为星球 %d", id, item, left, to.planet.ID)
+				c.failure = fmt.Sprintf("星球 %d 的余料（物品 %d）还有 %g 件/分钟无法入库，仓储地点为星球 %d", id, item, left, to.planet.ID)
 				if c.bannedRoute != "" {
 					c.result.Warnings = append(c.result.Warnings, c.bannedRoute)
 				}

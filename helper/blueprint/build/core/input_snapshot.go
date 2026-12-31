@@ -50,6 +50,8 @@ func cloneInputRequest(request Request) (Request, error) {
 	clone.shape, clone.search = request.shape, request.search
 	clone.FirstVerifiedLayout = request.FirstVerifiedLayout
 	clone.SettleVerifiedLayout = request.SettleVerifiedLayout
+	clone.CompactMachineRows = request.CompactMachineRows
+	clone.AllowStationPair = request.AllowStationPair
 	clone.warperStock = request.warperStock
 	if request.SurfaceLayout != nil {
 		clone.SurfaceLayout.polarRoot = request.SurfaceLayout.polarRoot

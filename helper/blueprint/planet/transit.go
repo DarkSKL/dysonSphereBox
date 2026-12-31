@@ -16,6 +16,7 @@ import (
 // appendTransit 职责：为未覆盖且收支相等的物料建立无人机中转和净交付塔；使用：能源回执完成后、船队补塔及接电之前；边界：交付不参与星际发货，中转不替代未完成的生产消耗或仓储容量。
 func appendTransit(ctx context.Context, req *Request, input ProductionRequest, actual *industryplan.PlanetActual, catalog *placement.Catalog) error {
 	handled := map[int]bool{}
+	var nextSite func(context.Context) (Position, bool)
 	for _, first := range input.Plan.Ports {
 		if first.Kind != "import" && first.Kind != "external" || handled[first.ItemID] {
 			continue
@@ -82,8 +83,14 @@ func appendTransit(ctx context.Context, req *Request, input ProductionRequest, a
 			if err := search.Checkpoint(ctx); err != nil {
 				return err
 			}
-			position, ok := req.standaloneSite(append(extendOccupancy(*req, catalog), req.minerals...), catalog)
+			if nextSite == nil {
+				nextSite = req.stationGridSearch(catalog, false)
+			}
+			position, ok := nextSite(ctx)
 			if !ok {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				return &Error{PlanetID: req.PlanetID, Item: first.ItemID, Code: "PLANET_TRANSIT_SITE", Message: fmt.Sprintf("物品 %d 缺少满足间距的中转塔落点", first.ItemID)}
 			}
 			station := stationObject(nextObjectIndex(req.Objects), position, first.ItemID, role[0], role[1], false)

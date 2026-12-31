@@ -61,6 +61,14 @@ summary{cursor:pointer;color:var(--accent);padding:8px 0}pre{overflow-wrap:anywh
 <span><b>□</b>已有建筑</span><span id="readout"></span>
 </div>
 <div id="detail" aria-live="polite"></div>
+{{if .HasRoutes}}<div class="tools">
+<button id="pair-csv" type="button">下载站对清单 CSV</button>
+<button id="route-csv" type="button">下载逐塔航线 CSV</button>
+<button id="arrival-csv" type="button">下载首批到货 CSV</button>
+<button id="staging-csv" type="button">下载启运备货 CSV</button>
+{{if .HasTransfers}}<button id="local-csv" type="button">下载本地中转 CSV</button>{{end}}
+{{if .HasFeeds}}<button id="feed-csv" type="button">下载翘曲器补给 CSV</button>{{end}}
+</div>{{end}}
 {{if .Text}}<details><summary>完整施工说明与配船清单</summary><pre style="white-space:pre-wrap;font:1rem/1.6 system-ui,sans-serif">{{.Text}}</pre></details>{{end}}
 </main>
 <script>
@@ -69,6 +77,28 @@ summary{cursor:pointer;color:var(--accent);padding:8px 0}pre{overflow-wrap:anywh
 // 模板按脚本上下文转义数据，玩家的星名只写入文本节点。
 const sites={{.Sites}}, names={{.Names}}, columns={{.Columns}}
 const $=id=>document.getElementById(id), canvas=$('map'), ctx=canvas.getContext('2d')
+// 只取说明末尾由程序写入的表，避免把玩家自定义名称解释为 HTML 或电子表格内容。
+function enableTableDownload(id,name){
+  const button=$(id)
+  if(!button)return
+  button.onclick=()=>{
+    const text=document.querySelector('details pre').textContent
+    const marker='\n【'+name+'】\n', start=text.lastIndexOf(marker), end=text.lastIndexOf('\n【'+name+' 结束】')
+    if(start<0||end<=start+marker.length)return
+    const csv=text.slice(start+marker.length,end+1).replace(/\n/g,'\r\n')
+    const link=document.createElement('a')
+    link.href=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))
+    link.download=name
+    link.click()
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+  }
+}
+enableTableDownload('pair-csv','站对清单.csv')
+enableTableDownload('route-csv','逐塔航线.csv')
+enableTableDownload('arrival-csv','首批到货.csv')
+enableTableDownload('staging-csv','启运备货.csv')
+enableTableDownload('local-csv','本地中转.csv')
+enableTableDownload('feed-csv','翘曲器补给.csv')
 const rad=Math.PI/180, step=360/columns[0], wrap=x=>((x+180)%360+360)%360-180
 const item=id=>names[id]||'物品 '+id
 function dms(deg,pos,neg){
@@ -127,14 +157,14 @@ function listMiners(){
   $('nearest').disabled=!entries.length
   $('nearest').onclick=entries.length?()=>focusMap(entries[0].i,true):null
   option($('miner'),entries.length?'采集设施 · '+entries.length+' 台':'没有对应采集设施',-1)
-  for(const {m,i,label} of entries)option($('miner'),'#'+m.buildingIndex+' '+item(m.itemId)+' · '+label+(m.reserveStorage?' · 独立仓储':'')+' · '+(m.positionText||coords(m.longitude,m.latitude)),i)
+  for(const {m,i,label} of entries)option($('miner'),'#'+m.buildingIndex+' '+item(m.itemId)+' · '+label+' · '+(m.positionText||coords(m.longitude,m.latitude)),i)
 }
 function focusMap(i,close){
   selected=i; $('miner').value=String(i); local=close; zoom=1
   const m=miners[i], center=m||s.guide; cx=center.longitude; cy=local?center.latitude:0
   $('detail').replaceChildren()
   const title=document.createElement('strong')
-  title.textContent=m?'#'+m.buildingIndex+' '+item(m.facilityId)+' · '+item(m.itemId)+(m.reserveStorage?' · 本星独立仓储 '+m.reserveStorage+' 件':'')+'　':'对位提示　'
+  title.textContent=m?'#'+m.buildingIndex+' '+item(m.facilityId)+' · '+item(m.itemId)+'　':'对位提示　'
   const ids=m?.veinIds||[]
   const relative=m?fromTarget(cx,m.latitude):null
   const caption=m?(relative.dist<1?'就在施工点':'在施工点'+relative.label)+' · '+(m.positionText||coords(cx,m.latitude))+'（'+exact(cx,m.latitude)+'） · '+(ids.length?'覆盖 '+ids.length+' 处矿点，编号 '+ids.join('、'):'无地表矿点记录')+'。此处是设施中心，粘贴请回到施工点。':

@@ -25,10 +25,13 @@ var localFleetBudget = regexp.MustCompile(`按实际距离需预留 (\d+) 架，
 
 // PlayerIssue 职责：映射已知故障类别；使用：同一错误的 UI 出口；边界：未知内部错误要求查看日志，不伪造原因。
 func PlayerIssue(message string) Issue {
+	message = playerDiagnosticQuantities(message)
 	if _, cause, ok := strings.Cut(message, "Q_E_RECIPE_LOCKED: "); ok {
 		return Issue{cause, "解锁该配方后重新读取存档，或调整配方和外部供料后重新规划"}
 	}
 	switch {
+	case strings.Contains(message, "逐塔航线核验失败"):
+		return Issue{"有航线未能在实际物流塔之间配平", "检查存档的禁运规则和可用塔位，重新规划后再导出"}
 	case strings.Contains(message, "POWER_GRID"):
 		return Issue{"部分设施之间没有找到可用的供电连接", "可换一颗建设星球，或指定更集中的电源后重新规划"}
 	case strings.Contains(message, "GEOTHERMAL"):

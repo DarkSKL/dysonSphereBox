@@ -1,7 +1,7 @@
 package planet
 
 // 职责：实装缺电时复用同一批已落位的制造、收发与采集；使用：全量扩采已完成后。
-// 边界：必须完全通过原末段复核，其他故障或必需布局缺电仍交给原搜索。
+// 边界：只保留完整通过末段复核的布局。没有已验前缀时，其他故障仍交给原搜索。
 
 import (
 	"context"
@@ -38,7 +38,11 @@ func finishClusterPower(ctx context.Context, input ProductionRequest, prefix Req
 		result.Warnings = slices.Clone(actual.Warnings)
 		return finishProduction(ctx, input, request, result, request.mineCoverage, extra, catalog, stage)
 	}
-	total := len(mining) - baseMines
+	return verifiedMiningPrefix(ctx, len(mining)-baseMines, finish)
+}
+
+// verifiedMiningPrefix 在全量欠电后缩短可选扩采序列。更长前缀的退件不应丢掉已通过施工核验的短前缀。
+func verifiedMiningPrefix(ctx context.Context, total int, finish func(int) (ProductionResult, error)) (ProductionResult, error) {
 	result, originalErr := finish(total)
 	var power *industryplan.PowerLoadError
 	if originalErr == nil || ctx.Err() != nil || !errors.As(originalErr, &power) {
@@ -60,7 +64,7 @@ func finishClusterPower(ctx context.Context, input ProductionRequest, prefix Req
 			best, low = next, mid
 			continue
 		}
-		if !errors.As(err, &power) {
+		if low == 0 && !errors.As(err, &power) {
 			return ProductionResult{}, originalErr
 		}
 		high, limitCause = mid, err
@@ -75,16 +79,8 @@ func finishClusterPower(ctx context.Context, input ProductionRequest, prefix Req
 			return ProductionResult{}, originalErr
 		}
 	}
-	best.Actual.Warnings = append(best.Actual.Warnings, input.miningLimitNotice(low, limitCause))
+	best.Actual.Warnings = append(best.Actual.Warnings, optionalMiningLimitNotice(low, limitCause))
 	return best, nil
-}
-
-// miningLimitNotice 全星开发还可能接入油井与液泵，按实装采集设施计数。
-func (input ProductionRequest) miningLimitNotice(extra int, limit error) string {
-	if input.Options.DevelopResources != nil {
-		return fmt.Sprintf("本星另接入 %d 台采集设施。其余矿路未通过供电、物流或施工核验，未纳入施工清单。", extra)
-	}
-	return optionalMiningLimitNotice(extra, limit)
 }
 
 // optionalMiningLimitNotice 只描述已验工区以外的扩采限制，不把被淘汰候选的供电故障归到成品。
@@ -96,9 +92,12 @@ func optionalMiningLimitNotice(extra int, limit error) string {
 		placement.Code == "PLANET_POWER_SITE" || placement.Code == "PLANET_POWER_GRID") ||
 		errors.As(limit, &geometry) && (geometry.Code == "GEN_E_POWER_COVERAGE" || geometry.Code == "GEN_E_POWER_NETWORK") {
 		if extra == 0 {
-			return "已核验本单施工。额外矿机未通过供电核验，未纳入施工清单。"
+			return "已核验本单施工。同矿堆扩采未通过供电核验，已保留原有矿机布局。"
 		}
-		return fmt.Sprintf("已核验新建工区，另接入 %d 台固体矿机。更多矿机未通过供电核验，未纳入施工清单。", extra)
+		return fmt.Sprintf("已在产线使用的矿堆增设 %d 台固体矿机。更多矿机未通过供电核验，未纳入施工清单。", extra)
 	}
-	return fmt.Sprintf("已在原订单之外接入 %d 台固体矿机。继续扩采时遇到限制：%v", extra, limit)
+	if extra == 0 {
+		return fmt.Sprintf("已保留原有矿机布局。同矿堆扩采受限：%v", limit)
+	}
+	return fmt.Sprintf("已在产线使用的矿堆增设 %d 台固体矿机。继续扩采时遇到限制：%v", extra, limit)
 }

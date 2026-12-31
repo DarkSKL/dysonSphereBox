@@ -92,12 +92,30 @@ type siteCheckStats struct {
 	elapsed  time.Duration
 	// lastSuccess 是最近一次完成整星实摆的工时，不累计命中缓存或失败候选的时间。
 	lastSuccess time.Duration
+	// lastFleetFailure 只记录完整实摆确认机位超限的单次工时，用于安排后续分流工地的并行复核。
+	lastFleetFailure time.Duration
+	// interruptedFleet 只标记因同批另一笔退件而中止的首验工地。收到本星完整回执后清除。
+	interruptedFleet bool
+	// hadMeasuredShortfall 仅用于换档时选取供电首批，不跨合同复用负荷值。
+	hadMeasuredShortfall bool
+	// powerStops 仅计连续因别处欠电而中止的试排，不能用作本星负荷或运力证据。
+	powerStops int
+	// sourceStop 仅供下一批复核识别同时被矿源退件打断的工地，不保存中止时的负荷值。
+	sourceStop *SourcePlacementError
+	// unplacedFactory 记录最近一次实摆的制造落位失败。下一次完成的实摆覆盖它，中止不改变记录。
+	unplacedFactory bool
+	// fleetAfterRebuild 仅标记未曾通过的厂区从落位失败转为实装机位退件的这一轮。
+	fleetAfterRebuild bool
 	// powerFailures 职责：保留最近两份矿源星实装缺电回执；使用：同一任务内交替修复；边界：每次按完整施工输入匹配。
-	powerFailures [2]sitePowerFailure
+	powerFailures [2]siteLayoutFailure
+	// deferredFleet 仅供有完整后备的首轮调整分工，不能让后备跳过原图的其它矿路和制造形状。
+	deferredFleet [4]*siteLayoutFailure
+	// fleetBlock 保存上轮实测超额且能对应到制造块的单货峰值，只为本星推荐拆分尺寸。
+	fleetBlock *fleetBlockHint
 }
 
-// sitePowerFailure 职责：绑定实装缺电与实际传入的合同；使用：逐星重复核验；边界：不能作为成功回执发布。
-type sitePowerFailure struct {
+// siteLayoutFailure 职责：绑定实装退件与实际传入的合同；使用：逐星重复核验；边界：不能作为成功回执发布。
+type siteLayoutFailure struct {
 	input PlanetPlan
 	err   error
 }

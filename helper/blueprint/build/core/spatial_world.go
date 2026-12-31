@@ -50,9 +50,71 @@ func (cells worldSpatialRange) each(visit func([3]int) bool) bool {
 	return true
 }
 
+// worldSpatialBuckets 职责：按插入顺序保存每个空间桶的实体编号。
+// 使用：点、跨桶实体和装箱轮廓共享整数键。边界：坐标超出可打包范围时必须保留完整三元组。
+type worldSpatialBuckets struct {
+	cells map[uint64][]int
+	far   map[[3]int][]int
+}
+
+// addCell 只向一个已换算的桶追加编号，不修改索引的查询范围与跨桶标记。
+func (index *worldSpatialBuckets) addCell(cell [3]int, id int) {
+	if key, ok := worldPointKey(cell[0], cell[1], cell[2]); ok {
+		if index.cells == nil {
+			index.cells = make(map[uint64][]int)
+		}
+		index.cells[key] = append(index.cells[key], id)
+	} else {
+		if index.far == nil {
+			index.far = make(map[[3]int][]int)
+		}
+		index.far[cell] = append(index.far[cell], id)
+	}
+}
+
+// at 查询未必裁剪过的单桶，越界键不能和正常桶共用截断后的坐标。
+func (index *worldSpatialBuckets) at(cell [3]int) []int {
+	if key, ok := worldPointKey(cell[0], cell[1], cell[2]); ok {
+		return index.cells[key]
+	}
+	return index.far[cell]
+}
+
+// visitClipped 只访问已经裁剪到索引范围的桶，沿用 x、y、z 顺序。
+// 仅跨桶实体传入本代去重标记，单点和单桶逐条处理。
+func (index *worldSpatialBuckets) visitClipped(cells worldSpatialRange, marks *collisionQueryMarks, visit func(int) bool) bool {
+	// 无宽坐标时裁剪范围也可打包，Z 键可直接递增。
+	within := index.far == nil
+	for x := cells.low[0]; x <= cells.high[0]; x++ {
+		column := (uint64(x) + worldPointBias) << 42
+		for y := cells.low[1]; y <= cells.high[1]; y++ {
+			key := column | (uint64(y)+worldPointBias)<<21 | (uint64(cells.low[2]) + worldPointBias)
+			for z := cells.low[2]; z <= cells.high[2]; z, key = z+1, key+1 {
+				var ids []int
+				if within {
+					ids = index.cells[key]
+				} else if k, ok := worldPointKey(x, y, z); ok {
+					ids = index.cells[k]
+				} else {
+					ids = index.far[[3]int{x, y, z}]
+				}
+				for _, id := range ids {
+					if marks != nil && marks.seen(id) {
+						continue
+					}
+					if visit(id) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 // worldSpatialIndex 职责：保存对象编号的桶及可复用查询去重缓存；使用：调用内增量追加，零值可用；边界：编号非负且同一对象仅登记一次，实例不能并发或重入查询，几何变更须重建。
 type worldSpatialIndex struct {
-	cells map[[3]int][]int
+	worldSpatialBuckets
 	query collisionQueryMarks
 	// extent 只裁去完全没有登记对象的桶，保留原查询中有可能命中的桶及其顺序。
 	extent worldSpatialRange
@@ -76,28 +138,21 @@ func (index *worldSpatialIndex) include(cells worldSpatialRange) {
 
 // add 职责：将对象编号追加到全部覆盖桶；使用：几何确认后；边界：不排序、不变换世界坐标、不保留几何副本。
 func (index *worldSpatialIndex) add(cells worldSpatialRange, id int) {
-	if index.cells == nil {
-		index.cells = make(map[[3]int][]int)
-	}
 	index.include(cells)
 	index.size = max(index.size, id+1)
 	index.spanning = index.spanning || cells.low != cells.high
 	cells.each(func(cell [3]int) bool {
-		index.cells[cell] = append(index.cells[cell], id)
+		index.addCell(cell, id)
 		return true
 	})
 }
 
 // addPoint 职责：只登记点所在桶；使用：塔距和供电增量建图；边界：桶大小由调用方传入世界单位，保留原记录编号。
 func (index *worldSpatialIndex) addPoint(point vector, cellSize float64, id int) {
-	if index.cells == nil {
-		index.cells = make(map[[3]int][]int)
-	}
 	cells := worldSpatialPoint(point, cellSize)
 	index.include(cells)
 	index.size = max(index.size, id+1)
-	cell := cells.low
-	index.cells[cell] = append(index.cells[cell], id)
+	index.addCell(cells.low, id)
 }
 
 // any 职责：按首次遇到的桶和插入顺序访问唯一编号；使用：调用方执行原窄相位，返回 true 提前终止；边界：不附加包围盒过滤，不缓存判定，跨桶对象复用现有序号标记。
@@ -114,38 +169,23 @@ func (index *worldSpatialIndex) any(cells worldSpatialRange, visit func(int) boo
 	}
 	if cells.low == cells.high {
 		// 登记时每个对象在同一桶只出现一次，单桶查询可以直接按插入顺序复核。
-		for _, id := range index.cells[cells.low] {
+		for _, id := range index.at(cells.low) {
 			if visit(id) {
 				return true
 			}
 		}
 		return false
 	}
-	if index.spanning {
-		index.query.begin(index.size)
+	if !index.spanning {
+		return index.visitClipped(cells, nil, visit)
 	}
-	// 热点查询直接读桶，避免为每个空桶调用闭包；顺序仍与each一致，仅对象命中时调用窄相位。
-	for x := cells.low[0]; x <= cells.high[0]; x++ {
-		for y := cells.low[1]; y <= cells.high[1]; y++ {
-			for z := cells.low[2]; z <= cells.high[2]; z++ {
-				for _, id := range index.cells[[3]int{x, y, z}] {
-					if index.spanning && index.query.seen(id) {
-						continue
-					}
-					if visit(id) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
+	index.query.begin(index.size)
+	return index.visitClipped(cells, &index.query, visit)
 }
 
 // worldPointSpatialIndex 用整数键加速只登记单点的宽相位。极大坐标仍以三元组记桶，查询保持原桶序。
 type worldPointSpatialIndex struct {
-	cells  map[uint64][]int
-	far    map[[3]int][]int
+	worldSpatialBuckets
 	extent worldSpatialRange
 }
 
@@ -168,17 +208,7 @@ func (index *worldPointSpatialIndex) addPoint(point vector, cellSize float64, id
 			index.extent.high[axis] = max(index.extent.high[axis], v)
 		}
 	}
-	if key, ok := worldPointKey(cell[0], cell[1], cell[2]); ok {
-		if index.cells == nil {
-			index.cells = make(map[uint64][]int)
-		}
-		index.cells[key] = append(index.cells[key], id)
-	} else {
-		if index.far == nil {
-			index.far = make(map[[3]int][]int)
-		}
-		index.far[cell] = append(index.far[cell], id)
-	}
+	index.addCell(cell, id)
 }
 
 // any 裁剪空桶范围，按 x/y/z 和桶内原插入顺序调用窄相位；回调命中即返回。
@@ -193,28 +223,5 @@ func (index *worldPointSpatialIndex) any(cells worldSpatialRange, visit func(int
 			return false
 		}
 	}
-	// 无宽坐标时裁剪范围也可打包，Z 键可直接递增。
-	within := index.far == nil
-	for x := cells.low[0]; x <= cells.high[0]; x++ {
-		column := (uint64(x) + worldPointBias) << 42
-		for y := cells.low[1]; y <= cells.high[1]; y++ {
-			key := column | (uint64(y)+worldPointBias)<<21 | (uint64(cells.low[2]) + worldPointBias)
-			for z := cells.low[2]; z <= cells.high[2]; z, key = z+1, key+1 {
-				var ids []int
-				if within {
-					ids = index.cells[key]
-				} else if k, ok := worldPointKey(x, y, z); ok {
-					ids = index.cells[k]
-				} else {
-					ids = index.far[[3]int{x, y, z}]
-				}
-				for _, id := range ids {
-					if visit(id) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
+	return index.visitClipped(cells, nil, visit)
 }

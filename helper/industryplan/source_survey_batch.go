@@ -10,13 +10,19 @@ import (
 
 type batchSourceSurveyKey struct{}
 
+// orderedSourceSurveyKey 标识按首个矿口缺额调节加工量的预检。额外工位只加快核验，不扩大缩量依据。
+type orderedSourceSurveyKey struct{}
+
 // withBatchSourceSurvey 职责：在高负荷订单中收齐同一候选的独立施工反馈，避免按星反复派工。
 // 使用：完成基础量化后启用。边界：大小矿机均按原设备实摆，未开启最大化或未到原有规模阈值时沿用普通派工。
 func withBatchSourceSurvey(ctx context.Context, req Request, machines int) context.Context {
-	if req.Mining.MaximizeOutput && machines >= 16384 {
-		return context.WithValue(ctx, batchSourceSurveyKey{}, true)
+	// 可选加工回退配方时可能跨过规模阈值，按本轮量化重新选择。普通主单保留调用方启用的批量勘查。
+	batch := req.Mining.MaximizeOutput && machines >= 16384
+	if req.byproductTrial == nil {
+		batch = batch || BatchSourceSurvey(ctx)
 	}
-	return ctx
+	ctx = context.WithValue(ctx, batchSourceSurveyKey{}, batch)
+	return context.WithValue(ctx, orderedSourceSurveyKey{}, !batch && req.byproductTrial != nil)
 }
 
 // BatchSourceSurvey 报告当前实际采集预检是否可收集多个不足矿种。使用：高负荷整线分工；边界：不改变实体核验。

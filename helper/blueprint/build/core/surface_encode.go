@@ -16,6 +16,8 @@ import (
 
 // surfaceEncoding 职责：保存整块平面蓝图的区域和候选锚点；使用：finish 的共同出口；边界：建筑仍按原顺序编号。
 type surfaceEncoding struct {
+	// placementConflict 只在临时工区逐个换锚时保留已查实的退件，不参与最终规则。
+	placementConflict *PlanetPlacementConflict
 	// positionSnapshot 职责：仅在同步只读规则区间复用世界端点；使用：减少重复映射；边界：记录或锚点变化前必须结束该区间。
 	positionSnapshot *surfacePositionSnapshot
 	// rootCoordinates 职责：使用游戏原生跨区捕获的主区域实体坐标；使用：极区及整厂原生多Area；边界：编码归属不等于实际纬圈占用，完整实体仍须在plan许可包络内逐项验证。

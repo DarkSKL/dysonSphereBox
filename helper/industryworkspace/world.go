@@ -14,8 +14,10 @@ import (
 func Describe(saveID string, snapshot *saveanalysis.Snapshot) (Selection, industryplan.World) {
 	world, resources := snapshot.World(), snapshot.PlanetResourceCatalog()
 	stars := make(map[int64]string, len(world.Stars))
+	centers := make(map[int64][3]float64, len(world.Stars))
 	for _, star := range world.Stars {
 		stars[star.StarID] = star.Name
+		centers[star.StarID] = [3]float64{star.Position.X, star.Position.Y, star.Position.Z}
 	}
 	summaries := make(map[int64]saveanalysis.PlanetResourceSummary, len(resources.Planets))
 	for _, summary := range resources.Planets {
@@ -62,6 +64,11 @@ func Describe(saveID string, snapshot *saveanalysis.Snapshot) (Selection, indust
 		}
 		if res.Gas {
 			p.Radius = 800
+		}
+		if center, exists := centers[body.StarID]; exists {
+			if primary, stellar, lunar, known := snapshot.PlanningOrbit(body.PlanetID); known {
+				p.Orbit = &industryplan.PlanetOrbit{StarCenter: center, PrimaryID: primary, Stellar: stellar, Lunar: lunar}
+			}
 		}
 		p.WindFactor, p.Lava = snapshot.PlanetEnergyEnvironment(body.PlanetID)
 		p.DrySurface = p.Buildable && snapshot.PlanetHasDrySurface(body.PlanetID)
@@ -182,6 +189,12 @@ func (r *Request) Validate() error {
 	case "", "save", "custom":
 	default:
 		return fmt.Errorf("请选择存档科技或模拟科技")
+	}
+	// 明确填写的模拟载量在创建任务前检查。存档模式和省略基础载量的请求需等科技套用后再折算。
+	if r.Options.TechnologyMode != "save" && r.Planning.Logistics.CargoPerVessel != 0 {
+		if err := r.Planning.NormalizeVesselCargo(); err != nil {
+			return err
+		}
 	}
 	if !quant.IsVanillaDatasetKey(r.Planning.Quant.Dataset) {
 		return fmt.Errorf("跨星球规划使用原版数据集")

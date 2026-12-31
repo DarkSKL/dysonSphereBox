@@ -1,4 +1,5 @@
 import type {quant} from '../../../../wailsjs/go/models'
+import {mergeRatesBy, sumRates} from '../../../utils/industry-quantities'
 
 // =============== 规范物料图展示 ===============
 // 说明：只把后端守恒流图映射为画板节点、端口和坐标，不再根据产线供需另行猜测连接。
@@ -107,16 +108,18 @@ export function buildFlowGraph(plan: Pick<quant.Result, 'flowGraph' | 'productio
     cycle: componentOf.get(edge.sourceNodeId) === componentOf.get(edge.targetNodeId) && cyclicComponents.has(componentOf.get(edge.sourceNodeId) ?? ''),
   }))
 
-  const ports = new Map<string, {inputs: Map<number, number>; outputs: Map<number, number>}>()
-  for (const node of graph.nodes) ports.set(node.id, {inputs: new Map(), outputs: new Map()})
+  const ports = new Map<string, {inputs: FlowLayoutEdge[]; outputs: FlowLayoutEdge[]}>()
+  for (const node of graph.nodes) ports.set(node.id, {inputs: [], outputs: []})
   // 上面的完整性检查保证所有边端点都有端口容器，断言不用于接受缺失节点。
   for (const edge of edges) {
     const inputs = ports.get(edge.target)!.inputs
     const outputs = ports.get(edge.source)!.outputs
-    inputs.set(edge.itemId, (inputs.get(edge.itemId) ?? 0) + edge.rate)
-    outputs.set(edge.itemId, (outputs.get(edge.itemId) ?? 0) + edge.rate)
+    inputs.push(edge)
+    outputs.push(edge)
   }
-  const toPorts = (rates: Map<number, number>, side: 'in' | 'out'): FlowPort[] => [...rates.entries()].sort(([a], [b]) => a - b).map(([itemId, rate]) => ({id: portId(side, itemId), itemId, name: itemName(itemId), rate}))
+  const toPorts = (rows: FlowLayoutEdge[], side: 'in' | 'out'): FlowPort[] =>
+    mergeRatesBy(rows, edge => edge.itemId).sort((a, b) => a.itemId - b.itemId)
+      .map(({itemId, name, rate}) => ({id: portId(side, itemId), itemId, name, rate}))
   const nodes: FlowLayoutNode[] = graph.nodes.map(node => {
     const production = node.kind === 'production' ? plan.productions[node.productionIndex] : undefined
     const nodePorts = ports.get(node.id)!
@@ -127,7 +130,7 @@ export function buildFlowGraph(plan: Pick<quant.Result, 'flowGraph' | 'productio
       kind,
       itemId: node.itemId,
       title: itemName(node.itemId),
-      expectedRate: production?.outputCount ?? (kind === 'source' ? outputs : inputs).reduce((sum, port) => sum + port.rate, 0),
+      expectedRate: production?.outputCount ?? sumRates((kind === 'source' ? outputs : inputs).map(port => port.rate)),
       inputs,
       outputs,
       productionIndex: production ? node.productionIndex : undefined,
@@ -162,13 +165,8 @@ export function groupProductionBlocks(flow: FlowLayout): FlowLayout {
   if (groups.size === flow.nodes.length) return flow
 
   const mergePorts = (group: FlowLayoutNode[], side: 'inputs' | 'outputs'): FlowPort[] => {
-    const totals = new Map<number, FlowPort>()
-    for (const node of group) for (const port of node.data[side]) {
-      const current = totals.get(port.itemId)
-      if (current) current.rate += port.rate
-      else totals.set(port.itemId, {...port})
-    }
-    return [...totals.values()].sort((a,b) => a.itemId - b.itemId)
+    return mergeRatesBy(group.flatMap(node => node.data[side]), port => port.itemId)
+      .sort((a,b) => a.itemId - b.itemId)
   }
   const nodes: FlowLayoutNode[] = []
   const levels = new Map<string, number>()
@@ -178,21 +176,18 @@ export function groupProductionBlocks(flow: FlowLayout): FlowLayout {
     if (group.length > 1 && data.production) {
       data = {...data, production: undefined, productionIndex: undefined, capacity: undefined,
         inputs: mergePorts(group, 'inputs'), outputs: mergePorts(group, 'outputs'),
-        expectedRate: group.reduce((sum, n) => sum + n.data.expectedRate, 0),
+        expectedRate: sumRates(group.map(n => n.data.expectedRate)),
         group: {blocks: group.length, machines: group.reduce((sum, n) => sum + n.data.production!.machineCount, 0), machineId: data.production.machineId}}
     }
     levels.set(id, first.position.x / COLUMN_GAP)
     nodes.push({id, data, position: {x: 0, y: 0}})
   }
-  const links = new Map<string, FlowLayoutEdge>()
-  for (const original of flow.edges) {
+  const links = flow.edges.map(original => {
     const source = alias.get(original.source)!, target = alias.get(original.target)!
     const id = `${source}>${target}:${original.itemId}:${Number(original.cycle)}`
-    const prior = links.get(id)
-    if (prior) prior.rate += original.rate
-    else links.set(id, {...original, id, source, target})
-  }
-  const edges = [...links.values()]
+    return {...original, id, source, target}
+  })
+  const edges = mergeRatesBy(links, link => link.id)
   layout(nodes, edges, levels, () => 72)
   return {nodes, edges, notice: flow.notice}
 }

@@ -111,11 +111,13 @@ func rotateModuleTemplate(ctx context.Context, source moduleTemplate, from strin
 		o.First, o.Building.Yaw = rotate(o.First, o.Building.Yaw)
 		o.Second, o.Building.Yaw2 = rotate(o.Second, o.Building.Yaw2)
 	}
-	rotated, err := Build(ctx, Request{Objects: objects, GameVersion: source.document.GameVersion})
+	// 旋转得到的只是选址模板，尚无整星单机毛流。与离锚重排一致，先核对占位和静态几何。
+	// 最终合并工区时按真实连接重测分拣器，跨度变化必须由生产清单证明运力足够。
+	rotated, err := buildPlanet(ctx, Request{Objects: objects, GameVersion: source.document.GameVersion}, false)
 	if err != nil {
 		return moduleTemplate{}
 	}
-	doc, err := blueprint.Decode(rotated.Blueprint, true)
+	doc, err := decodeModulePlacement(rotated.Blueprint)
 	if err != nil {
 		return moduleTemplate{}
 	}

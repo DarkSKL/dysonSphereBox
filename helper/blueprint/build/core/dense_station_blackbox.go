@@ -237,6 +237,9 @@ func finalizeDenseStationBlackbox(ctx context.Context, b *builder, records []blu
 		if output {
 			head = route.end
 		}
+		if source := b.stationPairMember(route); source != nil {
+			head = source.start
+		}
 		link := byHead[head]
 		if link == nil || route.boundary != link.tower || link.item != route.edge.ItemID || link.output != output {
 			return transportAllocationError(route.edge, route.rate, "黑盒对外份额缺少唯一且方向正确的真实塔口")

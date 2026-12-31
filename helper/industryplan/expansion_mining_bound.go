@@ -86,5 +86,5 @@ func fixedCoalShortfall(ctx context.Context, req *Request, base quant.Result, pr
 	gap := ResourceGap{ItemID: coalItemID, RequiredPerMinute: floor, AvailablePerMinute: proof.upper, ShortfallPerMinute: floor - proof.upper}
 	return Result{Plan: base, CenterPlanetID: req.CenterPlanetID, Preference: req.Preference, Logistics: req.Logistics,
 		Status: "infeasible", ResourceGaps: []ResourceGap{gap}, Warnings: []string{fmt.Sprintf(
-			"当前工艺至少需要 %.3f 煤/min，所选 %d 颗星球的新建矿区最多可接出 %.3f 煤/min，缺口至少约 %.3f 煤/min。", floor, len(proof.rates), proof.upper, gap.ShortfallPerMinute)}}, true
+			"当前工艺至少需要 %g 煤/min，所选 %d 颗星球的新建矿区最多可接出 %g 煤/min，缺口至少约 %g 煤/min。", floor, len(proof.rates), proof.upper, gap.ShortfallPerMinute)}}, true
 }

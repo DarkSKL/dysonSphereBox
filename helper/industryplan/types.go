@@ -22,6 +22,8 @@ type Request struct {
 	energySupply        []quant.ItemRate
 	// preferLowPhotonPower 只在外供光子超额时优先比较耗光子更少的自动电源。
 	preferLowPhotonPower bool
+	// conserveFuelRaw 仅在常规分工耗尽时标出与制造争用的直燃原料。固定电源仍按原合同执行。
+	conserveFuelRaw int
 	// 原炼油配方施工后备只运行一次，避免联产或裂解失败后再次选择同一配方。
 	keepOilRecipe bool
 	// 光栅石支路施工失败后，恢复仅用可燃冰联产的版本。
@@ -29,8 +31,9 @@ type Request struct {
 	// 只在本次能源迭代回收过量辅助生产后，优先继续使用已选中的可行自动电源。
 	settledAutoPower map[int64]int
 	// 仅当前候选在重复循环中记录自动燃料机组，对反复变化的星球尝试已出现过的较高台数。
-	cyclePlants     *fuelPlantCycle
-	cyclePlantFloor map[resourceSite]int
+	cyclePlants *fuelPlantCycle
+	// autoPlantFloor 保存当前报价的自动机组下限，来自本轮配平循环或同合同迁厂释放的同型设备。
+	autoPlantFloor map[resourceSite]int
 	// 仅给实际蓝图复核的单星试排或已确认总量不足的矿种开放共享上界。
 	probeSharedMining bool
 	sharedMiningItems map[int]bool
@@ -131,17 +134,18 @@ type World struct {
 
 // Planet 职责：描述候选星球；使用：分工和距离估算；边界：位置采用存档的游戏米。
 type Planet struct {
-	Radius         float64    `json:"radius,omitempty"`
-	ID             int64      `json:"id"`
-	StarID         int64      `json:"starId"`
-	Name           string     `json:"name"`
-	Position       [3]float64 `json:"position"`
-	Buildable      bool       `json:"buildable"`
-	HasFactory     bool       `json:"hasFactory"`
-	ResourcesKnown bool       `json:"resourcesKnown"`
-	Resources      []Resource `json:"resources"`
-	WindFactor     float64    `json:"windFactor"`
-	Lava           bool       `json:"lava"`
+	Orbit          *PlanetOrbit `json:"-"` // 快照的只读轨道范围，手工世界可留空。
+	Radius         float64      `json:"radius,omitempty"`
+	ID             int64        `json:"id"`
+	StarID         int64        `json:"starId"`
+	Name           string       `json:"name"`
+	Position       [3]float64   `json:"position"`
+	Buildable      bool         `json:"buildable"`
+	HasFactory     bool         `json:"hasFactory"`
+	ResourcesKnown bool         `json:"resourcesKnown"`
+	Resources      []Resource   `json:"resources"`
+	WindFactor     float64      `json:"windFactor"`
+	Lava           bool         `json:"lava"`
 	// DrySurface 仅在固态星主题确认没有液面时为真，用于制造溢出的选址顺序。
 	DrySurface bool `json:"-"`
 	// resourcesChecked 标出本快照尝试过的星球，精算后仍未知的来源保留为未知。
@@ -173,6 +177,8 @@ type Port struct {
 
 // Mine 职责：记录外部布置的矿产采集设施；使用：逐星球交付与复核；边界：记录速率依据与可知的耗尽时间。
 type Mine struct {
+	// minimumCoverageMinutes 只用于本地矿替代后的两端复验。取调拨前两星较短可采时长，零表示无此限制。
+	minimumCoverageMinutes float64
 	// ConnectedCapacityPerMinute 汇总启用矿区扩采后所有矿机的实际出带额定能力，计划消耗仍取 RatePerMinute。
 	ConnectedCapacityPerMinute float64 `json:"connectedCapacityPerMinute,omitempty"`
 
@@ -191,6 +197,16 @@ type Mine struct {
 
 // PlanetPlan 职责：传递一颗星球的可信制造切片和出入口；使用：逐星球蓝图；边界：可能只有采集或交付。
 type PlanetPlan struct {
+	// OrbitRoutes 只在正式施工时提供按轨道复算的出站明细。原始物料试排仍按快照优选。
+	OrbitRoutes []Route `json:"-"`
+	// materialQuote 表示正在选择工地，专用补给和在途分流尚未施工。不能作为最终图纸复用。
+	materialQuote bool
+	// DirectChargeMW 仅供报价核对纯带路直供的整轨道充电下限，正式配船由实装货槽重新计算。
+	DirectChargeMW float64 `json:"-"`
+	// Inbound 按物品累计各发货星去程的整船订单，供单星收货落位与重签使用。
+	Inbound []InboundCargo `json:"-"`
+	// WarpDisabled 标明派船规划未启用曲速，供塔参数与物理合同复核使用。
+	WarpDisabled bool `json:"-"`
 	// PackStorage 职责：允许大宗自动仓的纯进口余料使用独立槽共塔；使用：单星装配；边界：不变更货物角色或指定仓。
 	PackStorage bool `json:"-"`
 	// OutboundVesselMW 为本星按满载发船且不抵扣回程带货的平均派船用电。
@@ -201,6 +217,10 @@ type PlanetPlan struct {
 	FleetStationLimit int          `json:"fleetStationLimit,omitempty"`
 	// CanRelocate 是本次单星核验的搜索提示。另有已开工星球可承接时，可先反馈拥挤地带，完整纬区仍保留后备。
 	CanRelocate bool `json:"-"`
+	// NearbyExportRelays 仅为本轮报价优先就近安排直发后的剩余外销，不绑定实装货槽。
+	NearbyExportRelays bool `json:"-"`
+	// SplitFreightQuote 仅在报价中按最新进口需求试排收发分离，正式施工仍按完整轨道货单重新核验。
+	SplitFreightQuote bool `json:"-"`
 	// CenterRegionsOnly 先恢复前四档中心的完整选优，剩余纬区仍能以原分工重试。
 	CenterRegionsOnly bool `json:"-"`
 	// DeferFactoryFallback 仅由具有原分工后备的验证器打开。
@@ -239,14 +259,30 @@ type PowerPlan struct {
 
 // PlanetActual 职责：回传蓝图可验证吞吐与缓存；使用：规划终检；边界：只填实际支持的角色。
 type PlanetActual struct {
+	// SailingShares 按整星塔号、货物和收货星记录分航程实配份额。存在时需逐条重验船时、曲速和补能。
+	SailingShares map[int32]map[int]map[int64]float64 `json:"-"`
+	// Charging 保留已落位星际塔的充电凭证，拆图后按坐标与原始参数复核。
+	Charging []StationCharge `json:"-"`
+	// StartupReserveMW 计算预充时另留的非塔待机与供料功率，不改变稳态负荷。
+	StartupReserveMW float64 `json:"-"`
+	// PlanetaryChargeJoules 记录行星物流站同时充电的每帧焦耳，不能挪作星际塔预充余量。
+	PlanetaryChargeJoules int64 `json:"-"`
+	// WarperFeed 标识实际为本星船队补给的物流塔，仅使用其编号和坐标。
+	WarperFeed *FleetStation `json:"-"`
+	// InboundCapacity 记录实物远程需求槽逐槽取整后能接收的船次，供换线和扩采再验。
+	InboundCapacity map[int]int `json:"-"`
+	// InboundSinks 保存直接进料和中转槽可消纳的速率及相应整船容量。
+	InboundSinks []InboundSink `json:"-"`
 	// ConnectedMining 记录施工实体接入物流塔的固矿额定速率，仅为下一档试算选起点。
 	ConnectedMining map[int]float64 `json:"-"`
-	Fleet           []FleetStation  `json:"fleet,omitempty"`
-	Ports           []Port          `json:"ports"`
-	Warnings        []string        `json:"warnings"`
-	Artifact        any             `json:"-"`
-	Power           *PowerPlan      `json:"power,omitempty"`
-	// LocalFreight 记录实摆中已有本地配送预算的货量；只在同次补电试价中使用，nil 表示没有本地计量结果。
+	// CoveredMining 按固矿物品保存实装矿机去重覆盖的储量。缺项表示没有已知的有限储量。
+	CoveredMining map[int]int64  `json:"-"`
+	Fleet         []FleetStation `json:"fleet,omitempty"`
+	Ports         []Port         `json:"ports"`
+	Warnings      []string       `json:"warnings"`
+	Artifact      any            `json:"-"`
+	Power         *PowerPlan     `json:"power,omitempty"`
+	// LocalFreight 为实摆的本地配送预算。用于同次补电试价及导出原值核对，nil 表示没有计量结果。
 	LocalFreight []quant.ItemRate `json:"-"`
 	// FuelFeedMW 记录实际燃料机组附带的分拣器和塔等耗电，换机组的试价会先扣除这部分。
 	FuelFeedMW float64 `json:"-"`
@@ -257,8 +293,18 @@ type Validator func(context.Context, PlanetPlan) (PlanetActual, error)
 
 // FleetCargo 给出一种远供货物的等效在途船数，船时可由多座实际具有此货槽的塔承担。
 type FleetCargo struct {
-	ItemID     int     `json:"itemId"`
-	VesselLoad float64 `json:"vesselLoad"`
+	// DirectRatePerMinute 仅在保留直供出带量、重签实际航向后填写，不能用改变后的船时占比反推原带速。
+	DirectRatePerMinute float64 `json:"-"`
+	// MaxTripEnergyMJ 是该货种最耗电的一次派船，用于核对储电下降时的充电速率。
+	MaxTripEnergyMJ float64 `json:"-"`
+	// TripsPerShipSecond 按该货物总发船频率除以总船时得到，乘逐塔船时即该塔每秒满载发船数。
+	TripsPerShipSecond float64 `json:"-"`
+	// FlowVesselMW 为固定槽口发运速率与船时后，各可行航向组合的耗电上界，零表示沿用单航向上界。
+	FlowVesselMW float64 `json:"-"`
+	// WarperRatePerMinute 在整星合同中为该货全部航线用量，在逐塔回执中为按派船比例分摊的用量。
+	WarperRatePerMinute float64 `json:"-"`
+	ItemID              int     `json:"itemId"`
+	VesselLoad          float64 `json:"vesselLoad"`
 	// MaxVesselMW 是该货种各出航路线中每艘占用船时的最大平均扣电，用于逐塔核对充电档位。
 	MaxVesselMW float64 `json:"maxVesselMw,omitempty"`
 }
@@ -274,6 +320,11 @@ type FleetStation struct {
 
 // Route 职责：说明星际物品运输与船队负载；使用：全局复核和界面；边界：速率和航时是固定参数下的估计。
 type Route struct {
+	// OrbitMinMeters、OrbitMaxMeters 包含两端天体半径，供实物塔复核派遣门槛。Distance 保留计价中心距。
+	OrbitMinMeters float64 `json:"-"`
+	OrbitMaxMeters float64 `json:"-"`
+	// OutboundSeconds 由同次派船报价计算，不含返航和周转。
+	OutboundSeconds float64 `json:"-"`
 	// VesselEnergyMJ 与 VesselPowerMW 分别是一次派遣扣电与本行满载船次的平均用电。
 	VesselEnergyMJ      float64 `json:"vesselEnergyMj,omitempty"`
 	VesselPowerMW       float64 `json:"vesselPowerMw,omitempty"`
@@ -374,6 +425,8 @@ type DevelopmentRelocation struct {
 // Result 职责：返回完整全局路线与经核对的星球切片；使用：规划调用方；边界：带前提的交付必须显示条件。
 type Result struct {
 	developmentSeed *developmentSeed
+	// shipmentBackup 只在换线报价到首次实装之间保留互换、直送前的同档原合同，交付时清空。
+	shipmentBackup *shipmentQuote
 	// Development 只在启用固定目标工地合并时提供，普通订单没有撤站回执。
 	Development      *DevelopmentReport `json:"development,omitempty"`
 	miningSnapshotID string
@@ -382,6 +435,8 @@ type Result struct {
 	autoWarehouseID   int64
 	postPowerShipping map[int64]float64
 	settledAutoPower  map[int64]int
+	// fuelSurvey 仅供同一分工在自动选源全部失败后补勘，不能当成已落实的燃料或玩家外供。
+	fuelSurvey        []quant.ItemRate
 	AchievedTargets   []quant.Target  `json:"achievedTargets"`
 	ExtraTargets      []quant.Target  `json:"extraTargets"`
 	ByproductProducts []quant.Target  `json:"byproductProducts,omitempty"`

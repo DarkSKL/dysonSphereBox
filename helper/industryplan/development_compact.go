@@ -167,10 +167,11 @@ func (seed *developmentSeed) tryCompactWorksites(ctx context.Context, world Worl
 	policy := trial.Policy
 	fast := firstFast
 	for attempt := 0; attempt < 24 && ctx.Err() == nil; attempt++ {
-		updated := false
+		checked, updated := false, false
 		check := context.WithValue(ctx, compactDevelopmentCheckKey{}, fast)
 		next := seed.checkDevelopmentWorksites(check, world, prior, trial.Drops, policy, validate, progress,
 			func(book Result, site int64, issue error, planets map[int64]Planet, buildable []int64) {
+				checked = true
 				if ctx.Err() == nil {
 					policy, updated = compactWorksiteRepair(policy, book, site, issue, planets, buildable, fast)
 				}
@@ -180,7 +181,8 @@ func (seed *developmentSeed) tryCompactWorksites(ctx context.Context, world Worl
 			return next
 		}
 		if !updated {
-			if !fast {
+			// 只有进入实摆后，切换完整模板才会改变搜索。合同未闭合或报价退回时不再重算同一份。
+			if !fast || !checked {
 				break
 			}
 			// 不把快搜没找到当作实际容量不足；允许保留域仍走原完整模板。

@@ -5061,7 +5061,6 @@ export namespace industryworkspace {
 	    veinIds: number[];
 	    coveredItems?: number;
 	    ratePerMinute: number;
-	    reserveStorage?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new MinePlacement(source);
@@ -5078,7 +5077,6 @@ export namespace industryworkspace {
 	        this.veinIds = source["veinIds"];
 	        this.coveredItems = source["coveredItems"];
 	        this.ratePerMinute = source["ratePerMinute"];
-	        this.reserveStorage = source["reserveStorage"];
 	    }
 	}
 	export class Options {
@@ -5137,9 +5135,6 @@ export namespace industryworkspace {
 	    covered: number;
 	    liquid: boolean;
 	    facilities: number;
-	    extraStations: number;
-	    extraRate: number;
-	    storage: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new ResourceDevelopment(source);
@@ -5152,9 +5147,6 @@ export namespace industryworkspace {
 	        this.covered = source["covered"];
 	        this.liquid = source["liquid"];
 	        this.facilities = source["facilities"];
-	        this.extraStations = source["extraStations"];
-	        this.extraRate = source["extraRate"];
-	        this.storage = source["storage"];
 	    }
 	}
 	export class PlanetSheet {

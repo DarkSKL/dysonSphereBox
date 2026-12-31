@@ -20,6 +20,7 @@ type developmentRecipeTrial struct {
 	QuotedRaw          []quant.ItemRate
 	CoalSaved          float64
 	connectedShortfall float64
+	burden             processCost // 同一工艺对主单、发电自用和加工净交付的联合报价。
 }
 
 type developmentRecipeOption struct {
@@ -138,8 +139,20 @@ func developmentRecipeTrials(ctx context.Context, submitted, active Request, wor
 			continue
 		}
 		saved := recipeItemRate(book.Plan.RawInputs, coalItemID) - recipeItemRate(price.RawInputs, coalItemID)
-		if !significant(saved) && base.MachineCount >= book.Plan.MachineCount {
-			continue
+		// 旧图包含配套燃料。只看主单会把删去燃料行误当成工艺节省。
+		// 同台数下允许比较能同时减少原料或清运、且不增加另一项负担的既有报价。
+		if !significant(saved) && price.MachineCount >= book.Plan.MachineCount {
+			if price.MachineCount > book.Plan.MachineCount || price.PowerMW > book.Plan.PowerMW {
+				continue
+			}
+			before, after := processBurden(book.Plan, book.Plan), processBurden(book.Plan, price)
+			if after.lostProducts > 0 || after.addedExternal > 0 || after.surplusKinds > before.surplusKinds ||
+				after.rawRate > before.rawRate || after.surplusRate > before.surplusRate {
+				continue
+			}
+			if after.surplusKinds == before.surplusKinds && !significant(before.rawRate-after.rawRate) && !significant(before.surplusRate-after.surplusRate) {
+				continue
+			}
 		}
 		if status, _ := photonPrecondition(req, price); status != "" {
 			continue
@@ -172,7 +185,7 @@ func developmentRecipeTrials(ctx context.Context, submitted, active Request, wor
 		for item, routes := range policy.preferredMiningRoutes {
 			policy.preferredMiningRoutes[item] = slices.DeleteFunc(routes, func(r Route) bool { return removed[r.FromPlanetID] || removed[r.ToPlanetID] })
 		}
-		trials = append(trials, developmentRecipeTrial{req, base, policy, drops, process, slices.Clone(price.RawInputs), saved, shortage})
+		trials = append(trials, developmentRecipeTrial{req, base, policy, drops, process, slices.Clone(price.RawInputs), saved, shortage, processBurden(book.Plan, price)})
 	}
 	sort.SliceStable(trials, func(i, j int) bool {
 		a, b := trials[i], trials[j]
@@ -181,6 +194,9 @@ func developmentRecipeTrials(ctx context.Context, submitted, active Request, wor
 		}
 		if a.connectedShortfall != b.connectedShortfall {
 			return a.connectedShortfall < b.connectedShortfall
+		}
+		if byFlow := a.burden.compare(b.burden); byFlow != 0 {
+			return byFlow < 0
 		}
 		if a.CoalSaved != b.CoalSaved {
 			return a.CoalSaved > b.CoalSaved

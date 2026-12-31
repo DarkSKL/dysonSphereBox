@@ -83,7 +83,7 @@ func (a *App) shutdown(ctx context.Context) {
 		systemHelper.RecordFailure("industryplan", "generation", "shutdown", "等待跨星球规划退出超时", err, nil)
 	}
 	if err := service.ServiceGroupApp.FactoryServiceGroup.ReleaseResources(cleanupContext); err != nil {
-		diagnostics.Default.Record(logging.Entry{Action: "等待工厂生成退出超时", Level: logging.Error, Source: "backend.shutdown", Reason: "候选计算未在关闭期限内退出", Namespace: "factory.generation.shutdown", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})
+		diagnostics.Default.Record(logging.Entry{Action: "工厂服务退出异常", Level: logging.Error, Source: "backend.shutdown", Reason: "等待生成退出或清理蓝图临时文件失败", Namespace: "factory.generation.shutdown", Handler: logging.System, Data: map[string]interface{}{"error": diagnostics.ErrorData(err)}})
 	}
 	cancelCleanup()
 	logStore.Stop()

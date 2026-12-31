@@ -113,7 +113,7 @@ func findLiquidOnSurface(ctx context.Context, req Request, input ProductionReque
 	b := blueprint.Building{Index: index, ItemID: 2306, ModelIndex: 60, InputObjIdx: -1, OutputObjIdx: -1}
 	radius := recordRadius(catalog, b)
 	shore := cachedLiquidShore(ctx, req, input.Resources.Terrain)
-	for n := cursor.row; n <= 470; n++ {
+	for n := cursor.row; n < liquidShoreRows; n++ {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
@@ -131,16 +131,31 @@ func findLiquidOnSurface(ctx context.Context, req Request, input ProductionReque
 		if n == cursor.row {
 			firstCol = cursor.col
 		}
+		var prepared []*liquidShoreChunk
+		if input.Options.scanShore && n-cursor.row >= 2 {
+			prepared, err = shore.coldRow(ctx, &req, n, width, latitude, float64(step))
+			if err != nil {
+				return nil, 0, err
+			}
+		}
 		var mask *liquidShoreChunk
 		for col := firstCol; col < width; col++ {
 			if err := ctx.Err(); err != nil {
 				return nil, 0, err
 			}
-			p := Position{Latitude: latitude, Longitude: float64(col) * float64(step)}
 			if shore != nil && (mask == nil || col%liquidShoreChunkSize == 0) {
-				mask, err = shore.chunk(ctx, &req, n, col, width, latitude, float64(step))
-				if err != nil {
-					return nil, 0, err
+				if prepared != nil {
+					mask = prepared[col/liquidShoreChunkSize]
+				} else {
+					mask, err = shore.chunk(ctx, &req, n, col, width, latitude, float64(step))
+					if err != nil {
+						return nil, 0, err
+					}
+				}
+				if mask == &emptyLiquidShoreChunk {
+					// 从上台泵后的任意列续搜，仍只跳至当前片段的末列。
+					col += liquidShoreChunkSize - 1 - col%liquidShoreChunkSize
+					continue
 				}
 			}
 			viable := uint8(0b1111)
@@ -150,6 +165,7 @@ func findLiquidOnSurface(ctx context.Context, req Request, input ProductionReque
 					continue
 				}
 			}
+			p := Position{Latitude: latitude, Longitude: float64(col) * float64(step)}
 			for direction, yaw := range liquidShoreYaws {
 				if viable&(1<<direction) == 0 || mask == nil && !liquidShoreFits(&req, p, yaw) {
 					continue

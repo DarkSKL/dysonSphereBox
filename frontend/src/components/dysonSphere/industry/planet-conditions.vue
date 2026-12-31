@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed} from 'vue'
+import {demand} from '../../../utils/industry-quantities'
 import type {industryplan} from '../../../../wailsjs/go/models'
 // =============== 单星的开工、补给与电力条件 ===============
 const props=defineProps<{entries:industryplan.External[];itemName:(id:number)=>string;siteName:(id:number)=>string}>()
@@ -22,9 +23,9 @@ const number=(value:number)=>value.toLocaleString('zh-CN',{maximumFractionDigits
     <!-- * 依赖：报告的 orbitalSupply 及后端按禁运规则筛选的 candidates。 -->
     <!-- * 边界：旧报告和普通外供沿用原有显示，空候选时仅提示改用其他供货方式。 -->
     <template v-for="(e,i) in supplies" :key="i">
-      <p v-if="!e.orbitalSupply"><strong>{{reasons[e.kind]??'持续补给'}}</strong>　{{itemName(e.itemId)}} {{number(e.ratePerMinute)}} 件/分<span v-if="e.peerPlanetId"> → {{siteName(e.peerPlanetId)}}</span></p>
+      <p v-if="!e.orbitalSupply"><strong>{{reasons[e.kind]??'持续补给'}}</strong>　{{itemName(e.itemId)}} {{demand(e.ratePerMinute)}} 件/分<span v-if="e.peerPlanetId"> → {{siteName(e.peerPlanetId)}}</span></p>
       <div v-else class="my-2 border-l-2 border-[var(--ds-border-strong)] pl-3">
-        <p><strong>{{!e.orbitalSupply.candidates?.length?'轨道采集缺口':e.kind==='declared-input'?'持续外供':'手动轨道采集指引'}}</strong>　{{itemName(e.itemId)}} {{e.ratePerMinute.toLocaleString('zh-CN',{maximumSignificantDigits:6})}} 件/分 · 固态收货星 {{siteName(e.planetId)}}</p>
+        <p><strong>{{!e.orbitalSupply.candidates?.length?'轨道采集缺口':e.kind==='declared-input'?'持续外供':'手动轨道采集指引'}}</strong>　{{itemName(e.itemId)}} {{demand(e.ratePerMinute)}} 件/分 · 固态收货星 {{siteName(e.planetId)}}</p>
         <template v-if="e.orbitalSupply.candidates?.length">
           <p v-if="e.kind==='declared-input'">可尝试手动轨道采集，也可用其他方式持续供货。若选择轨道采集，请从下列存档资源候选中自行选择气态星：</p>
           <p v-else>请从存档资源候选中自行选择气态星：</p>

@@ -62,6 +62,57 @@ func (q *wireQueue) Pop() any {
 	return value
 }
 
+// powerNodeRadii 提供同一版原型中的连线和覆盖半径，供布杆与完成图复核共同使用。
+func powerNodeRadii() map[int16][2]float64 {
+	// 原版 25955035 resources.assets 的 PowerDesc，单位游戏米。
+	return map[int16][2]float64{2201: {22.5, 10.5}, 2203: {16.5, 7.7}, 2204: {11.75, 4.5}, 2205: {6.75, 0}, 2206: {4.2, 0}, 2208: {22.5, 10.5}, 2209: {15.5, 7}, 2210: {15, 5}, 2211: {11.75, 4.5}, 2213: {22, 0}}
+}
+
+// fixedGridIntact 在设备原址替换后只读复核已有电网。先查电源及所有固定节点的连通分量，
+// 再按真实单精度距离核对每个用电点。已经落位的图不得重复铺杆或借用额外电力。
+func fixedGridIntact(ctx context.Context, req *Request, devices *facts.Catalog) bool {
+	if devices == nil || req == nil || ctx.Err() != nil {
+		return false
+	}
+	radii := powerNodeRadii()
+	source := req.externalGrid
+	var nodes []powerNode
+	for _, o := range req.Objects {
+		f, ok := devices.Lookup(int(o.Building.ItemID))
+		if !ok || f.Power == nil || !f.Power.Node {
+			continue
+		}
+		r, known := radii[o.Building.ItemID]
+		if !known {
+			return false
+		}
+		nodes = append(nodes, powerNode{o.First, powerGridPoint(o.First), r[0], r[1]})
+		generator := f.Power.Generator || f.Power.Exchanger && len(o.Building.Parameters) > 0 && o.Building.Parameters[0] == -1
+		if f.Power.Gamma && len(o.Building.Parameters) > 0 && o.Building.Parameters[0] == 1208 {
+			generator = false
+		}
+		source = source || generator
+	}
+	if !source || len(nodes) == 0 {
+		return false
+	}
+	network, _ := fixedPowerComponent(ctx, nil, nodes)
+	if len(network) != len(nodes) {
+		return false
+	}
+	var coverage powerCoverageIndex
+	for i, o := range req.Objects {
+		if i%256 == 0 && search.Checkpoint(ctx) != nil {
+			return false
+		}
+		f, ok := devices.Lookup(int(o.Building.ItemID))
+		if ok && f.Power != nil && !f.Power.Node && f.Power.Work > 0 && !coverage.covers(network, powerGridPoint(o.First)) {
+			return false
+		}
+	}
+	return ctx.Err() == nil
+}
+
 // connectPowerGrid 职责：为离散设备布置真实连通电力节点；使用：已有额定火电；边界：依据原版电力塔半径和连接距离。
 func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Catalog, deviceFacts *facts.Catalog) error {
 	cover, err := transport.TeslaPowerCoverRadius()
@@ -74,8 +125,7 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 	}
 	point := powerGridPoint
 	var network []powerNode
-	// 原版 25955035 resources.assets 的 PowerDesc，单位游戏米。
-	radii := map[int16][2]float64{2201: {22.5, 10.5}, 2203: {16.5, 7.7}, 2204: {11.75, 4.5}, 2205: {6.75, 0}, 2206: {4.2, 0}, 2208: {22.5, 10.5}, 2209: {15.5, 7}, 2210: {15, 5}, 2211: {11.75, 4.5}, 2213: {22, 0}}
+	radii := powerNodeRadii()
 	var targets []Object
 	for _, object := range req.Objects {
 		fact, ok := deviceFacts.Lookup(int(object.Building.ItemID))
@@ -127,8 +177,16 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 	}
 	// 原版杆体从地面延伸到盒顶。带高于盒顶的部分按实际垂直余量判断。
 	poleHeight := float64(poleShapes[0].Position[1]+poleShapes[0].Extents[1]) / float64(geometry.LayerPitch)
-	var minerBoxes obstacleBoxes
+	var minerBoxes, splitterBoxes obstacleBoxes
 	for _, object := range req.Objects {
+		if object.Building.ItemID == 2020 {
+			// 十字建造盒的水平半径未覆盖分流器选择盒的四角，独立登记，仍保留原占地。
+			box, err := splitterSelectionBox(object, catalog)
+			if err != nil {
+				return err
+			}
+			splitterBoxes.add(&box)
+		}
 		if object.Building.ItemID == 2316 {
 			// 大矿机向后伸出的机翼超过电杆的供电半径。按本图确定的朝向登记机身和支脚。
 			if err := addPowerMinerBoxes(&minerBoxes, object, catalog); err != nil {
@@ -173,7 +231,8 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 		}
 		available := func(p Position) bool {
 			w, err := world(p)
-			if err != nil || occupied.conflicts(w, poleRadius) || nodeSpacing.conflicts(w, 0) {
+			if err != nil || occupied.conflicts(w, poleRadius) || nodeSpacing.conflicts(w, 0) ||
+				splitterBoxes.staticConflict(w, poleBuilding.Yaw, poleShapes) {
 				return false
 			}
 			if len(minerBoxes) > 0 {
@@ -195,7 +254,8 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 				path, err = alternate, nil
 			}
 		}
-		if err != nil && isNode && targetReach > 0 && ctx.Err() == nil {
+		var component []powerNode
+		if missed, ok := err.(*wireMiss); ok && isNode && targetReach > 0 && ctx.Err() == nil {
 			// 设备登记顺序与电线连通无关，工区内部已摆好的杆可能从另一端接入。
 			var fixed []powerNode
 			for _, other := range targets[ordinal:fixedNodes] {
@@ -203,15 +263,21 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 					fixed = append(fixed, powerNode{other.First, point(other.First), r[0], r[1]})
 				}
 			}
-			if component := connectedFixedNodes(ctx, network, fixed); len(component) > 0 {
-				network = append(network, component...)
-				if joined == nil {
-					joined = map[Position]bool{}
+			var connected bool
+			component, connected = fixedPowerComponent(ctx, network, fixed)
+			if !connected && len(component) > 0 {
+				var retry error
+				path, retry = missed.bridge(ctx, network, component, reach, cover, available)
+				if retry != nil {
+					return retry
 				}
-				for _, node := range component {
-					joined[node.position] = true
-				}
-				continue
+				connected = len(path) > 0
+			}
+			if stop := search.Checkpoint(ctx); stop != nil {
+				return stop
+			}
+			if connected {
+				err = nil
 			}
 		}
 		if err != nil {
@@ -230,7 +296,15 @@ func connectPowerGrid(ctx context.Context, req *Request, catalog *placement.Cata
 			nodeSpacing.add(Obstacle{Position: n.position, Radius: 3.55})
 			network = append(network, n)
 		}
-		if isNode {
+		if len(component) > 0 {
+			network = append(network, component...)
+			if joined == nil {
+				joined = map[Position]bool{}
+			}
+			for _, node := range component {
+				joined[node.position] = true
+			}
+		} else if isNode {
 			network = append(network, powerNode{target.First, targetPoint, targetReach, targetCover})
 		}
 	}
@@ -334,10 +408,10 @@ func liquidGridFailure(req *Request, target Object, network []powerNode, cause e
 	return cause
 }
 
-// connectedFixedNodes 从首个待接节点沿固定电杆查找，只有实际连接到带电网络的分量才可以整组接入。
-func connectedFixedNodes(ctx context.Context, network, fixed []powerNode) []powerNode {
+// fixedPowerComponent 查找首个待接节点的固定分量。未碰到带电网时，分量只作补接候选，不能登记为已供电。
+func fixedPowerComponent(ctx context.Context, network, fixed []powerNode) ([]powerNode, bool) {
 	if len(fixed) == 0 {
-		return nil
+		return nil, false
 	}
 	linked := func(a, b powerNode) bool {
 		r := float32(max(a.connect, b.connect))
@@ -347,8 +421,8 @@ func connectedFixedNodes(ctx context.Context, network, fixed []powerNode) []powe
 	remaining := fixed[1:]
 	connected := false
 	for i := 0; i < len(component); i++ {
-		if ctx.Err() != nil {
-			return nil
+		if search.Checkpoint(ctx) != nil {
+			return nil, false
 		}
 		current := component[i]
 		if !connected {
@@ -369,10 +443,7 @@ func connectedFixedNodes(ctx context.Context, network, fixed []powerNode) []powe
 		}
 		remaining = next
 	}
-	if connected {
-		return component
-	}
-	return nil
+	return component, connected
 }
 
 // findPowerPath 职责：寻找可绕过矿区或液面的原版节点链；使用：电网组件连接；边界：按真实半径及单精度平方距离判断连接与覆盖。
@@ -410,14 +481,16 @@ func findPowerPathWithRadii(ctx context.Context, starts []powerNode, target plac
 	var entries []wireEntry
 	queue := &wireQueue{entries: &entries}
 	best := math.Inf(1)
-	seen := map[Position]bool{}
 	for _, start := range starts {
-		gap := margin(start)
-		if covered(start) {
+		radius := limit(start)
+		squared := powerGridDistanceSquared(start.point, target)
+		if squared <= radius*radius {
 			return nil, nil
 		}
+		gap := math.Sqrt(float64(squared)) - float64(radius)
 		best = min(best, gap)
 	}
+	var seen wireVisits
 	for _, start := range starts {
 		quality := margin(start)
 		if quality > best+30 {
@@ -425,7 +498,7 @@ func findPowerPathWithRadii(ctx context.Context, starts []powerNode, target plac
 		}
 		entries = append(entries, wireEntry{node: start, parent: -1, score: estimate(start.point)})
 		heap.Push(queue, len(entries)-1)
-		seen[start.position] = true
+		seen.recordStart(start.position)
 	}
 	for visited := 0; queue.Len() > 0 && visited < 500000; visited++ {
 		if err := search.Checkpoint(ctx); err != nil {
@@ -434,12 +507,7 @@ func findPowerPathWithRadii(ctx context.Context, starts []powerNode, target plac
 		i := heap.Pop(queue).(int)
 		current := entries[i]
 		if covered(current.node) {
-			path := make([]powerNode, current.depth)
-			for index, parent := len(path)-1, i; index >= 0; index-- {
-				path[index] = entries[parent].node
-				parent = entries[parent].parent
-			}
-			return path, nil
+			return wirePath(entries, i), nil
 		}
 		up := unitVector(current.node.point)
 		dir := target.Sub(current.node.point)
@@ -449,18 +517,15 @@ func findPowerPathWithRadii(ctx context.Context, starts []powerNode, target plac
 		}
 		across := along.Cross(up)
 		for _, radius := range radii {
-			for _, angle := range []float64{0, -.3, .3, -.65, .65, -1, 1, -1.57, 1.57, -2.25, 2.25, math.Pi} {
-				s, c := math.Sincos(angle)
-				p := snapToGround(current.node.point.Add(along.Scale(radius * c)).Add(across.Scale(radius * s)))
-				if seen[p] {
+			for _, direction := range wireDirections {
+				p, row, column := snapWirePoint(current.node.point.Add(along.Scale(radius * direction.cos)).Add(across.Scale(radius * direction.sin)))
+				word, bit := seen.cell(row, column)
+				if word == nil || *word&bit != 0 {
 					continue
 				}
 				if !available(p) {
-					// 已占用或不符地形的格点与来路无关。只在本次搜索记忆，
-					// 并限制失败点占用；节点间距及父链仍须按来路核对。
-					if len(seen) < 65536 {
-						seen[p] = true
-					}
+					// 本轮占用与地形不变。位图大小受原版网格约束，可记住全部受阻落点。
+					*word |= bit
 					continue
 				}
 				v := point(p)
@@ -468,26 +533,23 @@ func findPowerPathWithRadii(ctx context.Context, starts []powerNode, target plac
 				if gap := powerGridDistanceSquared(v, current.node.point); gap < 3.55*3.55 || gap > connection*connection {
 					continue
 				}
-				clear := true
-				for parent := i; parent >= 0; parent = entries[parent].parent {
-					if powerGridDistanceSquared(v, entries[parent].node.point) < 3.55*3.55 {
-						clear = false
-						break
-					}
-				}
-				if !clear {
+				next := powerNode{p, v, reach, cover}
+				if !wirePathClear(entries, current.parent, next) {
 					continue
 				}
-				next := powerNode{p, v, reach, cover}
 				left := margin(next)
 				best = min(best, left)
-				seen[p] = true
+				*word |= bit
 				entries = append(entries, wireEntry{node: next, parent: i, depth: current.depth + 1, score: float64(current.depth+1) + estimate(v)})
 				heap.Push(queue, len(entries)-1)
 			}
 		}
 	}
-	return nil, fmt.Errorf("绕行后仍差 %.2f 游戏米的连接或覆盖", max(best, 0))
+	missed := &wireMiss{gap: max(best, 0)}
+	if targetReach > 0 {
+		missed.entries = entries
+	}
+	return nil, missed
 }
 
 // powerGridPoint 职责：复现原版电网按实体高度归一到地表的接电点；使用：节点与消费者距离；边界：仅供电判断归一，不改变建筑、碰撞或分拣器端点。
@@ -514,15 +576,4 @@ func unitVector(v placement.Vector) placement.Vector {
 		return v.Scale(1 / length)
 	}
 	return v
-}
-
-// snapToGround 职责：将世界候选吸附原版地表网格；使用：电力塔节点；边界：不选不可放置极点。
-func snapToGround(point placement.Vector) Position {
-	unit := unitVector(point)
-	latStep, _ := geometry.LatitudeStep32(geometry.Vanilla200)
-	row := min(249, max(-249, math.Round(math.Asin(unit[1])/float64(latStep))))
-	lat := float64(float32(row) * float32(latStep))
-	lonStep, _ := geometry.PasteLongitudeStep32(geometry.Radians(lat), geometry.Vanilla200)
-	lon := math.Round(math.Atan2(unit[0], -unit[2])/float64(lonStep)) * float64(lonStep)
-	return Position{Latitude: lat, Longitude: lon}
 }

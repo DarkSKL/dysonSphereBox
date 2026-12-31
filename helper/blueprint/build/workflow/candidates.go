@@ -175,6 +175,17 @@ func (e *executor) candidates(ctx context.Context, n *compiledNode, parent *work
 // searchCandidates 职责：执行一组有界叶候选并交回获选工作区所有权；使用：items 与条件 groups 共用；边界：不执行备用、不发布 selected，也不修改原父工作区。
 func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent *workspace, bound []map[string]any, path string, cutoff time.Time) (winner *candidateResult, err error) {
 	spec := n.ast.Candidates
+	quickStation := spec.IncludeCurrent && e.options.FirstVerifiedLayout && spec.Comparator == "station-refinement"
+	allowOne := quickStation && len(bound) == 1 && e.options.FirstStationRefinementMS > 0 &&
+		(!e.options.UseParentDeadline || e.options.ActiveTimeout != nil)
+	if allowOne {
+		// AST 在任务间共享，短试装只缩小本次精修时窗，父取消、收尾预留和基线继续生效。
+		local := *spec
+		if local.TimeoutMs <= 0 || local.TimeoutMs > e.options.FirstStationRefinementMS {
+			local.TimeoutMs = e.options.FirstStationRefinementMS
+		}
+		spec = &local
+	}
 	if err = e.budget.addCandidates(len(bound)); err != nil {
 		return nil, err
 	}
@@ -273,7 +284,7 @@ func (e *executor) searchCandidates(ctx context.Context, n *compiledNode, parent
 			return nil, err
 		}
 		best.context = groupCtx
-		if e.options.FirstVerifiedLayout && spec.Comparator == "station-refinement" {
+		if quickStation && !allowOne {
 			return best, nil
 		}
 		startSettling()

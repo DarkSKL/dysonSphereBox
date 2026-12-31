@@ -108,6 +108,10 @@ func (b *builder) prepareDenseInputSplitters(group *denseMaterialNetwork, units 
 		}
 		slice.head = slice.modules[0].input[0]
 		proxy := &transportRow{owner: -1, inputs: map[int]*placed{group.item: slice.head}}
+		if b.policy != nil && b.policy.mode == 4 {
+			// 两行共享时保留真实产线归属，终检逐行匹配同一个塔口。
+			proxy.owner = group.rows[slice.branches[0].target].owner
+		}
 		slice.source.to = proxy
 		for index, module := range slice.modules {
 			appendBranch := func(part int, slot int8) {

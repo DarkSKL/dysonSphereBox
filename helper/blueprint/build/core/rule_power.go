@@ -34,6 +34,10 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 	for i := range records {
 		byIndex[records[i].Index] = i
 	}
+	centers, err := finalPowerCenters(&finalPowerPrunePoll{ctx: ctx}, records, byIndex, positions)
+	if err != nil {
+		return 0, err
+	}
 	poles := []int{}
 	occupied := worldPointSpatialIndex{}
 
@@ -72,20 +76,7 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 		if !finalPowerConsumer(record) {
 			continue
 		}
-		point := positions[i]
-		if record.RecipeID > 0 && record.ItemID == 2901 && record.InputObjIdx >= 0 {
-			// 堆叠研究站由底层供电，连接链必须是同配方研究站，不能任意跳到远处电网。
-			current, visited := i, map[int]bool{}
-			for records[current].InputObjIdx >= 0 {
-				j, exists := byIndex[records[current].InputObjIdx]
-				if !exists || visited[j] || records[j].ItemID != record.ItemID || records[j].RecipeID != record.RecipeID {
-					return 0, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠供电链无效", record.Index)}
-				}
-				visited[current] = true
-				current = j
-			}
-			point = positions[current]
-		}
+		point := centers[i]
 		covered := occupied.any(worldSpatialNeighbors(point, connectDistance), func(j int) bool {
 			return float64(surfacePowerDistanceSquared(point, positions[j])) <= coverRadius*coverRadius
 		})

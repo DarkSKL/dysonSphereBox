@@ -10,13 +10,53 @@ import (
 	"math"
 )
 
+// registerStationPairPickups 只登记本行原料轨上的实际取料臂。使用：共同分流前缀与支路终检。
+// 边界：按最终重绑的实体指针核对，不把带头、喷涂前接线或同一生产节点的另一行当作本行取料轨。
+// 机臂等级、跨度、过滤、堆叠及并联能力仍由 validateLineMachineInserters 逐机复核。
+func registerStationPairPickups(row *transportRow, item int, track []*placed, alive, pickups map[*placed]bool) bool {
+	if row == nil || row.line == nil || len(track) == 0 || track[len(track)-1].output != nil {
+		return false
+	}
+	index := denseMaterialInputIndex(row, item)
+	if index < 0 || index >= len(row.line.inputs) {
+		return false
+	}
+	// 上游可能含供料短接或喷涂段，只有机器行登记的对应物料带可取料。
+	path := make(map[*placed]bool, len(track))
+	for _, belt := range track {
+		path[belt] = true
+	}
+	input := make(map[*placed]bool, len(row.line.inputs[index]))
+	for _, belt := range row.line.inputs[index] {
+		if alive[belt] {
+			if !path[belt] {
+				return false
+			}
+			input[belt] = true
+		}
+	}
+	machines := make(map[*placed]bool, len(row.line.machines))
+	for _, machine := range row.line.machines {
+		if alive[machine] {
+			machines[machine] = true
+		}
+	}
+	for _, arm := range row.line.all {
+		if alive[arm] && regionIsInserter(arm.record.ItemID) && input[arm.input] && machines[arm.output] {
+			pickups[arm] = true
+		}
+	}
+	return true
+}
+
 // validateDenseInputSplitters 职责：独立验证每个容量入口、跨入口消费者和原始边贡献；使用：最终规范账重算；边界：对每个真实带段累计配置毛负载，不以较低净流掩盖超载。
 func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive map[*placed]bool) (float64, error) {
 	fail := func(reason string) (float64, error) {
 		return 0, &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "共享原料容量切片不完整：" + reason}
 	}
 	network, plan := group.splitInput, b.denseMaterialNetworks
-	if b.policy == nil || b.policy.mode != 1 || len(group.rows) < 1 || len(network.slices) == 0 || len(network.consumers) != len(group.rows) || len(group.tracks) != len(group.rows) {
+	stationPair := b.policy != nil && b.policy.mode == 4 && b.policy.density == densityStandard && b.directBoundaryUnits != nil && len(group.rows) == 2 && len(network.slices) == 1 && len(network.branches) == 2
+	if b.policy == nil || b.policy.mode != 1 && !stationPair || len(group.rows) < 1 || len(network.slices) == 0 || len(network.consumers) != len(group.rows) || len(group.tracks) != len(group.rows) {
 		return fail("入口或消费者登记不完整")
 	}
 	allowed, gates := map[*placed]bool{}, map[*placed]bool{}
@@ -42,8 +82,11 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 	expectedGates := 0
 	for _, slice := range network.slices {
 		source := slice.source
-		if source == nil || source.from != nil || source.boundary != source.start || source.edge.FlowKind != "external-input" || source.edge.ItemID != group.item || len(source.path) == 0 || source.path[0] != source.start || source.path[len(source.path)-1] != slice.head || network.bySource[source] != slice {
+		if source == nil || source.from != nil || !stationPair && source.boundary != source.start || source.edge.FlowKind != "external-input" || source.edge.ItemID != group.item || len(source.path) == 0 || source.path[0] != source.start || source.path[len(source.path)-1] != slice.head || network.bySource[source] != slice {
 			return fail("容量切片缺少唯一真实外供头")
+		}
+		if stationPair && !b.registerPairTowerPrefix(source, slice, alive, allowed, grossLoads) {
+			return fail("共享原料塔口到分流主干的实体前缀断开")
 		}
 		sourcePath, err := denseMaterialDirectedPath(source.start, slice.head, alive)
 		if err != nil || !sameDenseMaterialNodes(sourcePath, source.path) {
@@ -158,6 +201,10 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 	if expectedGates != len(gates) {
 		return fail("实际分流器数量与分流树不匹配")
 	}
+	var pickups map[*placed]bool
+	if stationPair {
+		pickups = make(map[*placed]bool)
+	}
 	for target, row := range group.rows {
 		full, err := configuredRoleInputRate(row.info, row.recipe, group.item, recipeInputRole)
 		if err != nil {
@@ -171,6 +218,9 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 		track, err := denseMaterialDirectedPath(group.entries[target], group.exits[target], alive)
 		if err != nil || !sameDenseMaterialNodes(track, group.tracks[target]) {
 			return fail("消费者原料轨发生改变")
+		}
+		if stationPair && !registerStationPairPickups(row, group.item, track, alive, pickups) {
+			return fail("塔分流原料轨被续接或与本行真实输入不符")
 		}
 		if (parts[target] > 1) != (len(network.consumers[target].buffer) > 0) {
 			return fail("跨入口消费者与实际合流缓冲不匹配")
@@ -227,6 +277,14 @@ func (b *builder) validateDenseInputSplitters(group *denseMaterialNetwork, alive
 	for _, node := range b.all {
 		if (surfaceIsBelt(node.record.ItemID) || node.record.ItemID >= 2011 && node.record.ItemID <= 2014) && allowed[node.output] && !allowed[node] {
 			return fail("共享原料带被未登记带或分拣器汇入")
+		}
+		if stationPair && allowed[node.input] {
+			if regionIsInserter(node.record.ItemID) && !pickups[node] {
+				return fail("塔分流原料带被非本行取料臂抽取")
+			}
+			if surfaceIsBelt(node.record.ItemID) && !allowed[node] {
+				return fail("塔分流原料带被未登记的下游带引用")
+			}
 		}
 	}
 	return maxConfigured, nil

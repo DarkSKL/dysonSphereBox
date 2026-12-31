@@ -1,6 +1,6 @@
 package planet
 
-// 文件职责：按选项在已用矿堆或整颗施工星追加实际可接驳的采集设施。
+// 文件职责：只在本星已参与订单的固矿矿堆内追加实际可接驳的矿机。
 // 使用：由勾选扩采的整星施工调用。边界：矿区新增额定能力单独列示，订单端口保持原需求。
 
 import (
@@ -19,7 +19,6 @@ type clusterMining struct {
 	limit, placed int
 	reverse       bool
 	trimPower     bool
-	beforeFactory bool // 优先保护固定矿点的出矿、接驳塔和带路，后续制造按这些障碍布置。
 	// incumbent 只用于反向候选。全量矿机出带仍不优于已验方案时，后续的供电与编码不能提高这个上界。
 	incumbent []MiningCoverage
 }
@@ -27,7 +26,7 @@ type clusterMining struct {
 // reverseDominated 可在没有旧工区后备被本轮启用时淘汰不可能胜出的反向矿路。
 // 有后备时仍跑原校验：末段失败可能触发换工区，继而改变尚可接驳的矿位。
 func (exp *clusterMining) reverseDominated(mining []MiningCoverage, trial *moduleSubdivision) bool {
-	return exp.incumbent != nil && !improvesClusterRates(exp.incumbent, mining) &&
+	return exp.incumbent != nil && !ImprovesClusterRates(exp.incumbent, mining) &&
 		(trial == nil || !trial.usedFastSite && !trial.used && !trial.usedGroupReplay && trial.replayed.planetID == 0)
 }
 
@@ -36,11 +35,87 @@ func hasSolidMine(mines []industryplan.Mine) bool {
 	return slices.ContainsFunc(mines, func(m industryplan.Mine) bool { return m.FacilityID == 2301 || m.FacilityID == 2316 })
 }
 
+// CanExpandMining 职责：判断获选工地是否还有同堆矿点或共采余量。使用：充分开发结束后按原合同筛选。
+// 边界：与实际追加矿机共用矿权判断，空闲矿点不保证可以接带，塔位用尽时保留已验图。
+func (base ProductionResult) CanExpandMining(input ProductionRequest) bool {
+	if !input.Options.MaximizeMiningOutput || !hasSolidMine(input.Plan.Mines) ||
+		input.Options.MiningStationLimit > 0 && base.StationCount >= input.Options.MiningStationLimit {
+		return false
+	}
+	return hasClusterRoom(clusterPoints(&Request{}, input, base.Mining))
+}
+
+// MayImproveSelectedMining 职责：在获选工地重排前排除没有增益的整星施工。使用：已有完整合同蓝图、同堆仍有空点时。
+// 边界：只筛选带制造区的固定大矿机合同。普通矿机可能因终版投影改变选址，凭证或候选不完整也须走完整施工。
+// 逻辑流：1. 重验原合同矿路 => 2. 比较反向与无凭证满速选址 => 3. 保留按需选址后备可能产生的增益。
+func (base ProductionResult) MayImproveSelectedMining(ctx context.Context, input ProductionRequest, witness *MiningWitness) bool {
+	if witness == nil || !input.Options.MaximizeMiningOutput || input.Options.RequiredMiningOnly ||
+		len(input.Plan.Plan.Productions) == 0 || len(base.Mining) == 0 || !fixedClusterSources(input.Plan.Mines) {
+		return true
+	}
+	stage := industryplan.NewLayoutStageTimer(ctx)
+	stage("同堆扩采可行性")
+	defer stage("")
+	catalog, err := placement.LoadCatalog()
+	if err != nil {
+		return true
+	}
+	input.Options.multiBeltMining = true
+	start, err := savedConstructionRequest(input, catalog)
+	if err != nil {
+		return true
+	}
+	request := start
+	_, mining, applied := tryMiningWitness(WithMiningWitness(ctx, witness), &request, input, catalog)
+	if !applied || mayImproveBeforeFactory(ctx, request, input, mining, base.Mining, catalog) {
+		return true
+	}
+	// 正向失败后 Generate 还会丢弃凭证重试。反向不读凭证，按需选址只放合同矿机，仍须逐矿种比较出带量。
+	ctx = WithMiningWitness(ctx, nil)
+	for _, mode := range []struct{ reverse, maximize bool }{{true, true}, {false, true}, {false, false}} {
+		input.Options.reverseMineHeading, input.Options.MaximizeMiningOutput = mode.reverse, mode.maximize
+		request = start
+		_, mining, err = placeMining(ctx, &request, input, catalog)
+		if err != nil || mayImproveBeforeFactory(ctx, request, input, mining, base.Mining, catalog) {
+			return true
+		}
+	}
+	return ctx.Err() != nil
+}
+
+// fixedClusterSources 职责：核对制造和终检回退是否可能改动矿机落点。使用：提前比较扩采上限。边界：小矿机守边重试会改变采矿前缀。
+func fixedClusterSources(mines []industryplan.Mine) bool {
+	return hasLargeMining(mines) && !slices.ContainsFunc(mines, func(m industryplan.Mine) bool { return m.FacilityID == 2301 })
+}
+
+// mayImproveBeforeFactory 职责：判断固定矿路能否胜出或接出首台额外矿机。使用：制造与收发落位之前。
+// 边界：后续只会增加障碍和占用塔位。仅在所有矿种的粗、细网格都接不出第一条带时排除追加；
+// 找到一条带后即保留完整搜索，不能把空地上贪心选出的台数或产量当作上限。
+func mayImproveBeforeFactory(ctx context.Context, request Request, input ProductionRequest, mining, incumbent []MiningCoverage, catalog *placement.Catalog) bool {
+	if ImprovesClusterRates(incumbent, mining) {
+		return true
+	}
+	if !input.Options.MaximizeMiningOutput {
+		return false
+	}
+	request.Objects = slices.Clip(request.Objects)
+	probe := clusterMining{limit: 1}
+	_, err := probe.appendMiners(ctx, &request, input, slices.Clip(mining), catalog)
+	return err != nil || ctx.Err() != nil || probe.placed != 0
+}
+
+// hasClusterRoom 职责：筛出能够继续占用的固矿点。使用：选中工地和接带前。边界：大矿机独占点已由 clusterPoints 标满。
+func hasClusterRoom(points []veinPoint) bool {
+	return slices.ContainsFunc(points, func(p veinPoint) bool {
+		return p.kind != 7 && !p.occupied && p.newMiners < industryplan.MaxOrdinaryMinersPerVein
+	})
+}
+
 // generateWithClusterMining 在同堆仍有空闲矿点时比较另一出带朝向，只有各矿种出带产能均未下降且有实际增益才替换蓝图。
 func generateWithClusterMining(ctx context.Context, input ProductionRequest) (ProductionResult, error) {
 	best, err := verifiedClusterMining(ctx, input)
-	if err != nil {
-		return ProductionResult{}, err
+	if err != nil || input.Options.RequiredMiningOnly {
+		return best, err
 	}
 	points := clusterPoints(&Request{}, input, best.Mining)
 	if !slices.ContainsFunc(points, func(p veinPoint) bool { return p.kind != 7 && !p.occupied && p.newMiners == 0 }) {
@@ -51,14 +126,14 @@ func generateWithClusterMining(ctx context.Context, input ProductionRequest) (Pr
 	if ctx.Err() != nil {
 		return ProductionResult{}, ctx.Err()
 	}
-	if err == nil && next.Blueprint != "" && improvesClusterRates(best.Mining, next.Mining) {
+	if err == nil && next.Blueprint != "" && ImprovesClusterRates(best.Mining, next.Mining) {
 		return next, nil
 	}
 	return best, nil
 }
 
-// improvesClusterRates 按物品逐一比较接出能力，防止一处的增益抵消另一种矿的损失。
-func improvesClusterRates(previous, next []MiningCoverage) bool {
+// ImprovesClusterRates 职责：逐物品比较实接能力。使用：换向出带与获选工地扩采。边界：一处的增益不能抵消另一种矿的损失。
+func ImprovesClusterRates(previous, next []MiningCoverage) bool {
 	delta := map[int]float64{}
 	for _, row := range previous {
 		delta[row.ItemID] -= row.RatePerMinute
@@ -79,13 +154,26 @@ func improvesClusterRates(previous, next []MiningCoverage) bool {
 // verifiedClusterMining 先核验完整扩采布局。电力、塔数或施工空间不足时，二分缩短新增矿机序列并保留通过整星核验的布局。
 func verifiedClusterMining(ctx context.Context, input ProductionRequest) (ProductionResult, error) {
 	all := clusterMining{limit: math.MaxInt, trimPower: true}
+	if input.Options.RequiredMiningOnly {
+		// 非空的矿区策略保留合同矿机的满速选址，零限额使制造回退和补电都只处理必需工区。
+		all.limit = 0
+	}
 	result, err := generateWithLayoutRetries(ctx, input, &all)
 	if err == nil || ctx.Err() != nil {
 		return result, err
 	}
-	if input.Plan.SinglePlanet && all.placed == 0 && industryplan.IsDeferredLayoutPower(err) {
-		// 本轮未追加矿机，实装超载属于当前施工合同。补电候选失败时，原合同仍走完整的两种矿路。
+	if all.placed == 0 && (industryplan.IsDeferredLayoutPower(err) || industryplan.DeferFastLayoutFleet(ctx, err)) {
+		// 未追加矿机时，实装缺电或机位缺口属于当前合同。先调整分工，失败仍有原合同的完整后备。
 		return result, err
+	}
+	// 联合补电仍有同伴在核验时，避免用即将重签的旧合同反复改动采集区和工厂落点。
+	industryplan.BeforeMiningRetry(ctx, err)
+	if ctx.Err() != nil {
+		return ProductionResult{}, ctx.Err()
+	}
+	if input.Options.RequiredMiningOnly {
+		// 满速选址挤占必需工区时保留按需选址的后备，仍按最大化模式接通多条带路。
+		return generateWithLayoutRetries(ctx, input, nil)
 	}
 	limitCause := err
 	// 短矿路也要经过整星核验。先找可交付的扩采档，全部失败才重排原订单。
@@ -109,7 +197,7 @@ func verifiedClusterMining(ctx context.Context, input ProductionRequest) (Produc
 			return ProductionResult{}, err
 		}
 	}
-	best.Actual.Warnings = append(best.Actual.Warnings, input.miningLimitNotice(low, limitCause))
+	best.Actual.Warnings = append(best.Actual.Warnings, optionalMiningLimitNotice(low, limitCause))
 	return best, nil
 }
 
@@ -122,7 +210,8 @@ type clusterSource struct {
 	search    minerSearch
 }
 
-// clusterPoints 恢复已建矿机的登记数。单独最大化时仅开放已用矿堆，全星开发时保留其他可用矿点。
+// clusterPoints 恢复矿机登记数，最大化时仅开放本单已用的同种同组矿点。
+// 旧存档缺少组号时只允许共采已覆盖的矿点，其余矿体仍参与碰撞检查。
 func clusterPoints(req *Request, input ProductionRequest, required []MiningCoverage) []veinPoint {
 	used := map[int64]uint8{}
 	for _, row := range required {
@@ -146,10 +235,7 @@ func clusterPoints(req *Request, input ProductionRequest, required []MiningCover
 	for i := range points {
 		point := &points[i]
 		point.newMiners = used[point.id]
-		if point.kind == 7 && point.newMiners != 0 {
-			point.occupied = true
-		}
-		if input.Options.DevelopResources == nil && point.newMiners == 0 && !groups[[2]int64{point.item, groupOf[point.id]}] {
+		if point.newMiners == 0 && !groups[[2]int64{point.item, groupOf[point.id]}] {
 			point.occupied = true
 		}
 	}
@@ -161,22 +247,15 @@ func clusterPoints(req *Request, input ProductionRequest, required []MiningCover
 func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input ProductionRequest, mining []MiningCoverage, catalog *placement.Catalog) ([]MiningCoverage, error) {
 	limit := exp.limit
 	if stationLimit := input.Options.MiningStationLimit; stationLimit > 0 {
-		placed := 0
 		for _, obj := range req.Objects {
 			if obj.Building.ItemID == 2104 {
-				placed++
+				stationLimit--
 			}
 		}
-		if exp.beforeFactory {
-			placed = max(placed, input.Plan.StationCount)
-		}
-		limit = min(limit, stationLimit-placed)
+		limit = min(limit, stationLimit)
 	}
 	if limit <= 0 {
 		return mining, nil
-	}
-	if input.Options.DevelopResources != nil {
-		return exp.developPlanet(ctx, req, input, mining, catalog, limit)
 	}
 	level := input.Options.Setting.BeltLv
 	if level == 0 {
@@ -212,6 +291,10 @@ func (exp *clusterMining) appendMiners(ctx context.Context, req *Request, input 
 		maxOutlets = max(maxOutlets, miningOutletCount(input.Options, mine.FacilityID))
 	}
 	points := clusterPoints(req, input, mining)
+	// 已用矿堆都已采满时，不再为扩采重建整座工厂的碰撞索引。
+	if !hasClusterRoom(points) {
+		return mining, ctx.Err()
+	}
 	neighbors := indexVeinNeighborhoods(points, reach)
 	surface := newMinerSurface(*req, catalog)
 	options := input.Options

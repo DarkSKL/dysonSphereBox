@@ -11,6 +11,7 @@ import (
 
 // miningHistoryKey 按星球、塔距和采样次序分别保留最近一次真实矿机序列。
 type miningHistoryKey struct {
+	naturalMinePads bool
 	planet          int64
 	nearMineTowers  bool
 	retryProjection bool // 正常位姿与本星守边重试不能共用缓存。
@@ -31,6 +32,9 @@ func miningPackingOrder(p minePacking) uint8 {
 	}
 	if p.reverseSeeds {
 		order |= 4
+	}
+	if p.refineEdges {
+		order |= 8
 	}
 	return order
 }
@@ -58,12 +62,12 @@ type miningChoice struct {
 
 // miningStep 职责：保存单步选址或耗尽结果；使用：顺序回放；边界：建筑参数在交给候选前克隆。
 type miningStep struct {
-	choice  miningChoice
-	objects []Object // 固矿搜索耗尽时为空，且该记录位于前缀末尾。
-	ids     []int
-	rate    float64
-	owners  uint8 // 细网格可能在共采后备中找到独占点，不能按覆盖数推断搜索阶段。
-	shore   liquidSiteCursor
+	choice            miningChoice
+	frozenMineObjects // 固矿搜索耗尽时为空，且该记录位于前缀末尾。
+	ids               []int
+	rate              float64
+	owners            uint8 // 细网格可能在共采后备中找到独占点，不能按覆盖数推断搜索阶段。
+	shore             liquidSiteCursor
 }
 
 type miningReplay struct {
@@ -82,7 +86,7 @@ func beginMiningReplay(ctx context.Context, req *Request, input ProductionReques
 		return nil
 	}
 	large := hasLargeMining(input.Plan.Mines)
-	r := &miningReplay{cache: cache, key: miningHistoryKey{planet: req.PlanetID, nearMineTowers: input.Options.nearMineTowers, retryProjection: input.Options.retrySmallMineProjection,
+	r := &miningReplay{cache: cache, key: miningHistoryKey{naturalMinePads: input.Options.naturalMinePads, planet: req.PlanetID, nearMineTowers: input.Options.nearMineTowers, retryProjection: input.Options.retrySolidMineProjection,
 		reverseHeading: input.Options.reverseMineHeading, multiBelt: input.Options.multiBeltMining && large, packingOrder: miningPackingOrder(input.Options.minePacking)}}
 	r.current = miningHistory{snapshot: input.Resources.SHA256, foundation: req.Foundation, tick: input.Resources.Tick,
 		belt: input.Options.Setting.BeltLv, warpers: input.Options.Setting.RequestStationWarpers,
@@ -113,12 +117,50 @@ func beginMiningReplay(ctx context.Context, req *Request, input ProductionReques
 	return r
 }
 
-// copyMineObjects 隔离可变的蓝图参数；后续物流分组、功率和仓储设置可能会修改建筑副本。
-func copyMineObjects(objects []Object) []Object {
-	copied := slices.Clone(objects)
+// frozenMineObjects 职责：保存矿路实体和前两台设施的参数原长；使用：采矿历史与整星凭证共享冻结格式。
+// 边界：只读实体可直接核对几何、编号和端口，施工前须还原参数或按新合同重建直属塔。
+type frozenMineObjects struct {
+	objects []Object
+	lengths [2]int // 采集设施和直属塔分别记录原长，短表不补成标准表。
+}
+
+// freezeMineObjects 职责：独立保存矿路并省去矿机和塔参数表尾的连续零；使用：写入只读缓存。
+// 边界：完整保留从第 192 项开始的 12 组端口和其后的所有非零值，短表和输送带照原样复制。
+func freezeMineObjects(objects []Object) frozenMineObjects {
+	frozen := frozenMineObjects{objects: slices.Clone(objects)}
+	for i := range frozen.objects {
+		b := &frozen.objects[i].Building
+		if i < len(frozen.lengths) {
+			n := len(b.Parameters)
+			frozen.lengths[i] = n
+			for n > 192+12*4 && b.Parameters[n-1] == 0 {
+				n--
+			}
+			b.Parameters = b.Parameters[:n]
+		}
+		b.Parameters = slices.Clone(b.Parameters)
+		b.RawTail = slices.Clone(b.RawTail)
+	}
+	return frozen
+}
+
+// cloneParameters 职责：恢复完整的可写参数；使用：历史回放及凭证重编；边界：未裁剪的表也要隔离，保留 nil 和空表的区别。
+func (frozen frozenMineObjects) cloneParameters(i int) []int32 {
+	p := frozen.objects[i].Building.Parameters
+	if i >= len(frozen.lengths) || len(p) == frozen.lengths[i] {
+		return slices.Clone(p)
+	}
+	full := make([]int32, frozen.lengths[i])
+	copy(full, p)
+	return full
+}
+
+// thaw 职责：还原整条可写矿路；使用：同策略前缀命中后交给施工；边界：分组、功率和仓储调整不能改写缓存。
+func (frozen frozenMineObjects) thaw() []Object {
+	copied := slices.Clone(frozen.objects)
 	for i := range copied {
 		b := &copied[i].Building
-		b.Parameters = slices.Clone(b.Parameters)
+		b.Parameters = frozen.cloneParameters(i)
 		b.RawTail = slices.Clone(b.RawTail)
 	}
 	return copied
@@ -158,13 +200,13 @@ func (r *miningReplay) restore(choice miningChoice, owners *uint8, shore *liquid
 	if shore != nil && choice.facility == 2306 {
 		*shore = step.shore
 	}
-	return copyMineObjects(step.objects), step.ids, step.rate, true
+	return step.thaw(), slices.Clone(step.ids), step.rate, true
 }
 
 // remember 职责：记录一步的实际几何和共采阶段；使用：首次查完落点后；边界：不保存调用方可改写的参数切片。
 func (r *miningReplay) remember(choice miningChoice, objects []Object, ids []int, rate float64, owners uint8, shore liquidSiteCursor) {
 	if r != nil && !r.stopped {
-		r.current.steps = append(r.current.steps, miningStep{choice, copyMineObjects(objects), slices.Clone(ids), rate, owners, shore})
+		r.current.steps = append(r.current.steps, miningStep{choice, freezeMineObjects(objects), slices.Clone(ids), rate, owners, shore})
 	}
 }
 

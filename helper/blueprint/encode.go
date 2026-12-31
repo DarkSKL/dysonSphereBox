@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // payloadCompressor 复用默认 gzip 字典，用于并发施工的临时及成品图纸。每次写入独占缓冲区。
@@ -78,9 +79,9 @@ func (w *writer) write(values ...interface{}) {
 	}
 }
 
-// content 职责：写双长度 UTF-8；使用：最新建筑记录；边界：长度按字节而非字符计数。
+// content 职责：写入游戏使用的 UTF-16 单元数及 UTF-8 字节数。使用：新版建筑记录。边界：空串省略第二段，字节数采用 7 位变长编码。
 func (w *writer) content(content string) {
-	w.write(int32(len(content)))
+	w.write(contentUnits(content))
 	if content == "" {
 		return
 	}
@@ -136,6 +137,9 @@ func (w *writer) building(b Building) error {
 		w.write(b.Parameters)
 	}
 	if layout == "v2" {
+		if b.Content != "" && !utf8.ValidString(b.Content) {
+			return fail("BP_E_RECORD", "content 不是合法 UTF-8")
+		}
 		w.content(b.Content)
 	} else if b.Content != "" {
 		return fail("BP_E_RECORD", "旧布局无法承载 content")
@@ -143,8 +147,54 @@ func (w *writer) building(b Building) error {
 	return nil
 }
 
+// payloadCapacity 按记录布局、参数及地基预留整段负载。只用于分配，错误和上限仍按写入顺序检查。
+func payloadCapacity(d Document) int {
+	// 七个 32 位头字段、区域数、建筑数以及每个 14 字节区域。
+	size := 33 + 14*len(d.Areas) + min(len(d.RawTail), maxPayloadBytes)
+	if d.BinaryVersion >= 2 {
+		size += 5
+		if r := d.Reform; r != nil {
+			size += 13 + 9*min(2930400, len(r.Rects)) + 4*min(2930400, len(r.CustomReformColors))
+		}
+	}
+	for i := range d.Buildings {
+		if size >= maxPayloadBytes {
+			return maxPayloadBytes
+		}
+		b := &d.Buildings[i]
+		size += 4 * min(32767, len(b.Parameters))
+		switch b.RecordLayout {
+		case "legacy":
+			size += 61
+		case "v1-old":
+			size += 69
+		default:
+			// v1 与 v2 的固定字段相同，带和分拣器另写姿态。v2 再写双长度文本。
+			size += 49
+			if b.ItemID > 2000 && b.ItemID < 2010 {
+				size += 4
+			} else if b.ItemID > 2010 && b.ItemID < 2020 {
+				size += 32
+			}
+			if b.RecordLayout != "v1" {
+				n := min(len(b.Content), maxPayloadBytes)
+				size += 4 + n
+				for ; n > 0; n >>= 7 {
+					size++
+				}
+			}
+		}
+	}
+	return min(size, maxPayloadBytes)
+}
+
 // encodeBinary 职责：写精确二进制；使用：自检和信封装配；边界：保留尾部及地基保留字节，不预留零填充。
 func encodeBinary(d Document) ([]byte, error) {
+	return encodeBinarySized(d, 0)
+}
+
+// encodeBinarySized 自检时用原负载的实际长度预分配独立缓冲，仍重新写出全部字段并逐字节比较。
+func encodeBinarySized(d Document, capacity int) ([]byte, error) {
 	if len(d.Areas) == 0 || len(d.Buildings) == 0 && (d.Reform == nil || len(d.Reform.Rects) == 0) {
 		return nil, fail("BP_E_EMPTY", "蓝图必须包含区域，以及建筑或地基")
 	}
@@ -154,8 +204,10 @@ func encodeBinary(d Document) ([]byte, error) {
 	if d.BinaryVersion < 0 || d.BinaryVersion > 2 {
 		return nil, fail("BP_E_PAYLOAD", "不支持的二进制版本")
 	}
-	// 按常规建筑记录估计容量，不包含可变参数和内容。
-	w := writer{data: make([]byte, 0, min(maxPayloadBytes, 32+14*len(d.Areas)+50*len(d.Buildings)))}
+	if capacity <= 0 {
+		capacity = payloadCapacity(d)
+	}
+	w := writer{data: make([]byte, 0, min(capacity, maxPayloadBytes))}
 	w.write(d.BinaryVersion, d.CursorOffset, d.CursorTargetArea, d.DragBoxSize, d.PrimaryAreaIndex, uint8(len(d.Areas)))
 	for _, a := range d.Areas {
 		w.write(a)
@@ -308,7 +360,7 @@ func Encode(d Document, envelope int) (EncodeResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("%w: %v", fail("BP_E_SELFCHECK", "编码后不能严格解析"), err)
 	}
-	check, err := encodeBinary(decoded)
+	check, err := encodeBinarySized(decoded, len(raw))
 	if err != nil || !bytes.Equal(check, raw) {
 		return result, fail("BP_E_SELFCHECK", "编码后字段或记录不一致")
 	}

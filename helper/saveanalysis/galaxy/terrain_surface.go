@@ -6,6 +6,23 @@ import "math"
 
 // TerrainSurfaceRadius 职责：返回指定方向的地表碰撞半径；使用：核对泵脚与取水口；边界：只处理 200 精度的固态星球，不用邻域平均高度替代命中结果。
 func TerrainSurfaceRadius(grid HeightGrid, modData []byte, direction Vector) (float64, bool) {
+	return TerrainSurfaceAfterReform(grid, modData, direction, nil)
+}
+
+// TerrainSurfaceAfterReform 按最终选中的地基格重算命中三角面，只在本次查询中替换已整平顶点。
+// 使用：陆脚支撑复核。边界：covered 接收原星球表面方向，不改变共享高度和存档改造数据。
+func TerrainSurfaceAfterReform(grid HeightGrid, modData []byte, direction Vector, covered func(Vector) bool) (float64, bool) {
+	return terrainSurfaceHit(grid, modData, direction, covered, false)
+}
+
+// TerrainSurfaceSupportFloor 职责：估计整平时当前支脚命中三角面的最低半径。使用：未确定铺格时传 nil，确定后只承认核心覆盖。
+// 边界：三级旧地基不会再次整平。对其余顶点分别取当前高度与目标高度的较小值，不用整张地表的最低点代替射线交点。
+func TerrainSurfaceSupportFloor(grid HeightGrid, modData []byte, direction Vector, covered func(Vector) bool) (float64, bool) {
+	return terrainSurfaceHit(grid, modData, direction, covered, true)
+}
+
+// terrainSurfaceHit 共用球面索引、三角形及相交计算，仅在取顶点高度时区分当前地形、已铺预测和选址下界。
+func terrainSurfaceHit(grid HeightGrid, modData []byte, direction Vector, covered func(Vector) bool, floor bool) (float64, bool) {
 	const side, stride = 201, 402
 	vertices := terrainVertices()
 	length := math.Hypot(math.Hypot(direction.X, direction.Y), direction.Z)
@@ -52,7 +69,18 @@ func TerrainSurfaceRadius(grid HeightGrid, modData []byte, direction Vector) (fl
 		x, y = nx, ny
 	}
 	point := func(i int) terrainPoint {
-		return vertices[i].scale(float32(modifiedHeightCM(grid, modData, i)) * .01)
+		v := vertices[i]
+		height := modifiedHeightCM(grid, modData, i)
+		if floor && height > 20020 {
+			// 既有三级改造保留原高度平面，不能把高层旧平台当作可下切的生地。
+			if i/2 >= len(modData) || modData[i/2]>>(4*(i%2))&3 != 3 {
+				height = 20020
+			}
+		}
+		if covered != nil && height < 20020 && covered(Vector{X: float64(v.x), Y: float64(v.y), Z: float64(v.z)}) {
+			height = 20020
+		}
+		return v.scale(float32(height) * .01)
 	}
 	for j := max(0, y-1); j <= min(side-2, y); j++ {
 		for i := max(0, x-1); i <= min(side-2, x); i++ {

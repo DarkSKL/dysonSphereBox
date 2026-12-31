@@ -162,6 +162,9 @@ export function useIndustryPlanner() {
     }
     return ''
   })
+  // 模拟科技按整件满船发运。输入框清空或旧表单残留小数时，试算与生成均等待修正。
+  const cargoError = computed(() => form.logistics && form.technologyMode === 'custom' && (!Number.isSafeInteger(form.cargo) || form.cargo < 1)
+    ? '请将单船载货件数填写为正整数。' : '')
   const running = computed(() => ['running', 'cancelling'].includes(task.value?.state ?? ''))
   const paused = computed(() => task.value?.state === 'paused')
   let version = 0, pageSerial = 0, directorySerial = 0, initialized = false
@@ -330,7 +333,7 @@ export function useIndustryPlanner() {
         targetPlanetIds: targets.value.map(t => t.delivery ?? 0),
         enableMining: form.mining, enableOrbitalCollectors: false, enableLogistics: form.logistics, enableStorage: form.storage, storageMinutes: form.minutes,
         mining: {maximizeOutput: form.mining && form.maximizeMining, facilityId: form.facility, speedMultiplier: form.miningSpeed, facilityMultiplier: form.facility === 2316 ? form.minerSpeed : 1},
-        logistics: {cargoPerVessel: form.cargo, cruiseSpeed: form.cruise, warpSpeed: form.warp, warpEnabled: form.warpEnabled, warpDistance: form.warpDistance, turnaroundSeconds: form.turnaround, vesselsPerStation: form.ships},
+        logistics: {cargoPerVessel: form.logistics ? form.cargo : undefined, cruiseSpeed: form.cruise, warpSpeed: form.warp, warpEnabled: form.warpEnabled, warpDistance: form.warpDistance, turnaroundSeconds: form.turnaround, vesselsPerStation: form.ships},
         quant: {dataset: 'Vanilla', targets: targets.value.map(t => ({itemId: t.item, ratePerMinute: t.rate})),
           scheme: {itemRecipeChoices: Object.fromEntries(rules.value.filter(r => r.choice > 0).map(r => [itemName(r.item), r.choice])), schemeForRecipe},
           settings: {miningSpeedMultiple: form.miningSpeed, mineralizeList: Object.fromEntries(externalItems.value.map(id => [itemName(id), true])),
@@ -347,7 +350,7 @@ export function useIndustryPlanner() {
 
   // =============== 副产物加工选项 ===============
   // 说明：按主单独立试算每个候选；选择成品和调整优先级均不改变主单余料。
-  const byproductQuery = computed(() => form.processByproducts && selection.value && detail.value && !targetError.value && !directResourceError.value
+  const byproductQuery = computed(() => form.processByproducts && selection.value && detail.value && !targetError.value && !directResourceError.value && !cargoError.value
     ? request(false) : null)
   const byproductPreview = shallowRef<industryworkspace.ByproductProductPreview | null>(null)
   const byproductPreviewError = ref('')
@@ -358,6 +361,7 @@ export function useIndustryPlanner() {
     if (!selection.value) return '请先选择存档。'
     if (targetError.value) return targetError.value
     if (directResourceError.value) return directResourceError.value
+    if (cargoError.value) return cargoError.value
     if (byproductPreviewError.value) return '余料试算失败：' + byproductPreviewError.value
     if (!byproductPreview.value) return '正在计算主单净余料和可加工的成品…'
     if (!byproductPreview.value.leftovers.length) return '当前交付目标没有净余料。'
@@ -391,6 +395,7 @@ export function useIndustryPlanner() {
     if (!selection.value) return '请选择存档。'
     if (!detail.value) return '等待原版配方数据。'
     if (targetError.value || directResourceError.value) return targetError.value || directResourceError.value
+    if (cargoError.value) return cargoError.value
     if (dyson.mode === 'sphere') {
       if (!dyson.supplies.length || dyson.supplies.some(s => !s.planetIds.length)) return '请在临界光子设置中添加戴森球并选择接收星球。'
       if (new Set(dyson.supplies.map(s => s.starId)).size !== dyson.supplies.length) return '每个恒星只能设置一次戴森球。'

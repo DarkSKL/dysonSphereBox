@@ -5,6 +5,24 @@ package industryplan
 
 import "context"
 
+// miningArtifactProvider 职责：让施工器单独提供上档矿区凭证。使用：分工换档时按需提取。
+// 边界：句柄须持有回放所需的只读实物，规划层不解释其内容。
+type miningArtifactProvider interface {
+	// ExpansionMiningHandle 返回供下一档使用的句柄，空值表示沿用原施工句柄。
+	ExpansionMiningHandle() any
+}
+
+// expansionMiningHandle 职责：拆出矿区回放所需的最小句柄。使用：只处理已有实接矿量的回执。
+// 边界：原句柄为空、施工器未实现拆分或未提供替代值时，保持原来的凭证身份。
+func expansionMiningHandle(artifact any) any {
+	if provider, ok := artifact.(miningArtifactProvider); ok {
+		if handle := provider.ExpansionMiningHandle(); handle != nil {
+			return handle
+		}
+	}
+	return artifact
+}
+
 // miningArtifactsKey 按本轮分工限定只读的前档施工证据。
 type miningArtifactsKey struct{}
 
@@ -16,7 +34,7 @@ func withMiningArtifacts(ctx context.Context, artifacts map[int64]any) context.C
 	return context.WithValue(ctx, miningArtifactsKey{}, artifacts)
 }
 
-// ExpansionMiningArtifact 返回此次充分开发候选对指定星球的上档施工句柄。
+// ExpansionMiningArtifact 返回本次充分开发候选对指定星球的上档矿区句柄。普通候选或未接矿星球返回空值。
 func ExpansionMiningArtifact(ctx context.Context, planetID int64) any {
 	artifacts, _ := ctx.Value(miningArtifactsKey{}).(map[int64]any)
 	return artifacts[planetID]

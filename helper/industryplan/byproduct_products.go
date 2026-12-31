@@ -43,6 +43,12 @@ func PreviewByproductProducts(ctx context.Context, req Request, world World) ([]
 
 // Plan 职责：生成主订单及能施工的可选加工；使用：产业工作区；边界：可选加工不阻塞原单交付，候选完整复核后才接收。
 func Plan(ctx context.Context, req Request, world World, validate Validator, progress func(Progress)) (Result, error) {
+	return planByproductOrders(ctx, req, world, validate, progress, nil)
+}
+
+// planByproductOrders 在首档物料报价因实测机位不足即将缩量时，可先用同档完整的实物运输合同试一次。
+// 普通联合规划没有另一个入口，重试失败时仍按原退件决定下档，不混用两轮的供需或工地回执。
+func planByproductOrders(ctx context.Context, req Request, world World, validate Validator, progress func(Progress), fullFreight func(Request, quant.Result) (Result, bool)) (Result, error) {
 	if len(req.ByproductProductIDs) == 0 {
 		return planOrder(ctx, req, world, validate, progress)
 	}
@@ -64,15 +70,17 @@ func Plan(ctx context.Context, req Request, world World, validate Validator, pro
 	var preferred *byproductPriorityQuote
 	var excluded map[int]byproductLimitReason
 	var failedStages []string
+	var priorSources *byproductSources
 	// 满额退件后按实际缺口下探两档。优先成品的恢复报价若不能施工，仍试这一档原有的保守加工量。
 	for attempt := 0; attempt < 3; {
-		trial := byproductTrial{last: attempt == 2 && preferred == nil}
+		trial := byproductTrial{last: attempt == 2 && preferred == nil, priorSources: priorSources}
 		withProducts.byproductTrial = &trial
 		withProducts.Quant = ordered.WithByproductOutputLimits(limits)
 		book, err := planOrder(ctx, withProducts, world, validate, progress)
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
+		priorSources = trial.passedSources
 		ready := err == nil && (book.Status == "ready" || book.Status == "conditional") && (validate == nil || book.Verified)
 		if ready {
 			book.ByproductProducts = slices.Clone(book.Plan.ByproductTargets)
@@ -95,9 +103,19 @@ func Plan(ctx context.Context, req Request, world World, validate Validator, pro
 			trial.plan = book.Plan
 			trial.quant.Targets = slices.Clone(book.Plan.Targets[:len(book.Plan.Targets)-len(targets)])
 		}
+		if fullFreight != nil && attempt == 0 && err == nil && len(targets) > 0 && trial.retryFullFreight(book) {
+			want := quant.Result{ByproductTargets: targets}
+			if joint, ok := fullFreight(withProducts, want); ok {
+				joint.ByproductProducts = slices.Clone(joint.Plan.ByproductTargets)
+				return summarizeByproductProducts(joint, req.ByproductProductIDs, excluded, name), nil
+			}
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+		}
 		rates := make([]string, 0, len(targets))
 		for _, target := range targets {
-			rates = append(rates, fmt.Sprintf("%s %.6g 件/分钟", name(target.ItemID), target.RatePerMinute))
+			rates = append(rates, fmt.Sprintf("%s %g 件/分钟", name(target.ItemID), target.RatePerMinute))
 		}
 		stage := fmt.Sprintf("副产物加工第 %d 档", attempt+1)
 		if preferred != nil {
@@ -164,6 +182,9 @@ func summarizeByproductProducts(book Result, ids []int, excluded map[int]byprodu
 
 // byproductTrial 职责：记录本次失败候选的量化与实际缺口；使用：从逐星施工转交量化重试；边界：仅提供下一轮的估计，不认定其它布局不可行。
 type byproductTrial struct {
+	priorSources    *byproductSources                  // 同单上一报价的已勘查分配，仅用于优先试算。
+	passedSources   *byproductSources                  // 本档首次通过矿区预检的修复值，不带工厂或物流退件。
+	sourceSteps     []sourceLimitStep                  // 普通分配实际采用的矿口修复顺序，不累计实摆之后的退件。
 	quant           quant.Request                      // 实际选用的量化配置，包括自动配方和存档约束。
 	plan            quant.Result                       // 定施工回退上限的量化，默认不含燃料；仅在燃料引入首批余料时采用退件量化。
 	primary         *quant.Result                      // 同配方的无加工量化，用于判断实接缺口是否值得缩减可选工序。
@@ -206,7 +227,7 @@ func (t *byproductTrial) retrySameRate(local *evaluated, center int64, tried map
 		return false
 	}
 	tried[key] = true
-	*t = byproductTrial{last: t.last, quant: t.quant, plan: t.plan, primary: t.primary}
+	*t = byproductTrial{last: t.last, quant: t.quant, plan: t.plan, primary: t.primary, passedSources: t.passedSources}
 	return true
 }
 
@@ -532,7 +553,7 @@ func (t byproductTrial) failureReason(book Result, name func(int) string) string
 	var storage *StorageSiteError
 	switch {
 	case t.sourceItem != 0:
-		return fmt.Sprintf("试排中实接的%s供应缺 %.6g 件/分钟", name(t.sourceItem), t.sourceGap)
+		return fmt.Sprintf("试排中实接的%s供应缺 %g 件/分钟", name(t.sourceItem), t.sourceGap)
 	case errors.As(t.other, &storage):
 		if storage.MissingStations > 0 {
 			return fmt.Sprintf("%s仓储缺少 %d 座物流塔落点", name(storage.ItemID), storage.MissingStations)
@@ -544,7 +565,7 @@ func (t byproductTrial) failureReason(book Result, name func(int) string) string
 		return name(source.ItemID) + "的采集接驳未通过复核"
 	case len(book.ResourceGaps) > 0:
 		gap := book.ResourceGaps[0]
-		return fmt.Sprintf("当前已确认的%s供应仍缺 %.6g 件/分钟", name(gap.ItemID), gap.ShortfallPerMinute)
+		return fmt.Sprintf("当前已确认的%s供应仍缺 %g 件/分钟", name(gap.ItemID), gap.ShortfallPerMinute)
 	case errors.As(t.other, &fleet):
 		return fmt.Sprintf("%s的本地运输需要 %d 个无人机位，此布局可用 %d 个", name(fleet.ItemID), fleet.Required, fleet.Capacity)
 	default:

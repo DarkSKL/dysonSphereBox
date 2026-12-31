@@ -8,6 +8,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	gridgeo "DysonSphereBox/helper/blueprint/build/geometry"
 	"DysonSphereBox/helper/blueprint/build/placement"
+	"DysonSphereBox/helper/quant"
 )
 
 // PlanetInserterBoxes 用已投影到行星的分拣器、输入和输出设施重建原版拉伸盒，供矿点避让。三条记录保留原连接编号。
@@ -54,8 +55,24 @@ func PlanetStaticOverlap(catalog *placement.Catalog, a, b blueprint.Building, aP
 	return false
 }
 
-// ValidatePlanetGeometry 职责：复核同一星球内的静态碰撞、传送带接线及物流塔；使用：整星文档编码前；边界：地形、存量和跨星运力由调用方验证。
+// ValidatePlanetGeometry 职责：只读复核已编码整星文档的几何和粘贴连接。使用：成品回读。边界：无生产清单时不得依赖低报跨度的运力。
 func ValidatePlanetGeometry(ctx context.Context, document blueprint.Document, latitude int) error {
+	return validatePlanetGeometry(ctx, document, latitude, nil, true, false)
+}
+
+// PreparePlanetGeometry 职责：在整星最终文档上检查实测运力并写入真实跨度。使用：编码前，传入独立记录切片与本星工序。
+// 边界：参数写入采用副本，不修改模板。分流器额外净空与原版碰撞分别检查，任一未通过均不发布。
+func PreparePlanetGeometry(ctx context.Context, document blueprint.Document, latitude int, rows []quant.Production) error {
+	return validatePlanetGeometry(ctx, document, latitude, rows, true, true)
+}
+
+// ValidatePlanetPlacement 职责：为离锚选址保留原始端点与静态几何初检。使用：工区尚未合并时。边界：不作为成图验收，合并后须重放全部连接和臂盒。
+func ValidatePlanetPlacement(ctx context.Context, document blueprint.Document, latitude int) error {
+	return validatePlanetGeometry(ctx, document, latitude, nil, false, false)
+}
+
+// validatePlanetGeometry 职责：复用本次投影核验原版几何。使用：临时工区、正式编码及只读回查。边界：只有临时工区省略整星专属规则。
+func validatePlanetGeometry(ctx context.Context, document blueprint.Document, latitude int, rows []quant.Production, final, write bool) error {
 	encoding := &surfaceEncoding{areas: document.Areas, plan: &SurfacePlan{
 		GridSegment: 200, AnchorLatitudeGrid: latitude, PrimaryAreaIndex: int(document.PrimaryAreaIndex),
 	}}
@@ -64,12 +81,27 @@ func ValidatePlanetGeometry(ctx context.Context, document blueprint.Document, la
 			return err
 		}
 	}
+	if !final {
+		w, _ := ctx.Value(planetPlacementConflictKey{}).(*PlanetPlacementConflict)
+		encoding.placementConflict = w
+		if w != nil && !w.AfterStatic {
+			if err := w.recheck(ctx, encoding, document.Buildings); err != nil {
+				return err
+			}
+		}
+	}
 	// 终检只读取当前文档与锚点。首个需要坐标的规则仍负责原有投影错误。
 	if records := document.Buildings; len(records) > 0 {
 		encoding.positionSnapshot = &surfacePositionSnapshot{firstRecord: &records[0], count: len(records)}
 	}
 	if err := encoding.validateStaticColliders(ctx, document.Buildings); err != nil {
 		return err
+	}
+	// 存在移杆机会时，静态撞对须优先交给原有修复逻辑，再看当前节点间距。
+	if w := encoding.placementConflict; w != nil && w.AfterStatic {
+		if err := w.recheck(ctx, encoding, document.Buildings); err != nil {
+			return err
+		}
 	}
 	// 纬向平移会改变带节点与设备建造盒的间距，按整图投影重新核对原版连接和附加通道。
 	if err := encoding.validateBeltBuildingOccupancy(ctx, document.Buildings); err != nil {
@@ -87,8 +119,28 @@ func ValidatePlanetGeometry(ctx context.Context, document blueprint.Document, la
 	if err := encoding.validateSurfacePowerNodeSpacing(ctx, document.Buildings); err != nil {
 		return err
 	}
-	if _, err := encoding.surfaceInserterBoxes(ctx, document.Buildings); err != nil {
+	if !final {
+		if _, err := encoding.surfaceInserterBoxes(ctx, document.Buildings); err != nil {
+			return err
+		}
+		return validateStationPorts(ctx, document.Buildings, 0)
+	}
+	if err := validatePastedConnections(ctx, document.Buildings); err != nil {
 		return err
 	}
-	return validateStationPorts(ctx, document.Buildings, 0)
+	spans := make(map[int32]int32)
+	boxes, err := encoding.surfaceInserterBoxesMeasured(ctx, document.Buildings, spans)
+	if err != nil {
+		return err
+	}
+	if err := validateInserterBoxConflicts(ctx, boxes); err != nil {
+		return err
+	}
+	if err := validateStationPorts(ctx, document.Buildings, 0); err != nil {
+		return err
+	}
+	if err := encoding.splitterClearanceWithArms(ctx, document.Buildings, boxes); err != nil {
+		return err
+	}
+	return checkPlanetInserterSpans(ctx, document.Buildings, spans, rows, write)
 }

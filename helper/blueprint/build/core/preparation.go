@@ -13,9 +13,12 @@ import (
 	"reflect"
 )
 
+// DefaultLabLayers 是常规布局的默认研究站层数，较低的存档科技上限仍优先。
+const DefaultLabLayers = 3
+
 // normalizeSetting 职责：补齐参考默认值并限制生成规模；使用：布局前；边界：不截断请求机器总数。
 func normalizeSetting(s Setting) (Setting, error) {
-	defaults := Setting{MaxMachineInALine: 15, BeltLv: 1, InserterLv: 1, MaxLays: 3, SmelterMaxCount: 15, WorkbenchMaxCount: 15, RefineryMaxCount: 15, ChemicalMaxCount: 15, ColliderMaxCount: 15, MatrixMaxCount: 999, MergeType: 2, BlockWidthLimit: 50, LocalStationHitRadius: 7}
+	defaults := Setting{MaxMachineInALine: 15, BeltLv: 1, InserterLv: 1, MaxLays: DefaultLabLayers, SmelterMaxCount: 15, WorkbenchMaxCount: 15, RefineryMaxCount: 15, ChemicalMaxCount: 15, ColliderMaxCount: 15, MatrixMaxCount: 999, MergeType: 2, BlockWidthLimit: 50, LocalStationHitRadius: 7}
 	v, d := reflect.ValueOf(&s).Elem(), reflect.ValueOf(defaults)
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Field(i)
@@ -133,11 +136,11 @@ func estimateFactoryRows(data *quant.Dataset, rows []quant.Production, belt, ins
 
 // lineCounts 职责：按单机满负荷毛流、真实带宽和列上限均匀拆列；使用：每条量化产线；边界：不把期望速率均摊到整数机器当作已降速，不丢机器。
 func lineCounts(p quant.Production, r quant.Recipe, s Setting, speed float64) ([]int, error) {
-	return lineCountsWithStrategy(p, r, s, speed, false)
+	return lineCountsWithStrategy(p, r, s, speed, false, 0)
 }
 
-// lineCountsWithStrategy 职责：在同一真实容量和行上限内选择均衡或优先填满分组；使用：mode1密铺独立候选；边界：默认仍均衡，策略不改变机器数、每台能力或请求设置。
-func lineCountsWithStrategy(p quant.Production, r quant.Recipe, s Setting, speed float64, capacityFill bool) ([]int, error) {
+// lineCountsWithStrategy 在同一工序的额定毛流和行上限内分组。已知普通行列数时先计入几何限制，零表示沿用独立带路分组。
+func lineCountsWithStrategy(p quant.Production, r quant.Recipe, s Setting, speed float64, capacityFill bool, columns int) ([]int, error) {
 	capacity, err := transport.BeltCapacityPerMinute(s.BeltLv)
 	if err != nil {
 		return nil, err
@@ -167,12 +170,19 @@ func lineCountsWithStrategy(p quant.Production, r quant.Recipe, s Setting, speed
 		limit = min(limit, s.MaxMachineInALine)
 	}
 	limit = min(limit, theory)
-	if labSevenPorts(p, r) {
-		ports := planLabSevenInserters(p, r, s, p.MachineCount)
+	layers := 1
+	if labSevenPorts(p, r) || columns > 0 && p.MachineType == 6 {
+		ports := planMachineInserters(p, r, s, p.MachineCount)
 		if ports.capacityError != nil {
 			return nil, ports.capacityError
 		}
-		limit = min(limit, ports.layers)
+		layers = ports.layers
+		if labSevenPorts(p, r) {
+			limit = min(limit, layers)
+		}
+	}
+	if columns > 0 {
+		limit = min(limit, columns*layers)
 	}
 	// 喷涂及自定义倍率以可信计划的单机毛流为准；每种物品独立占带，
 	// 不能累加不同产物，也不能用期望流量/取整机器数低估整行满载需求。
@@ -221,6 +231,9 @@ func lineCountsWithStrategy(p quant.Production, r quant.Recipe, s Setting, speed
 		n := min(left, balanced)
 		result = append(result, n)
 		left -= n
+	}
+	if columns > 0 && layers > 1 && limit > layers {
+		return alignLabRows(result, limit, layers), nil
 	}
 	return result, nil
 }

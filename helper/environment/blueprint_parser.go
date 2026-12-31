@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"DysonSphereBox/helper/blueprint"
 )
 
 // BlueprintDecodeResult 描述蓝图编码解析后的完整只读结果。
@@ -281,7 +283,7 @@ func parseBlueprintMeta(metaPart string, checksum string) BlueprintMeta {
 	rawMeta := strings.TrimPrefix(metaPart, "BLUEPRINT:")
 	fields := strings.Split(rawMeta, ",")
 	for index, field := range fields {
-		decoded, err := url.QueryUnescape(field)
+		decoded, err := url.PathUnescape(field)
 		if err == nil {
 			fields[index] = decoded
 		}
@@ -292,10 +294,20 @@ func parseBlueprintMeta(metaPart string, checksum string) BlueprintMeta {
 		icons = append(icons, fields[index])
 	}
 
+	// 旧信封的说明紧接标题，新信封中间还有作者和两个保留字段。
+	desc := 14
+	if fieldAt(fields, 0) == "0" {
+		desc = 11
+	}
+	description := ""
+	if len(fields) > desc {
+		description = strings.Join(fields[desc:], ",")
+	}
+
 	return BlueprintMeta{
 		RawFields:   fields,
 		Title:       fieldAt(fields, 10),
-		Description: fieldAt(fields, 14),
+		Description: description,
 		GameVersion: fieldAt(fields, 9),
 		CreatedAt:   blueprintTicksToISO(fieldAt(fields, 8)),
 		Checksum:    checksum,
@@ -546,7 +558,8 @@ func readBlueprintBuildingV2(reader *blueprintBinaryReader, num int32) (Blueprin
 		building.Pitch2 = &pitch2
 	}
 
-	if err := readBlueprintBuildingCommon(reader, &building, true); err != nil {
+	// -101 已采用新坐标结构，但直到 -102 才增加建筑文本字段。
+	if err := readBlueprintBuildingCommon(reader, &building, num <= -102); err != nil {
 		return BlueprintBuilding{}, err
 	}
 	return building, nil
@@ -555,7 +568,7 @@ func readBlueprintBuildingV2(reader *blueprintBinaryReader, num int32) (Blueprin
 // readBlueprintBuildingV1WithPrefix 读取带 -100 前缀的中间版建筑记录。
 // 职责：兼容游戏早期带负前缀但仍使用旧版坐标顺序的建筑结构。
 // 使用：readBlueprintBuilding 在 firstWord == -100 时调用。
-// 边界：该结构没有新版文本内容字段，忽略旧版未知保留字段并保留 Num 供诊断。
+// 边界：该结构在第二端水平角后保存首端倾角，没有新版文本内容字段。
 func readBlueprintBuildingV1WithPrefix(reader *blueprintBinaryReader, num int32) (BlueprintBuilding, error) {
 	index, err := reader.readInt32()
 	if err != nil {
@@ -581,7 +594,8 @@ func readBlueprintBuildingV1WithPrefix(reader *blueprintBinaryReader, num int32)
 	if err != nil {
 		return BlueprintBuilding{}, err
 	}
-	if _, err := reader.readInt32(); err != nil {
+	tilt, err := reader.readFloat32()
+	if err != nil {
 		return BlueprintBuilding{}, err
 	}
 	itemID, err := reader.readInt16()
@@ -604,6 +618,7 @@ func readBlueprintBuildingV1WithPrefix(reader *blueprintBinaryReader, num int32)
 		Yaw:          yaw,
 		LocalOffset2: &localOffset2,
 		Yaw2:         &yaw2,
+		Tilt:         &tilt,
 	}
 
 	if err := readBlueprintBuildingCommon(reader, &building, false); err != nil {
@@ -727,18 +742,12 @@ func readBlueprintBuildingCommon(reader *blueprintBinaryReader, building *Bluepr
 	}
 	content := ""
 	if hasContent {
-		contentLength, err := reader.readInt32()
+		text, consumed, err := blueprint.ReadBuildingContent(reader.data[reader.offset:])
 		if err != nil {
 			return err
 		}
-		if contentLength < 0 {
-			return fmt.Errorf("建筑内容长度无效: %d", contentLength)
-		}
-		contentBytes, err := reader.readBytes(int(contentLength))
-		if err != nil {
-			return err
-		}
-		content = string(contentBytes)
+		reader.offset += consumed
+		content = text
 	}
 
 	building.OutputObjIdx = outputObjIdx

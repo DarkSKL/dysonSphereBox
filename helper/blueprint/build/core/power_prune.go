@@ -87,7 +87,7 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 	if err != nil {
 		return finalPowerPrune{}, err
 	}
-	centers, err := finalPowerPruneCenters(&poll, records, byIndex, positions)
+	centers, err := finalPowerCenters(&poll, records, byIndex, positions)
 	if err != nil {
 		return finalPowerPrune{}, err
 	}
@@ -341,42 +341,48 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 	return result, nil
 }
 
-// finalPowerPruneCenters 职责：复用最终审计的实体接电位置与底层供电语义；使用：覆盖计数；边界：分拣器首端不取中点，研究站链记忆化避免逐层反复扫描全部建筑。
-func finalPowerPruneCenters(poll *finalPowerPrunePoll, records []blueprint.Building, byIndex map[int32]int, positions []vector) ([]vector, error) {
-	centers := append([]vector(nil), positions...)
-	base, visiting := make([]int, len(records)), make([]bool, len(records))
-	for i := range base {
-		base[i] = -1
-	}
+// finalPowerCenters 供电塔去冗余和成品审计共用。仅同列、同配方、逐层正确连接的研究站可沿链使用底层接电点。
+func finalPowerCenters(poll *finalPowerPrunePoll, records []blueprint.Building, byIndex map[int32]int, positions []vector) ([]vector, error) {
+	centers := positions
+	var base []int
+	var occupied []bool
 	for i, record := range records {
 		if err := poll.check(); err != nil {
 			return nil, err
 		}
-		if record.ItemID != 2901 || record.RecipeID <= 0 {
+		if !stackableLab(int(record.ItemID)) || record.RecipeID <= 0 || record.InputObjIdx < 0 {
 			continue
+		}
+		if base == nil {
+			centers = append([]vector(nil), positions...)
+			base, occupied = make([]int, len(records)), make([]bool, len(records))
+			for j := range base {
+				base[j] = -1
+			}
 		}
 		current, path := i, make([]int, 0)
 		for base[current] < 0 {
 			if err := poll.check(); err != nil {
 				return nil, err
 			}
-			if visiting[current] {
-				return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠供电链无效", record.Index)}
-			}
-			visiting[current] = true
 			path = append(path, current)
-			if records[current].InputObjIdx < 0 {
+			upper := records[current]
+			if upper.InputObjIdx < 0 {
 				base[current] = current
 				break
 			}
-			j, exists := byIndex[records[current].InputObjIdx]
-			if !exists || records[j].ItemID != record.ItemID || records[j].RecipeID != record.RecipeID {
+			j, exists := byIndex[upper.InputObjIdx]
+			if !exists || occupied[j] || records[j].ItemID != record.ItemID || records[j].RecipeID != record.RecipeID ||
+				upper.InputFromSlot != 15 || upper.InputToSlot != 14 || upper.AreaIndex != records[j].AreaIndex ||
+				upper.LocalOffset.X != records[j].LocalOffset.X || upper.LocalOffset.Y != records[j].LocalOffset.Y ||
+				upper.LocalOffset.Z-records[j].LocalOffset.Z != 3 {
 				return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠供电链无效", record.Index)}
 			}
+			occupied[j] = true
 			current = j
 		}
 		for _, j := range path {
-			base[j], visiting[j] = base[current], false
+			base[j] = base[current]
 		}
 		centers[i] = positions[base[current]]
 	}

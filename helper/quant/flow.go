@@ -247,13 +247,19 @@ func BuildFlowGraphContext(ctx context.Context, plan Result) (FlowGraph, error) 
 	return out, nil
 }
 
-// sameFlowProduction 判断邻接生产块能否共用规范化净流数据。JSON 保留生产标量的负零，必须逐位比较。
-func sameFlowProduction(a, b Production) bool {
+// SameProductionSpec 职责：判断两行是否使用同规格工艺和设备。使用：试排相邻同规格工区、预检净流缓存。
+// 边界：同规格不代表同流量，不能据此共用带速、库存、功率或实际落位结果。
+func SameProductionSpec(a, b Production) bool {
 	return a.RecipeID == b.RecipeID && a.MachineCount == b.MachineCount &&
 		a.ProliferatorMode == b.ProliferatorMode && a.MachineType == b.MachineType &&
 		a.MachineLv == b.MachineLv && a.BeltLv == b.BeltLv && a.MachineID == b.MachineID &&
 		a.MainItemID == b.MainItemID && a.ProductionMode == b.ProductionMode &&
-		a.IncreaseLv == b.IncreaseLv && a.IncreasePoints == b.IncreasePoints &&
+		a.IncreaseLv == b.IncreaseLv && a.IncreasePoints == b.IncreasePoints
+}
+
+// sameFlowProduction 判断邻接生产块能否共用规范化净流数据。JSON 保留生产标量的负零，必须逐位比较。
+func sameFlowProduction(a, b Production) bool {
+	return SameProductionSpec(a, b) &&
 		math.Float64bits(a.ExactMachineCount) == math.Float64bits(b.ExactMachineCount) &&
 		math.Float64bits(a.RoundingMargin) == math.Float64bits(b.RoundingMargin) &&
 		math.Float64bits(a.OutputCount) == math.Float64bits(b.OutputCount) &&

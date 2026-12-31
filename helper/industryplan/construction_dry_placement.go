@@ -11,8 +11,8 @@ import (
 )
 
 type dryWork struct {
-	units, rows int
-	span, power float64
+	units, rows          int
+	span, power, freight float64
 }
 
 func (w *dryWork) add(other dryWork) {
@@ -20,6 +20,20 @@ func (w *dryWork) add(other dryWork) {
 	w.rows += other.rows
 	w.span += other.span
 	w.power += other.power
+	w.freight += other.freight
+}
+
+// dryPortTraffic 统计工序的双向带口吞吐，用于为迁移的工序分摊运力风险。
+// 同星生产和消耗也可能通过塔配送，初选不互抵，机位和航程仍须逐塔实测。
+func dryPortTraffic(row quant.Production) float64 {
+	var rate float64
+	for _, port := range row.Inputs {
+		rate += port.RatePerMinute
+	}
+	for _, port := range row.Outputs {
+		rate += port.RatePerMinute
+	}
+	return rate
 }
 
 // migrateWetFactoryGroups 保留参考分工中的旱星工序，按工序原星球和可用占地分配湿地工序。
@@ -41,6 +55,9 @@ func migrateWetFactoryGroups(ctx context.Context, seed evaluated, base Result, p
 	spans := buildcore.EstimateFactoryGroundSpans(data, rows, req.ConstructionBeltLevel, req.ConstructionInserterLevel)
 	rowWork := make([]dryWork, len(rows))
 	perSite := map[int64]dryWork{}
+	balance := len(spread) > 0 && spread[0]
+	trial := req.byproductTrial
+	balanceTraffic := balance && trial != nil && !trial.last && trial.priorSources != nil && trial.passedSources != nil
 	for _, site := range base.Planets {
 		for _, key := range site.BlockIDs {
 			byBlock[key] = site.PlanetID
@@ -51,7 +68,10 @@ func migrateWetFactoryGroups(ctx context.Context, seed evaluated, base Result, p
 		if c := row.Capacity; c != nil {
 			power = c.PowerMW
 		}
-		w := dryWork{row.MachineCount, 1, spans[i], power}
+		w := dryWork{units: row.MachineCount, rows: 1, span: spans[i], power: power}
+		if balanceTraffic {
+			w.freight = dryPortTraffic(row)
+		}
 		rowWork[i] = w
 		id := byBlock[blocks[i]]
 		site := perSite[id]
@@ -72,12 +92,14 @@ func migrateWetFactoryGroups(ctx context.Context, seed evaluated, base Result, p
 	}
 	eligible := make([]host, 0, len(hosts))
 	land := map[int64]float64{}
-	balance := len(spread) > 0 && spread[0]
 	var total dryWork
 	for _, w := range rowWork {
 		total.add(w)
 	}
 	targetUnits := (total.units + len(hosts) - 1) / len(hosts)
+	overloaded := func(w dryWork) bool {
+		return balance && (w.units > targetUnits || w.freight*float64(len(hosts)) > total.freight)
+	}
 	for _, p := range hosts {
 		share := 1.
 		if planets[p.PlanetID].HasFactory {
@@ -88,7 +110,7 @@ func migrateWetFactoryGroups(ctx context.Context, seed evaluated, base Result, p
 			}
 		}
 		used := perSite[p.PlanetID]
-		if balance && used.units > targetUnits {
+		if overloaded(used) {
 			used = dryWork{}
 		}
 		eligible = append(eligible, host{p.PlanetID, share, used})
@@ -111,7 +133,7 @@ func migrateWetFactoryGroups(ctx context.Context, seed evaluated, base Result, p
 		pending := map[int64]int{}
 		for _, i := range group {
 			from := byBlock[blocks[i]]
-			if land[from] > 0 && (!balance || perSite[from].units <= targetUnits) {
+			if land[from] > 0 && !overloaded(perSite[from]) {
 				policy.moves[blocks[i]] = from
 				continue
 			}
@@ -133,11 +155,12 @@ func migrateWetFactoryGroups(ctx context.Context, seed evaluated, base Result, p
 	}
 	if balance {
 		n := len(eligible)
-		peak = dryWork{max(1, (total.units+n-1)/n), max(1, (total.rows+n-1)/n), total.span / float64(n), total.power / float64(n)}
+		peak = dryWork{units: max(1, (total.units+n-1)/n), rows: max(1, (total.rows+n-1)/n),
+			span: total.span / float64(n), power: total.power / float64(n), freight: total.freight / float64(n)}
 	}
 	pressure := func(w dryWork, land float64) float64 {
 		return max(float64(w.units)/float64(peak.units), float64(w.rows)/float64(peak.rows),
-			w.span/max(1, peak.span), w.power/max(1, peak.power)) / land
+			w.span/max(1, peak.span), w.power/max(1, peak.power), w.freight/max(1, peak.freight)) / land
 	}
 	slices.SortStableFunc(moves, func(a, b move) int { return cmp.Compare(pressure(b.work, 1), pressure(a.work, 1)) })
 	for _, group := range moves {

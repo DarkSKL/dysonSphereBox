@@ -41,6 +41,34 @@ type minerPose struct {
 	site      *minerCandidate
 }
 
+// connectNearbyPose 在原格内从约一厘米开始寻找覆盖同一组矿点的落点。使用：铺地会改变矿权时的末次重摆。
+// 边界：不跨经向网格宽度，不换朝向。测量包含原版扫描与机身碰撞，接带成功后仍需整图投影。
+func connectNearbyPose(ctx context.Context, pose minerPose, measure func(Position, float64) *minerCandidate, connect func(Position, *minerCandidate) ([]Object, float64)) ([]Object, float64, error) {
+	step, _ := geometry.LatitudeStep32(geometry.Vanilla200)
+	for fraction := 1. / 128; fraction <= 1./8; fraction *= 2 {
+		for _, offset := range [...][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}, {-1, -1}, {-1, 1}, {1, -1}, {1, 1}} {
+			if err := ctx.Err(); err != nil {
+				return nil, 0, err
+			}
+			p := pose.position
+			p.Latitude += float64(offset[0]) * fraction * float64(step)
+			p.Longitude += float64(offset[1]) * fraction * pose.step
+			width, err := geometry.PasteLongitudeStep32(geometry.Radians(p.Latitude), geometry.Vanilla200)
+			if err != nil || float64(width) != pose.step || !validPosition(p) {
+				continue
+			}
+			alt := measure(p, pose.yaw)
+			if alt == nil || !slices.Equal(alt.ids, pose.site.ids) {
+				continue
+			}
+			if layout, capacity := connect(p, alt); len(layout) > 0 && capacity > 0 {
+				return layout, capacity, nil
+			}
+		}
+	}
+	return nil, 0, ctx.Err()
+}
+
 // minerSeedSites 保存已经枚举的有效位姿和下一原位姿序号。使用：满带或足量后从同一位置续扫；边界：不预先构建剩余候选。
 type minerSeedSites struct {
 	poses []minerPose
@@ -49,11 +77,55 @@ type minerSeedSites struct {
 
 // minerSearch 绑定同一矿区占地时间线。使用：同物品、机型和朝向的连续放置；边界：换星或回滚占地时另建。
 type minerSearch struct {
+	original     []veinPoint // 同一合同内切换扫序时只读的存档矿权，实际可用性仍查本轮占地。
 	reverseSeeds bool
 	pass         uint64 // 每次 findMiner 固定本轮矿权、接驳和占地，下一矿机或共采后备另起一轮。
 	sites        map[minerSite]*minerCandidate
 	seedIndices  []int
 	seeds        [2][]minerSeedSites
+}
+
+// packingGeometry 在一次采集合同内保留首个缺额矿种的位姿和静态矿点索引。
+// 仅供按原矿序重试的分支轮流使用，不跨工地、矿序或施工调用保留。
+type packingGeometry struct {
+	points        []veinPoint
+	neighborhoods veinNeighborhoods
+	index         int
+	search        minerSearch
+}
+
+// remember 只保存同一矿种的搜索表。已占矿、接带、实体开销和速率不由搜索表决定。
+func (g *packingGeometry) remember(index int, search minerSearch) {
+	if search.sites != nil {
+		g.index, g.search = index, search
+	}
+}
+
+// begin 取回原矿位姿，清除上轮占地或带路失败造成的阻挡。
+// 每轮沿用递增的 pass，旧轮已选过的位姿在本轮第一次访问时仍重查。
+func (g *packingGeometry) begin(index int) minerSearch {
+	if g.index != index || g.search.sites == nil {
+		return minerSearch{original: g.points}
+	}
+	s := g.search
+	g.search = minerSearch{}
+	for _, site := range s.sites {
+		if site != nil {
+			site.blocked = false
+		}
+	}
+	return s
+}
+
+// orderSeeds 只在当前矿种实际改变扫描方向时同步反转两套网格，后续其它矿种仍从正向开始。
+func (s *minerSearch) orderSeeds(reverse bool) {
+	if s.reverseSeeds != reverse {
+		slices.Reverse(s.seedIndices)
+		for i := range s.seeds {
+			slices.Reverse(s.seeds[i])
+		}
+		s.reverseSeeds = reverse
+	}
 }
 
 // candidates 先交付已知位姿，再按原顺序续扫新位姿。占用上限变松时，原来被跳过的 seed 仍回到原位置。
@@ -134,12 +206,13 @@ func (search *minerSearch) candidates(ctx context.Context, item int, points []ve
 					site = measure(position, direction.yaw)
 					search.sites[key] = site
 				}
-				if site == nil || site.blocked {
+				if site == nil || site.blocked && search.original == nil {
 					continue
 				}
+				// 已被本轮实体挡住的重复位姿也属于本行，撤销占地后必须在原位置重新出现。
 				pose := minerPose{position: position, yaw: direction.yaw, step: longitudeStep, site: site}
 				row.poses = append(row.poses, pose)
-				if !yield(pose) {
+				if !site.blocked && !yield(pose) {
 					return
 				}
 			}

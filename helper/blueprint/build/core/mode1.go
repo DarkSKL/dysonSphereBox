@@ -123,7 +123,7 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 	}
 	x, y, columnWidth := 0., 0., 0.
 	horizontal := req.SurfaceLayout != nil && req.SurfaceLayout.Mode == "autoTropic" && (!compact || b.connectedHorizontalPacking)
-	packing := &packingIndex{cells: map[[3]int][]int{}}
+	packing := &packingIndex{}
 	var denseUnits []denseSpatialUnit
 	streetOwners := map[int]bool{}
 	if b.denseStreetCandidate {

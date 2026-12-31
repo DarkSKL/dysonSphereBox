@@ -37,18 +37,57 @@ func splitCapacityGroups(counts []int, limitFor func(int) (int, error), whole bo
 	return result, nil
 }
 
-// singleRowCounts 职责：按普通单排真实机器中心间距拆行；使用：共同空间规划；边界：研究站按真实端口允许层数计算地面列，不借用密铺双排容量。
-func singleRowCounts(p quant.Production, r quant.Recipe, setting Setting, counts []int, maxSpan float64) ([]int, error) {
+// alignLabRows 在划分物料边之前让同一工序优先使用完整堆叠。保持最少带路数、原设备数和逐行上限，
+// 只有减少地面列数时才改变均衡分组。余量先放入较短行，避免每行都多出一个未满的底座。
+func alignLabRows(counts []int, limit, layers int) []int {
+	if len(counts) < 2 || layers < 2 || limit <= layers {
+		return counts
+	}
+	total, columns := 0, 0
+	for _, n := range counts {
+		total += n
+		columns += (n + layers - 1) / layers
+	}
+	if columns == (total+layers-1)/layers {
+		return counts
+	}
+	rows := len(counts)
+	full := min(total/layers, rows*(limit/layers))
+	left := total - full*layers
+	aligned := make([]int, rows)
+	for i := rows - 1; i >= 0; i-- {
+		n := (full + rows - 1 - i) / rows * layers
+		extra := min(left, limit-n)
+		aligned[i] = n + extra
+		left -= extra
+		columns -= (aligned[i] + layers - 1) / layers
+	}
+	if left != 0 || columns <= 0 {
+		return counts
+	}
+	return aligned
+}
+
+// singleRowColumns 按真实中心节距计算单排地面列数，供容量规划和实际装配共用。
+func singleRowColumns(p quant.Production, setting Setting, maxSpan float64) (int, error) {
 	facts, err := loadAssemblyFacts()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	geometry, ok := facts.geometry[p.MachineType]
 	if !ok {
-		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "普通行缺少机器几何事实"}
+		return 0, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "普通行缺少机器几何事实"}
 	}
 	pitch := machineSpacing(p.MachineType, geometry, setting.extraSpace(p.MachineType))
-	columns := max(1, int(math.Floor(maxSpan/pitch))+1)
+	return max(1, int(math.Floor(maxSpan/pitch))+1), nil
+}
+
+// singleRowCounts 职责：按普通单排真实机器中心间距拆行；使用：共同空间规划；边界：研究站按真实端口允许层数计算地面列，不借用密铺双排容量。
+func singleRowCounts(p quant.Production, r quant.Recipe, setting Setting, counts []int, maxSpan float64) ([]int, error) {
+	columns, err := singleRowColumns(p, setting, maxSpan)
+	if err != nil {
+		return nil, err
+	}
 	return splitCapacityGroups(counts, func(count int) (int, error) {
 		limit := columns
 		if p.MachineType == 6 {

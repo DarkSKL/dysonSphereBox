@@ -4,6 +4,7 @@ package industryplan
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -11,6 +12,15 @@ import (
 )
 
 const energyRecipeWeight = 10
+
+// unsupportedInputs 阻止未受支持的工序静默退化为外供，保留量化器给出的设施名称及玩家可采取的操作。
+func unsupportedInputs(base quant.Result) Result {
+	warnings := slices.Clone(base.Warnings)
+	for _, input := range base.UnsupportedInputs {
+		warnings = append(warnings, fmt.Sprintf("%s 的所选生产设施暂不支持生成蓝图，缺口为 %g 件/分钟。请更换配方或明确将该物品加入持续外供。", input.Name, input.RatePerMinute))
+	}
+	return Result{Status: "infeasible", Plan: base, Warnings: warnings}
+}
 
 // primaryOpening 职责：保留主单选定的配方与量化；使用：预览和正式加工复用；边界：不计算额外加工。
 type primaryOpening struct {
@@ -60,8 +70,15 @@ func comparePhotonRecipe(ctx context.Context, req Request, base quant.Result) (R
 // compareOilCracking 职责：比较净余油回用于制氢；使用：能耗偏好或建设偏好正在补料时；边界：保留显式配方及净交付，补料不能借换配方改写主单余料。
 func compareOilCracking(ctx context.Context, req Request, world World, base quant.Result) (Request, quant.Result, bool) {
 	supplement := req.AllowByproductSupplement && len(base.ByproductTargets) > 0
-	if req.keepOilRecipe || (req.Preference != "energy" && !(req.Preference == "construction" && supplement)) ||
-		world.RecipeUnlocked == nil || !world.RecipeUnlocked(58) ||
+	if req.Preference != "energy" && !(req.Preference == "construction" && supplement) {
+		return req, base, false
+	}
+	return tryOilCracking(ctx, req, world, base, supplement)
+}
+
+// tryOilCracking 对相同目标比较已解锁工艺。主单、可选补料和发电自用各自判断是否需要试算。
+func tryOilCracking(ctx context.Context, req Request, world World, base quant.Result, supplement bool) (Request, quant.Result, bool) {
+	if req.keepOilRecipe || world.RecipeUnlocked == nil || !world.RecipeUnlocked(58) ||
 		req.Quant.Scheme.ItemRecipeChoices["氢"] > 0 || !slices.ContainsFunc(base.Leftovers, func(r quant.ItemRate) bool { return r.ItemID == 1114 && r.RatePerMinute > 0 }) {
 		return req, base, false
 	}

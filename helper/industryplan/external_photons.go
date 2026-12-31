@@ -48,5 +48,5 @@ func externalPhotonSupply(settings DysonSettings, plan quant.Result, external []
 
 // shortfallMessage 职责：解释已核算的外供缺口；使用：候选拒绝或预检；边界：仅对已给出上限且实际短缺的结果调用。
 func (s *ExternalPhotonSupply) shortfallMessage() string {
-	return fmt.Sprintf("全线需要 %.9g 件临界光子/分钟，玩家外供上限为 %.9g 件/分钟，缺少 %.9g 件/分钟。请增加外供或调整产量、配方与电源。", s.RequiredPerMinute, *s.LimitPerMinute, s.ShortfallPerMinute)
+	return fmt.Sprintf("全线需要 %g 件临界光子/分钟，玩家外供上限为 %g 件/分钟，缺少 %g 件/分钟。请增加外供或调整产量、配方与电源。", s.RequiredPerMinute, *s.LimitPerMinute, s.ShortfallPerMinute)
 }

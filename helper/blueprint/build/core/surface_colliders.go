@@ -52,6 +52,7 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 		return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 	}
 	if left >= 0 {
+		encoding.placementConflict.remember(placementStatic, records, left, right)
 		reportPlanetStaticConflict(ctx, left, right)
 		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("静态建筑三维建造盒冲突：建筑 %d（%s）与建筑 %d（%s）（原型规则 %s；检查覆盖原版静态建造盒，不含传送带/分拣器动态扫掠）", left, staticColliderDescription(records, left), right, staticColliderDescription(records, right), catalog.Version())}
 	}

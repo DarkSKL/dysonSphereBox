@@ -193,6 +193,8 @@ func (b *Bundle) WriteZIP(output io.Writer) error {
 			return err
 		}
 	}
+	rates := make(guideRates)
+	text := b.instructionsWithRates(rates)
 	record, err := writer.Create("规划记录.json")
 	if err != nil {
 		return err
@@ -200,17 +202,18 @@ func (b *Bundle) WriteZIP(output io.Writer) error {
 	encoder := json.NewEncoder(record)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(struct {
-		Request Request `json:"request"`
-		Report  Report  `json:"report"`
-		Plan    any     `json:"plan"`
-	}{b.Request, b.Report, b.Plan}); err != nil {
+		Request      Request                    `json:"request"`
+		Report       Report                     `json:"report"`
+		Plan         any                        `json:"plan"`
+		GuideRates   guideRates                 `json:"guideRates,omitempty"`
+		LocalFreight map[int64][]quant.ItemRate `json:"localFreight,omitempty"`
+	}{b.Request, b.Report, b.Plan, rates, b.localFreight}); err != nil {
 		return err
 	}
 	guide, err := writer.Create("施工说明.txt")
 	if err != nil {
 		return err
 	}
-	text := b.instructions()
 	if _, err := io.WriteString(guide, text); err != nil {
 		return err
 	}
@@ -225,19 +228,27 @@ func (b *Bundle) WriteZIP(output io.Writer) error {
 }
 
 func (b *Bundle) instructions() string {
+	return b.instructionsWithRates(nil)
+}
+
+// instructionsWithRates 同步导出玩家整件数与对应的原值列。蓝图书只保留展示版。
+func (b *Bundle) instructionsWithRates(rates guideRates) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "跨星球产业线施工说明\n游戏版本 %s　存档时刻 %d tick　规划中心 %d\n", b.Report.GameVersion, b.Report.Tick, b.Report.CenterPlanetID)
 	fmt.Fprintf(&out, "在游戏蓝图库打开“%s”。若收到分享 ZIP，先解压并把同名文件夹放入蓝图库。每颗星按编号从小到大在同一锚点粘贴。存档 %s。\n", b.Report.ExportName, b.Report.SaveName)
-	out.WriteString("请按本包所选存档的星球、锚点和朝向粘贴。先接入列出的外供、电网和运输船，再检验稳态净交付量。打开较旧存档或改变建筑、矿点后，请重新规划。\n")
+	out.WriteString("请按本包所选存档的星球、锚点和朝向粘贴。铺地前关闭埋矿，保持采集用的矿点露出。按开工说明完成点火、预充和备货，核对站对后再派船，最后检验稳态净交付量。打开较旧存档或改变建筑、矿点后，请重新规划。\n")
 	out.WriteString("打开施工说明.html 查看矿区定位图。小地图坐标是机甲位置。先接近鼠标目标，再对准建造网格交点。每张从刚打开时开始切换锚点，切错请重新打开。矿机位置仅供核对。\n")
 	if slices.ContainsFunc(b.Report.External, func(e industryplan.External) bool { return e.Kind == "charging-peak" }) {
-		out.WriteString("逐星充电上限取自施工图中每座物流塔的设定。开工时先接通电网，再分批为物流塔充电、备货和装入机队；运行后核对实际发运量和平均用电。\n")
+		out.WriteString("逐星充电上限取自施工图中每座物流塔的设定。开工时先接通电网，按下方逐星说明预充、备货和装入机队。保留蓝图充电参数，运行后核对实际发运量和平均用电。\n")
 	}
 	if b.Report.RemoteGroup > 0 {
-		fmt.Fprintf(&out, "星际物流使用存档中空闲的站组 %d，远程塔已设置为指定航线。请在游戏中按运输清单设置星球间航线。同一货物发往多地时，逐个核对收货星和每分钟到货量。\n", b.Report.RemoteGroup)
+		fmt.Fprintf(&out, "星际物流使用存档中空闲的站组 %d。保持「指定航线」和本组即可，无需另建天体航线或站对站航线。勿让旧塔加入本组。\n", b.Report.RemoteGroup)
 	}
-	if len(b.Report.Routes) > 0 {
-		out.WriteString("发货塔按满载发船。低流量货物从空仓启动时需先攒够一船，可预存一船启动物资。\n")
+	if slices.ContainsFunc(b.Report.Routes, func(r industryplan.Route) bool { return r.VesselLoad > 0 }) {
+		out.WriteString("发货塔按满载发船。低流量货物从空仓启动时需先攒够一船，可预存一船启动物资。分图后，整星施工提示中的建筑编号可能与图内索引不同。找塔请按图序、图内索引和经纬度核对。\n")
+		if slices.ContainsFunc(b.Report.Routes, func(r industryplan.Route) bool { return r.OrbitMaxMeters > 0 }) {
+			out.WriteString("塔的曲速距离已按航向分别写入。请保留各塔原值，勿将全星统一改回同一个距离。船时、去程在途量和派船扣电按轨道范围预留，实际飞行仍受转向、避障和排队影响。观察跨航程供货时，先核对收货塔在途、源塔补给和满载发船间隔。\n")
+		}
 	}
 	data, _ := quant.LoadVanillaDataset("Vanilla")
 	item := func(id int) string {
@@ -263,23 +274,18 @@ func (b *Bundle) instructions() string {
 		}
 		return fmt.Sprintf("星球 %d", id)
 	}
-	for _, target := range b.Report.Targets {
-		fmt.Fprintf(&out, "交付目标　%s　%s 件/分钟\n", item(target.ItemID), constructionRate(target.RatePerMinute))
-	}
-	for _, product := range b.Report.ByproductProducts {
-		fmt.Fprintf(&out, "副产物加工　%s　%s 件/分钟\n", item(product.ItemID), constructionRate(product.RatePerMinute))
-	}
-	deliveryLabel := "实际交付"
-	if slices.ContainsFunc(b.Report.External, func(e industryplan.External) bool { return e.OrbitalSupply != nil }) {
+	deliveryLabel := "规划净交付"
+	if b.Report.Status == "conditional" || slices.ContainsFunc(b.Report.External, func(e industryplan.External) bool { return e.OrbitalSupply != nil }) {
 		deliveryLabel = "满足外供等条件后的规划净交付"
 	}
+	b.writeQuantitySummary(&out, item, deliveryLabel)
 	for _, site := range b.Report.Planets {
 		for _, port := range site.Ports {
 			if port.Kind == "delivery" {
-				fmt.Fprintf(&out, "%s　%s / %s　%s %s 件/分钟\n", deliveryLabel, site.Star, site.Name, item(port.ItemID), constructionRate(port.RatePerMinute))
+				fmt.Fprintf(&out, "%s　%s / %s　%s %s 件/分钟\n", deliveryLabel, site.Star, site.Name, item(port.ItemID), portQuantity(port))
 			}
 			if (port.Kind == "storage" || port.Kind == "external-export" && port.PeerPlanetID == 0) && port.RatePerMinute > 0 {
-				fmt.Fprintf(&out, "稳产需要在%s持续消纳%s %.3f 件/分钟。", planetName(site.ID), item(port.ItemID), port.RatePerMinute)
+				fmt.Fprintf(&out, "稳产需要在%s持续消纳%s %s 件/分钟。", planetName(site.ID), item(port.ItemID), portQuantity(port))
 				if port.StorageItems > 0 {
 					fmt.Fprintf(&out, "按规划容量，空仓约 %.1f 分钟装满，之后相关产线会堵塞。", float64(port.StorageItems)/port.RatePerMinute)
 				}
@@ -304,7 +310,7 @@ func (b *Bundle) instructions() string {
 			fmt.Fprintf(&out, "  %d. %s　%d 座建筑、%d 格地基\n", i+1, sheet.Name, sheet.Buildings, sheet.FoundationCells)
 		}
 		if len(p.Fleet) > 0 {
-			out.WriteString("  新塔已关闭自动补充运输船。只给下列发货塔装入所列数量，其余新塔留空，再按运输线路设置去向。同塔各货物共用这些船。\n")
+			out.WriteString("  新塔已关闭自动补充运输船。按航线表核对去向后，只给下列发货塔装入所列数量，其余新塔留空。同塔各货物共用这些船。\n")
 		}
 		if p.OutboundVesselMW > 0 {
 			fmt.Fprintf(&out, "  本星发货按满载、回程空载估算，运输船持续用电 %.3f MW，已纳入本星的供电核验。\n", p.OutboundVesselMW)
@@ -320,7 +326,7 @@ func (b *Bundle) instructions() string {
 			fmt.Fprintf(&out, "  建造物资　%s × %d\n", item(material.ItemID), material.Count)
 		}
 		if len(p.ExistingSlots) > 0 {
-			out.WriteString("  旧塔的本地运输机或存档中的天体航线可能与新塔配对。开工前请核对以下货槽和对应航线，按需调整或改选星球。\n")
+			out.WriteString("  下列已有货槽可能与新塔配对。先确认不影响旧产线。本地冲突须将对应槽的本地模式设为储存。远程冲突可将远程模式设为储存，或撤销对应的旧天体航线。预建塔请在建成后、投入使用前处理。无法隔离时请改选星球。\n")
 		}
 		for _, slot := range p.ExistingSlots {
 			role, network := "供应", "本地"
@@ -330,7 +336,11 @@ func (b *Bundle) instructions() string {
 			if slot.Remote {
 				network = "已有天体航线"
 			}
-			fmt.Fprintf(&out, "    星球 %d　物流站 %d　第 %d 槽　%s　%s%s\n", slot.PlanetID, slot.StationID, slot.Slot, item(slot.ItemID), network, role)
+			label, id := "物流站", slot.StationID
+			if id < 0 {
+				label, id = "预建号", -id
+			}
+			fmt.Fprintf(&out, "    星球 %d　%s %d　第 %d 槽　%s　%s%s\n", slot.PlanetID, label, id, slot.Slot, item(slot.ItemID), network, role)
 		}
 		if p.Power != nil {
 			fmt.Fprintf(&out, "  实装持续负荷 %.3f MW，本图持续供电能力 %.3f MW\n", p.Power.RequiredMW, p.Power.PowerMW)
@@ -356,41 +366,35 @@ func (b *Bundle) instructions() string {
 					fmt.Fprintf(&out, "　储能 %.3f MJ", source.StoredMJ)
 				}
 				if source.FuelItemID > 0 {
-					fmt.Fprintf(&out, "　%s %.3f 件/分钟", item(source.FuelItemID), source.FuelRatePerMinute)
+					fmt.Fprintf(&out, "　%s %s 件/分钟", item(source.FuelItemID), industryplan.DemandText(source.FuelRatePerMinute))
 				}
 				out.WriteByte('\n')
 			}
 		}
 		if p.Photons != nil {
-			fmt.Fprintf(&out, "  光子接收站 × %d，临界光子 %.3f 件/分钟，占用戴森球 %.3f MW。接收效率 %.1f%%，持续接收率 %.1f%%。\n", p.Photons.Count, p.Photons.RatePerMinute, p.Photons.SpherePowerMW, 100*p.Photons.Efficiency, 100*p.Photons.Uptime)
+			fmt.Fprintf(&out, "  光子接收站 × %d，临界光子 %s 件/分钟，占用戴森球 %.3f MW。接收效率 %.1f%%，持续接收率 %.1f%%。\n", p.Photons.Count, industryplan.DemandText(p.Photons.RatePerMinute), p.Photons.SpherePowerMW, 100*p.Photons.Efficiency, 100*p.Photons.Uptime)
 		}
 		if len(p.Resources) > 0 {
-			out.WriteString("  全星资源开发　额外采集直接进入本星独立星际塔，默认本地和远程均为仓储。满仓后停采，需外运时请设置供需和航线。额定出带不计入订单交付。\n")
+			out.WriteString("  产线资源覆盖\n")
 			for _, r := range p.Resources {
 				if r.Liquid {
 					fmt.Fprintf(&out, "    %s　液面采集 %d 台", item(r.ItemID), r.Facilities)
 				} else {
 					fmt.Fprintf(&out, "    %s　已覆盖 %d/%d 个可用矿点", item(r.ItemID), r.Covered, r.Available)
 				}
-				if r.ExtraStations > 0 {
-					fmt.Fprintf(&out, "　另接 %d 座仓储塔，容量 %d 件，额定 %.3f 件/分钟", r.ExtraStations, r.Storage, r.ExtraRate)
-				}
 				out.WriteByte('\n')
 			}
 		}
 		for _, m := range p.MinePlacements {
 			fmt.Fprintf(&out, "  采集设施 #%d　%s · %s　%s（纬度 %.5f°，经度 %.5f°）　覆盖 %d 个矿点　额定 %.3f 件/分钟", m.BuildingIndex, item(m.ItemID), item(m.FacilityID), mineLocationText(m.Longitude, m.Latitude), m.Latitude, math.Remainder(m.Longitude, 360), len(m.VeinIDs), m.RatePerMinute)
-			if m.ReserveStorage > 0 {
-				fmt.Fprintf(&out, "　接入本星独立仓储塔（%d 件）", m.ReserveStorage)
-			}
 			out.WriteByte('\n')
 		}
 		for _, mine := range p.Mines {
 			if mine.ConnectedCapacityPerMinute > 0 {
-				fmt.Fprintf(&out, "  %s　订单采集 %.4g 件/分，出矿带合计额定 %.4g 件/分。额外矿石进入矿区物流塔。\n", item(mine.ItemID), mine.RatePerMinute, mine.ConnectedCapacityPerMinute)
+				fmt.Fprintf(&out, "  %s　订单采集 %s 件/分，出矿带合计额定 %.4g 件/分。额定出带量不计入额外交付。\n", item(mine.ItemID), industryplan.DemandText(mine.RatePerMinute), mine.ConnectedCapacityPerMinute)
 			}
 			if mine.CoveredItems != nil && mine.AvailableMinutes != nil {
-				fmt.Fprintf(&out, "  %s　覆盖余量 %d 件，按目标 %.4g 件/分及 100%% 耗矿折合 %.1f 分钟。单个矿点枯竭后请复核采速。\n", item(mine.ItemID), *mine.CoveredItems, mine.RatePerMinute, *mine.AvailableMinutes)
+				fmt.Fprintf(&out, "  %s　覆盖余量 %d 件，按目标 %s 件/分及 100%% 耗矿折合 %.1f 分钟。单个矿点枯竭后请复核采速。\n", item(mine.ItemID), *mine.CoveredItems, industryplan.DemandText(mine.RatePerMinute), *mine.AvailableMinutes)
 			}
 		}
 		for _, port := range p.Ports {
@@ -398,7 +402,7 @@ func (b *Bundle) instructions() string {
 			if role == "" {
 				role = port.Kind
 			}
-			fmt.Fprintf(&out, "  %s　%s　%.4g 件/分钟", role, item(port.ItemID), port.RatePerMinute)
+			fmt.Fprintf(&out, "  %s　%s　%s 件/分钟", role, item(port.ItemID), portQuantity(port))
 			if port.PeerPlanetID != 0 {
 				fmt.Fprintf(&out, "　对端 %d", port.PeerPlanetID)
 			}
@@ -412,7 +416,7 @@ func (b *Bundle) instructions() string {
 		}
 	}
 	for _, r := range b.Report.Routes {
-		fmt.Fprintf(&out, "\n运输 %s → %s　%s %.4g 件/分钟　预计往返 %.1f 秒　翘曲器 %.3g 个/分钟", planetName(r.FromPlanetID), planetName(r.ToPlanetID), item(r.ItemID), r.RatePerMinute, r.RoundTripSeconds, r.WarperRatePerMinute)
+		fmt.Fprintf(&out, "\n运输 %s → %s　%s %s 件/分钟　预计往返 %.1f 秒　翘曲器 %s 个/分钟", planetName(r.FromPlanetID), planetName(r.ToPlanetID), item(r.ItemID), industryplan.DemandText(r.RatePerMinute), r.RoundTripSeconds, industryplan.DemandText(r.WarperRatePerMinute))
 		if r.VesselPowerMW > 0 {
 			fmt.Fprintf(&out, "　派船一次 %.3f MJ，发货端平均 %.3f MW", r.VesselEnergyMJ, r.VesselPowerMW)
 		}
@@ -431,7 +435,7 @@ func (b *Bundle) instructions() string {
 			continue
 		}
 		if e.Kind == "grid-power" {
-			fmt.Fprintf(&out, "\n外接电网 %d　%.3f MW", e.PlanetID, e.PowerMW)
+			fmt.Fprintf(&out, "\n外接电网 %d　%s MW", e.PlanetID, exactFreightRate(e.PowerMW))
 			continue
 		}
 		if e.Kind == "charging-peak" {
@@ -439,22 +443,24 @@ func (b *Bundle) instructions() string {
 			continue
 		}
 		if e.Kind == "surplus-removal" {
-			fmt.Fprintf(&out, "\n持续移出 %d　%s %.4g 件/分钟", e.PlanetID, item(e.ItemID), e.RatePerMinute)
+			fmt.Fprintf(&out, "\n持续移出 %d　%s %s 件/分钟", e.PlanetID, item(e.ItemID), industryplan.DemandText(e.RatePerMinute))
 			continue
 		}
 		if e.Kind == "transport" {
-			fmt.Fprintf(&out, "\n玩家运输 %d → %d　%s %.4g 件/分钟", e.PlanetID, e.PeerPlanetID, item(e.ItemID), e.RatePerMinute)
+			fmt.Fprintf(&out, "\n玩家运输 %d → %d　%s %s 件/分钟", e.PlanetID, e.PeerPlanetID, item(e.ItemID), industryplan.DemandText(e.RatePerMinute))
 			continue
 		}
 		if e.OrbitalSupply != nil {
 			b.writeOrbitalSupply(&out, e, item(e.ItemID), planetName(e.PlanetID))
 			continue
 		}
-		fmt.Fprintf(&out, "\n外供 %d　%s %.4g 件/分钟", e.PlanetID, item(e.ItemID), e.RatePerMinute)
+		fmt.Fprintf(&out, "\n外供 %d　%s %s 件/分钟", e.PlanetID, item(e.ItemID), industryplan.DemandText(e.RatePerMinute))
 	}
 	for _, msg := range b.Report.Warnings {
 		fmt.Fprintf(&out, "\n%s", msg)
 	}
 	out.WriteByte('\n')
+	b.writeCommissioning(&out, item)
+	b.writeFreightGuide(&out, item, rates)
 	return out.String()
 }

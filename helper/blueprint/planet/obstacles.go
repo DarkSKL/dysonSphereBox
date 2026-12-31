@@ -33,10 +33,14 @@ type plannedPowerNode struct {
 
 // obstacleIndex 职责：按世界体素组织实体、地表、物流塔与规划电力节点；使用：筛选候选落点；边界：专用间距按中心登记。
 type obstacleIndex struct {
+	// quote 只影响制造工区试摆的跨区预筛。成图及存档旧带检查始终使用全套建造盒。
+	quote bool
 	// manufacturingPrefix 标明此索引含已验证输入及随后按同规则追加的全部制造前缀。
 	manufacturingPrefix bool
 	beltBuildingBoxes   map[[3]int][]beltBuildingBounds
 	elevatedBelts       map[[3]int][]crossGroupBelt
+	savedBelts          map[[3]int][]savedBeltNode
+	hasSavedElevated    bool
 	volume, surface     map[uint32][]obstacleBox
 	stations            map[[3]int][]stationObstacle
 	powerNodes          map[uint32][]plannedPowerNode
@@ -72,6 +76,22 @@ func (idx *obstacleIndex) add(o Obstacle) {
 	center, err := world(o.Position)
 	if err != nil || o.Radius <= 0 || o.Radius > 100 {
 		return
+	}
+	if o.stationItem >= 2001 && o.stationItem <= 2003 {
+		if idx.savedBelts == nil {
+			idx.savedBelts = make(map[[3]int][]savedBeltNode)
+		}
+		p := placement.Vector{float64(center.X), float64(center.Y), float64(center.Z)}
+		node := savedBeltNode{point: p, elevated: o.Position.Height > .5}
+		if o.beltEnd != nil {
+			delta := o.beltEnd.Sub(p)
+			if d := delta.Dot(delta); d > 0 && d <= float64(geometry.BeltLinkDistanceSquared) {
+				node.after = o.beltEnd
+			}
+		}
+		idx.hasSavedElevated = idx.hasSavedElevated || node.elevated
+		key := crossGroupCell(p)
+		idx.savedBelts[key] = append(idx.savedBelts[key], node)
 	}
 	if placement.HasStationSpacing(o.stationItem) {
 		if idx.stations == nil {
@@ -289,14 +309,17 @@ func indexPlacement(req Request) (*placementIndices, error) {
 // validPlacementObstacles 使用与整星入口相同的索引输入校验，不把无效数据视为可忽略的空桶。
 func validPlacementObstacles(obstacles []Obstacle) bool {
 	for _, obstacle := range obstacles {
-		if obstacle.enemyBox != nil && obstacle.enemyBox.Valid() {
-			continue
-		}
-		if !validPosition(obstacle.Position) || !(obstacle.Radius > 0 && obstacle.Radius <= 100) {
+		if !validPlacementObstacle(obstacle) {
 			return false
 		}
 	}
 	return true
+}
+
+// validPlacementObstacle 对存档、矿区和追加制造工区沿用同一套输入约束。
+func validPlacementObstacle(obstacle Obstacle) bool {
+	return obstacle.enemyBox != nil && obstacle.enemyBox.Valid() ||
+		validPosition(obstacle.Position) && obstacle.Radius > 0 && obstacle.Radius <= 100
 }
 
 // validatePlacement 检查实际双端点、地面和已知障碍，保留物品与模块定位。
@@ -334,6 +357,12 @@ func validatePlacement(ctx context.Context, req Request, records []blueprint.Bui
 			return err
 		}
 		ground := groundRadius(catalog, records[i])
+		if index.savedBeltConflict(&obj, catalog) {
+			if obj.Building.ItemID == 2020 {
+				return &Error{PlanetID: req.PlanetID, Item: obj.Item, Module: obj.Module, Code: "PLANET_OCCUPIED", Message: fmt.Sprintf("分流器 %d 的建造盒或额外净空与存档带路相交", records[i].Index)}
+			}
+			return &Error{PlanetID: req.PlanetID, Item: obj.Item, Module: obj.Module, Code: "PLANET_OCCUPIED", Message: fmt.Sprintf("建筑 %d 的建造盒与存档高架带相交", records[i].Index)}
+		}
 		if obj.Building.ItemID == 2213 && (req.geothermal == nil || !req.geothermal(obj.First)) {
 			return &Error{PlanetID: req.PlanetID, Item: 2213, Code: "PLANET_GEOTHERMAL_DATA", Message: "地热落点的熔岩类型或三点深度未通过核验"}
 		}

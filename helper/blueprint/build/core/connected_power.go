@@ -196,7 +196,7 @@ func connectedPowerCandidateOffsets(radius float64) []vector {
 
 // connectedPowerConsumerCenter 职责：取得与最终供电审计一致的实体接电位置；使用：全局补电；边界：分拣器与游戏一致使用首端，研究站只沿同物品同配方的有效 input 指针落到底层，拒绝循环或悬空链。
 func connectedPowerConsumerCenter(entity *placed, present map[*placed]bool) (vector, error) {
-	if entity.record.ItemID != 2901 || entity.record.RecipeID <= 0 {
+	if !stackableLab(int(entity.record.ItemID)) || entity.record.RecipeID <= 0 {
 		return entity.a, nil
 	}
 	current, seen := entity, map[*placed]bool{}

@@ -21,11 +21,9 @@ func (seed *developmentSeed) reviewLocalFolds(ctx context.Context, world World, 
 	if len(sites) == 0 {
 		return nil
 	}
-	rows := make(map[int64]PlanetPlan, len(prior.Planets))
-	for _, s := range prior.Planets {
-		rows[s.PlanetID] = s
-	}
-	folds, err := seed.selectFolds(ctx, world, prior, sites, rows)
+	screen := newDevelopmentScreen(prior)
+	rows := screen.rows
+	folds, err := seed.selectFolds(ctx, world, prior, sites, screen)
 	if err != nil {
 		return err
 	}
@@ -33,7 +31,7 @@ func (seed *developmentSeed) reviewLocalFolds(ctx context.Context, world World, 
 	for _, fold := range folds {
 		moves[fold.drop] = fold.host
 	}
-	split := seed.selectFoldSplit(ctx, world, prior, rows, moves)
+	split := seed.selectFoldSplit(ctx, world, prior, screen, moves)
 	for len(folds) > 0 || split.Drop != 0 {
 		if err := search.Checkpoint(ctx); err != nil {
 			return err
@@ -73,7 +71,9 @@ func (seed *developmentSeed) reviewLocalFolds(ctx context.Context, world World, 
 				}
 			}
 			trialCtx := context.WithValue(ctx, foldHostsKey{}, hosts)
-			bad, err := verifyCandidate(trialCtx, &next, prior, policy, world, validate, progress)
+			// 承接矿量时沿用未换工序的初排提示，实物回执仍按新合同生成。
+			// 换厂或原模板放不下时保留完整搜索。
+			bad, err := verifyCandidate(trialCtx, &next, prior, policy, world, retryUnchangedFactories(validate, rows), progress)
 			if err == nil {
 				next.Verified, next.expansionSeed = true, &policy
 				finalizeVerifiedFleet(&next)
@@ -97,11 +97,14 @@ func (seed *developmentSeed) reviewLocalFolds(ctx context.Context, world World, 
 		if accept(next, lead, changes...) {
 			return nil
 		}
-		if split.Drop != 0 {
+		failedFold := slices.ContainsFunc(folds, func(f developmentFold) bool { return f.host == failedHost })
+		if split.Drop != 0 && (!failedFold || failedHost == split.Host || slices.ContainsFunc(split.Routes, func(r Route) bool {
+			return r.FromPlanetID == failedHost || r.ToPlanetID == failedHost
+		})) {
 			split = developmentSplitTrial{}
 			continue
 		}
-		// 同一承接星可接多个矿场。先撤回最后并入的一笔，保留较小的合并及其它承接星。
+		// 只撤回与退件相关的合并，避免移除无关的分流后再次派发相同的失败合同。
 		keep := len(folds) / 2
 		if failedHost != 0 {
 			for i := len(folds) - 1; i >= 0; i-- {

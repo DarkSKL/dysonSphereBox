@@ -65,10 +65,30 @@ func savedConstructionRequest(input ProductionRequest, catalog *placement.Catalo
 				// 44 号电杆和 50 号塔的 landOffset 均为零。即使在液面以上也可能因支脚悬空而失败。
 				return known && h >= 199.70 && (dry || h >= 200+*terrain.WaterHeight-.27)
 			}
+			request.reformedPad = func(p Position, covered func(galaxy.Vector) bool) bool {
+				// 先按可能整平后的最低三角面检查，仅对下界不足的支脚查询已铺地核心格。
+				h, known := supportFloorAt(terrain, p, nil)
+				if !known {
+					return false
+				}
+				if h >= 199.70 && (dry || h >= 200+*terrain.WaterHeight-.27) {
+					return true
+				}
+				h, known = supportFloorAt(terrain, p, covered)
+				return known && h >= 199.70 && (dry || h >= 200+*terrain.WaterHeight-.27)
+			}
 		}
 		if !dry {
+			reform := request.plansFoundation()
 			request.pumpSite = func(p Position, yaw float64) bool {
-				return pumpSurfaceFits(p, yaw, terrain)
+				if !pumpSurfaceFits(p, yaw, terrain) {
+					return false
+				}
+				// 先保留全部原始陆脚和取水深度要求。仅对铺地候选再查高顶点整平造成的陆脚下沉。
+				return !reform || pumpLandClear(p, yaw, func(spot Position) bool {
+					h, known := supportFloorAt(terrain, spot, nil)
+					return known && h >= 199.80
+				})
 			}
 			request.wet = func(p Position) (bool, bool) {
 				point, err := world(p)
@@ -92,6 +112,7 @@ func savedConstructionRequest(input ProductionRequest, catalog *placement.Catalo
 		return fail(0, "PLANET_VEINS_UNKNOWN", "矿点位置未知，无法保证铺设地基时保留矿点")
 	}
 	if request.Foundation != "" && request.Foundation != "none" {
+		request.foundationSource = foundationSource{digest: detail.SHA256, tick: detail.Tick}
 		if err := configureTerrainReform(&request, detail.Terrain); err != nil {
 			return fail(0, "PLANET_FOUNDATION_SNAPSHOT", err.Error())
 		}
@@ -117,9 +138,18 @@ func savedConstructionRequest(input ProductionRequest, catalog *placement.Catalo
 			radius = occupancyRadius(catalog, item)
 			occupancyRadii[item] = radius
 		}
-		request.Obstacles = append(request.Obstacles, Obstacle{Position: point, Radius: radius, stationItem: item})
+		obstacle := Obstacle{Position: point, Radius: radius, stationItem: item}
+		if target, ok := entry.BeltOutputPosition(); ok {
+			obstacle.beltEnd = &placement.Vector{target.X, target.Y, target.Z}
+		}
+		request.Obstacles = append(request.Obstacles, obstacle)
 		if end, err := savePosition(entry.EndPosition); err == nil && end != point {
-			request.Obstacles = append(request.Obstacles, Obstacle{Position: end, Radius: radius})
+			// 旧带末端也参与高架检测，物流站的站间距仍只以实体中心为准。
+			endpoint := Obstacle{Position: end, Radius: radius}
+			if item >= 2001 && item <= 2003 {
+				endpoint.stationItem = item
+			}
+			request.Obstacles = append(request.Obstacles, endpoint)
 		}
 	}
 	for _, vein := range detail.Veins {
