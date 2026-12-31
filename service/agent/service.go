@@ -60,6 +60,7 @@ type Dependencies struct {
 // 职责：管理配置、内存会话缓存与 SQLite 持久化、后台对话循环、插件运行时 与异步蓝图任务。
 // 边界：会话写入经 agent/store 落库；蓝图任务和运行上下文仍为进程内状态；注册阶段不访问数据库、不挂载插件。
 type AgentService struct {
+	contextHost          contextHost                     // 宿主独立管理的上下文状态。
 	feedback             atomic.Pointer[companion.State] // 只读伴随输出，发布后不修改。
 	companionSlot        atomic.Pointer[planningSlot]    // 未显式配置时始终为空。
 	activeChat, lastChat string                          // 前台会话及切离后的最近会话，由 mu 保护。
@@ -183,6 +184,7 @@ func (s *AgentService) Shutdown() {
 	}
 	initializing, loading := s.initializing, s.loading
 	s.mu.Unlock()
+	s.contextLifecycle("close", "")
 	s.control.stop()
 	for _, cancel := range cancels {
 		cancel()

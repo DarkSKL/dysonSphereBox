@@ -38,6 +38,7 @@ func NewClient(cfg Config) *Client {
 
 // chatRequest 职责：描述兼容请求正文；使用：单轮请求序列化；边界：不用请求正文传输凭据。
 type chatRequest struct {
+	MaxTokens int `json:"max_tokens,omitempty"` // 独立学习请求输出限额，默认省略。
 	// Effort 职责：指定推理强度；使用：支持档位的协议；边界：空值省略。
 	Effort string `json:"reasoning_effort,omitempty"`
 	// Thinking 职责：指定思考开关；使用：DeepSeek 协议；边界：未选择时省略。
@@ -56,6 +57,7 @@ type chatRequest struct {
 
 // chatResponse 职责：描述兼容响应；使用：完整响应和流式事件共用；边界：网关错误详情仅用于本地分类。
 type chatResponse struct {
+	Usage json.RawMessage `json:"usage"` // 可选统计独立解码，缺损不影响回复。
 	// Choices 职责：承载模型候选；使用：提取首个选项；边界：流末 usage 事件可无选项。
 	Choices []chatChoice `json:"choices"`
 	// Error 职责：定位网关错误分类；使用：生成固定提示；边界：保留原始值以兼容不同供应商的错误格式。
@@ -118,6 +120,7 @@ func (c *Client) complete(ctx context.Context, messages []Message, tools []ToolD
 	if err != nil {
 		return Message{}, errors.New("序列化模型请求失败")
 	}
+	trace.RequestBytes = len(payload)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return Message{}, errors.New("模型请求地址无效")
@@ -157,34 +160,34 @@ func (c *Client) complete(ctx context.Context, messages []Message, tools []ToolD
 		if c.cfg.Protocol == ProtocolAnthropic {
 			return readAnthropicStream(ctx, response.Body, update)
 		}
-		return readStream(ctx, response.Body, update)
+		return readStream(ctx, response.Body, update, &trace.Usage)
 	}
 	if c.cfg.Protocol == ProtocolAnthropic {
 		return readAnthropicJSONReply(ctx, response.Body)
 	}
-	return readJSONReply(ctx, response.Body)
+	return readJSONReply(ctx, response.Body, &trace.Usage)
 }
 
 // requestBody 职责：构造推理参数及工具；使用：模型请求编码；边界：思考参数统一由模型参数注册表适配。
 func (c *Client) requestBody(messages []Message, tools []ToolDef, stream bool) chatRequest {
 	body := chatRequest{Model: c.cfg.Model, Messages: messages, Stream: stream}
+	if c.cfg.MaxTokens > 0 {
+		body.MaxTokens = c.cfg.MaxTokens
+	}
 	params := AdaptReasoningParameters(c.cfg)
 	body.Effort = params.Effort
 	if params.ThinkingType != "" {
 		body.Thinking = map[string]string{"type": params.ThinkingType}
 	}
 	if len(tools) > 0 {
-		body.Tools = make([]ToolDefEnvelope, 0, len(tools))
-		for _, tool := range tools {
-			body.Tools = append(body.Tools, ToolDefEnvelope{Type: "function", Function: tool})
-		}
+		body.Tools = toolEnvelopes(tools)
 		body.ToolChoice = "auto"
 	}
 	return body
 }
 
 // readJSONReply 职责：解码完整兼容回复；使用：常规 JSON 与 SSE 请求的 JSON 回退；边界：响应超过上限或缺少候选返回错误。
-func readJSONReply(ctx context.Context, body io.Reader) (Message, error) {
+func readJSONReply(ctx context.Context, body io.Reader, usage *Usage) (Message, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 	if err != nil {
 		return Message{}, ioFailure(ctx, err, "读取模型响应失败，请稍后重试")
@@ -196,6 +199,7 @@ func readJSONReply(ctx context.Context, body io.Reader) (Message, error) {
 	if json.Unmarshal(raw, &parsed) != nil {
 		return Message{}, errors.New("模型响应不是合法 JSON")
 	}
+	usage.merge(parsed.Usage)
 	if hasProtocolError(parsed.Error) {
 		return Message{}, protocolFailure(0, parsed.Error, "")
 	}

@@ -71,7 +71,11 @@ func (s *AgentService) ensureSessionsLoadedLocked() error {
 		}
 		rows := grouped[row.ID]
 		if len(rows) > agentConstant.DefaultMaxMessages {
-			rows = rows[len(rows)-agentConstant.DefaultMaxMessages:]
+			kept := make([]agentModel.Message, 0, agentConstant.DefaultMaxMessages)
+			for _, index := range agentStore.MessageWindow(rows) {
+				kept = append(kept, rows[index])
+			}
+			rows = kept
 		}
 		state := &sessionState{
 			id:               row.ID,

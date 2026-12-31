@@ -13,11 +13,17 @@ import (
 )
 
 // toolCatalog 职责：保存本轮可执行工具定义；使用：构造请求并限制调用；边界：仅当前轮有效。
-type toolCatalog struct{ all []llm.ToolDef }
+type toolCatalog struct {
+	enhanced bool // 单项投影允许按需显式加载百科。
+	all      []llm.ToolDef
+	selected []string
+	singles  []string // 动态单项仅归属当前用户请求组。
+}
 
 // groupSelection 职责：描述加载请求及确认结果；使用：恢复会话分组；边界：仅包含分组名。
 type groupSelection struct {
-	Groups []string `json:"groups"`
+	Groups []string `json:"groups,omitempty"`
+	Tools  []string `json:"tools,omitempty"` // 仅增强入口按本轮别名授权。
 }
 
 // visible 职责：恢复最近使用的两个业务组和当前任务涉及的全部组。
@@ -27,14 +33,28 @@ func (c toolCatalog) visible(messages []ChatMessage, turn string, running ...str
 	available := map[string]bool{}
 	for _, t := range c.all {
 		byName[t.Name] = t.Group
-		if t.Group != "" && t.Group != "encyclopedia" {
+		if t.Name != "read_game_skill" && t.Group != "" && (c.enhanced || t.Group != "encyclopedia") {
 			available[t.Group] = true
 		}
 	}
 	active := map[string]bool{}
-	for i := len(messages) - 1; i >= 0; i-- {
+	// 显式选择从下批起替换本次请求的完整工作集，不受普通工具调用顺序影响。
+	selected := c.selectedGroups(messages, turn)
+	if c.enhanced && len(c.singles) > 0 {
+		selected = []string{}
+	}
+	for _, g := range selected {
+		if available[g] {
+			active[g] = true
+		}
+	}
+	// 新请求只恢复最近两组，永远从当前可执行目录取定义。
+	for i := len(messages) - 1; selected == nil && i >= 0 && len(active) < 2; i-- {
 		m := messages[i]
 		if m.Role != "tool" || m.IsError {
+			continue
+		}
+		if m.ToolName == "read_game_skill" || m.ToolName == resultReader {
 			continue
 		}
 		groups := []string{byName[m.ToolName]}
@@ -46,7 +66,7 @@ func (c toolCatalog) visible(messages []ChatMessage, turn string, running ...str
 			groups = result.Groups
 		}
 		for _, g := range groups {
-			if available[g] && (len(active) < 2 || (turn != "" && m.GroupID == turn)) {
+			if available[g] && len(active) < 2 {
 				active[g] = true
 			}
 		}
@@ -57,7 +77,7 @@ func (c toolCatalog) visible(messages []ChatMessage, turn string, running ...str
 		}
 	}
 	var loaded []string
-	if slices.ContainsFunc(c.all, func(d llm.ToolDef) bool { return d.Group == "encyclopedia" }) {
+	if !c.enhanced && slices.ContainsFunc(c.all, func(d llm.ToolDef) bool { return d.Group == "encyclopedia" }) {
 		loaded = append(loaded, "encyclopedia")
 	}
 	for g := range active {
@@ -70,11 +90,13 @@ func (c toolCatalog) visible(messages []ChatMessage, turn string, running ...str
 	}
 	sort.Strings(names)
 	tools := make([]llm.ToolDef, 0, len(c.all)+1)
-	if len(names) > 0 {
-		tools = append(tools, llm.ToolDef{Name: "load_tools", Description: "加载一个或多个业务组，下一轮生效。仅限当前权限。已加载：" + strings.Join(loaded, ","), Parameters: toolkit.Schema(map[string]any{"groups": map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": map[string]any{"type": "string", "enum": names}}}, "groups")})
+	if c.enhanced && len(c.all) > 0 {
+		tools = append(tools, dynamicLoader(names))
+	} else if len(names) > 0 {
+		tools = append(tools, llm.ToolDef{Name: "load_tools", Description: "选最小组集，下一批起替换并保持到换组，需保留的组一并列出，运行中任务组常驻。已加载：" + strings.Join(loaded, ","), Parameters: toolkit.Schema(map[string]any{"groups": map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": map[string]any{"type": "string", "enum": names}}}, "groups")})
 	}
 	for _, t := range c.all {
-		if t.Group == "encyclopedia" || active[t.Group] {
+		if t.Name == "read_game_skill" || !c.enhanced && t.Group == "encyclopedia" || active[t.Group] || c.enhanced && slices.Contains(c.singles, t.Name) {
 			tools = append(tools, t)
 		}
 	}
@@ -88,21 +110,19 @@ func (c toolCatalog) call(ctx context.Context, s *AgentService, visible []llm.To
 		if !visibleContains {
 			return `{"error":"工具未加载或不可用，请检查本轮工具目录"}`, true, nil
 		}
-		var selection groupSelection
-		if !json.Valid(args) || toolkit.Decode(args, &selection) != nil || len(selection.Groups) == 0 {
-			return `{"error":"请提供非空的 groups 分组数组"}`, true, nil
-		}
-		if s.kernel.Load() != nil {
-			c.all = s.currentToolDefs(s.invocation(ctx, name, args).SessionID)
-		}
-		seen := map[string]bool{}
-		for _, g := range selection.Groups {
-			if g == "" || g == "encyclopedia" || seen[g] || !slices.ContainsFunc(c.all, func(t llm.ToolDef) bool { return t.Group == g }) {
-				return `{"error":"分组重复或不可用，请按本轮目录选择"}`, true, nil
+		if host := s.kernel.Load(); host != nil {
+			q := s.invocation(ctx, name, args)
+			if !c.enhanced {
+				c.all = s.currentToolDefs(q.SessionID)
+			} else if q.RegistryVersion == 0 || host.rt.Version() != q.RegistryVersion || !s.gatewaySessionValid(q.SessionID) {
+				return s.unavailableJSON(), true, nil
 			}
-			seen[g] = true
 		}
-		result, _ := json.Marshal(selection)
+		selection, ok := parseToolSelection(args, c.enhanced)
+		if !ok || !c.permitted(selection) {
+			return `{"error":"目录项无效、重复或不可用，请按本轮加载协议选择"}`, true, nil
+		}
+		result, _ := json.Marshal(loadReceipt{groupSelection: selection, Loaded: true, Next: "查看当前工具列表继续，回执不含定义。"})
 		return string(result), false, nil
 	}
 	if visibleContains {

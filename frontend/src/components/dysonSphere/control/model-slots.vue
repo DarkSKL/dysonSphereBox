@@ -1,15 +1,14 @@
 <script setup lang="ts">
-import {computed, onMounted, ref} from 'vue'
+import { onMounted, ref} from 'vue'
 import {useMessage} from 'naive-ui'
-import {useModelCatalog} from '../../../composables/agent/useModelCatalog'
-import {accountProviderId, findAgentProvider} from '../../../services/agent-providers'
+import {useSlotModels, slotKey as key} from '../../../composables/agent/useModelSlots'
+import {accountProviderId} from '../../../services/agent-providers'
 import {control} from '../../../services/agent-control'
 import {parseAgentError} from '../../../services/agent'
-import type {ModelSlot} from '../../../services/game-display'
 
 // =============== 模型分工 ===============
 // 说明：只展示保存过的连接，不转存 API 密钥。伴随没有账号模型选项，也不会隐式选择对话模型。
-const {profiles} = useModelCatalog()
+const models = useSlotModels()
 const message = useMessage()
 const selected = ref({planning: '', companion: ''})
 const saving = ref('')
@@ -18,15 +17,6 @@ const slots = [
   {id: 'planning', name: '长线规划', fallback: '跟随当前对话模型', hint: '发起规划时使用。跟随对话模型时会消耗该模型的额度。'},
   {id: 'companion', name: '伴随轻量模型', fallback: '仅规则表情（0 Token）', hint: '留空不消耗主模型额度。选用独立服务后，正常回复结束时会发送本轮问答摘要，可能产生费用。'},
 ] as const
-const key = (value: ModelSlot) => value.provider && value.model ? JSON.stringify([value.provider, value.model]) : ''
-const models = computed(() => profiles.value.flatMap(profile => {
-  const provider = profile.label || findAgentProvider(profile.provider).label
-  const items = profile.models?.length ? profile.models : profile.model ? [{id: profile.model, label: profile.model}] : []
-  return items.map(item => ({
-    label: provider + ' · ' + (item.label || item.id), value: JSON.stringify([profile.provider, item.id]),
-    provider: profile.provider, model: item.id,
-  }))
-}))
 function options(slot: typeof slots[number]) {
   const rows = models.value.filter(item => slot.id !== 'companion' || item.provider !== accountProviderId)
   const value = selected.value[slot.id]

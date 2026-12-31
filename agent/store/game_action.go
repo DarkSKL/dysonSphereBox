@@ -4,7 +4,11 @@ package store
 // 使用：预演后保存 proposed，真实发包前同步提交 submitting。边界：所有状态转换都校验操作身份，禁止覆盖终态。
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"time"
 
 	model "DysonSphereBox/agent/model"
@@ -131,7 +135,8 @@ func SettleGameAction(session, id, status, message string, receipt []byte) (row 
 	case "partial", "unverified":
 		from = []string{"submitting", "unknown", "pending"}
 	case "applied", "unchanged", "satisfied", "rejected":
-		from = unresolved
+		// 部分生效必须由玩家原号核实，不接受普通通道迟到的终态覆盖。
+		from = []string{"submitting", "unknown", "pending", "unverified"}
 	default:
 		return row, false, errors.New("无效的游戏回执状态")
 	}
@@ -148,4 +153,69 @@ func SettleGameAction(session, id, status, message string, receipt []byte) (row 
 		return tx.Where("id = ? AND session_id = ?", id, session).Take(&row).Error
 	})
 	return row, changed, err
+}
+
+// ConfirmPartialGameAction 只由显式原号查回调用。原状态、玩家、进档、操作和已观测回执共同构成 CAS。
+// 只生成本地终态，原始 receipt 仍为游戏下发的 partial。迟到通知无权改变决定或重发操作。
+func ConfirmPartialGameAction(original model.GameAction, raw []byte) (model.GameAction, error) {
+	var empty model.GameAction
+	if original.ID == "" || original.SessionID == "" || original.Owner == "" || original.Status != "partial" {
+		return empty, errors.New("仅可核实原号部分执行的动作")
+	}
+	// Opcode 5 只证明这次重新读取；不能从普通 ACK、事件或本地状态推导玩家确认。
+	prior, err := partialEvidence(original.Receipt, original.SessionID, original.ID)
+	if err != nil {
+		return empty, err
+	}
+	check, err := partialEvidence(raw, original.SessionID, original.ID)
+	if err != nil {
+		return empty, err
+	}
+	if prior.Reason != check.Reason || !reflect.DeepEqual(prior.Facts, check.Facts) {
+		return empty, errors.New("原操作号返回的原因或事实不一致，仍需核实")
+	}
+	db, err := requireDB()
+	if err != nil {
+		return empty, err
+	}
+	row := original
+	row.Status = "partial_confirmed"
+	row.UpdatedAt = time.Now().UnixMilli()
+
+	row.Message = strings.TrimSpace(prior.Message)
+	if row.Message == "" {
+		row.Message = original.Message
+	}
+	row.Message = strings.TrimSpace(row.Message + " 已按原号核实部分执行。请保留已有成果，禁止重放原操作。可发起新的独立意图。")
+	result := db.Model(&model.GameAction{}).Where("id = ? AND session_id = ? AND owner = ? AND status = ? AND updated_at = ? AND receipt = ?", original.ID, original.SessionID, original.Owner, "partial", original.UpdatedAt, string(original.Receipt)).Updates(map[string]any{"status": row.Status, "updated_at": row.UpdatedAt, "message": row.Message})
+	if result.Error != nil {
+		return empty, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return empty, errors.New("动作记录已变化，请刷新原回执")
+	}
+	return row, nil
+}
+
+// partialProof 仅解析协议规定的证据。保留原始证据和说明，消息展示文案不作为授权依据。
+type partialProof struct {
+	Reason, Message string
+	Facts           map[string]any
+}
+
+func partialEvidence(raw []byte, session, id string) (partialProof, error) {
+	var proof partialProof
+	var reply map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if !json.Valid(raw) || decoder.Decode(&reply) != nil || reply["sessionId"] != session || reply["operationId"] != id || reply["status"] != "partial" {
+		return proof, errors.New("缺少同一进档原操作号的部分回执")
+	}
+	proof.Reason, _ = reply["reason"].(string)
+	proof.Message, _ = reply["message"].(string)
+	proof.Facts, _ = reply["facts"].(map[string]any)
+	if strings.TrimSpace(proof.Reason) == "" || proof.Facts == nil {
+		return proof, errors.New("部分回执缺少原始原因或执行事实")
+	}
+	return proof, nil
 }

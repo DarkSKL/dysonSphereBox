@@ -7,14 +7,19 @@ import (
 	"DysonSphereBox/agent/harness"
 	"DysonSphereBox/agent/plugins/boxtools"
 	"DysonSphereBox/agent/plugins/companion"
+	"DysonSphereBox/agent/plugins/contextengine"
 	"DysonSphereBox/agent/plugins/coordinator"
 	game "DysonSphereBox/agent/plugins/gamebridge"
+	"DysonSphereBox/agent/plugins/learner"
 	bridge "DysonSphereBox/helper/gamebridge"
 	"context"
 )
 
 // Dependencies 职责：汇集外部资源；使用：宿主按函数签名注入；边界：不依赖具体服务或持久化模型。
 type Dependencies struct {
+	ContextEngine contextengine.Deps // 按会话隔离的工作区。
+	Learner       learner.Deps       // 仅独立借用学习槽。
+
 	Companion    companion.Deps                                                                               // 只读旁路的独立模型槽和状态事件。
 	Coordination coordinator.Deps                                                                             // 会话级规划与工作槽。
 	LoadSpecs    func() []harness.Capability                                                                  // 生成工具适配回调。
@@ -30,5 +35,7 @@ func Build(deps Dependencies) []harness.Plugin {
 		game.New(game.Deps{Manager: deps.Manager, Action: deps.Action, OnEvent: deps.OnEvent}),
 		coordinator.New(deps.Coordination),
 		companion.New(deps.Companion),
+		contextengine.New(deps.ContextEngine),
+		learner.New(deps.Learner),
 	}
 }

@@ -37,6 +37,7 @@ type pendingReply struct {
 
 // wire 职责：隔离一条连接的序号空间；使用：单读协程分发 ACK 和推送；边界：断线时所有挂起请求失败，不自动重放。
 type wire struct {
+	skills    bool // Hello 双端确认后才解析 skill。
 	telemetry bool // Hello 交集决定，只在读协程启动前写一次。
 	conn      *websocket.Conn
 	writer    chan struct{} // 可取消的写锁，保证发包顺序与 seq 严格一致。
@@ -264,11 +265,11 @@ func (w *wire) request(ctx context.Context, opcode int, data map[string]any, gua
 // result 职责：解码已配对的业务应答；使用：读协程和请求共用；边界：只处理已校验信封的 ACK。
 func (p wirePacket) result() (map[string]any, error) {
 	if *p.Code != 0 {
-		return nil, fmt.Errorf("游戏拒绝操作，错误码 %d：%s", *p.Code, p.Data)
+		return nil, &ReplyError{Opcode: p.Opcode, Code: *p.Code, Data: p.Data, message: fmt.Sprintf("游戏拒绝操作，错误码 %d：%s", *p.Code, p.Data)}
 	}
 	var result map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(p.Data))
-	if p.Opcode >= 2000 {
+	if p.Opcode == 5 || p.Opcode >= 2000 {
 		decoder.UseNumber()
 	}
 	if err := decoder.Decode(&result); err != nil {

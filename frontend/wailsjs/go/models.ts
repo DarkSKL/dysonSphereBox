@@ -230,6 +230,7 @@ export namespace agent {
 	    pluginId: string;
 	    enabled: boolean;
 	    available: boolean;
+	    riskLevel: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new CapabilityDTO(source);
@@ -244,6 +245,7 @@ export namespace agent {
 	        this.pluginId = source["pluginId"];
 	        this.enabled = source["enabled"];
 	        this.available = source["available"];
+	        this.riskLevel = source["riskLevel"];
 	    }
 	}
 	export class ToolCallInfo {
@@ -338,6 +340,292 @@ export namespace agent {
 	        this.updatedAt = source["updatedAt"];
 	    }
 	}
+	export class ContextEntry {
+	    id: string;
+	    kind: string;
+	    revision: string;
+	    status: string;
+	    summary: string;
+	    body: string;
+	    source: string;
+	    evidence: string;
+	    conditions: string;
+	    limitations: string;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.revision = source["revision"];
+	        this.status = source["status"];
+	        this.summary = source["summary"];
+	        this.body = source["body"];
+	        this.source = source["source"];
+	        this.evidence = source["evidence"];
+	        this.conditions = source["conditions"];
+	        this.limitations = source["limitations"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class ContextFeature {
+	    requested: boolean;
+	    effective: boolean;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextFeature(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.requested = source["requested"];
+	        this.effective = source["effective"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class ContextKey {
+	    kind: string;
+	    id: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextKey(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.id = source["id"];
+	    }
+	}
+	export class ContextLearningRequest {
+	    sampleID: string;
+	    slotRevision: string;
+	    requestID: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextLearningRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sampleID = source["sampleID"];
+	        this.slotRevision = source["slotRevision"];
+	        this.requestID = source["requestID"];
+	    }
+	}
+	export class ContextLearningResult {
+	    jobID: string;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextLearningResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.jobID = source["jobID"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class ContextList {
+	    kind: string;
+	    status: string;
+	    cursor: string;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextList(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.status = source["status"];
+	        this.cursor = source["cursor"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class ContextOperation {
+	    kind: string;
+	    id: string;
+	    expectedRevision: string;
+	    operation: string;
+	    body: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextOperation(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.id = source["id"];
+	        this.expectedRevision = source["expectedRevision"];
+	        this.operation = source["operation"];
+	        this.body = source["body"];
+	    }
+	}
+	export class ContextPage {
+	    items: ContextEntry[];
+	    nextCursor: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], ContextEntry);
+	        this.nextCursor = source["nextCursor"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class PlanningModelDTO {
+	    provider: string;
+	    model: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PlanningModelDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.provider = source["provider"];
+	        this.model = source["model"];
+	    }
+	}
+	export class ContextSettings {
+	    accessMode: string;
+	    issue: string;
+	    notice: string;
+	    readOnly: boolean;
+	    temporary: boolean;
+	    revision: string;
+	    features: Record<string, ContextFeature>;
+	    modelSlot: PlanningModelDTO;
+	    slotRevision: string;
+	    used: number;
+	    reserved: number;
+	    dailyTokens: number;
+	    learnerReason: string;
+	    jobID: string;
+	    jobState: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.accessMode = source["accessMode"];
+	        this.issue = source["issue"];
+	        this.notice = source["notice"];
+	        this.readOnly = source["readOnly"];
+	        this.temporary = source["temporary"];
+	        this.revision = source["revision"];
+	        this.features = this.convertValues(source["features"], ContextFeature, true);
+	        this.modelSlot = this.convertValues(source["modelSlot"], PlanningModelDTO);
+	        this.slotRevision = source["slotRevision"];
+	        this.used = source["used"];
+	        this.reserved = source["reserved"];
+	        this.dailyTokens = source["dailyTokens"];
+	        this.learnerReason = source["learnerReason"];
+	        this.jobID = source["jobID"];
+	        this.jobState = source["jobState"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ContextTransferRequest {
+	    direction: string;
+	    kind: string;
+	    ids: string[];
+	    previewToken: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextTransferRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.direction = source["direction"];
+	        this.kind = source["kind"];
+	        this.ids = source["ids"];
+	        this.previewToken = source["previewToken"];
+	    }
+	}
+	export class ContextTransferResult {
+	    previewToken: string;
+	    preview: string;
+	    count: number;
+	    skipped: number;
+	    reasons: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextTransferResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.previewToken = source["previewToken"];
+	        this.preview = source["preview"];
+	        this.count = source["count"];
+	        this.skipped = source["skipped"];
+	        this.reasons = source["reasons"];
+	    }
+	}
+	export class ContextUpdate {
+	    expectedRevision: string;
+	    patch: Record<string, any>;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContextUpdate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.expectedRevision = source["expectedRevision"];
+	        this.patch = source["patch"];
+	    }
+	}
 	export class CreateAccountAIAPIKeyDTO {
 	    key: AccountAIAPIKeyDTO;
 	    secretKey: string;
@@ -427,6 +715,7 @@ export namespace agent {
 	    }
 	}
 	export class PluginDTO {
+	    unavailable?: boolean;
 	    id: string;
 	    name: string;
 	    description: string;
@@ -439,6 +728,7 @@ export namespace agent {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.unavailable = source["unavailable"];
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.description = source["description"];
@@ -584,20 +874,7 @@ export namespace agent {
 	        this.availableTokens = source["availableTokens"];
 	    }
 	}
-	export class PlanningModelDTO {
-	    provider: string;
-	    model: string;
 	
-	    static createFrom(source: any = {}) {
-	        return new PlanningModelDTO(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.provider = source["provider"];
-	        this.model = source["model"];
-	    }
-	}
 	
 	export class ProviderProfileDTO {
 	    label: string;
@@ -11636,7 +11913,72 @@ export namespace gamebridge {
 		    return a;
 		}
 	}
+	export class SkillRule {
+	    schema: number[];
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SkillRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.schema = source["schema"];
+	        this.message = source["message"];
+	    }
+	}
+	export class SkillReference {
+	    id: string;
+	    text: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SkillReference(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.text = source["text"];
+	    }
+	}
+	export class Skill {
+	    guide?: string;
+	    group?: string;
+	    references?: SkillReference[];
+	    rules?: SkillRule[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Skill(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.guide = source["guide"];
+	        this.group = source["group"];
+	        this.references = this.convertValues(source["references"], SkillReference);
+	        this.rules = this.convertValues(source["rules"], SkillRule);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class CapabilityInfo {
+	    skill?: Skill;
 	    name: string;
 	    kind: string;
 	    description: string;
@@ -11660,6 +12002,7 @@ export namespace gamebridge {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.skill = this.convertValues(source["skill"], Skill);
 	        this.name = source["name"];
 	        this.kind = source["kind"];
 	        this.description = source["description"];
@@ -11677,6 +12020,24 @@ export namespace gamebridge {
 	        this.previewSchema = source["previewSchema"];
 	        this.sampleSchema = source["sampleSchema"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class Catalog {
 	    revision: number;
@@ -11692,6 +12053,9 @@ export namespace gamebridge {
 	        this.services = source["services"];
 	    }
 	}
+	
+	
+	
 	
 	
 	

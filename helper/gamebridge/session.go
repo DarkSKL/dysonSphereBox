@@ -109,7 +109,7 @@ func (m *Manager) receive(w *wire, p wirePacket) error {
 	}
 	var data map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(p.Data))
-	if p.Opcode >= 2000 {
+	if p.Opcode == 8 || p.Opcode >= 2000 {
 		decoder.UseNumber()
 	}
 	if err := decoder.Decode(&data); err != nil {

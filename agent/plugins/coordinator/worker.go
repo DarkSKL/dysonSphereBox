@@ -91,6 +91,24 @@ func (p *Plugin) observe(ctx context.Context, q harness.InvokeRequest) (e Blackb
 	if result.Err != nil || result.Failure != nil {
 		return e
 	}
+	view := p.rt.ViewFor(q.SessionID)
+	if view.Version != q.RegistryVersion {
+		return e
+	}
+	for _, c := range view.Capabilities {
+		if c.Name != q.CapabilityName || (c.Kind != harness.GameQuery && c.Kind != harness.GameStream) {
+			continue
+		}
+		data, _ := result.Value.(map[string]any)
+		outcome := toolkit.QueryOutcome(c, data)
+		e.Summary = outcome.Status + " " + outcome.Conclusion
+		if toolkit.BuiltinGame(c) {
+			if reason, ok := data["reason"].(string); ok && len(reason) <= 48 && !strings.ContainsFunc(reason, func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') }) {
+				e.Summary += " " + reason
+			}
+		}
+		return e
+	}
 	data, err := json.Marshal(result.Value)
 	if err != nil {
 		return e

@@ -14,6 +14,7 @@ import (
 
 // Request 职责：描述单轮模型输入；使用：由调用方按当前会话和授权构造；边界：每轮重新生成。
 type Request struct {
+	Validate func(context.Context, []llm.Message, []llm.ToolDef) error // 协议补齐后、发送前复核。
 	// History 职责：模型消息；使用：构造推理请求；边界：执行器复制后补充运行内推理内容。
 	History []llm.Message
 	// Tools 职责：当前可发现的工具；使用：模型选择工具；边界：实际执行仍须由调用方鉴权。
@@ -42,6 +43,12 @@ type Callbacks struct {
 	Handle func(round int, response Response) (bool, error)
 }
 
+// ErrRefreshProjection 职责：标识待重建视图；使用：首个请求发包之前；边界：只准备一次基础视图，绝不重发。
+var ErrRefreshProjection = errors.New("本次发送前需要重建授权视图")
+
+// ErrToolRoundLimit 职责：标记轮数耗尽；使用：宿主本地收尾；边界：不追加模型请求。
+var ErrToolRoundLimit = errors.New("工具调用轮数超过上限")
+
 // Run 职责：执行有界模型循环并保留同次运行的 DeepSeek 工具续轮推理内容。
 // 使用：每个独立 Agent 运行传入配置、取消上下文和回调；边界：调用方不得并发复用有状态的回调，工具调用及结果落库由 Handle 完成。
 // 逻辑流：准备上下文 => 请求模型 => 接收回复与工具结果 => 按需续轮，取消或超过预算时返回错误。
@@ -55,18 +62,34 @@ func Run(ctx context.Context, cfg llm.Config, maxRounds int, callbacks Callbacks
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		request, err := callbacks.Prepare(round)
-		if err != nil {
-			return err
-		}
-		request.History = append([]llm.Message(nil), request.History...)
-		for i, message := range request.History {
-			if len(message.ToolCalls) > 0 {
-				request.History[i].ReasoningContent = reasoningByCall[message.ToolCalls[0].ID]
+		var request Request
+		for attempt := 0; attempt < 2; attempt++ {
+			prepared, err := callbacks.Prepare(round)
+			if attempt == 0 && errors.Is(err, ErrRefreshProjection) {
+				continue
 			}
-		}
-		if err := ctx.Err(); err != nil {
-			return err
+			request = prepared
+			if err != nil {
+				return err
+			}
+			request.History = append([]llm.Message(nil), request.History...)
+			for i, message := range request.History {
+				if len(message.ToolCalls) > 0 {
+					request.History[i].ReasoningContent = reasoningByCall[message.ToolCalls[0].ID]
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if request.Validate != nil {
+				if err := request.Validate(ctx, request.History, request.Tools); err != nil {
+					if attempt == 0 && errors.Is(err, ErrRefreshProjection) {
+						continue
+					}
+					return err
+				}
+			}
+			break
 		}
 		if callbacks.BeforeComplete != nil {
 			callbacks.BeforeComplete(round, request)
@@ -103,5 +126,5 @@ func Run(ctx context.Context, cfg llm.Config, maxRounds int, callbacks Callbacks
 			return err
 		}
 	}
-	return fmt.Errorf("工具调用轮数超过上限（%d 轮），已终止本轮对话", maxRounds)
+	return fmt.Errorf("%w（%d 轮），已终止本轮对话", ErrToolRoundLimit, maxRounds)
 }

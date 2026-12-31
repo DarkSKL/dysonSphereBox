@@ -27,6 +27,7 @@ type HarnessStateDTO struct {
 
 // PluginDTO 职责：展示已注册插件；使用：按 ID 切换；边界：启用不代表已连接。
 type PluginDTO struct {
+	Unavailable bool   `json:"unavailable,omitempty"` // 可选挂载失败，允许手动重试。
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -52,6 +53,8 @@ type CapabilityDTO struct {
 	PluginID    string `json:"pluginId"`
 	Enabled     bool   `json:"enabled"`
 	Available   bool   `json:"available"`
+	// RiskLevel 职责：提供单项展示等级；使用：工具标签与分组风险汇总；边界：不代表已授权或当前可用。
+	RiskLevel string `json:"riskLevel"`
 }
 
 // GetHarnessState 职责：获取同一版本的管理状态；使用：主控设置；边界：配置无效时返回错误摘要。
@@ -71,7 +74,7 @@ func (h *agentHarness) state(v harness.View) HarnessStateDTO {
 	state := HarnessStateDTO{RegistryVersion: v.Version, GamePermissionStage: string(v.Stage), Groups: []ToolGroupDTO{}, Capabilities: []CapabilityDTO{}}
 	for _, p := range h.plugins {
 		meta := p.Manifest()
-		state.Plugins = append(state.Plugins, PluginDTO{ID: meta.ID, Name: meta.Name, Description: meta.Description, Category: meta.Category, Enabled: v.Switches.Plugins[meta.ID]})
+		state.Plugins = append(state.Plugins, PluginDTO{Unavailable: h.rt.MountFailed(meta.ID), ID: meta.ID, Name: meta.Name, Description: meta.Description, Category: meta.Category, Enabled: v.Switches.Plugins[meta.ID]})
 	}
 	groups := map[string]*ToolGroupDTO{}
 	for _, c := range v.Capabilities {
@@ -81,7 +84,10 @@ func (h *agentHarness) state(v harness.View) HarnessStateDTO {
 		}
 		groups[c.Group].Count++
 		enabled, set := v.Switches.Capabilities[c.Name]
-		state.Capabilities = append(state.Capabilities, CapabilityDTO{Name: c.Name, DisplayName: c.DisplayName, PluginID: c.PluginID, ToolName: c.ToolName, Group: c.Group, Enabled: !set || enabled, Available: v.Enabled[c.Name]})
+		state.Capabilities = append(state.Capabilities, CapabilityDTO{
+			Name: c.Name, DisplayName: c.DisplayName, PluginID: c.PluginID, ToolName: c.ToolName, Group: c.Group,
+			Enabled: !set || enabled, Available: v.Enabled[c.Name], RiskLevel: c.DisplayRiskLevel(),
+		})
 		if v.Exposed(c) {
 			state.CapabilityCount++
 		}
@@ -126,6 +132,7 @@ func (s *AgentService) setSwitch(kind, id string, on bool) (HarnessStateDTO, err
 		return zero, err
 	}
 	v := rt.View()
+	// 用户保存的原始期望独立于可选插件实际挂载值。
 	previous, _ := json.Marshal(v.Switches)
 	var apply func() error
 	switch kind {
@@ -165,6 +172,7 @@ func (s *AgentService) setSwitch(kind, id string, on bool) (HarnessStateDTO, err
 		return zero, errors.Join(err, unit.Set(string(previous)))
 	}
 	s.permissionVersion.Add(1)
+	s.contextLifecycle("revoke", "")
 	s.clearPromptCache()
 	s.cancelUnauthorizedAsyncTasks()
 	s.revokeStaleProposals(rt)

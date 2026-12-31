@@ -119,6 +119,7 @@ export interface AgentChatMessage {
   groupId?: string
   taskId?: string
   status?: 'running' | 'waiting_background' | 'done' | 'error' | 'canceled'
+    | 'no_record' | 'partial' | 'pending' | 'approval_required' | 'unknown'
   createdAt: number
 }
 
@@ -319,6 +320,8 @@ export interface AgentSessionDelta {
   contentDelta?: string
   reasoningDelta?: string
   message?: AgentChatMessage
+  /** 宿主本次实际淘汰的消息。缺省兼容旧协议，空列表表示本帧没有删除。 */
+  removedMessageIds?: string[]
   sessionStatus: string
   running: boolean
   createdAt?: number

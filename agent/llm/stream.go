@@ -41,14 +41,15 @@ type streamTool struct {
 
 // streamReply 职责：聚合文本、思考和工具输入；使用：一次 SSE 读取；边界：不跨请求复用。
 type streamReply struct {
+	usage                                *Usage // 末帧可能只有计量。
 	content, reasoningContent, reasoning strings.Builder
 	tools                                map[int]*streamTool
 	sawChoice, finished                  bool
 }
 
 // readStream 职责：读取事件并返回已接收的助手回复；使用：流式聊天；边界：错误返回仅供显示的部分文本，不附带工具调用。
-func readStream(ctx context.Context, body io.Reader, update StreamObserver) (Message, error) {
-	reply := streamReply{tools: make(map[int]*streamTool)}
+func readStream(ctx context.Context, body io.Reader, update StreamObserver, usage *Usage) (Message, error) {
+	reply := streamReply{usage: usage, tools: make(map[int]*streamTool)}
 	limited := &io.LimitedReader{R: body, N: maxResponseBytes + 1}
 	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 16<<10), maxResponseBytes+1)
@@ -109,6 +110,7 @@ func (s *streamReply) accept(data string, update StreamObserver) (bool, error) {
 	if json.Unmarshal([]byte(data), &frame) != nil {
 		return false, errors.New("模型流式响应格式无效")
 	}
+	s.usage.merge(frame.Usage)
 	if hasProtocolError(frame.Error) {
 		return false, protocolFailure(0, frame.Error, "")
 	}

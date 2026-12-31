@@ -52,13 +52,47 @@ func (c Capability) game() bool {
 	return c.Kind == GameQuery || c.Kind == GameAction || c.Kind == GameStream
 }
 
+// requiresForbidden 职责：统一游戏禁忌档判定；使用：游戏能力授权与风险展示共用；边界：调用方先核对游戏类别。
+func (c Capability) requiresForbidden() bool {
+	return strings.HasPrefix(c.Name, "forbidden.") || c.Provider == "forbidden" || c.RiskLevel == "forbidden"
+}
+
+// DisplayRiskLevel 职责：将盒子工具契约与游戏桥风险声明映射为管理页等级。
+// 使用：按注册快照逐项投影，分组可据此汇总风险；边界：不参与授权，未声明等级的游戏动作保留未分级状态。
+func (c Capability) DisplayRiskLevel() string {
+	if c.game() && c.requiresForbidden() {
+		return "forbidden"
+	}
+	switch c.Kind {
+	case GameAction:
+		// 游戏动作统一带有写入保护标志，具体风险以桥端声明为准。
+		switch c.RiskLevel {
+		case "low", "medium", "high":
+			return c.RiskLevel
+		}
+	case BoxWrite:
+		if c.Destructive {
+			return "high"
+		}
+		return "medium"
+	case Coordination:
+		return "low"
+	case BoxRead, GameQuery, GameStream:
+		return "readonly"
+	}
+	return "unknown"
+}
+
 // allows 职责：隔离两套授权；使用：过滤目录并在调用时复核；边界：未知类型、伪造只读域和非法档位拒绝写入。
 func (p PolicyEngine) allows(c Capability) bool {
 	if c.game() {
-		if (strings.HasPrefix(c.Name, "forbidden.") || c.Provider == "forbidden" || c.RiskLevel == "forbidden") && p.Stage != Forbidden {
+		if c.requiresForbidden() && p.Stage != Forbidden {
 			return false
 		}
 		return c.Kind != GameAction || p.Stage == Approval || p.Stage == Auto || p.Stage == Forbidden
+	}
+	if c.Kind == ContextMemory {
+		return c.PluginID == "contextengine" && c.Domain == "context" && c.ForegroundOnly
 	}
 	if c.Kind == Coordination {
 		return c.Domain == "coordination"

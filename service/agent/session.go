@@ -5,6 +5,7 @@ package agent
 import (
 	"DysonSphereBox/agent/audit"
 	agentConstant "DysonSphereBox/agent/constant"
+	agentStore "DysonSphereBox/agent/store"
 	"DysonSphereBox/core"
 	"context"
 	"errors"
@@ -65,13 +66,10 @@ type sessionState struct {
 // toDTO 将内存会话转换为前端 DTO。
 // 使用：CreateSession/GetSession 在持锁状态下调用；边界：复制消息切片，工具参数与结果按 UI 上限裁剪后返回，避免调用方并发修改。
 func (state *sessionState) toDTO() SessionDTO {
-	history := state.messages
-	if state.stream != nil && state.stream.message.ID != "" && len(history) == agentConstant.DefaultMaxMessages {
-		history = history[1:]
-	}
-	messages := make([]ChatMessage, len(history))
-	for index, message := range history {
-		messages[index] = message.forView()
+	// 预览独立于落盘窗口。满 200 条时可临时显示一条，取消与正常结束都原位替换同一个 ID。
+	messages := make([]ChatMessage, 0, len(state.messages)+1)
+	for _, message := range state.messages {
+		messages = append(messages, message.forView())
 	}
 	if state.stream != nil && state.stream.message.ID != "" {
 		messages = append(messages, state.stream.message)
@@ -111,11 +109,9 @@ func (s *AgentService) appendMessageLocked(state *sessionState, message ChatMess
 	state.revision++
 	row.Revision = state.revision
 	state.messages = append(state.messages, message)
-	if len(state.messages) > agentConstant.DefaultMaxMessages {
-		state.messages = state.messages[len(state.messages)-agentConstant.DefaultMaxMessages:]
-	}
 	state.updatedAt = message.CreatedAt
 	d := state.deltaLocked(message)
+	d.RemovedMessageIDs = state.trimMessagesLocked()
 	view := message.forView()
 	d.Message = &view
 	event := sessionChange{row: state.toModel(state.updatedAt), message: &row, frame: d}
@@ -245,4 +241,28 @@ func (s *AgentService) SendMessage(sessionID string, text string) error {
 	}
 	go s.runLoop(ctx, state, model)
 	return nil
+}
+
+// trimMessagesLocked 在真实追加超限时计算一次同进同出的窗口。按原顺序生成淘汰表，
+// 供当前消息帧和写回任务共用。流式片段、状态和快照不参与裁剪。
+func (state *sessionState) trimMessagesLocked() []string {
+	if len(state.messages) <= agentConstant.DefaultMaxMessages {
+		return nil
+	}
+	entries := make([]agentStore.HistoryEntry, len(state.messages))
+	for i, m := range state.messages {
+		entries[i] = agentStore.HistoryEntry{Role: m.Role, Calls: len(m.ToolCalls) > 0, Important: agentStore.ImportantHistory(m.TaskID, m.Status, m.IsError)}
+	}
+	indices := agentStore.HistoryWindow(entries, agentConstant.DefaultMaxMessages)
+	kept := make([]ChatMessage, 0, len(indices))
+	removed := make([]string, 0, len(entries)-len(indices))
+	for i, message := range state.messages {
+		if len(kept) < len(indices) && indices[len(kept)] == i {
+			kept = append(kept, message)
+		} else {
+			removed = append(removed, message.ID)
+		}
+	}
+	state.messages = kept
+	return removed
 }

@@ -160,9 +160,14 @@ func (s *AgentService) invokeGameAction(parent context.Context, q harness.Invoke
 			return nil, err
 		}
 		s.emitAction(a)
-		return map[string]any{"status": "approval_required", "operationId": a.ID, "sessionId": a.SessionID, "preview": preview.Data, "message": "等待玩家确认，尚未执行"}, nil
+		return map[string]any{"status": "approval_required", "operationId": a.ID, "message": "等待玩家确认，尚未执行"}, nil
 	}
-	return s.executeIntent(ctx, a, basis, args, approved)
+	dto, err := s.executeIntent(ctx, a, basis, args, approved)
+	var rejected *gamebridge.PreviewRejection
+	if !approved && errors.As(err, &rejected) {
+		return map[string]any{"status": "preview_rejected", "preview": rejected.Data}, nil
+	}
+	return dto, err
 }
 
 // executeIntent 职责：经管理器写锁提交，持久化后按原身份结算；使用：审批确认与自动档；边界：失败不换号重试，第三方标签不能伪造防御授权。
@@ -170,7 +175,15 @@ func (s *AgentService) executeIntent(ctx context.Context, a model.GameAction, b 
 	persisted := false
 	allowed := (b.Capability.Provider == "game" || b.Capability.Provider == "assist") && b.Capability.AllowDuringThreat
 	opts := gamebridge.ExecuteOptions{Expected: &b.Capability, ControlEpoch: b.Epoch, AllowDuringThreat: allowed}
-	result, err := s.gameManager().Execute(ctx, a.Name, a.SessionID, a.ID, args, func(preview gamebridge.PreviewResult) error {
+	manager := s.gameManager()
+	// 先订阅再提交，覆盖推送先于 ACK 的窗口。审批入口由既有台账事件异步刷新。
+	var events <-chan gamebridge.BridgeEvent
+	if !approved {
+		ch, unsubscribe := manager.Subscribe(gamebridge.ActionCompleted, gamebridge.Disconnected, gamebridge.SessionChanged, gamebridge.CatalogChanged, gamebridge.ThreatPreempted)
+		defer unsubscribe()
+		events = ch
+	}
+	result, err := manager.Execute(ctx, a.Name, a.SessionID, a.ID, args, func(preview gamebridge.PreviewResult) error {
 		if preview.ControlEpoch != b.Epoch || preview.SessionID != a.SessionID || !preview.Capability.SameContract(b.Capability) {
 			return errors.New("预检契约不一致")
 		}
@@ -193,7 +206,47 @@ func (s *AgentService) executeIntent(ctx context.Context, a model.GameAction, b 
 		return s.validateIntent(ctx, a, b)
 	}, opts)
 	if !persisted {
+		// 只有预演、原子登记前的拒绝可以确认未提交。真实发送后即使连接失败也只能结算原号。
+		if !approved && err != nil {
+			return GameActionDTO{}, &notSubmitted{err}
+		}
 		return GameActionDTO{}, err
 	}
-	return s.settleGame(a.SessionID, a.ID, result, err)
+	dto, err := s.settleGame(a.SessionID, a.ID, result, err)
+	if events == nil || err != nil || result["status"] != "pending" || dto.Status != "pending" {
+		return dto, err
+	}
+	// Execute 已释放写锁。先核验结算后的台账与控制代次，再等原号，绝不发包。
+	if s.validateIntent(ctx, a, b) != nil {
+		return dto, nil
+	}
+	wait, cancel := context.WithTimeout(ctx, 130*time.Second)
+	defer cancel()
+	if receipt := awaitGameReceipt(wait, events, a.SessionID, a.ID, b.Epoch, allowed); receipt != nil {
+		return s.settleGame(a.SessionID, a.ID, receipt, nil)
+	}
+	return dto, nil
 }
+
+// awaitGameReceipt 仅消费同一代的已验证推送。退订、超时、急停等均保留原 pending。
+func awaitGameReceipt(ctx context.Context, events <-chan gamebridge.BridgeEvent, session, operation string, epoch uint64, allowThreat bool) map[string]any {
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return nil
+		case event, ok := <-events:
+			if !ok || event.Type == gamebridge.Disconnected || event.ControlEpoch != epoch || event.Type == gamebridge.ThreatPreempted && !allowThreat {
+				return nil
+			}
+			if event.Type == gamebridge.ActionCompleted && event.SessionID == session && event.Data["sessionId"] == session && event.Data["operationId"] == operation && event.Data["status"] != "pending" {
+				return event.Data
+			}
+		}
+	}
+	return nil
+}
+
+// notSubmitted 由提交路径根据落盘事实构造，不能由提供方文本声明。
+type notSubmitted struct{ error }
+
+func (e *notSubmitted) Unwrap() error { return e.error }

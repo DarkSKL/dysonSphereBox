@@ -48,11 +48,15 @@ func (s *AgentService) SetActiveSession(sessionID string) error {
 		s.mu.Unlock()
 		return errors.New("会话已删除")
 	}
+	changed := s.activeChat != id
 	s.activeChat = id
 	if id != "" {
 		s.lastChat = id
 	}
 	s.mu.Unlock()
+	if changed {
+		s.contextLifecycle("switch", id)
+	}
 	s.publishHarness("chat.focus", id)
 	s.surface("focus", id, nil)
 	return nil

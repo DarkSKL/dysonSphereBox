@@ -87,7 +87,8 @@ const (
 	MaxToolRounds = 16
 	// MaxToolResultBytes 职责：限制返回给模型的工具结果大小；使用：结果裁剪；边界：超出追加截断标记。
 	MaxToolResultBytes = 32 * 1024
-	// MaxUISummaryBytes 职责：限制前端展示的工具结果摘要大小；使用：会话消息裁剪；边界：超出追加截断标记。
+
+	// MaxUISummaryBytes 限制 UI 工具结果的字节数。游戏结果按 JSON 结构摘要，其他工具沿用各自展示约定。
 	MaxUISummaryBytes = 4 * 1024
 	// MaxLogTailBytes 职责：限制开服日志工具返回的文本大小；使用：read_headless_log；边界：超出截断尾部。
 	MaxLogTailBytes = 4 * 1024

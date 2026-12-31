@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// ErrNoEvent 仅表示已成功订阅后等待本地时限内没有样本，不包括建立订阅失败。
+var ErrNoEvent = errors.New("等待到期，未收到新事件；不能据此判断当前状态")
+
 // ReadStream 职责：为当前进档绑定独立的一次性订阅；使用：模型读取内置或第三方原生流；边界：不复用全局订阅标识，不额外轮询。
 // 逻辑流：复核契约并预留回调，发送订阅，接收首帧或下一事件，最后撤销仍属本连接的订阅。
 func (m *Manager) ReadStream(ctx context.Context, expected Capability, args map[string]any) (map[string]any, error) {
@@ -21,7 +24,8 @@ func (m *Manager) ReadStream(ctx context.Context, expected Capability, args map[
 	if err != nil || !b.capability.SameContract(expected) || v.session.SessionID == "" {
 		return nil, errors.New("流契约或游戏会话未就绪")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	sample := make(chan map[string]any, 1)
 	m.mu.Lock()
@@ -52,6 +56,9 @@ func (m *Manager) ReadStream(ctx context.Context, expected Capability, args map[
 	}
 	select {
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+			return nil, ErrNoEvent
+		}
 		return nil, ctx.Err()
 	case <-v.wire.done:
 		return nil, v.wire.readErr

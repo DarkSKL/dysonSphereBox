@@ -13,23 +13,24 @@ import (
 
 // sessionDelta 职责：描述一段连续变更；使用：前端按 generation 和 fromRevision 归并；边界：正文仅包含新增片段，离散消息和终态按 ID 替换。
 type sessionDelta struct {
-	SessionID      string       `json:"sessionId"`                // 聊天标识。
-	Generation     uint64       `json:"generation"`               // 会话实例代次。
-	FromRevision   uint64       `json:"fromRevision"`             // 接收方应持有的基线。
-	Revision       uint64       `json:"revision"`                 // 本帧应用后的版本。
-	MessageID      string       `json:"messageId,omitempty"`      // 流式预览与终态公用的标识。
-	GroupID        string       `json:"groupId,omitempty"`        // 当前请求组。
-	Role           string       `json:"role,omitempty"`           // 消息角色。
-	Kind           string       `json:"kind,omitempty"`           // 展示语义。
-	Status         string       `json:"status,omitempty"`         // 消息状态。
-	ContentDelta   string       `json:"contentDelta,omitempty"`   // 新增正文。
-	ReasoningDelta string       `json:"reasoningDelta,omitempty"` // 新增思考内容。
-	Message        *ChatMessage `json:"message,omitempty"`        // 新增消息或原位替换终态。
-	SessionStatus  string       `json:"sessionStatus"`            // 会话状态。
-	Running        bool         `json:"running"`                  // 是否占用前台运行槽。
-	CreatedAt      int64        `json:"createdAt,omitempty"`      // 消息创建时间。
-	UpdatedAt      int64        `json:"updatedAt"`                // 侧栏排序时间。
-	Title          string       `json:"title,omitempty"`          // 自动命名时一并更新标题。
+	SessionID         string       `json:"sessionId"`                   // 聊天标识。
+	Generation        uint64       `json:"generation"`                  // 会话实例代次。
+	FromRevision      uint64       `json:"fromRevision"`                // 接收方应持有的基线。
+	Revision          uint64       `json:"revision"`                    // 本帧应用后的版本。
+	MessageID         string       `json:"messageId,omitempty"`         // 流式预览与终态公用的标识。
+	GroupID           string       `json:"groupId,omitempty"`           // 当前请求组。
+	Role              string       `json:"role,omitempty"`              // 消息角色。
+	Kind              string       `json:"kind,omitempty"`              // 展示语义。
+	Status            string       `json:"status,omitempty"`            // 消息状态。
+	ContentDelta      string       `json:"contentDelta,omitempty"`      // 新增正文。
+	ReasoningDelta    string       `json:"reasoningDelta,omitempty"`    // 新增思考内容。
+	Message           *ChatMessage `json:"message,omitempty"`           // 新增消息或原位替换终态。
+	RemovedMessageIDs []string     `json:"removedMessageIds,omitempty"` // 先按 ID 插入或替换本帧消息，再删除这些实际淘汰的记录。
+	SessionStatus     string       `json:"sessionStatus"`               // 会话状态。
+	Running           bool         `json:"running"`                     // 是否占用前台运行槽。
+	CreatedAt         int64        `json:"createdAt,omitempty"`         // 消息创建时间。
+	UpdatedAt         int64        `json:"updatedAt"`                   // 侧栏排序时间。
+	Title             string       `json:"title,omitempty"`             // 自动命名时一并更新标题。
 }
 
 // sessionChange 职责：分离会话历史和展示载荷；使用：当前临界区产生的短批次；边界：不持有可变的 sessionState。
@@ -50,9 +51,17 @@ func (m ChatMessage) forView() ChatMessage {
 			m.ToolCalls[i].Arguments = toolkit.Shorten(m.ToolCalls[i].Arguments, 1000)
 		}
 	}
-	if m.Role == "tool" {
-		m.Content, _ = toolkit.TruncateBytes(m.Content, a.MaxUISummaryBytes, "\n[已截断]")
+	if m.Role != "tool" || len(m.Content) <= a.MaxUISummaryBytes {
+		return m
 	}
+	// 任务卡片保留既有投影。结构化回执只裁展示副本，不按名称识别业务或授予读取权。
+	if m.TaskID == "" {
+		if summary, ok := toolkit.ReceiptSummary(m.Content, a.MaxUISummaryBytes); ok {
+			m.Content = summary
+			return m
+		}
+	}
+	m.Content, _ = toolkit.TruncateBytes(m.Content, a.MaxUISummaryBytes, "\n[已截断]")
 	return m
 }
 
@@ -101,7 +110,11 @@ func (s *AgentService) unlockSessions() {
 		s.mu.Unlock()
 		for _, change := range batch {
 			if change.row.ID != "" && w != nil {
-				w.Put(change.row, change.message, nil)
+				var removed []string
+				if change.frame != nil {
+					removed = change.frame.RemovedMessageIDs
+				}
+				w.Put(change.row, change.message, nil, removed...)
 			}
 			if d := change.frame; d != nil {
 				s.signalChat(*d, change.completed)

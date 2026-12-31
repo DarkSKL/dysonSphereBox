@@ -4,9 +4,12 @@ package harness
 // 使用：注册时按文本复用，调用时只校验。边界：禁止加载外部引用，参数不超过一兆字节。
 
 import (
+	a "DysonSphereBox/agent/constant"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -48,12 +51,45 @@ func (cache *schemaCache) compile(raw json.RawMessage) (*jsonschema.Schema, erro
 	return actual.(*jsonschema.Schema), nil
 }
 
-// valid 职责：验证输入对象；使用：权限通过后、执行之前；边界：不泄露解析细节。
-func (e *entry) valid(raw json.RawMessage) bool {
+// validate 在身份与授权检查完成后共用一次解析，按声明顺序报告首条明确失败的断言。
+func (e *entry) validate(raw json.RawMessage, names map[string]bool) *Failure {
+	invalid := Denied(a.ToolErrorCodeInvalidArguments, Capability{})
+	if e.Kind == GameQuery || e.Kind == GameStream {
+		invalid.Error.Retryable = true
+		invalid.Error.Action = "CORRECT_ARGUMENTS"
+		invalid.Error.Message += "。请按契约核对后重新提供只读参数"
+	}
 	if e.schema == nil || len(raw) > 1<<20 || !json.Valid(raw) {
-		return false
+		return invalid
 	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	_, object := value.(map[string]any)
-	return err == nil && object && e.schema.Validate(value) == nil
+	if _, ok := value.(map[string]any); err != nil || !ok {
+		return invalid
+	}
+	if err = e.schema.Validate(value); err != nil {
+		var ve *jsonschema.ValidationError
+		if errors.As(err, &ve) {
+			for len(ve.Causes) > 0 {
+				ve = ve.Causes[0]
+			}
+			path := strings.Join(ve.InstanceLocation, "/")
+			if path != "" && len(path) <= 128 {
+				invalid.Error.Message += " 字段路径：" + strconv.QuoteToGraphic("/"+path)
+			}
+		}
+		return invalid
+	}
+	for i, rule := range e.rules {
+		if rule.Validate(value) != nil {
+			invalid.Error.Message += " 参数规则（参考数据）：" + strconv.QuoteToGraphic(View{catalogNames: names}.FilterCatalogText(e.Skill.Rules[i].Message, nil))
+			return invalid
+		}
+	}
+	return nil
+}
+
+// AcceptsExample 只验证当前可见契约，不执行工具，也不授予调用权限。
+func (v View) AcceptsExample(name string, raw json.RawMessage) bool {
+	e := v.entries[name]
+	return v.Enabled[name] && e != nil && e.validate(raw, v.catalogNames) == nil
 }

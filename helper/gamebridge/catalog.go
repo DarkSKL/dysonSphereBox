@@ -64,11 +64,13 @@ func (w *wire) hello() error {
 		data["protocolVersion"] = 1
 	} else {
 		var shared []string
-		for _, feature := range []string{"catalog_metadata_v1", "runtime_telemetry_v1"} {
+		for _, feature := range []string{"catalog_metadata_v1", "runtime_telemetry_v1", "capability_skills_v1"} {
 			if slices.Contains(hello.Data.Features, feature) {
 				shared = append(shared, feature)
 				if feature == "runtime_telemetry_v1" {
 					w.telemetry = true
+				} else if feature == "capability_skills_v1" {
+					w.skills = true
 				}
 			}
 		}
@@ -107,7 +109,7 @@ retry:
 			}
 			var p struct {
 				Revision   int64
-				Services   []map[string]any
+				Services   []json.RawMessage
 				NextCursor json.RawMessage
 			}
 			if err := json.Unmarshal(reply.Data, &p); err != nil {
@@ -120,7 +122,13 @@ retry:
 				continue retry
 			}
 			result.Revision = p.Revision
-			for _, item := range p.Services {
+			items := make([]map[string]any, 0, len(p.Services))
+			for _, raw := range p.Services {
+				item, err := decodeService(raw, w.skills)
+				if err != nil {
+					return Catalog{}, err
+				}
+				items = append(items, item)
 				name, _ := item["name"].(string)
 				number, _ := item["opcode"].(float64)
 				op := int32(number)
@@ -132,7 +140,7 @@ retry:
 				}
 				names[name], opcodes[op] = true, true
 			}
-			result.Services = append(result.Services, p.Services...)
+			result.Services = append(result.Services, items...)
 			if string(p.NextCursor) == "null" {
 				return result, nil
 			}

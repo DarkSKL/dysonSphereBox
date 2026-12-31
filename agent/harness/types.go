@@ -12,6 +12,9 @@ import (
 // Kind 职责：区分权限边界；使用：策略判定；边界：不能从模型参数覆盖。
 type Kind string
 
+// ContextMemory 职责：会话内前台管理；使用：仅上下文插件；边界：无业务写入权。
+const ContextMemory Kind = "context_memory"
+
 // 职责：固定可执行能力类别；使用：静态和反射提供方共用；边界：未知类别拒绝。
 const (
 	Coordination Kind = "coordination" // 仅限已授权聊天会话内的规划调度。
@@ -24,6 +27,7 @@ const (
 
 // PluginMeta 职责：聚合插件标识和默认配置；使用：装配及配置视图；边界：元数据不持有运行资源。
 type PluginMeta struct {
+	Optional                        bool // 仅隔离冷启动挂载错误。
 	ID, Name, Description, Category string
 	DefaultEnabled                  bool
 }
@@ -37,6 +41,8 @@ type Plugin interface {
 
 // Capability 职责：描述唯一能力和参数契约；使用：按 Name 注册、按 ToolName 供模型调用；边界：对外快照剥离 Handler。
 type Capability struct {
+	CatalogCurrent                                 func() bool     // 内存目录代次守卫，永不向模型投影。
+	Skill                                          *Skill          // 游戏桥参考数据和附加断言，独立于供应商输入契约。
 	AllowDuringThreat                              bool            // 只展示经过桥端与客户端双重校验的敌情放行标记。
 	ForegroundOnly                                 bool            // 仅前台允许调度，例如独立异步任务的启动和停止。
 	Name, ToolName, DisplayName, Description       string          // 原名、模型别名和展示文案。
@@ -59,6 +65,7 @@ func (c Capability) BackgroundReadable() bool {
 // copy 职责：隔离所有可变元数据；使用：注册与发现；边界：调用方不能通过副本取得处理函数。
 func (c Capability) copy() Capability {
 	c.Handler = nil
+	c.Skill = c.Skill.clone()
 	c.InputSchema = slices.Clone(c.InputSchema)
 	c.Tags = slices.Clone(c.Tags)
 	c.Dependencies = slices.Clone(c.Dependencies)
@@ -67,6 +74,10 @@ func (c Capability) copy() Capability {
 
 // InvokeRequest 职责：绑定一次调用；使用：服务填入身份，内核写入真实名称、档位和版本；边界：Arguments 只含业务参数。
 type InvokeRequest struct {
+	Scope    ContextScope    // 宿主绑定的当前工作区。
+	Revision ContextRevision // 请求发出时的授权版本。
+	Round    int             // 前台轮次。
+
 	BackgroundRead                     bool                // 只读子任务强制收窄，模型参数无法覆盖。
 	SessionID, GroupID, UserID, CallID string              // 可信聊天会话、请求组、用户和调用标识。
 	CapabilityName                     string              // 入口接受唯一别名或真实名称。
@@ -87,6 +98,11 @@ type InvokeResult struct {
 
 // HookPipeline 职责：提供上下文补充、附加限制和结果观测；使用：装配时注入；边界：只允许进一步拒绝，不接受授权覆盖。
 type HookPipeline struct {
+	ValidateReference func(context.Context, ContextScope, ContextRevision, string) bool // 宿主复核私有引用归属。
+
+	SelectContext func(context.Context, ContextInput) (ContextPlan, error)
+	ObserveBatch  func(context.Context, ContextBatch)
+
 	VisibleInSession func(sessionID string) bool // 限制本插件进入模型目录的会话，执行入口再次验证。
 	BeforeTurn       func(context.Context, InvokeRequest) string
 	BeforeInvoke     func(context.Context, InvokeRequest, *Capability) *Failure
