@@ -4,6 +4,7 @@ package agent
 // 使用：只能操作后端已登记的原始意图。边界：不接收前端提交的新参数或目标进档，已发出的操作绝不重放。
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,7 +44,11 @@ func (*AgentService) actionDTO(row model.GameAction) GameActionDTO {
 	dto := GameActionDTO{ID: row.ID, SessionID: row.ChatSessionID, GameSessionID: row.SessionID, GroupID: row.GroupID, Name: row.Name, Effect: b.Capability.Effect, Status: row.Status, Message: row.Message, ExpiresAt: row.ExpiresAt, UpdatedAt: row.UpdatedAt}
 	_ = json.Unmarshal(row.Args, &dto.Arguments)
 	_ = json.Unmarshal(row.Preview, &dto.Preview)
-	_ = json.Unmarshal(row.Receipt, &dto.Receipt)
+	if len(row.Receipt) != 0 {
+		decoder := json.NewDecoder(bytes.NewReader(row.Receipt))
+		decoder.UseNumber()
+		_ = decoder.Decode(&dto.Receipt)
+	}
 	return dto
 }
 
@@ -211,11 +216,52 @@ func (s *AgentService) recoverGameAction(parent context.Context, id string) (Gam
 	}
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
-	result, err := s.gameManager().ActionResult(ctx, row.SessionID, row.ID)
+	manager := s.gameManager()
+	before := manager.Snapshot()
+	if row.Status == "partial" && (before.State != gamebridge.ConnectedIngame || before.Session.SessionID != row.SessionID) {
+		return s.actionDTO(row), errors.New("请在原存档核对部分执行的回执")
+	}
+	result, err := manager.ActionResult(ctx, row.SessionID, row.ID)
 	if err != nil {
+		dto := s.actionDTO(row)
+		var reply *gamebridge.ReplyError
+		if errors.As(err, &reply) && reply.NoRecord() {
+			dto.Message = "原操作号暂无记录，请保留原号核实，禁止重放"
+			return dto, errors.New(dto.Message)
+		}
+		return dto, err
+	}
+	if err := ctx.Err(); err != nil {
 		return s.actionDTO(row), err
 	}
-	return s.settleGame(row.SessionID, row.ID, result, nil)
+	// 原号查回结束后复核当前身份。断开、切档和切账号不得确认旧回执。
+	if row.Status == "partial" {
+		// ActionResult 唯一发包 opcode 5。这里只验调用来源及身份，原始状态与证据由台账核对。
+		owner, ok := s.gatewayUserID()
+		current := manager.Snapshot()
+		if !ok || owner != row.Owner || current.State != gamebridge.ConnectedIngame || current.Session.SessionID != row.SessionID || before.ControlEpoch != current.ControlEpoch {
+			return GameActionDTO{}, errors.New("玩家或存档已变化，保留原操作待核对")
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return s.actionDTO(row), err
+		}
+		if err := ctx.Err(); err != nil {
+			return s.actionDTO(row), err
+		}
+		confirmed, err := store.ConfirmPartialGameAction(row, raw)
+		if err != nil {
+			return s.actionDTO(row), err
+		}
+		s.emitAction(confirmed)
+		return s.actionDTO(confirmed), nil
+	}
+	// 首次查到 partial 先固化原始事实，下一次显式核实才允许解除互斥。
+	dto, err := s.settleGame(row.SessionID, row.ID, result, nil)
+	if err == nil && dto.Status == "partial" {
+		dto.Message += " 已发现部分执行，请再次按原号核实后再发起独立意图，禁止重放"
+	}
+	return dto, err
 }
 
 // settleGame 职责：让同步 ACK、查回和推送共用单向状态机；使用：写入后或收到原回执；边界：通信失败标为未知，不能把迟到回执当作重试依据。

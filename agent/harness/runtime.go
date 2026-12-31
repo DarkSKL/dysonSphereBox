@@ -14,6 +14,9 @@ import (
 
 // Runtime 职责：关联插件生命周期、调用管道与目录；使用：由装配层一次创建；边界：只维护插件状态，不加载配置或访问业务资源。
 type Runtime struct {
+	checking  sync.Map   // 拒绝并发或尚未退出的私有引用校验。
+	selecting sync.Map   // 单会话选择互斥。
+	batches   batchQueue // 首次观察时启动。
 	*Registry
 	stop    context.CancelFunc
 	mu      sync.Mutex
@@ -23,6 +26,7 @@ type Runtime struct {
 
 // mount 职责：保留插件生命周期；使用：串行化同一插件启停；边界：busy 时拒绝并发切换。
 type mount struct {
+	failed   bool // 可选插件挂载失败。
 	plugin   Plugin
 	busy     chan struct{} // 非空时有一个切换操作，关闭流程在锁外等待。
 	mounting bool
@@ -78,19 +82,25 @@ func (r *Runtime) SetPluginEnabled(id string, on bool) error {
 		r.Registry.SetPluginEnabled(id, false)
 		m.stop()
 		m.stop = nil
-		return m.plugin.Unmount(context.Background())
+		return safeUnmount(m.plugin)
 	}
 	ctx, stop := context.WithCancel(r.ctx)
-	if err := m.plugin.Mount(ctx, r); err != nil || ctx.Err() != nil {
+	if err := safeMount(ctx, m.plugin, r); err != nil || ctx.Err() != nil {
 		if err == nil {
 			err = ctx.Err()
 		}
 		stop()
+		r.mu.Lock()
+		m.failed = m.plugin.Manifest().Optional
+		r.mu.Unlock()
 		r.Registry.SetPluginEnabled(id, false)
-		_ = m.plugin.Unmount(context.Background())
+		_ = safeUnmount(m.plugin)
 		_ = r.ReplaceCapabilities(id, nil)
 		return err
 	}
+	r.mu.Lock()
+	m.failed = false
+	r.mu.Unlock()
 	m.stop = stop
 	r.Registry.SetPluginEnabled(id, true)
 	return nil
@@ -151,6 +161,9 @@ func (r *Runtime) check(ctx context.Context, s *snapshot, q *InvokeRequest) (*en
 	if reason != "" {
 		return nil, rejection(reason, e.Capability)
 	}
+	if e != nil && e.Kind == ContextMemory && (len(q.Arguments) > 8192 || q.BackgroundRead || q.Scope.Role != "fast" || q.Scope.UserID != q.UserID || q.Scope.SessionID != q.SessionID || q.Scope.GroupID != q.GroupID || q.GroupID == "" || q.CallID == "" || q.Round < 1 || q.Revision.Registry != s.version) {
+		return nil, rejection("unavailable", Capability{})
+	}
 	if q.RegistryVersion != 0 && q.RegistryVersion != s.version {
 		return nil, rejection("unavailable", Capability{})
 	}
@@ -173,8 +186,8 @@ func (r *Runtime) check(ctx context.Context, s *snapshot, q *InvokeRequest) (*en
 			return nil, denied
 		}
 	}
-	if !e.valid(q.Arguments) {
-		return nil, Denied(a.ToolErrorCodeInvalidArguments, Capability{})
+	if failure := e.validate(q.Arguments, s.catalogNames); failure != nil {
+		return nil, failure
 	}
 	return e, nil
 }

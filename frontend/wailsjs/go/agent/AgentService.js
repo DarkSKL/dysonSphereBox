@@ -14,6 +14,10 @@ export function CancelSessionPlanning(arg1) {
   return window['go']['agent']['AgentService']['CancelSessionPlanning'](arg1);
 }
 
+export function ChangeContextEntry(arg1) {
+  return window['go']['agent']['AgentService']['ChangeContextEntry'](arg1);
+}
+
 export function ClaimOpsGift(arg1) {
   return window['go']['agent']['AgentService']['ClaimOpsGift'](arg1);
 }
@@ -66,6 +70,14 @@ export function GetCompanionState(arg1) {
   return window['go']['agent']['AgentService']['GetCompanionState'](arg1);
 }
 
+export function GetContextEntry(arg1) {
+  return window['go']['agent']['AgentService']['GetContextEntry'](arg1);
+}
+
+export function GetContextSettings() {
+  return window['go']['agent']['AgentService']['GetContextSettings']();
+}
+
 export function GetHarnessState() {
   return window['go']['agent']['AgentService']['GetHarnessState']();
 }
@@ -106,6 +118,10 @@ export function ListBlueprintTasks() {
   return window['go']['agent']['AgentService']['ListBlueprintTasks']();
 }
 
+export function ListContextEntries(arg1) {
+  return window['go']['agent']['AgentService']['ListContextEntries'](arg1);
+}
+
 export function ListGameActions(arg1) {
   return window['go']['agent']['AgentService']['ListGameActions'](arg1);
 }
@@ -144,6 +160,10 @@ export function RecoverGameAction(arg1) {
 
 export function RejectGameAction(arg1) {
   return window['go']['agent']['AgentService']['RejectGameAction'](arg1);
+}
+
+export function RequestLearning(arg1) {
+  return window['go']['agent']['AgentService']['RequestLearning'](arg1);
 }
 
 export function RevokeAccountAIAPIKey(arg1) {
@@ -210,6 +230,14 @@ export function StopLocalModel() {
   return window['go']['agent']['AgentService']['StopLocalModel']();
 }
 
+export function TransferContextEntries(arg1) {
+  return window['go']['agent']['AgentService']['TransferContextEntries'](arg1);
+}
+
 export function TriggerSessionPlan(arg1, arg2) {
   return window['go']['agent']['AgentService']['TriggerSessionPlan'](arg1, arg2);
+}
+
+export function UpdateContextSettings(arg1) {
+  return window['go']['agent']['AgentService']['UpdateContextSettings'](arg1);
 }

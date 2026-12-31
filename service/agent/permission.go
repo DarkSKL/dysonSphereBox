@@ -8,6 +8,7 @@ import (
 	"DysonSphereBox/agent/harness"
 	"DysonSphereBox/agent/tasks"
 	boxtools "DysonSphereBox/agent/tools"
+	systemAPI "DysonSphereBox/apiDefinition/system"
 	helperAccount "DysonSphereBox/helper/system/account"
 	"context"
 	"encoding/json"
@@ -52,7 +53,11 @@ func (s *AgentService) parsePermissionStop(content string) (structuredToolFailur
 
 // gatewayUserID 职责：读取后端确认的身份；使用：调用、审批及台账隔离；边界：账号隔离同时绑定服务器和用户，未验证身份拒绝。
 func (s *AgentService) gatewayUserID() (string, bool) {
-	state := helperAccount.SessionState()
+	return verifiedGatewayUser(helperAccount.SessionState())
+}
+
+// verifiedGatewayUser 职责：统一业务主体构造；使用：工具校验与设置视图；边界：未核验保留拒绝语义。
+func verifiedGatewayUser(state systemAPI.AccountSessionState) (string, bool) {
 	if !state.Authenticated {
 		return "local", true
 	}
@@ -80,7 +85,10 @@ func (s *AgentService) gatewaySessionValid(sessionID string) bool {
 }
 
 // beforeInvoke 职责：再次核实真实用户和会话；使用：包括审批在内的所有插件调用；边界：只能拒绝，无法更改四档策略。
-func (s *AgentService) beforeInvoke(_ context.Context, q harness.InvokeRequest, _ *harness.Capability) *harness.Failure {
+func (s *AgentService) beforeInvoke(_ context.Context, q harness.InvokeRequest, cap *harness.Capability) *harness.Failure {
+	if cap != nil && cap.Kind == harness.ContextMemory && (!s.validContextScope(q.Scope) || s.contextRevision(q.SessionID, q.RegistryVersion) != q.Revision) {
+		return harness.Denied(agentConstant.ToolErrorCodePermissionDenied, harness.Capability{})
+	}
 	user, ok := s.gatewayUserID()
 	if !ok || user != q.UserID || !s.gatewaySessionValid(q.SessionID) {
 		return harness.Denied(agentConstant.ToolErrorCodePermissionDenied, harness.Capability{})
@@ -119,6 +127,9 @@ func (s *AgentService) invokeTool(ctx context.Context, name string, args json.Ra
 		return s.unavailableJSON(), true, nil
 	}
 	out := rt.Invoke(ctx, s.invocation(ctx, name, args))
+	if receipt, ok := ctx.Value(outcomeKey{}).(*toolOutcome); ok {
+		out = receipt.capture(out)
+	}
 	return s.modelResult(out)
 }
 

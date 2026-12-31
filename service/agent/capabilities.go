@@ -6,6 +6,7 @@ package agent
 import (
 	"DysonSphereBox/agent/harness"
 	"DysonSphereBox/agent/llm"
+	game "DysonSphereBox/agent/plugins/gamebridge"
 	boxtools "DysonSphereBox/agent/tools"
 	"DysonSphereBox/core"
 )
@@ -63,13 +64,24 @@ func (s *AgentService) currentToolDefs(session ...string) []llm.ToolDef {
 
 // modelTools 职责：将可用契约投影到现有 LLM 类型；使用：逐轮渐进发现；边界：不携带未授权能力提示。
 func (*AgentService) modelTools(v harness.View) []llm.ToolDef {
+	return projectTools(v, nil)
+}
+
+// projectTools 职责：按最终选集生成说明；使用：复核后；边界：组规则只在首个入选项展开。
+func projectTools(v harness.View, selected map[string]bool) []llm.ToolDef {
 	var tools []llm.ToolDef
+	knowledge := game.NewKnowledge(v)
+	shown := map[[2]string]bool{}
 	for _, c := range v.Capabilities {
-		if !v.Enabled[c.Name] {
+		if !v.Enabled[c.Name] || selected != nil && !selected[c.Name] {
 			continue
 		}
 		description := c.Description
-		if c.Kind == harness.GameAction {
+		if c.PluginID == game.ID && c.Name != game.SkillTool {
+			key := [2]string{c.Provider, c.Group}
+			description = knowledge.Projection(c, !shown[key])
+			shown[key] = true
+		} else if c.Kind == harness.GameAction {
 			description += "。副作用：" + c.Effect
 		}
 		tools = append(tools, llm.ToolDef{Name: c.ToolName, Group: c.Group, Description: description, Parameters: c.InputSchema})
@@ -87,6 +99,9 @@ func (s *AgentService) ListTools() ([]ToolInfoDTO, error) {
 	for _, c := range view.Capabilities {
 		if !view.Exposed(c) {
 			continue
+		}
+		if c.PluginID == game.ID && c.Name != game.SkillTool && !view.Enabled[c.Name] {
+			c.DisplayName = c.Name
 		}
 		key := "disabled"
 		if view.Enabled[c.Name] {

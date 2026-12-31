@@ -32,6 +32,7 @@ export const actionLabels: Record<string, string> = {
   proposed: '等待审批', submitting: '正在提交', pending: '等待游戏回执', unknown: '结果未知',
   applied: '执行完成', unchanged: '无变更', satisfied: '已满足', rejected: '已拒绝',
   revoked: '已撤销', partial: '部分完成', unverified: '等待核验',
+  partial_confirmed: '部分完成（已核实）',
 }
 export function recoverable(status: string): boolean {
   return ['submitting', 'pending', 'unknown', 'partial', 'unverified'].includes(status)

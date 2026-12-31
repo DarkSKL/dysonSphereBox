@@ -116,7 +116,7 @@ func (v bridgeView) execute(ctx context.Context, action binding, operation strin
 		return nil, err
 	}
 	if preview["executable"] != true {
-		return nil, errors.New("动作重新预检未通过")
+		return nil, &PreviewRejection{Data: preview}
 	}
 	status, err := v.checkActionState(ctx)
 	if err != nil {
@@ -197,3 +197,10 @@ func verifyReceipt(data map[string]any, err error, session, operation string) (m
 		return nil, errors.New("游戏动作回执状态无效")
 	}
 }
+
+// PreviewRejection 只在真实写入前产生，保留原始预检依据。
+type PreviewRejection struct {
+	Data map[string]any
+}
+
+func (*PreviewRejection) Error() string { return "动作重新预检未通过" }

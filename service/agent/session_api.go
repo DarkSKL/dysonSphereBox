@@ -195,6 +195,7 @@ func (s *AgentService) DeleteSession(sessionID string) error {
 	s.deletions.Add(1)
 	s.mu.Unlock()
 	defer s.deletions.Done()
+	s.contextLifecycle("delete", id)
 	w.Tombstone(id)
 	s.publishHarness("chat.deleted", id)
 	s.surface("focus", id, nil)

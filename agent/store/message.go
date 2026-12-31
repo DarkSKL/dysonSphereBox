@@ -15,10 +15,25 @@ import (
 
 // batch 职责：合并同会话更新；使用：队列等待和重试；边界：只保留一个最新会话、一个黑板及最多一屏历史。
 type batch struct {
+	derived  map[string]model.ContextRecord
 	session  model.Session
 	messages map[string]model.Message
+	retired  map[string]bool
 	board    *model.Blackboard
 	remove   bool
+}
+
+// evict 复用热窗口的裁剪决策。尚未落盘的行直接抵消，其余 ID 属于存量或正在提交的一批。
+// 消息号不复用，失败回填不得复活已剔除的记录。只在真实裁剪发生时分配。
+func (b *batch) evict(id string) {
+	if _, exists := b.messages[id]; exists {
+		delete(b.messages, id)
+		return
+	}
+	if b.retired == nil {
+		b.retired = make(map[string]bool)
+	}
+	b.retired[id] = true
 }
 
 // merge 职责：独立合并两个版本序列；使用：入队或失败回填；边界：消息标识稳定，JSON 切片与生产者隔离。
@@ -31,7 +46,7 @@ func (b *batch) merge(session model.Session, message *model.Message, board *mode
 		row.Payload = bytes.Clone(row.Payload)
 		b.board = &row
 	}
-	if message == nil || message.SessionID != session.ID || message.MessageID == "" {
+	if message == nil || message.SessionID != session.ID || message.MessageID == "" || b.retired[message.MessageID] {
 		return
 	}
 	if b.messages == nil {
@@ -44,13 +59,15 @@ func (b *batch) merge(session model.Session, message *model.Message, board *mode
 	row.ToolCalls = bytes.Clone(row.ToolCalls)
 	b.messages[row.MessageID] = row
 	if len(b.messages) > a.DefaultMaxMessages {
-		oldest := row
-		for _, v := range b.messages {
-			if v.Revision < oldest.Revision {
-				oldest = v
-			}
+		rows := make([]model.Message, 0, len(b.messages))
+		for _, m := range b.messages {
+			rows = append(rows, m)
 		}
-		delete(b.messages, oldest.MessageID)
+		sort.Slice(rows, func(i, j int) bool { return rows[i].Revision < rows[j].Revision })
+		clear(b.messages)
+		for _, i := range MessageWindow(rows) {
+			b.messages[rows[i].MessageID] = rows[i]
+		}
 	}
 }
 
@@ -58,6 +75,7 @@ func (b *batch) merge(session model.Session, message *model.Message, board *mode
 func (b *batch) commit(tx *gorm.DB) error {
 	id := b.session.ID
 	if b.remove {
+
 		if err := tx.Where("session_id = ?", id).Delete(&model.Message{}).Error; err != nil {
 			return err
 		}
@@ -65,6 +83,9 @@ func (b *batch) commit(tx *gorm.DB) error {
 			return err
 		}
 		return tx.Where("id = ?", id).Delete(&model.Session{}).Error
+	}
+	if b.session.Revision == 0 && len(b.derived) > 0 {
+		return nil
 	}
 	session := b.session
 	if err := tx.Clauses(clause.OnConflict{
@@ -81,6 +102,15 @@ func (b *batch) commit(tx *gorm.DB) error {
 			DoUpdates: clause.AssignmentColumns([]string{"revision", "payload", "updated_at"}),
 			Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "excluded.revision > revision"}}},
 		}).Create(&board).Error; err != nil {
+			return err
+		}
+	}
+	if len(b.retired) > 0 {
+		ids := make([]string, 0, len(b.retired))
+		for id := range b.retired {
+			ids = append(ids, id)
+		}
+		if err := tx.Where("session_id = ? AND message_id IN ?", id, ids).Delete(&model.Message{}).Error; err != nil {
 			return err
 		}
 	}
@@ -118,6 +148,31 @@ func (b *batch) appendMessages(tx *gorm.DB) error {
 	if err := tx.CreateInBatches(&rows, 40).Error; err != nil {
 		return err
 	}
-	recent := tx.Model(&model.Message{}).Select("id").Where("session_id = ?", id).Order("revision DESC, id DESC").Limit(a.DefaultMaxMessages)
-	return tx.Where("session_id = ? AND id NOT IN (?)", id, recent).Delete(&model.Message{}).Error
+	// 常规路径已按同一热窗口删除。用 session_id 索引探测第 201 个主键，
+	// 只有旧库超量或异常回填时才加载排序与配对元数据，避免每批解析 tool_calls。
+	var extra struct{ ID uint64 }
+	probe := tx.Model(&model.Message{}).Select("id").Where("session_id = ?", id).Offset(a.DefaultMaxMessages).Limit(1).Find(&extra)
+	if probe.Error != nil || probe.RowsAffected == 0 {
+		return probe.Error
+	}
+	var entries []struct {
+		ID             uint64
+		HistoryEntry   `gorm:"embedded"`
+		TaskID, Status string
+		IsError        bool
+	}
+	if err := tx.Model(&model.Message{}).Select("id, role, length(tool_calls) > 2 AS calls, task_id, status, is_error").Where("session_id = ?", id).Order("revision ASC, id ASC").Find(&entries).Error; err != nil {
+		return err
+	}
+
+	kept := make([]uint64, 0, a.DefaultMaxMessages)
+	metadata := make([]HistoryEntry, len(entries))
+	for i, row := range entries {
+		metadata[i] = row.HistoryEntry
+		metadata[i].Important = ImportantHistory(row.TaskID, row.Status, row.IsError)
+	}
+	for _, index := range HistoryWindow(metadata, a.DefaultMaxMessages) {
+		kept = append(kept, entries[index].ID)
+	}
+	return tx.Where("session_id = ? AND id NOT IN ?", id, kept).Delete(&model.Message{}).Error
 }

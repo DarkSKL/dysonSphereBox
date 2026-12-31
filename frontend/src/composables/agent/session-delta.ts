@@ -35,7 +35,16 @@ export function mergeSessionDelta(local: AgentSession, delta: AgentSessionDelta)
     messages = messages.slice()
     if (index < 0) messages.push(next)
     else messages[index] = next
-    if (messages.length > historyLimit) messages.splice(0, messages.length - historyLimit)
+  }
+  // 先替换预览或补齐终态，再按宿主实际删除的 ID 归并。宠物视图可能只持有其中一部分。
+  if (delta.removedMessageIds !== undefined) {
+    if (delta.removedMessageIds.length) {
+      const removed = new Set(delta.removedMessageIds)
+      messages = messages.filter(message => !removed.has(message.id))
+    }
+  } else if (delta.message && messages.length > historyLimit) {
+    // 旧版只在离散消息和终态回退到按条数截取。流式预览可临时占用第 201 行。
+    messages = messages.slice(-historyLimit)
   }
   return {
     ...local, messages, title: delta.title ?? local.title, revision: delta.revision,

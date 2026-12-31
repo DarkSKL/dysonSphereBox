@@ -20,6 +20,7 @@ type CapabilityInfo capabilityDescriptor[map[string]any]
 type capabilityDescriptor[Schema any] struct {
 	// invalid 标记畸形元数据，保留能力名称供诊断，禁止参与授权。
 	invalid           bool
+	Skill             *Skill   `json:"skill,omitempty"`
 	Name              string   `json:"name"`                        // 插件能力全名，跨连接重新解析。
 	Kind              string   `json:"kind"`                        // 查询、动作或订阅。
 	Description       string   `json:"description"`                 // 供模型展示，不参与授权。
@@ -90,9 +91,19 @@ func capabilityFromDescriptor(item map[string]any) Capability {
 	name, _ := item["name"].(string)
 	kind, _ := item["kind"].(string)
 	c := Capability{Major: 1, RequiresSession: true}
-	raw, err := json.Marshal(item)
+	base := make(map[string]any, len(item))
+	for key, v := range item {
+		if !strings.EqualFold(key, "skill") {
+			base[key] = v
+		}
+	}
+	raw, err := json.Marshal(base)
 	if err != nil || json.Unmarshal(raw, &c) != nil || c.Major < 1 || c.Name != name || c.Kind != kind {
 		return Capability{Name: name, Kind: kind, invalid: true}
+	}
+	if value, present := item["skill"]; present {
+		c.Skill = decodeSkill(value)
+		c.invalid = c.Skill == nil
 	}
 	if _, present := item["provider"]; present && c.Provider == "" {
 		c.invalid = true

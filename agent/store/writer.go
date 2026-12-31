@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	a "DysonSphereBox/agent/constant"
@@ -18,6 +19,7 @@ import (
 
 // Writer 职责：串行处理 SQLite 写回和删除屏障；使用：每个应用实例只启动一个；边界：锁只保护队列，数据库操作在锁外执行。
 type Writer struct {
+	contextFailed       atomic.Bool
 	mu                  sync.Mutex
 	stop                sync.Once
 	stopErr             error
@@ -31,6 +33,8 @@ type Writer struct {
 
 // slot 职责：为一个活跃会话保留一个合并槽；使用：失败时保留脏批并安排退避；边界：墓碑生效后仅允许删除屏障入队。
 type slot struct {
+	trimRevision uint64 // 同代裁剪水位。写回失败走 finish 合并，迟到的生产者不能复活已淘汰行。
+
 	generation, ticket uint64        // 接受的会话代次和下一个批次的排队序号。
 	pending            *batch        // 当前合并槽，消费时交换为 nil。
 	busy, dead         bool          // 事务尚在执行、删除墓碑已经生效。
@@ -68,17 +72,38 @@ func (w *Writer) signal() {
 }
 
 // Put 职责：投递不可变行；使用：每次追加、元数据变化或黑板更新；边界：拒绝未登记和已删除代次，不等待磁盘。
-func (w *Writer) Put(session model.Session, message *model.Message, board *model.Blackboard) bool {
+func (w *Writer) Put(session model.Session, message *model.Message, board *model.Blackboard, removed ...string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.slots[session.ID]
 	if w.closed || s == nil || s.dead || s.generation != session.Generation {
 		return false
 	}
+	if message != nil && (message.SessionID != session.ID || message.MessageID == "" || s.trimRevision != 0 && message.Revision <= s.trimRevision) {
+		return false
+	}
+	if len(removed) > 0 {
+		if message == nil || message.Revision == 0 || message.Revision != session.Revision || len(removed) > a.DefaultMaxMessages+1 {
+			return false
+		}
+		s.trimRevision = message.Revision
+	}
 	if s.pending == nil {
 		w.sequence++
 		s.ticket = w.sequence
 		s.pending = &batch{session: session}
+	}
+	// 只对本次实际淘汰的 ID 处理一次。先抵消尚未保存的行，避免热窗口已裁剪后再按另一批边界二次选取。
+	for _, id := range removed {
+		if id == "" {
+			continue
+		}
+		if message != nil && id == message.MessageID {
+			// 超大工具组可能连同新消息一起被剔除，新号从未提交。
+			message = nil
+			continue
+		}
+		s.pending.evict(id)
 	}
 	s.pending.merge(session, message, board)
 	w.signal()
@@ -172,6 +197,12 @@ func (w *Writer) finish(b *batch, err error) {
 			s.pending = b
 		} else {
 			s.pending.merge(b.session, nil, b.board)
+			for _, row := range b.derived {
+				s.pending.derive(row)
+			}
+			for id := range b.retired {
+				s.pending.evict(id)
+			}
 			for _, row := range b.messages {
 				s.pending.merge(b.session, &row, nil)
 			}
@@ -194,7 +225,21 @@ func (w *Writer) consume(ctx context.Context) {
 	for ctx.Err() == nil {
 		b, delay := w.next()
 		if b != nil {
-			w.finish(b, w.db.WithContext(ctx).Transaction(b.commit))
+			db := w.db.WithContext(ctx)
+			err := db.Transaction(b.commit)
+			if err == nil && b.remove {
+				// 原删除先提交。所有派生读取还要求父行存在，清理失败也不可见。
+				if db.Where("session_id = ?", b.session.ID).Delete(&model.ContextRecord{}).Error != nil {
+					w.contextFailed.Store(true)
+				}
+			}
+			if err == nil && len(b.derived) > 0 {
+				// 派生失败不得拖住真实聊天和删除屏障。
+				if fail := db.Transaction(b.saveDerived); fail != nil {
+					w.contextFailed.Store(true)
+				}
+			}
+			w.finish(b, err)
 			continue
 		}
 		var retry <-chan time.Time

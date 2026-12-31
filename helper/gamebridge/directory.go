@@ -54,6 +54,7 @@ func (c Catalog) clone() Catalog {
 
 // clone 职责：隔离标签和各类 Schema；使用：公开能力或预演契约；边界：调用方不能改写缓存中的权限依据。
 func (c Capability) clone() Capability {
+	c.Skill = c.Skill.clone()
 	c.Tags = slices.Clone(c.Tags)
 	c.InputSchema = slices.Clone(c.InputSchema)
 	c.OutputSchema = slices.Clone(c.OutputSchema)
@@ -89,7 +90,18 @@ func (m *Manager) ListCapabilities() []Capability {
 	return m.publishedDirectory().list()
 }
 
+// CapabilitySnapshot 把目录与当前连接绑定。代次变化立即失效，无需等待异步热更新事件。
+func (m *Manager) CapabilitySnapshot() ([]Capability, func() bool) {
+	d := m.publishedDirectory()
+	return d.list(), func() bool {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return d != nil && m.ready && !m.stale && m.directory == d && m.connection != nil && d.catalog.generation == m.connection.changes.Load()
+	}
+}
+
 // CapabilityInfo 职责：直接投影已解码的 Schema 对象；使用：前端按需读取；边界：校正旧目录的默认值并复制嵌套字段，不做二次 JSON 编解码。
+// 文档和专题只经插件当前会话的授权资料入口读取。列表不复制或传递整套正文。
 func (m *Manager) CapabilityInfo() []CapabilityInfo {
 	d := m.publishedDirectory()
 	if d == nil {

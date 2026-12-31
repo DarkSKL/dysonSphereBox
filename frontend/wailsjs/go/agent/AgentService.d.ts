@@ -9,6 +9,8 @@ export function CancelSession(arg1:string):Promise<void>;
 
 export function CancelSessionPlanning(arg1:string):Promise<void>;
 
+export function ChangeContextEntry(arg1:agent.ContextOperation):Promise<agent.ContextEntry>;
+
 export function ClaimOpsGift(arg1:string):Promise<agent.OpsGiftDTO>;
 
 export function CreateAccountAIAPIKey(arg1:string,arg2:number):Promise<agent.CreateAccountAIAPIKeyDTO>;
@@ -35,6 +37,10 @@ export function GetCompanionModel():Promise<agent.PlanningModelDTO>;
 
 export function GetCompanionState(arg1:string):Promise<agent.CompanionStateDTO>;
 
+export function GetContextEntry(arg1:agent.ContextKey):Promise<agent.ContextEntry>;
+
+export function GetContextSettings():Promise<agent.ContextSettings>;
+
 export function GetHarnessState():Promise<agent.HarnessStateDTO>;
 
 export function GetOpsGiftDetail(arg1:string):Promise<agent.OpsGiftDTO>;
@@ -55,6 +61,8 @@ export function InstallLocalResource(arg1:string,arg2:string):Promise<boolean>;
 
 export function ListBlueprintTasks():Promise<Array<agent.BlueprintTaskDTO>>;
 
+export function ListContextEntries(arg1:agent.ContextList):Promise<agent.ContextPage>;
+
 export function ListGameActions(arg1:string):Promise<Array<agent.GameActionDTO>>;
 
 export function ListModels(arg1:agent.ListModelsRequest):Promise<agent.ModelListDTO>;
@@ -74,6 +82,8 @@ export function ManageProvider(arg1:string,arg2:agent.ProviderProfileDTO,arg3:st
 export function RecoverGameAction(arg1:string):Promise<agent.GameActionDTO>;
 
 export function RejectGameAction(arg1:string):Promise<agent.GameActionDTO>;
+
+export function RequestLearning(arg1:agent.ContextLearningRequest):Promise<agent.ContextLearningResult>;
 
 export function RevokeAccountAIAPIKey(arg1:string):Promise<void>;
 
@@ -107,4 +117,8 @@ export function Shutdown():Promise<void>;
 
 export function StopLocalModel():Promise<void>;
 
+export function TransferContextEntries(arg1:agent.ContextTransferRequest):Promise<agent.ContextTransferResult>;
+
 export function TriggerSessionPlan(arg1:string,arg2:string):Promise<agent.SessionBlackboardDTO>;
+
+export function UpdateContextSettings(arg1:agent.ContextUpdate):Promise<agent.ContextSettings>;

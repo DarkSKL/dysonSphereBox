@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, reactive, ref, watch, type ComponentPublicInstance} from 'vue'
-import {BookOpen, Boxes, Database, Orbit, Server, ShieldCheck, SlidersHorizontal, Sparkles, X} from '@lucide/vue'
+import {BookOpen, Boxes, Brain, Database, Orbit, Server, ShieldCheck, SlidersHorizontal, Sparkles, X} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
 import {useControlChat} from '../../../composables/useControlChat'
 import {GetConfig, SetConfig} from '../../../../wailsjs/go/system/ConfigurationService'
 import ModelManager from './model-manager.vue'
 import ModelSlots from './model-slots.vue'
+import ContextManager from './context-manager.vue'
 import HarnessManager from './harness-manager.vue'
 import {gameStages, gameStageHints} from '../../../services/game-display'
 import type {GamePermissionStage} from '../../../services/agent'
@@ -32,15 +33,16 @@ const pages = [
   {id:'model', title:'模型管理', icon:Server, hint:'管理模型提供商、API 密钥及可用模型。'},
   {id:'persona', title:'助手个性', icon:Sparkles, hint:'设置助手名称、问候语和角色身份。'},
   {id:'pet', title:'小球交互', icon:Orbit, hint:'预览小球表情，调整主控和会话中的交互。'},
-  {id:'tools', title:'工具管理', icon:Boxes, hint:'逐级管理插件、分组与单项能力。开关即时生效，具体执行仍受权限约束。'},
-  {id:'knowledge', title:'知识库', icon:BookOpen, hint:'通过只读工具查询游戏资料。当前版本暂不支持导入个人文档。'},
+  {id:'tools', title:'工具管理', icon:Boxes, hint:'点击标签切换开关。有底色表示已启用，带锁表示执行受限。分组按组内最高风险标色。'},
+  {id:'context', title:'上下文', icon:Brain, hint:'管理助手能记住的内容，查看本次对话使用的资料。'},
+  {id:'knowledge', title:'知识库', icon:BookOpen, hint:'通过只读工具查询游戏资料。个人 Markdown 文档可在「上下文」中导入。'},
   {id:'permissions', title:'权限与安全', icon:ShieldCheck, hint:'按功能授权助手使用工具，只开启你需要的权限。'},
   {id:'data', title:'数据管理', icon:Database, hint:'查看会话用量，导出当前对话或重置界面偏好。'},
 ] as const
 const page = ref<typeof pages[number]>(pages[0])
 // 从工具清单直接进入权限页，保留连接表单草稿。
 function openPermissions(): void {
-  page.value = pages[6]
+  page.value = pages.find(item => item.id === 'permissions')!
 }
 const keyword = ref('')
 const remote = computed(() => ['model','permissions','tools','knowledge'].includes(page.value.id))
@@ -62,6 +64,7 @@ watch(sponsorModalOpen, opened => {
 })
 watch(page, () => {
   keyword.value = ''
+  void nextTick(() => navRef.value?.querySelector('[aria-current]')?.scrollIntoView({block:'nearest', inline:'nearest'}))
   if (navIndicator.ready) syncNavIndicator(true)
   else void nextTick(() => syncNavIndicator(false))
 })
@@ -310,6 +313,9 @@ async function exportChat(): Promise<void> {
           <ModelManager />
           <ModelSlots />
         </template>
+        <template v-else-if="page.id === 'context'">
+          <ContextManager v-if="settingsOpen" />
+        </template>
         <HarnessManager v-else-if="page.id === 'tools'" @permissions="openPermissions" />
         <template v-else-if="page.id === 'permissions'">
             <div class="agent-permission-row">
@@ -379,7 +385,7 @@ async function exportChat(): Promise<void> {
       <footer v-if="page.id !== 'model'">
         <span v-if="storageFailed" role="alert">本地偏好保存失败</span>
         <span v-else-if="remote && settingsError" role="alert">{{ settingsError }}</span>
-        <span v-else>{{ dirty ? '权限有未保存的修改' : page.id === 'persona' ? '角色身份需单独保存' : page.id === 'tools' ? '工具开关已自动保存' : '显示偏好自动保存在本机' }}</span>
+        <span v-else>{{ dirty ? '权限有未保存的修改' : page.id === 'persona' ? '角色身份需单独保存' : page.id === 'context' ? '实际生效状态以当前账号和插件状态为准' : page.id === 'tools' ? '工具开关已自动保存' : '显示偏好自动保存在本机' }}</span>
         <n-button :disabled="settingsSaving" @click="closeSettings">{{ dirty ? '放弃修改' : '完成' }}</n-button>
         <n-button v-if="dirty || page.id === 'permissions'" type="primary" :disabled="!dirty" :loading="settingsSaving" @click="saveSettings">保存设置</n-button>
       </footer>
@@ -519,8 +525,15 @@ footer span { flex: 1; overflow-wrap: anywhere; max-height: 70px; overflow-y: au
   main, footer { padding: 14px; }
 }
 @media (max-width: 560px) {
-  footer { flex-wrap: wrap; }
-  footer span { flex-basis: 100%; }
+  .ai-center { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto minmax(0,1fr) auto; }
+  nav { display: flex; grid-row: 2; overflow-x: auto; padding: 4px; }
+  header { min-height: 46px; }
+  nav button { flex: none; width: auto; margin: 0 !important; }
+  nav.has-indicator button[aria-current] { background: var(--ds-active-bg); }
+  nav button:not(.n-button), footer :deep(.n-button:not(.n-button--primary-type)) { color: var(--ds-text-primary); }
+  nav button::before, .nav-indicator { display: none; }
+  footer { flex-wrap: wrap; padding: 9px 14px; }
+  footer span { flex-basis: 56%; }
 }
 @media (prefers-reduced-motion: reduce) {
   .nav-indicator.is-animated {

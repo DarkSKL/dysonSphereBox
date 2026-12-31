@@ -36,31 +36,36 @@ func (s Switches) clone() Switches {
 type entry struct {
 	Capability
 	schema *jsonschema.Schema
+	rules  []*jsonschema.Schema
 	life   context.Context
 	cancel context.CancelFunc
 }
 
 // snapshot 职责：将名称映射、开关与权限保持在同一版本；使用：读路径原子加载；边界：发布后禁止修改。
 type snapshot struct {
-	version  uint64
-	hooks    map[string]*HookPipeline
-	entries  map[string]*entry
-	aliases  map[string]string
-	switches Switches
-	policy   PolicyEngine
+	version      uint64
+	hooks        map[string]*HookPipeline
+	entries      map[string]*entry
+	aliases      map[string]string
+	catalogNames map[string]bool // 仅供参考文本遮蔽，保留曾发布标识，不参与解析或授权。
+	switches     Switches
+	policy       PolicyEngine
 }
 
 // Registry 职责：串行提交变更并提供无锁读取；使用：Runtime 持有；边界：不调用业务处理器。
 type Registry struct {
-	ctx     context.Context // 注册项随宿主关闭而作废。
-	mu      sync.Mutex
-	current atomic.Pointer[snapshot]
-	cache   schemaCache
-	Events  EventBus
+	contextEpoch atomic.Uint64   // 私有建议和工作区代次。
+	ctx          context.Context // 注册项随宿主关闭而作废。
+	mu           sync.Mutex
+	current      atomic.Pointer[snapshot]
+	cache        schemaCache
+	Events       EventBus
 }
 
 // View 职责：导出一致的可管理目录与可调用状态；使用：宿主分组和生成模型工具；边界：不含高级隐藏项与处理器。
 type View struct {
+	entries      map[string]*entry // 内部只用于示例复核，不导出执行入口。
+	catalogNames map[string]bool
 	Version      uint64
 	Stage        GamePermissionStage
 	Switches     Switches
@@ -86,7 +91,7 @@ func (s *snapshot) resolve(name string) *entry {
 
 // reason 职责：检查开关、权限和递归依赖；使用：发现、执行及变更撤销；边界：循环或缺失依赖一律拒绝。
 func (s *snapshot) reason(e *entry, depth int) string {
-	if e == nil || s.policy.hidden(e.Capability) || !enabled(s.switches.Plugins, e.PluginID) || !enabled(s.switches.Groups, e.Group) || !enabled(s.switches.Capabilities, e.Name) {
+	if e == nil || e.CatalogCurrent != nil && !e.CatalogCurrent() || s.policy.hidden(e.Capability) || !enabled(s.switches.Plugins, e.PluginID) || !enabled(s.switches.Groups, e.Group) || !enabled(s.switches.Capabilities, e.Name) {
 		return "unavailable"
 	}
 	if s.policy.RestrictedGroups[e.Group] || e.game() && s.policy.RestrictedGroups["game"] {
@@ -96,7 +101,7 @@ func (s *snapshot) reason(e *entry, depth int) string {
 		return "tool_permission_denied"
 	}
 	if e.schema == nil {
-		return "invalid_arguments"
+		return "unavailable"
 	}
 	if depth > len(s.entries) {
 		return "dependency_permission_denied"
@@ -114,7 +119,7 @@ func (r *Registry) View() View { return r.current.Load().view() }
 
 // view 职责：复制同一代目录；使用：管理页和模型目录；边界：返回值可独立裁剪。
 func (s *snapshot) view() View {
-	out := View{Version: s.version, Stage: s.policy.Stage, Switches: s.switches.clone(), Enabled: map[string]bool{}}
+	out := View{entries: s.entries, catalogNames: s.catalogNames, Version: s.version, Stage: s.policy.Stage, Switches: s.switches.clone(), Enabled: map[string]bool{}}
 	for _, e := range s.entries {
 		if s.policy.hidden(e.Capability) {
 			continue
@@ -129,7 +134,13 @@ func (s *snapshot) view() View {
 // Stage 职责：读取最近一次有效权限；使用：跨视图切档校准；边界：不复制整份动态目录，也不替代调用时鉴权。
 func (r *Registry) Stage() GamePermissionStage { return r.current.Load().policy.Stage }
 
-// Version 职责：获取目录代次；使用：缓存与提交校验；边界：进程内单调递增。
+// InvalidateContext 职责：推进独立上下文代次；使用：清缓存或修改设置前；边界：不撤销无关调用。
+func (r *Registry) InvalidateContext() { r.contextEpoch.Add(1) }
+
+// ContextEpoch 职责：读取增强配置代次；使用：记忆、建议与证据复核；边界：不影响基础授权目录。
+func (r *Registry) ContextEpoch() uint64 { return r.contextEpoch.Load() }
+
+// Version 职责：读取当前发布代次；使用：授权复核；边界：不代替调用校验。
 func (r *Registry) Version() uint64 { return r.current.Load().version }
 
 // Available 职责：快速检查能力当前是否可调用；使用：任务权限复核；边界：不代替 Invoke。
@@ -176,8 +187,16 @@ func (r *Registry) edit(change func(*snapshot) error) error {
 	return nil
 }
 
+func reservedName(name, id string) bool {
+	if memoryName(name) {
+		return id != "contextengine"
+	}
+	return name == "load_tools" || name == "read_tool_result" || name == "read_game_skill" && id != "gamebridge"
+}
+
 // ReplaceCapabilities 职责：原子替换指定插件全部能力；使用：首次挂载、热刷新与断线；边界：同名冲突拒绝整批，非法 Schema 在调用时拒绝。
 func (r *Registry) ReplaceCapabilities(id string, caps []Capability) error {
+	var assertions schemaCache // 仅在本批次去重，热替换后旧规则可释放。
 	built := make([]*entry, 0, len(caps))
 	for _, c := range caps {
 		if id == "" || c.Name == "" || c.Group == "" || c.Handler == nil || c.PluginID != "" && c.PluginID != id {
@@ -186,13 +205,41 @@ func (r *Registry) ReplaceCapabilities(id string, caps []Capability) error {
 		if c.ToolName == "" {
 			c.ToolName = c.Name
 		}
+		if c.Kind == ContextMemory || memoryName(c.Name) || memoryName(c.ToolName) {
+			if id != "contextengine" || c.Kind != ContextMemory || !memoryName(c.Name) || c.ToolName != c.Name || c.Domain != "context" || c.Group != "context" || !c.ForegroundOnly {
+				return errors.New("会话工具声明无效")
+			}
+		}
 		e := &entry{Capability: c.copy()}
 		e.PluginID, e.Handler = id, c.Handler
 		e.schema, _ = r.cache.compile(c.InputSchema)
+		if e.Skill != nil {
+			for _, rule := range e.Skill.Rules {
+				compiled, err := assertions.compile(rule.Schema)
+				if err != nil {
+					e.schema = nil
+					break
+				}
+				e.rules = append(e.rules, compiled)
+			}
+		}
 		built = append(built, e)
 	}
 	return r.edit(func(s *snapshot) error {
 		s.aliases = map[string]string{}
+		if id == "gamebridge" {
+			s.catalogNames = maps.Clone(s.catalogNames)
+			if s.catalogNames == nil {
+				s.catalogNames = map[string]bool{}
+			}
+			for _, e := range built {
+				if e.Provider != "" {
+					s.catalogNames[e.Name] = true
+					s.catalogNames[e.ToolName] = true
+					s.catalogNames[e.Provider+"."] = true
+				}
+			}
+		}
 		for name, e := range s.entries {
 			if e.PluginID == id {
 				delete(s.entries, name)
@@ -201,7 +248,7 @@ func (r *Registry) ReplaceCapabilities(id string, caps []Capability) error {
 			}
 		}
 		for _, e := range built {
-			if s.resolve(e.Name) != nil || s.resolve(e.ToolName) != nil || e.ToolName == "load_tools" || e.Name == "load_tools" {
+			if s.resolve(e.Name) != nil || s.resolve(e.ToolName) != nil || reservedName(e.Name, id) || reservedName(e.ToolName, id) {
 				return errors.New("重复或保留的能力名称")
 			}
 			s.entries[e.Name] = e

@@ -10,7 +10,7 @@ import encyclopediaHelper "DysonSphereBox/helper/encyclopedia"
 // @MCP:tool
 // @MCP:name search_encyclopedia
 // @MCP:group encyclopedia
-// @MCP:description 检索离线游戏图鉴条目（建筑、物品、配方、科技、资源），返回匹配摘要与总数；只读，不包含完整属性与关联详情
+// @MCP:description 检索离线游戏图鉴条目（建筑、物品、配方、科技、资源），返回摘要与总数。游戏参数需要数字 ID 时优先复用已核实的 gameId，缺失时先搜索并核对类别，禁止猜测或拼接
 // @MCP:displayName 搜索游戏图鉴
 // @MCP:prompt 适用场景：当用户需要「搜索游戏图鉴」相关能力时使用。
 // @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
@@ -30,7 +30,7 @@ func SearchEncyclopedia(keyword, kind, tag string, limit int) (encyclopediaHelpe
 // @MCP:tool
 // @MCP:name get_encyclopedia_entry
 // @MCP:group encyclopedia
-// @MCP:description 按键（kind:id，如 item:iron-ingot）查询离线图鉴条目详情、属性、关联与科技说明；只读
+// @MCP:description 用搜索结果返回的原始 key 查询离线图鉴详情、属性、关联与科技说明。禁止直接拼接 key 或将数字 gameId 当作 key
 // @MCP:displayName 查询图鉴条目
 // @MCP:prompt 适用场景：当用户需要「查询图鉴条目」相关能力时使用。
 // @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。

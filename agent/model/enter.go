@@ -27,5 +27,6 @@ func (modelGroup *ModelGroup) RegisterModels() []interface{} {
 		&modelGroup.Message,
 		&modelGroup.Blackboard,
 		&modelGroup.GameAction,
+		&ContextRecord{}, &LearningUsage{},
 	}
 }

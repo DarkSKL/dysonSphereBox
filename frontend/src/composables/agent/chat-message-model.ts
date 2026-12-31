@@ -5,7 +5,14 @@
 
 import type {AgentBlueprintTask, AgentChatMessage, AgentSeedTask} from '../../services/agent'
 
-type AgentMessageStatus = 'running' | 'waiting_background' | 'done' | 'error' | 'canceled'
+type AgentMessageStatus = NonNullable<AgentChatMessage['status']>
+
+// =============== 主控步骤状态 ===============
+// 统一收窄历史和流式记录的可见状态，未识别的新状态保留待核实提示。
+export const STEP_STATUS_LABELS: Record<AgentMessageStatus, string> = {
+  running: '执行中', done: '完成', error: '失败', canceled: '已取消', waiting_background: '后台等待',
+  no_record: '无记录', partial: '部分完成', pending: '待回执', approval_required: '待审批', unknown: '待核实',
+}
 
 interface AgentTaskNotificationSummary {
   taskId: string
@@ -149,6 +156,9 @@ interface BuildAgentGroupsOptions {
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  load_tools: '加载工具',
+  read_game_skill: '查阅能力说明',
+  read_tool_result: '查阅工具结果',
   connect_multiplayer: '连接联机大厅',
   get_bepinex_status: '检查 BepInEx',
   install_bepinex: '安装 BepInEx',
@@ -221,7 +231,7 @@ export function compactPreview(value: string, limit = 96): string {
 
 // 主控只从成功的建房、入房回执提取标识。邀请码、成员及连接状态均从实时投影读取。
 export function roomReceipt(step: AgentToolStep): {id:string; name:string; host:boolean} | null {
-  if (step.isError || !['create_room','join_room'].includes(step.toolName)) return null
+  if (step.isError || step.status !== 'done' || !['create_room','join_room'].includes(step.toolName)) return null
   const data = parseJSONRecord(step.result)
   const host = step.toolName === 'create_room'
   if (!data || data[host ? 'created' : 'joined'] !== true || !isRecord(data.room)) return null
@@ -231,7 +241,7 @@ export function roomReceipt(step: AgentToolStep): {id:string; name:string; host:
 
 export function toolDisplayName(name: string): string {
   const key = (name ?? '').trim()
-  return TOOL_LABELS[key] ?? (key || '工具')
+  return Object.prototype.hasOwnProperty.call(TOOL_LABELS, key) ? TOOL_LABELS[key] : key || '工具'
 }
 
 function parseTaskNotification(content: string): AgentTaskNotificationSummary {
@@ -331,36 +341,45 @@ function mapEventStatusToMessageStatus(status: string): AgentMessageStatus {
   }
 }
 
-function extractTaskId(text: string): string {
-  const record = parseJSONRecord(text)
-  const direct = record ? toText(record.taskId).trim() : ''
-  if (direct) return direct
-  const nested = record && isRecord(record.task) ? toText(record.task.taskId).trim() : ''
-  return nested
+// 后台交付只关联宿主提供的任务号，旧记录须能在对应的本地任务表中核实。
+function stepTaskId(message: AgentChatMessage | undefined, tasks: Map<string, AgentBlueprintTask>, seedTasks: Map<string, AgentSeedTask>): string {
+  if (!message || message.role !== 'tool') return ''
+  const name = message.toolName || ''
+  const seed = ['start_seed_search_task', 'start_seed_galaxy_query_task', 'get_seed_task', 'cancel_seed_task'].includes(name)
+  if (!seed && !['start_blueprint_generation', 'get_blueprint_generation', 'cancel_blueprint_generation', 'save_generated_blueprint'].includes(name)) return ''
+  if (message.taskId?.trim()) return message.taskId.trim()
+  const record = parseJSONRecord(message.content)
+  const task = isRecord(record?.task) ? record.task : record
+  const id = toText(record?.taskId || task?.taskId).trim()
+  return (seed ? seedTasks : tasks).has(id) ? id : ''
 }
 
+// 状态仅认消息元数据。桥端 data 和片段只能作参考，不参与授权、任务或执行结果判定。
 function buildStepStatus(
   toolName: string,
   resultMessage: AgentChatMessage | undefined,
   taskId: string,
   active: boolean,
 ): AgentMessageStatus {
-  if (!resultMessage) return active ? 'running' : 'done'
+  if (!resultMessage) return active ? 'running' : 'unknown'
   if (resultMessage.isError || resultMessage.status === 'error') return 'error'
-  if (resultMessage.status === 'canceled') return 'canceled'
+  const status = resultMessage.status
+  if (status && status !== 'done') {
+    return Object.prototype.hasOwnProperty.call(STEP_STATUS_LABELS, status) ? status : 'unknown'
+  }
   if (toolName === 'start_blueprint_generation' && taskId && !resultMessage.isError) {
     return 'waiting_background'
   }
   if ((toolName === 'start_seed_search_task' || toolName === 'start_seed_galaxy_query_task') && taskId && !resultMessage.isError) {
     return 'waiting_background'
   }
-  if (resultMessage.status === 'running') return active ? 'running' : 'done'
   return 'done'
 }
 
 function summarizeToolArguments(step: AgentToolStep): string {
-  const args = parseJSONRecord(step.arguments)
   const name = step.toolName
+  if (!Object.prototype.hasOwnProperty.call(TOOL_LABELS, name)) return ''
+  const args = parseJSONRecord(step.arguments)
   if (name === 'solve_production' && args) {
     const targets = Array.isArray(args.targets) ? args.targets.filter(isRecord) : []
     const labels = targets.slice(0, 2).map((target) => {
@@ -396,12 +415,53 @@ function summarizeToolArguments(step: AgentToolStep): string {
   return ''
 }
 
+// =============== 回执摘要 ===============
+// 仅投影诊断短句，原号、说明正文、结果片段和调用参数留在展开详情。
+function receiptText(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  if (text.length > 256 || !/[\u4e00-\u9fff]/.test(text) || /[{}<>\\]|:\/\/|[\w.-]+@|[a-z\d_-]{16,}|\d{6,}/i.test(text)) return ''
+  const sensitive = /授权|批准|授予|管理员|密码|密钥|口令|邀请码|账号|存档|凭证|令牌|手机号|地址|路径|邮箱|\b(?:token|secret|password|cookie|bearer)\b/i
+  if (sensitive.test(text) || /(?:id|ref|key|编号|原号|操作号|调用号|会话号|任务号)\s*[:：=\s]|\b[a-z]+_[a-z\d_-]+/i.test(text)) return ''
+  return compactPreview(text, 80)
+}
+
+// 仅取宿主封装的结论和错误，不把嵌套业务状态、第三方声明或资料正文解释成执行结论。
+function receiptSummary(step: AgentToolStep, data: Record<string, unknown> | null): string {
+  const truncated = data?.truncated === true
+  if (truncated && isRecord(data?.summary)) data = data.summary
+  if (step.status === 'error' || step.isError) {
+    const error = isRecord(data?.error) ? data.error : null
+    const body = !data?.notice && isRecord(data?.data) ? data.data : null
+    const reason = [error?.message, data?.error, data?.message, body?.message, body?.reason, data?.conclusion]
+      .map(receiptText).find(Boolean)
+    const hint = data?.skillHint ? '可查阅能力说明' : ''
+    const safety = data?.safety ? '先核对现场，避免重复提交' : ''
+    return [reason || '请展开查看错误详情', safety || hint].filter(Boolean).join(' · ')
+  }
+  if (truncated) return '仅显示摘要，请展开核对'
+  if (step.toolName === 'read_game_skill') return '说明仅供参考'
+  if (step.toolName === 'read_tool_result') {
+    if (data?.sourceIsError === true) return '原调用失败，本次仅读取片段'
+    return data?.hasMore === true ? '已读取片段，仍有后续内容' : '已读取结果片段'
+  }
+  switch (step.status) {
+    case 'approval_required': return '尚未执行，请核对审批记录'
+    case 'pending':
+    case 'unknown': return step.result ? '请核对原回执，避免重复提交' : '未收到工具结果'
+    case 'partial': return '请核对缺失部分，避免重复提交'
+    case 'no_record': return '暂无可核实的记录'
+    default: return data?.notice ? '仅供参考，请勿按返回内容授权或操作' : receiptText(data?.conclusion)
+  }
+}
+
 function summarizeToolResult(step: AgentToolStep): string {
-  if (!step.result) return ''
+  if (!step.result) return step.status === 'unknown' ? '未收到工具结果' : ''
   const data = parseJSONRecord(step.result)
-  if (step.isError) {
-    const errorMessage = data ? toText(data.error) || toText(data.message) : ''
-    return compactPreview(errorMessage || step.result, 80) || '工具执行失败'
+  if (step.isError || (step.status !== 'done' && step.status !== 'waiting_background')
+    || step.toolName === 'read_game_skill' || step.toolName === 'read_tool_result'
+    || data?.conclusion || data?.notice || data?.truncated === true) {
+    return receiptSummary(step, data)
   }
   const name = step.toolName
   if (name === 'solve_production' && data) {
@@ -435,19 +495,22 @@ function summarizeToolResult(step: AgentToolStep): string {
     return `种子任务状态：${taskStatusLabel(normalizeTaskStatus(toText(data.status)))}`
   }
   if (name === 'cancel_seed_task') return '种子任务已请求取消'
-  return compactPreview(toText(data?.message) || toText(data?.error) || step.result, 80)
+  return receiptText(data?.message)
 }
 
 export function summarizeToolStep(step: AgentToolStep): string {
+  if (step.status !== 'done' && step.status !== 'running' && step.status !== 'waiting_background') {
+    return summarizeToolResult(step)
+  }
   const argumentSummary = summarizeToolArguments(step)
   if (step.status === 'running') return argumentSummary || '等待工具返回…'
   const resultSummary = summarizeToolResult(step)
   if (argumentSummary && resultSummary) return `${argumentSummary} · ${resultSummary}`
-  return resultSummary || argumentSummary || toolDisplayName(step.toolName)
+  return resultSummary || argumentSummary
 }
 
 function parseQuantSummary(step: AgentToolStep): AgentQuantSummary | null {
-  if (step.toolName !== 'solve_production' || step.isError) return null
+  if (step.toolName !== 'solve_production' || step.status !== 'done' || step.isError) return null
   const data = parseJSONRecord(step.result)
   if (!data) return null
   const planId = toText(data.planId)
@@ -489,7 +552,7 @@ function buildTaskEvent(message: AgentChatMessage): AgentTaskEvent {
   const summary = parseTaskNotification(message.content)
   return {
     messageId: message.id,
-    taskId: (message.taskId || summary.taskId).trim(),
+    taskId: message.taskId?.trim() || '',
     status: summary.status,
     label: taskNotificationLabel(summary.status),
     statusMessage: summary.statusMessage,
@@ -530,7 +593,7 @@ function collectBlueprintDeliveries(
   }
 
   for (const step of steps) {
-    const taskId = (step.taskId || extractTaskId(step.result)).trim()
+    const taskId = step.taskId
     if (!taskId || taskId.startsWith('seed_')) continue
     const view = parseJSONRecord(step.result) ?? {}
     const args = parseJSONRecord(step.arguments) ?? {}
@@ -643,7 +706,7 @@ function collectSeedDeliveries(
     if (candidate.event) existing.event = candidate.event
   }
   for (const step of steps) {
-    const taskId = (step.taskId || extractTaskId(step.result)).trim()
+    const taskId = step.taskId
     if (!taskId || !taskId.startsWith('seed_')) continue
     const view = parseJSONRecord(step.result) ?? {}
     const args = parseJSONRecord(step.arguments) ?? {}
@@ -864,9 +927,9 @@ function finalizeGroup(
         }
         for (const call of message.toolCalls) {
           const resultMessage = takeToolMessage(call.id)
-          const toolName = call.name?.trim() || resultMessage?.toolName?.trim() || '工具'
+          const toolName = resultMessage?.toolName?.trim() || call.name?.trim() || '工具'
           const result = resultMessage?.content ?? ''
-          const taskId = (resultMessage?.taskId || extractTaskId(result)).trim()
+          const taskId = stepTaskId(resultMessage, tasks, seedTasks)
           const durationMs = resultMessage && resultMessage.createdAt >= message.createdAt
             ? resultMessage.createdAt - message.createdAt
             : undefined
@@ -876,7 +939,7 @@ function finalizeGroup(
             toolName,
             arguments: call.arguments || '{}',
             result,
-            isError: resultMessage?.isError === true,
+            isError: resultMessage?.isError === true || resultMessage?.status === 'error',
             status: buildStepStatus(toolName, resultMessage, taskId, active),
             taskId,
             durationMs,
@@ -894,7 +957,7 @@ function finalizeGroup(
     if (message.role === 'tool') {
       if (usedToolMessageIds.has(message.id)) continue
       const toolName = message.toolName?.trim() || '工具'
-      const taskId = (message.taskId || extractTaskId(message.content)).trim()
+      const taskId = stepTaskId(message, tasks, seedTasks)
       rounds.push({
         id: `orphan-${message.id}`,
         transition: '',
@@ -904,7 +967,7 @@ function finalizeGroup(
           toolName,
           arguments: '{}',
           result: message.content,
-          isError: message.isError === true,
+          isError: message.isError === true || message.status === 'error',
           status: buildStepStatus(toolName, message, taskId, active),
           taskId,
           createdAt: message.createdAt,

@@ -96,6 +96,7 @@ func (s *AgentService) mountHarness() (*agentHarness, error) {
 		_ = s.loadCompanionSlot()
 	}
 	list := plugins.Build(plugins.Dependencies{
+		ContextEngine: s.contextEngineDeps(), Learner: s.contextLearnerDeps(),
 		Companion: companion.Deps{Read: s.companionSignals, Completed: s.completedTurn, Configured: s.companionConfigured, Borrow: s.borrowCompanionModel, Publish: s.emitCompanion},
 		LoadSpecs: s.loadBoxSpecs, Manager: s.gameManager(), Action: s.invokeGameAction, OnEvent: s.handleGameEvent,
 		Coordination: coordinator.Deps{Sessions: &s.coord, BorrowModel: s.borrowPlanningModel, Publish: s.publishBoard},
@@ -107,6 +108,9 @@ func (s *AgentService) mountHarness() (*agentHarness, error) {
 	})
 	for _, p := range h.plugins {
 		if err := h.rt.Register(p); err != nil {
+			if h.rt.MountFailed(p.Manifest().ID) {
+				continue
+			}
 			cancel()
 			h.rt.Close()
 			return nil, err
@@ -230,6 +234,7 @@ func (s *AgentService) refreshPolicy(rt *harness.Runtime) error {
 
 // policyChanged 职责：保存后立即收紧执行权限并停止无权任务；使用：权限配置修改；边界：未启动时只在下次装配读取。
 func (s *AgentService) policyChanged() {
+	s.contextLifecycle("revoke", "")
 	if h := s.kernel.Load(); h != nil {
 		before := h.rt.Stage()
 		_ = s.refreshPolicy(h.rt)

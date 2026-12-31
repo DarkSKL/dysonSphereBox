@@ -26,6 +26,7 @@ type StreamObserver func(Message)
 // Config 描述一次 OpenAI 兼容接口连接配置。
 // 使用：由 AgentService 从 Agent 分组配置构造客户端；边界：APIKey 只进入请求头，不序列化给前端。
 type Config struct {
+	MaxTokens int // 显式输出上限，仅正值下发。
 	// Request 职责：覆盖 HTTP 发送与认证策略；使用：受管连接；边界：默认使用标准客户端。
 	Request func(*http.Request) (*http.Response, error)
 	// Effort 控制本次推理强度，空值时请求省略该字段。
@@ -119,6 +120,8 @@ const (
 // TraceEvent 描述一次模型 API 调用的诊断摘要。
 // 使用：service/agent 写入系统日志时读取状态、耗时与错误；边界：只包含元信息，不包含请求体、响应体、Authorization 头或 API Key。
 type TraceEvent struct {
+	Usage        Usage // 同一次应答的实际用量，缺失项保留空。
+	RequestBytes int   // 请求序列化字节数。
 	// Phase 职责：事件阶段；使用：区分响应与错误。
 	Phase TracePhase
 	// Model 职责：请求体 model 字段。

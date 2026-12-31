@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"DysonSphereBox/agent/harness"
 	"DysonSphereBox/agent/toolkit"
@@ -138,6 +140,20 @@ func toolName(name string) string {
 	return fmt.Sprintf("%s_%x", alias[:30], sum[:16])
 }
 
+// capabilityLabel 只在内置文档首行存在明确中文一级标题时用于展示。
+// 调用、权限、提示与持久化仍使用原名或别名，旧目录与第三方不解析标题。
+func capabilityLabel(c bridge.Capability) string {
+	if c.Skill == nil || !toolkit.BuiltinGame(harness.Capability{Provider: c.Provider}) {
+		return c.Name
+	}
+	first, _, _ := strings.Cut(c.Skill.Guide, "\n")
+	title, ok := strings.CutPrefix(strings.TrimSpace(strings.TrimPrefix(first, "\ufeff")), "# ")
+	if !ok || strings.IndexFunc(title, func(r rune) bool { return unicode.Is(unicode.Han, r) }) < 0 {
+		return c.Name
+	}
+	return toolkit.Shorten(strings.Join(strings.Fields(title), " "), 32)
+}
+
 // group 职责：划分小粒度发现组；使用：优先使用合法领域提示，再按命名空间推导；边界：第三方不会混入核心组。
 func group(c bridge.Capability) string {
 	domain := c.Domain
@@ -153,13 +169,17 @@ func group(c bridge.Capability) string {
 // refresh 职责：投影当前真实反射目录；使用：连接或热更新；边界：不接受无效提供方，编号只由 Manager 解析。
 func (p *Plugin) refresh(rt *harness.Runtime) error {
 	var items []harness.Capability
-	for _, c := range p.Manager.ListCapabilities() {
+	catalog, current := p.Manager.CapabilitySnapshot()
+	hasSkill := false
+	for _, c := range catalog {
 		if c.ProviderID() == "" {
 			continue
 		}
 		kind := map[string]harness.Kind{"query": harness.GameQuery, "action": harness.GameAction, "stream": harness.GameStream}[c.Kind]
+		hasSkill = hasSkill || c.Skill != nil
 		items = append(items, harness.Capability{
-			Name: c.Name, ToolName: toolName(c.Name), DisplayName: c.Name, Description: c.Description, PluginID: ID, Group: group(c), GroupName: "游戏操作", Kind: kind,
+			Skill: projectSkill(c.Skill), CatalogCurrent: current,
+			Name: c.Name, ToolName: toolName(c.Name), DisplayName: capabilityLabel(c), Description: c.Description, PluginID: ID, Group: group(c), GroupName: "游戏操作", Kind: kind,
 			Domain: c.Domain, Provider: c.Provider, Major: c.Major, ReadOnly: c.Kind != "action", Destructive: c.Kind == "action",
 			RequiresSession: c.RequiresSession, Effect: c.Effect, AllowDuringThreat: c.AllowDuringThreat, RiskLevel: c.RiskLevel, Tags: c.Tags, InputSchema: c.InputSchema,
 			Handler: func(ctx context.Context, q harness.InvokeRequest) (any, error) {
@@ -183,6 +203,9 @@ func (p *Plugin) refresh(rt *harness.Runtime) error {
 			},
 		})
 	}
+	if hasSkill {
+		items = append(items, skillReader(rt, current))
+	}
 	return rt.ReplaceCapabilities(ID, items)
 }
 
@@ -192,27 +215,10 @@ func (p *Plugin) beforeTurn(rt *harness.Runtime, q harness.InvokeRequest) string
 	if s.State != bridge.ConnectedIngame {
 		return ""
 	}
-	count := 0
-	groups := map[string]bool{}
-	view := rt.View()
-	for _, c := range view.Capabilities {
-		if c.PluginID == ID && view.Enabled[c.Name] {
-			count++
-			groups[c.Group] = true
-		}
-	}
-	if count == 0 {
+	if !rt.HasVisibleCapability(q.SessionID, ID, SkillTool) {
 		return ""
 	}
-	location := "太空"
-	switch {
-	case s.Summary != nil && strings.TrimSpace(s.Summary.PlanetName) != "":
-		location = "星球 " + toolkit.Shorten(strings.Join(strings.Fields(s.Summary.PlanetName), " "), 48)
-	case s.Summary != nil && strings.TrimSpace(s.Summary.StarName) != "":
-		location = "星系 " + toolkit.Shorten(strings.Join(strings.Fields(s.Summary.StarName), " "), 48)
-	case s.Session.PlanetID != nil:
-		location = fmt.Sprintf("星球 %d", *s.Session.PlanetID)
-	}
+	location := locationHint(s)
 	threat := "旧桥未提供遥测"
 	if s.TelemetrySupported {
 		switch {
@@ -241,5 +247,18 @@ func (p *Plugin) beforeTurn(rt *harness.Runtime, q harness.InvokeRequest) string
 			summary += fmt.Sprintf("科研进度 %.0f%%。", *current.Research.Progress*100)
 		}
 	}
-	return fmt.Sprintf("\n游戏现场 %s，%s/%s，%s，tick %s，%s。%s游戏权限 %s。共 %d 项能力，按需加载 %d 个 game_ 分组。approval_required 仅表示等待玩家批准。", s.Session.SessionID, s.Session.Mode, s.Session.Phase, location, s.Session.Tick, threat, summary, q.Stage, count, len(groups))
+	return fmt.Sprintf("\n游戏现场 %s，%s/%s，%s。%s权限 %s。现场值优先，标识只取当前观测，禁照抄示例。approval_required 尚待批准。", location, s.Session.Mode, s.Session.Phase, threat, summary, q.Stage)
+}
+
+// locationHint 以已校验的当前会话为准，旧摘要不能把太空误报为某颗星球。
+func locationHint(s bridge.BridgeSnapshot) string {
+	location := "太空或过渡中，无可用 planetId"
+	if id := s.Session.PlanetID; id != nil && *id > 0 {
+		location = fmt.Sprintf("planetId=%d", *id)
+		if s.Summary != nil && strings.TrimSpace(s.Summary.PlanetName) != "" {
+			location += " 星球名" + strconv.QuoteToGraphic(toolkit.Shorten(strings.Join(strings.Fields(s.Summary.PlanetName), " "), 48))
+		}
+	}
+
+	return location
 }
