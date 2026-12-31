@@ -1,2 +1,6 @@
 # 内置参考数据按原始 BOM/换行字节保存，保证跨平台指纹和来源哈希稳定。
 helper/quant/data/*.json -text
+frontend/src/data/encyclopedia/*.json text eol=lf
+# 种子查找器预构建包与随包许可副本按原始字节保存，校验摘要依赖精确文件长度。
+frontend/src/packages/DSP-Seed-Finder/dsp_seed_finder* -text
+frontend/public/licenses/dsp-seed-finder/* -text

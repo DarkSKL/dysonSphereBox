@@ -18,7 +18,7 @@ const ORIGINAL_LIGHT: Readonly<Record<string, OriginalLight>> = originalLighting
 /**
  * 模型库：按需加载 GLB，保留游戏原生贴图颜色。
  *
- * - 贴图为 KTX2/Basis 压缩格式，通过 KTX2Loader + Basis 转码器解码
+ * - 兼容已烘焙涂装的模型与灰度底图；KTX2/Basis 贴图通过 KTX2Loader + Basis 转码器解码
  * - 同一模型的网格按材质分组合并为一个几何体（position / uv / index + groups），单位换算为蓝图格
  * - 加载失败的模型标记为 missing，场景继续使用占位体，不中断播放
  */
@@ -362,6 +362,8 @@ interface Bucket {
  */
 function mergeScene(gltf: GLTF, key: string): MergedModel | null {
   const root = gltf.scene;
+  // 这批导出器已把涂装烘焙到底色贴图中。旧模型仍需按遮罩染色，两种格式共用供电与发光规则。
+  const bakedPaint = gltf.asset.generator === 'dsp2b tools/extract models';
   root.updateMatrixWorld(true);
   const buckets = new Map<THREE.Material, Bucket>();
   const v = new THREE.Vector3();
@@ -390,8 +392,8 @@ function mergeScene(gltf: GLTF, key: string): MergedModel | null {
       const dark = !material.map && /black/i.test(material.name);
       const orm = kind === 'solid' ? (material.metalnessMap ?? material.roughnessMap ?? null) : null;
       const normalMap = kind === 'solid' ? (material.normalMap ?? null) : null;
-      // GLB 里的底色系数全是白色，游戏中的色相来自材质 _Color；按材质名查原生颜色表（深色部件按名称还原，不查表）
       const native = kind === 'solid' && !dark ? NATIVE_COLORS[material.name] : undefined;
+      const paint = bakedPaint && material.map ? undefined : native;
       const hasEmissiveMap = kind === 'solid' && Boolean(material.emissiveMap);
       bucket = {
         part: {
@@ -400,12 +402,15 @@ function mergeScene(gltf: GLTF, key: string): MergedModel | null {
           orm,
           normalMap,
           emissiveMap: kind === 'solid' ? (material.emissiveMap ?? null) : null,
-          color: light?.color && light.kind !== 'emission' ? new THREE.Color().fromArray(light.color) : dark ? new THREE.Color(0x1c2028) : native ? new THREE.Color().setRGB(...native.color, THREE.LinearSRGBColorSpace) : (material.color?.clone() ?? new THREE.Color(1, 1, 1)),
+          color: light?.color && light.kind !== 'emission' ? new THREE.Color().fromArray(light.color)
+            : dark ? new THREE.Color(0x1c2028)
+            : paint ? new THREE.Color().setRGB(...paint.color, THREE.LinearSRGBColorSpace)
+            : material.color?.clone() ?? new THREE.Color(1, 1, 1),
           emissive: hasEmissiveMap
             ? (native?.emissive ? new THREE.Color().setRGB(...native.emissive, THREE.LinearSRGBColorSpace) : new THREE.Color(1, 1, 1))
             : (kind === 'solid' ? (material.emissive?.clone() ?? new THREE.Color(0, 0, 0)) : new THREE.Color(0, 0, 0)),
           native: Boolean(native),
-          maskId: native?.mask ?? null,
+          maskId: paint?.mask ?? null,
           unlit: Boolean(native?.unlit),
           mask: null,
           lightId: light?.texture,

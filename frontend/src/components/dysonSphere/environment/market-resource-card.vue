@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {ArrowUp, RotateCw, Store, Wrench, X} from '@lucide/vue'
 import {computed} from 'vue'
+import {backupHint} from '../../../services/dysonSphere/mod/installed-mod-repository'
 import ResourceCard from './resource-card.vue'
 
 // =============== 市场资源展示契约 ===============
@@ -10,9 +11,11 @@ const props = withDefaults(defineProps<{
   title: string
   version: string
   description: string
+  backedUp?: boolean
   updateVersion?: string
   updateDisabled?: boolean
   updating?: boolean
+  cancelling?: boolean
   uninstalling?: boolean
   progress?: number
   progressStatus?: string
@@ -23,6 +26,7 @@ const props = withDefaults(defineProps<{
   updateVersion: '',
   updateDisabled: false,
   updating: false,
+  cancelling: false,
   uninstalling: false,
   progress: 0,
   progressStatus: '',
@@ -43,7 +47,8 @@ const emit = defineEmits<{
 // 说明：全局禁用仅限制升级入口；失败时仍显示传入的已安装版本，错误详情收进悬停提示。
 const busy = computed(() => props.updating || props.uninstalling)
 const upgradeDisabled = computed(() => busy.value || props.updateDisabled)
-const hasFailure = computed(() => Boolean(props.failureMessage.trim()))
+const hasFailure = computed(() => !props.backedUp && Boolean(props.failureMessage.trim()))
+const hasUpgradeBadge = computed(() => !props.backedUp && Boolean(props.updateVersion) && !hasFailure.value && !props.conflicted && !props.updating)
 const upgradeLabel = computed(() => `升级至 ${props.updateVersion}`)
 const retryLabel = computed(() => props.updateVersion ? `重试升级至 ${props.updateVersion}` : '重试更新')
 const percent = computed(() => Number.isFinite(props.progress)
@@ -54,6 +59,7 @@ const progressLabel = computed(() => [stage.value, `${percent.value}%`, props.do
 const status = computed(() => {
   if (props.uninstalling) return '卸载中'
   if (props.updating) return '更新中'
+  if (props.backedUp) return '已备份'
   if (props.conflicted) return '待修复'
   if (hasFailure.value) return '更新失败'
   return '已启用'
@@ -61,6 +67,7 @@ const status = computed(() => {
 const cardTitle = computed(() => [
   props.title,
   `已安装版本：${props.version}`,
+  props.backedUp ? backupHint : props.updateVersion ? `可更新至：${props.updateVersion}` : '',
   props.description,
   props.updating ? progressLabel.value : '',
   props.failureMessage,
@@ -77,9 +84,9 @@ function updateResource(): void {
   if (!upgradeDisabled.value) emit('update', props.packageKey)
 }
 
-// 说明：取消只作用于当前更新，修复只作用于当前冲突，不受全局升级禁用影响。
+// 说明：取消只作用于当前更新，修复只作用于当前冲突，不受全局升级禁用影响；取消提交中禁用重复点击。
 function cancelUpdate(): void {
-  if (props.updating && !props.uninstalling) emit('cancel', props.packageKey)
+  if (props.updating && !props.uninstalling && !props.cancelling) emit('cancel', props.packageKey)
 }
 
 function repairConflict(): void {
@@ -100,10 +107,11 @@ function repairConflict(): void {
   >
     <ResourceCard
       class="market-resource-card__main w-full"
+      :class="{'is-backed-up': backedUp}"
       :name="title"
       :meta="version"
       :status="status"
-      :tone="conflicted && !updating ? 'conflict' : 'enabled'"
+      :tone="backedUp ? 'disabled' : conflicted && !updating ? 'conflict' : 'enabled'"
       :operating="busy"
       :aria-disabled="busy"
       :title="cardTitle"
@@ -113,12 +121,12 @@ function repairConflict(): void {
     </ResourceCard>
 
     <!-- ~ 卡片操作徽标 -->
-    <!-- * 说明：操作按钮是主按钮的兄弟节点，升级入口常驻；更新、冲突和失败分别提供取消、修复和重试 -->
+    <!-- * 说明：操作按钮是主按钮的兄弟节点，检测到新版本时右上角高亮展示图标按钮并悬停提示最新版本；更新、冲突和失败分别提供取消、修复和重试 -->
     <!-- * 交互：点击及键盘事件停止冒泡，保留原生 Enter / Space 激活 -->
     <!-- * 依赖：updateDisabled 仅禁用升级及重试；取消和修复只检查当前任务 -->
     <!-- * 边界：不嵌套 button，不触发详情，不在组件内部调用安装器 -->
     <div
-      class="market-resource-card__actions absolute right-2 top-2 flex items-center gap-1"
+      class="market-resource-card__actions absolute right-2 top-2 z-[2] flex items-center gap-1"
       @click.stop
       @keydown.stop
       @keyup.stop
@@ -127,9 +135,9 @@ function repairConflict(): void {
         v-if="updating"
         type="button"
         class="market-resource-card__action"
-        title="取消更新"
-        aria-label="取消更新"
-        :disabled="uninstalling"
+        :title="cancelling ? '正在取消更新' : '取消更新'"
+        :aria-label="cancelling ? '正在取消更新' : '取消更新'"
+        :disabled="uninstalling || cancelling"
         @click.stop="cancelUpdate"
       >
         <X :size="13" :stroke-width="1.8" aria-hidden="true" />
@@ -156,17 +164,22 @@ function repairConflict(): void {
       >
         <RotateCw :size="13" :stroke-width="1.8" aria-hidden="true" />
       </button>
-      <button
-        v-if="updateVersion && !hasFailure && !conflicted && !updating"
-        type="button"
-        class="market-resource-card__action is-upgrade"
-        :title="upgradeLabel"
-        :aria-label="upgradeLabel"
-        :disabled="upgradeDisabled"
-        @click.stop="updateResource"
-      >
-        <ArrowUp :size="13" :stroke-width="1.8" aria-hidden="true" />
-      </button>
+      <n-tooltip v-if="hasUpgradeBadge" placement="top" :delay="120">
+        <template #trigger>
+          <span class="inline-flex">
+            <button
+              type="button"
+              class="market-resource-card__action is-upgrade"
+              :aria-label="upgradeLabel"
+              :disabled="upgradeDisabled"
+              @click.stop="updateResource"
+            >
+              <ArrowUp :size="13" :stroke-width="2" aria-hidden="true" />
+            </button>
+          </span>
+        </template>
+        <span>可更新至 <span class="type-mono">{{ updateVersion }}</span></span>
+      </n-tooltip>
     </div>
 
     <!-- ~ 当前更新进度 -->
@@ -221,9 +234,27 @@ function repairConflict(): void {
   border-radius: 4px;
   background: var(--ds-bg-panel);
   color: var(--ds-text-secondary);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
 
   &.is-upgrade {
-    color: var(--ds-brand);
+    border-color: var(--ds-update-badge-border);
+    background: var(--ds-update-badge-bg);
+    color: var(--ds-update-badge-text);
+
+    &:hover:not(:disabled) {
+      border-color: var(--ds-update-badge-border-hover);
+      background: var(--ds-update-badge-bg-hover);
+    }
+
+    &:disabled {
+      color: var(--ds-update-badge-text);
+      cursor: not-allowed;
+      opacity: 0.45;
+    }
   }
 
   &.is-warning {
@@ -236,7 +267,7 @@ function repairConflict(): void {
     color: var(--ds-error);
   }
 
-  &:hover:not(:disabled) {
+  &:hover:not(:disabled):not(.is-upgrade) {
     border-color: var(--ds-border-strong);
     background: var(--ds-hover-bg);
   }
@@ -246,7 +277,7 @@ function repairConflict(): void {
     outline-offset: 2px;
   }
 
-  &:disabled {
+  &:disabled:not(.is-upgrade) {
     cursor: not-allowed;
     color: var(--ds-text-disabled);
   }

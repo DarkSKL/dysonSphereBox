@@ -189,6 +189,9 @@ func boundedDiagnostics(values []string) ([]string, bool) {
 
 // skipFlow 职责：记录未运行节点明确跳过；使用：取消后的剩余顺序及未选分支；边界：不执行参数求值或工具。
 func (e *executor) skipFlow(nodes []*compiledNode, w *workspace, path, reason string, parentOverride ...string) {
+	if e.options.ObserveExecution == nil {
+		return
+	}
 	parent := path
 	if len(parentOverride) > 0 {
 		parent = parentOverride[0]

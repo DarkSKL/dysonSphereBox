@@ -1,21 +1,26 @@
-import {computed, nextTick, onBeforeUnmount, onMounted, reactive, shallowRef, watch} from 'vue'
+import {computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch} from 'vue'
 import {useMessage} from 'naive-ui'
 import {useRoute, useRouter} from 'vue-router'
-import {cachedCatalog, encyclopediaGuides, encyclopediaManifest, loadAllCatalog, loadCatalogShard, loadLocalIconPack, resolveCatalogEntry} from '../../pages/services/encyclopedia/catalog'
+import {cachedCatalog, encyclopediaGuides, loadAllCatalog, loadCatalogShard, loadLocalIconPack, resolveCatalogEntry} from '../../services/encyclopedia/catalog'
 import {encyclopediaAchievementGroups, encyclopediaAchievements} from '../../data/encyclopedia/achievements'
-import {defaultEncyclopediaCategory, encyclopediaCategories} from '../../pages/services/encyclopedia/categories'
-import {buildSearchIndex, EncyclopediaDataError, normalizeKeyword, searchCatalog} from '../../pages/services/encyclopedia/catalog-core'
+import {defaultEncyclopediaCategory, encyclopediaCategories} from '../../services/encyclopedia/categories'
+import {buildSearchIndex, EncyclopediaDataError, normalizeKeyword, searchCatalog} from '../../utils/encyclopedia/catalog-core'
+import {atResearchLevel, researchLevel} from '../../utils/encyclopedia/research'
 import type {EncyclopediaCategory, EncyclopediaEntry, EncyclopediaKey, EncyclopediaKind} from '../../types/encyclopedia'
 
 // =============== 页面会话状态 ===============
-// 说明：外壳以 fullPath 作为页面 key，详情 query 会重新挂载；模块级筛选状态避免丢失搜索与分页。
+// 说明：图鉴按页面路径缓存，详情和筛选快照通过 URL 同步到同一个视图实例。
+const encyclopediaPath = '/dysonSphere/encyclopedia'
 const view = reactive({search: '', achievementSearch: '', category: defaultEncyclopediaCategory, tag: '', page: 1, showNames: false})
-const detailTrail: EncyclopediaKey[] = []
+const detailTrail = ref<{key: EncyclopediaKey; level?: number}[]>([])
 const warnedQueries = new Set<string>()
 let visited = false
 let detailOrigin: {type: 'entry' | 'guide'; id: string} | undefined
 let focusOriginAfterClose = false
-const categoryKinds: Partial<Record<EncyclopediaCategory, readonly EncyclopediaKind[]>> = {building: ['building'], item: ['item'], technology: ['technology'], achievement: []}
+const categoryKinds: Record<EncyclopediaCategory, readonly EncyclopediaKind[]> = {
+  building: ['building'], item: ['item'], technology: ['technology'],
+  combat: ['building', 'item', 'technology', 'resource'], achievement: [],
+}
 const categories: readonly string[] = encyclopediaCategories.map(category => category.key)
 
 export function useEncyclopediaState() {
@@ -28,7 +33,6 @@ export function useEncyclopediaState() {
   let active = true
   const animateEntrance = !visited && document.visibilityState === 'visible'
   visited = true
-  if (typeof route.query.category === 'string' && categories.includes(route.query.category)) view.category = route.query.category as EncyclopediaCategory
   const searchKeyword = computed({
     get: () => view.category === 'achievement' ? view.achievementSearch : view.search,
     set: (value: string) => {
@@ -36,20 +40,35 @@ export function useEncyclopediaState() {
       else view.search = value
     },
   })
-  if (typeof route.query.q === 'string') searchKeyword.value = route.query.q
-  if (typeof route.query.tag === 'string') view.tag = route.query.tag
-  if (typeof route.query.page === 'string') view.page = Math.max(1, Number.parseInt(route.query.page) || 1)
 
   // =============== 搜索与分组 ===============
-  // 说明：顶部搜索按分类选择实体或成就关键词；实体关键词跨全部实体类型搜索（含配方与资源），成就关键词与分区搜索共用状态。
+  // 说明：浏览战斗条目时不重复列出同图标配方。搜索始终跨分类，包含配方和资源。
   const index = computed(() => buildSearchIndex(entries.value))
   const options = computed(() => ({kinds: categoryKinds[view.category], combat: view.category === 'combat'}))
   const categoryEntries = computed(() => searchCatalog(index.value, '', options.value))
-  const tagOptions = computed(() => view.category === 'achievement' ? achievementGroupOptions.value : [...new Set(categoryEntries.value.flatMap(entry => entry.tags))].sort().map(tag => ({label: tag, value: tag})))
+  const tagOptions = computed(() => {
+    if (view.category === 'achievement') return achievementGroupOptions.value
+    const groups = new Set(categoryEntries.value.map(entry => entry.group))
+    if (view.category === 'technology') {
+      for (const tag of ['隐藏科技', '无限升级']) {
+        if (categoryEntries.value.some(entry => entry.tags.includes(tag))) groups.add(tag)
+      }
+    }
+    return [...groups].sort().map(group => ({label: group, value: group}))
+  })
   const searching = computed(() => view.category !== 'achievement' && Boolean(normalizeKeyword(view.search)))
   const matches = computed(() => searchCatalog(index.value, view.search, searching.value ? {} : {...options.value, tag: view.tag}))
-  const pageCount = computed(() => Math.max(1, Math.ceil(matches.value.length / 60)))
-  const pageEntries = computed(() => matches.value.slice((Math.min(view.page, pageCount.value) - 1) * 60, Math.min(view.page, pageCount.value) * 60))
+  // 首次挂载先用一个条目撑开网格，等待实际列数和完整分片就绪后再校正链接中的页码。
+  const pageSize = ref(0)
+  function setColumns(columns: number): void {
+    pageSize.value = columns * 8
+  }
+  const pageCount = computed(() => pageSize.value ? Math.max(1, Math.ceil(matches.value.length / pageSize.value)) : 1)
+  const pageEntries = computed(() => {
+    if (!pageSize.value) return matches.value.slice(0, 1)
+    const start = (Math.min(view.page, pageCount.value) - 1) * pageSize.value
+    return matches.value.slice(start, start + pageSize.value)
+  })
   const guides = computed(() => encyclopediaGuides.filter(guide => guide.category === view.category
     && (!view.search.trim() || normalizeKeyword(`${guide.title} ${guide.summary}`).includes(normalizeKeyword(view.search)))))
 
@@ -66,41 +85,58 @@ export function useEncyclopediaState() {
   const achievements = computed(() => view.tag ? achievementMatches.value.filter(achievement => achievement.group === view.tag) : achievementMatches.value)
   watch([() => view.search, () => view.category, () => view.tag], () => { view.page = 1 }, {flush: 'sync'})
 
-  const selectedEntry = computed(() => {
-    entries.value
+  // 详情在跨分片关系校验完成后打开，避免首屏先加载的建筑留下缺失配方的详情。
+  const selectedPrototype = computed(() => {
+    if (loading.value || error.value) return undefined
     if (typeof route.query.kind !== 'string' || typeof route.query.id !== 'string') return undefined
     return resolveCatalogEntry(`${route.query.kind}:${route.query.id}` as EncyclopediaKey)
   })
+  const selectedLevel = computed(() => {
+    const research = selectedPrototype.value?.research
+    const level = typeof route.query.level === 'string' ? Number(route.query.level) : undefined
+    return research ? researchLevel(research, level) : undefined
+  })
+  const selectedEntry = computed(() => selectedPrototype.value && atResearchLevel(selectedPrototype.value, selectedLevel.value))
   const selectedGuide = computed(() => encyclopediaGuides.find(guide => guide.id === route.query.guide))
   const drawerOpen = computed(() => Boolean(selectedEntry.value || selectedGuide.value))
-  const canGoBack = computed(() => drawerOpen.value && detailTrail.length > 0)
+  const canGoBack = computed(() => drawerOpen.value && detailTrail.value.length > 0)
 
   // =============== 详情与 URL 同步 ===============
   // 说明：显式保存筛选快照到详情链接；刷新、快速关系跳转和关闭抽屉均保持当前浏览上下文。
   function viewQuery(): Record<string, string> {
-    return {category: view.category, ...(searchKeyword.value ? {q: searchKeyword.value} : {}), ...(view.tag ? {tag: view.tag} : {}), ...(view.page > 1 ? {page: String(view.page)} : {})}
+    const keyword = searchKeyword.value.trim()
+    return {category: view.category, ...(keyword ? {q: keyword} : {}), ...(view.tag ? {tag: view.tag} : {}), ...(view.page > 1 ? {page: String(view.page)} : {})}
   }
-  function openEntry(key: EncyclopediaKey, remember = true): void {
-    if (!resolveCatalogEntry(key)) { message.warning('这个关联条目暂未收录'); return }
-    if (selectedEntry.value && `${selectedEntry.value.kind}:${selectedEntry.value.id}` === key) return
+  /** 普通跳转从该原型的起始级打开，前置跳转定位到要求等级，返回时还原原条目的等级。 */
+  function openEntry(key: EncyclopediaKey, level?: number, remember = true): void {
+    const entry = resolveCatalogEntry(key)
+    if (!entry) { message.warning('这个关联条目暂未收录'); return }
+    const targetLevel = entry.research ? researchLevel(entry.research, level) : undefined
+    if (selectedPrototype.value === entry && selectedLevel.value === targetLevel) return
     if (!selectedEntry.value && !selectedGuide.value) detailOrigin = {type: 'entry', id: key}
-    if (remember && selectedEntry.value) detailTrail.push(`${selectedEntry.value.kind}:${selectedEntry.value.id}`)
-    const separator = key.indexOf(':')
-    void router.replace({path: '/dysonSphere/encyclopedia', query: {...viewQuery(), kind: key.slice(0, separator), id: key.slice(separator + 1)}})
+    if (remember && selectedEntry.value) detailTrail.value.push({key: `${selectedEntry.value.kind}:${selectedEntry.value.id}`, level: selectedLevel.value})
+    void router.replace({path: encyclopediaPath, query: {...viewQuery(), kind: entry.kind, id: entry.id, level: targetLevel === entry.research?.level ? undefined : targetLevel}})
+  }
+  /** 等级是当前详情的参数，调整等级不新增返回记录。 */
+  function selectLevel(value: number | null): void {
+    const research = selectedPrototype.value?.research
+    if (!research) return
+    const level = researchLevel(research, value ?? research.level)
+    void router.replace({path: encyclopediaPath, query: {...route.query, level: level === research.level ? undefined : level}})
   }
   function openGuide(id: string): void {
-    detailTrail.length = 0
+    detailTrail.value = []
     detailOrigin = {type: 'guide', id}
     void router.replace({path: '/dysonSphere/encyclopedia', query: {...viewQuery(), guide: id}})
   }
   function closeDetail(): void {
-    detailTrail.length = 0
+    detailTrail.value = []
     focusOriginAfterClose = true
     void router.replace({path: '/dysonSphere/encyclopedia', query: viewQuery()})
   }
   function backDetail(): void {
-    const previous = detailTrail.pop()
-    if (previous) openEntry(previous, false)
+    const previous = detailTrail.value.pop()
+    if (previous) openEntry(previous.key, previous.level, false)
   }
   function selectCategory(category: EncyclopediaCategory): void {
     view.tag = ''
@@ -119,6 +155,12 @@ export function useEncyclopediaState() {
   function commitSearch(): void {
     void router.replace({path: '/dysonSphere/encyclopedia', query: viewQuery()})
   }
+  // 说明：两个搜索框的清空键提交空关键词，保留当前分类和分组，刷新时不会恢复旧查询。
+  function clearSearch(): void {
+    searchKeyword.value = ''
+    view.page = 1
+    commitSearch()
+  }
   function selectTag(tag: string): void {
     view.tag = tag
     commitSearch()
@@ -127,6 +169,46 @@ export function useEncyclopediaState() {
     view.page = Math.min(Math.max(1, page), pageCount.value)
     commitSearch()
   }
+  watch([pageCount, pageSize, loading, () => view.page], () => {
+    if (!pageSize.value || loading.value || error.value || view.page <= pageCount.value) return
+    view.page = pageCount.value
+    if (route.path === encyclopediaPath && route.query.page) {
+      void router.replace({path: encyclopediaPath, query: {...route.query, page: view.page > 1 ? String(view.page) : undefined}})
+    }
+  })
+
+  // 同页 query 更新时复用已加载数据，保持外链校验和关闭详情后的焦点回归。
+  async function syncDetailRoute(): Promise<void> {
+    if (!active || route.path !== encyclopediaPath || loading.value || error.value) return
+    const hasSelection = route.query.id !== undefined || route.query.kind !== undefined || route.query.guide !== undefined
+    if (hasSelection && !selectedEntry.value && !selectedGuide.value) {
+      if (!warnedQueries.has(route.fullPath)) {
+        warnedQueries.add(route.fullPath)
+        message.warning('未找到这个图鉴条目，已返回列表')
+      }
+      await router.replace({path: encyclopediaPath, query: viewQuery()})
+    } else if (!hasSelection && focusOriginAfterClose && detailOrigin) {
+      focusOriginAfterClose = false
+      const selector = `[data-${detailOrigin.type}="${CSS.escape(detailOrigin.id)}"]`
+      await nextTick()
+      if (active && route.path === encyclopediaPath) {
+        document.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true})
+      }
+    }
+  }
+
+  watch(() => route.fullPath, () => {
+    if (route.path !== encyclopediaPath) return
+    const {category, q, tag, page} = route.query
+    // 说明：浏览器前进、后退或进入同页链接时，缺省参数也要覆盖上一条路由的筛选状态。
+    view.category = typeof category === 'string' && categories.includes(category) ? category as EncyclopediaCategory : defaultEncyclopediaCategory
+    const keyword = typeof q === 'string' ? q : ''
+    view.search = view.category === 'achievement' ? '' : keyword
+    view.achievementSearch = view.category === 'achievement' ? keyword : ''
+    view.tag = typeof tag === 'string' ? tag : ''
+    view.page = typeof page === 'string' ? Math.max(1, Number.parseInt(page) || 1) : 1
+    void syncDetailRoute()
+  }, {immediate: true})
 
   // =============== 数据加载与失效边界 ===============
   // 说明：先加载建筑首屏，其余分片随后按需 import 并缓存；失败保留筛选，卸载后不回写旧页面。
@@ -140,26 +222,39 @@ export function useEncyclopediaState() {
       const all = await loadAllCatalog()
       if (!active) return
       entries.value = all
-      view.page = Math.min(view.page, pageCount.value)
-      const hasSelection = route.query.id !== undefined || route.query.kind !== undefined || route.query.guide !== undefined
-      if (hasSelection && !selectedEntry.value && !selectedGuide.value) {
-        if (!warnedQueries.has(route.fullPath)) { warnedQueries.add(route.fullPath); message.warning('未找到这个图鉴条目，已返回列表') }
-        await router.replace({path: '/dysonSphere/encyclopedia', query: viewQuery()})
-      }
-      if (!hasSelection && focusOriginAfterClose && detailOrigin) {
-        focusOriginAfterClose = false
-        const selector = `[data-${detailOrigin.type}="${CSS.escape(detailOrigin.id)}"]`
-        await nextTick()
-        if (active) document.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true})
-      }
     } catch (failure) {
       if (active) error.value = failure instanceof EncyclopediaDataError ? failure.message : '图鉴加载失败，请重试'
     } finally {
       if (active) loading.value = false
     }
+    await syncDetailRoute()
   }
-  onMounted(() => { void loadLocalIconPack(); void load() })
-  onBeforeUnmount(() => { active = false })
+  watch(() => route.path, (path) => {
+    if (path !== encyclopediaPath) {
+      detailTrail.value = []
+    }
+  })
 
-  return {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, tagOptions, guides, selectedEntry, selectedGuide, drawerOpen, canGoBack, animateEntrance, openEntry, openGuide, closeDetail, backDetail, selectCategory, resetFilters, commitSearch, selectTag, selectPage, retry: load}
+  watch(drawerOpen, (open) => {
+    if (!open) {
+      detailTrail.value = []
+    }
+  })
+
+  onMounted(() => { void loadLocalIconPack(); void load() })
+  onActivated(() => {
+    const resumeLoading = !active && loading.value
+    active = true
+    if (resumeLoading) void load()
+  })
+  onDeactivated(() => {
+    active = false
+    detailTrail.value = []
+  })
+  onBeforeUnmount(() => {
+    active = false
+    detailTrail.value = []
+  })
+
+  return {view, searchKeyword, loading, error, matches, searching, achievements, pageEntries, pageCount, pageSize, setColumns, tagOptions, guides, selectedEntry, selectedLevel, selectLevel, selectedGuide, drawerOpen, canGoBack, animateEntrance, openEntry, openGuide, closeDetail, backDetail, selectCategory, resetFilters, commitSearch, clearSearch, selectTag, selectPage, retry: load}
 }

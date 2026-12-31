@@ -1,139 +1,165 @@
 package account
 
-// 文件职责：共享账号HTTP传输、响应解码和原子会话副作用。
-// 使用：账号helper通过request或requestBody调用；登录和注销使用显式捕获快照。
-// 边界：响应限4MiB且禁止重定向，不把凭据或正文写日志；旧会话结果不能更新当前身份。
+// 文件职责：把共享请求适配器的结果转换为账号模块的结构化提示与诊断。
+// 使用：账号、验证码和资料 helper 共用。
+// 边界：只采用本地提示和协议约定的脱敏审核反馈，原始响应与请求载荷不进入诊断或 Wails。
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
-	"strings"
 
+	api "DysonSphereBox/apiDefinition"
+	moderationAPI "DysonSphereBox/apiDefinition/moderation"
 	systemAPI "DysonSphereBox/apiDefinition/system"
+	"DysonSphereBox/core/request"
+	"DysonSphereBox/helper/community/moderation"
 )
 
-// responseBodyLimit 职责：限制完整编码响应；使用：limit+1检测；边界：超限拒绝而非截断。
-const responseBodyLimit = 4 << 20
-
-// request 职责：编码普通账号JSON请求；使用：资料和认证helper；边界：捕获一次凭据后不再读取当前token构造请求。
-func request[T any](ctx context.Context, method, path string, payload interface{}, authenticated bool) (T, error) {
-	return requestCaptured[T](ctx, captureRequest(), method, path, payload, authenticated)
-}
-
-// requestCaptured 职责：编码绑定快照的JSON；使用：登录/注销及普通request；边界：不重新捕获账号或目标。
-func requestCaptured[T any](ctx context.Context, snapshot requestSnapshot, method, path string, payload interface{}, authenticated bool) (result T, err error) {
-	var body io.Reader
-	contentType := ""
-	if payload != nil {
-		raw, encodeErr := json.Marshal(payload)
-		if encodeErr != nil {
-			return result, encodeErr
-		}
-		body = bytes.NewReader(raw)
-		contentType = "application/json"
-	}
-	return requestBodyCaptured[T](ctx, snapshot, method, path, body, contentType, authenticated)
-}
-
-// requestBody 职责：捕获multipart账号请求上下文；使用：头像上传；边界：与JSON请求共享鉴权实现。
-func requestBody[T any](ctx context.Context, method, path string, body io.Reader, contentType string, authenticated bool) (T, error) {
-	return requestBodyCaptured[T](ctx, captureRequest(), method, path, body, contentType, authenticated)
-}
-
-// requestBodyCaptured 职责：发送固定凭据请求、完整解析再原子接纳；使用：JSON/multipart请求；边界：旧响应无token/401/409/用户身份副作用。
-// 逻辑流：1. 合并调用与会话取消 => 2. 发固定目标请求 => 3. 有界解码 => 4. 提取可信身份/登录凭据 => 5. 同锁检查代次并提交副作用。
-func requestBodyCaptured[T any](ctx context.Context, snapshot requestSnapshot, method, path string, body io.Reader, contentType string, authenticated bool) (result T, resultErr error) {
-	status, code := 0, 0
-	defer func() {
-		if resultErr != nil {
-			recordRequestFailure(method, path, "accountResponse", status, code, resultErr)
-		}
-	}()
-	if snapshot.client == nil {
-		return result, errors.New("服务器连接尚未初始化")
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(snapshot.ctx, cancel)
-	defer stop()
-	req, err := snapshot.client.NewRequest(ctx, method, strings.TrimPrefix(path, "/"), body)
-	if err != nil {
+// 职责：执行账号请求并归一化失败；使用：账号 helper 调用；边界：诊断仅记录脱敏字段。
+func accountRequest[T any](ctx context.Context, desc *api.ApiDesc, input request.Input) (T, error) {
+	result, err := request.Do[T](ctx, ServerRequests(), desc, input)
+	if err == nil || errors.Is(err, errLogoutWithoutToken) {
 		return result, err
 	}
-	req.Header.Set("Accept", "application/json")
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
+	failure := accountFailure(desc, err)
+	recordRequestFailure(desc.Method, desc.URL, "accountResponse", failure)
+	return result, failure
+}
+
+// accountRequestError 职责：携带 Wails 可解析的错误与 Go 请求分类；使用：账号请求失败；边界：cause 不包含服务端正文。
+type accountRequestError struct {
+	// Reason 职责：提供稳定错误原因；使用：界面按条件提示；边界：只发送已知枚举。
+	Reason string `json:"reason,omitempty"`
+	// Message 职责：提供用户提示；使用：前端展示与会话快照；边界：由 Go 提供的本地文案。
+	Message string `json:"message"`
+	// RetryAfterSeconds 职责：提供限频冷却时间；使用：前端发码倒计时；边界：非正数省略。
+	RetryAfterSeconds int64 `json:"retryAfterSeconds,omitempty"`
+	// Data 职责：携带同步审核详情；使用：昵称等表单；边界：普通请求失败时省略。
+	Data *moderationAPI.FailureDetails `json:"data,omitempty"`
+	// 职责：保留失败分类；使用：会话归类与诊断；边界：不保留远端原文和业务数据。
+	cause *request.Error
+}
+
+// Error 职责：序列化 Wails 错误；使用：IPC 错误通道；边界：仅序列化脱敏字段。
+func (err *accountRequestError) Error() string {
+	payload, marshalErr := json.Marshal(err)
+	if marshalErr != nil {
+		return err.Message
 	}
-	if authenticated {
-		req.Header.Set(systemAPI.AccountTokenHeader, snapshot.token)
+	return string(payload)
+}
+
+// PlainMessage 职责：读取本地纯文本提示；使用：会话快照及内部诊断；边界：不包含 Wails JSON 外壳。
+func (err *accountRequestError) PlainMessage() string { return err.Message }
+
+// Unwrap 职责：提供已清洗的底层错误分类；使用：会话同步区分失效或迟到；边界：无传输阶段时返回 nil。
+func (err *accountRequestError) Unwrap() error {
+	if err.cause == nil {
+		return nil
 	}
-	resp, err := snapshot.client.DoNoRedirect(req)
-	if err != nil {
-		return result, errors.New("无法连接账号服务器，请稍后重试。")
+	return err.cause
+}
+
+// 职责：取得账号错误的可读文本；使用：SyncSession 失败快照；边界：未知错误使用本地通用提示。
+func accountErrorMessage(err error) string {
+	var failure *accountRequestError
+	if errors.As(err, &failure) {
+		return failure.PlainMessage()
 	}
-	defer resp.Body.Close()
-	status = resp.StatusCode
-	if authenticated && status == http.StatusUnauthorized {
-		if err := acceptAccountResponse(snapshot, "", true, false, 0, "", nil, false); err != nil {
-			return result, err
+	return "账号请求失败，请稍后重试。"
+}
+
+// 职责：把请求失败映射为固定提示和安全元数据；使用：账号 HTTP 与会话入口；边界：未知原因不透传服务端原文。
+func accountFailure(desc *api.ApiDesc, err error) *accountRequestError {
+	failure := &accountRequestError{Reason: "requestFailed", Message: "账号请求失败，请稍后重试。"}
+	if errors.Is(err, context.DeadlineExceeded) {
+		failure.Reason, failure.Message = "timeout", "账号请求超时，请稍后重试。"
+	} else if errors.Is(err, context.Canceled) {
+		failure.Reason, failure.Message = "canceled", "账号请求已取消。"
+	}
+	detail := request.Details(err)
+	if detail == nil {
+		return failure
+	}
+	if detail.Code == systemAPI.AccountCodeBusinessFailed || detail.Status == http.StatusTooManyRequests {
+		var payload struct {
+			// Reason 职责：读取协议失败原因；使用：本地枚举匹配；边界：未知内容不发布。
+			Reason string `json:"reason"`
+			// RetryAfterSeconds 职责：读取限流等待秒数；使用：客户端倒计时；边界：只在限频时发布。
+			RetryAfterSeconds int64 `json:"retryAfterSeconds"`
 		}
-		return result, errors.New("登录已失效，请重新登录。")
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, responseBodyLimit+1))
-	if err != nil || len(raw) > responseBodyLimit {
-		return result, errors.New("账号响应读取失败或超过4MiB")
-	}
-	var envelope systemAPI.AccountResponse
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return result, fmt.Errorf("账号响应格式无效 (HTTP %d)", status)
-	}
-	code = envelope.Code
-	success := status == http.StatusOK && code == systemAPI.AccountCodeSuccess
-	var verifiedID uint
-	var loginToken string
-	var loginPassword *bool
-	if success {
-		if len(envelope.Data) > 0 && string(envelope.Data) != "null" {
-			if err := json.Unmarshal(envelope.Data, &result); err != nil {
-				return result, errors.New("账号响应字段格式无效")
-			}
+		if json.Unmarshal(detail.Data, &payload) != nil {
+			payload.Reason, payload.RetryAfterSeconds = "", 0
 		}
-		if path == systemAPI.APIURLGetUserInfo {
-			var data systemAPI.AccountCurrentUserData
-			if json.Unmarshal(envelope.Data, &data) != nil || data.UserInfo.ID == 0 {
-				return result, errors.New("账号验证未返回有效用户ID")
-			}
-			verifiedID = data.UserInfo.ID
+		if detail.Status == http.StatusTooManyRequests {
+			payload.Reason = systemAPI.AccountReasonRateLimited
 		}
-		if path == systemAPI.APIURLLogin {
-			var data systemAPI.AccountLoginData
-			if json.Unmarshal(envelope.Data, &data) != nil {
-				return result, errors.New("登录响应无效")
-			}
-			loginToken = data.Token
-			loginPassword = &data.NeedChangePassword
-			// 登录响应已经包含当前用户身份，直接建立可信主体，避免登录后还要额外等待一次用户信息请求。
-			verifiedID = data.User.ID
+		if known := emailReasonFailure(payload.Reason, payload.RetryAfterSeconds); known != nil {
+			failure = known
 		}
 	}
-	if authenticated || path == systemAPI.APIURLLogin {
-		if err := acceptAccountResponse(snapshot, resp.Header.Get(systemAPI.AccountNewTokenHeader), false, status == http.StatusConflict && code == systemAPI.AccountCodeNeedChangePassword, verifiedID, loginToken, loginPassword, success && path == systemAPI.APIURLChangePassword); err != nil {
-			return result, err
+	failure.cause = &request.Error{Kind: detail.Kind, Status: detail.Status, Code: detail.Code, Protocol: detail.Protocol}
+	switch detail.Kind {
+	case request.Unavailable:
+		failure.Reason, failure.Message = "unavailable", "服务器连接尚未初始化。"
+	case request.Unauthorized, request.AuthRequired:
+		failure.Reason, failure.Message = "unauthorized", "登录已失效，请重新登录。"
+	case request.PasswordRequired:
+		failure.Reason, failure.Message = "passwordRequired", "请先修改账号密码。"
+	case request.Stale:
+		failure.Reason, failure.Message = "stale", "账号会话或服务器已切换，请重试。"
+	case request.TransportFailed:
+		failure.Reason, failure.Message = "transport", "无法连接账号服务器，请稍后重试。"
+	case request.ReadFailed:
+		failure.Reason, failure.Message = "readFailed", "账号响应读取失败或超过 4 MiB。"
+	case request.InvalidEnvelope:
+		failure.Reason, failure.Message = "invalidEnvelope", "账号响应格式无效。"
+	case request.InvalidData:
+		failure.Reason, failure.Message = "invalidData", "账号响应字段格式无效。"
+	case request.InvalidInput:
+		failure.Reason, failure.Message = systemAPI.AccountReasonInvalidRequest, "账号请求参数无效。"
+	case request.BusinessFailed:
+		if failure.Reason == "requestFailed" && desc == systemAPI.LoginAPI {
+			failure.Message = "登录失败，请检查账号、密码和图形验证码。"
 		}
 	}
-	if err := ensureRequestCurrent(snapshot); err != nil {
-		return result, err
+	if blocked := moderation.DecodeFailure(detail.Code, detail.Data); blocked != nil {
+		failure.Reason, failure.Message, failure.Data = blocked.Reason, blocked.Message, &blocked.Data
 	}
-	if !success {
-		if envelope.Msg != "" {
-			return result, errors.New(envelope.Msg)
-		}
-		return result, fmt.Errorf("账号请求失败 (HTTP %d)", status)
+	return failure
+}
+
+// 职责：将协议邮箱错误映射到脱敏中文提示；使用：本地输入校验和 HTTP 业务失败；边界：未知原因返回 nil。
+func emailReasonFailure(reason string, retryAfter int64) *accountRequestError {
+	failure := &accountRequestError{Reason: reason}
+	switch reason {
+	case systemAPI.AccountReasonInvalidRequest:
+		failure.Message = "账号请求参数无效，请检查后重试。"
+	case systemAPI.AccountReasonInvalidEmail:
+		failure.Message = "邮箱格式无效，请检查后重试。"
+	case systemAPI.AccountReasonEmailBindingRequired:
+		failure.Message = "请先完成当前账号的邮箱绑定。"
+	case systemAPI.AccountReasonUsernameInUse:
+		failure.Message = "该用户名已被使用。"
+	case systemAPI.AccountReasonInvalidPassword:
+		failure.Message = "密码不符合安全要求，请修改后重试。"
+	case systemAPI.AccountReasonEmailAlreadyBound:
+		failure.Message = "当前账号已绑定邮箱。"
+	case systemAPI.AccountReasonEmailInUse:
+		failure.Message = "该邮箱已被使用。"
+	case systemAPI.AccountReasonInvalidEmailCode:
+		failure.Message = "邮箱验证码无效或已过期，请重试。"
+	case systemAPI.AccountReasonInvalidCaptcha:
+		failure.Message = "图形验证码无效，请刷新后重试。"
+	case systemAPI.AccountReasonEmailUnavailable:
+		failure.Message = "邮箱不可用，请核对地址后重试。"
+	case systemAPI.AccountReasonRateLimited:
+		failure.Message = "操作过于频繁，请稍后重试。"
+		failure.RetryAfterSeconds = max(0, retryAfter)
+	default:
+		return nil
 	}
-	return result, nil
+	return failure
 }

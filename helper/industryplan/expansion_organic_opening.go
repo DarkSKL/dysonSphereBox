@@ -39,7 +39,7 @@ func expansionOrganicOpening(ctx context.Context, req Request, fixed World, prio
 	for _, fuel := range prior.EnergyNeeds {
 		quote.Targets = append(quote.Targets, quant.Target{ItemID: fuel.ItemID, RatePerMinute: fuel.RatePerMinute * (factor / low)})
 	}
-	cost, err := quant.Solve(ctx, quote)
+	cost, err := quant.SolveForIndustry(ctx, quote)
 	if err != nil {
 		return Request{}, 0
 	}

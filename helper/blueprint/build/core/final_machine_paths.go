@@ -26,10 +26,10 @@ func finalMachineMaterialGraph(entities []*placed) map[*placed][]finalMaterialEd
 	}
 	for _, entity := range entities {
 		if surfaceIsBelt(entity.record.ItemID) {
-			if alive[entity.output] && (surfaceIsBelt(entity.output.record.ItemID) || entity.output.record.ItemID == 2020) {
+			if alive[entity.output] && (surfaceIsBelt(entity.output.record.ItemID) || entity.output.record.ItemID == 2020 || entity.output.record.ItemID == packedPiler && entity.record.OutputToSlot == 1) {
 				graph[entity] = append(graph[entity], finalMaterialEdge{target: entity.output})
 			}
-			if alive[entity.input] && entity.input.record.ItemID == 2020 {
+			if alive[entity.input] && (entity.input.record.ItemID == 2020 || entity.input.record.ItemID == packedPiler && entity.input.record.InputToSlot == 1 && entity.record.InputFromSlot == 0) {
 				graph[entity.input] = append(graph[entity.input], finalMaterialEdge{target: entity})
 			}
 		}
@@ -45,12 +45,17 @@ func finalMaterialReaches(graph map[*placed][]finalMaterialEdge, from, to *place
 	if from == nil || to == nil {
 		return false
 	}
+	return visitFinalMaterial(graph, from, item, func(node *placed) bool { return node == to })
+}
+
+// visitFinalMaterial 职责：遍历真实物料带与允许的过滤边；使用：单目标和同源多目标检查；边界：已访问节点只处理一次。
+func visitFinalMaterial(graph map[*placed][]finalMaterialEdge, from *placed, item int, done func(*placed) bool) bool {
 	queue := []*placed{from}
 	seen := map[*placed]bool{from: true}
 	for len(queue) > 0 {
 		current := queue[0]
 		queue = queue[1:]
-		if current == to {
+		if done(current) {
 			return true
 		}
 		for _, edge := range graph[current] {
@@ -86,6 +91,9 @@ func finalMachineTrackEnds(row []*placed, incoming map[*placed][]*placed) (entry
 
 // validateFinalLineBoundary 职责：证明方向正确的机器物料链与指定运输锚点接通；使用：全模式最终核验；边界：公共四模式都必须提供真实证据，旧内部总线另有专用端到端核验。
 func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, input bool, mode int, graph map[*placed][]finalMaterialEdge) error {
+	if b.policy != nil && b.policy.stripCasimir {
+		return b.checkStripBoundary(l, head, item, input, graph)
+	}
 	if mode < 1 || mode > 4 {
 		return nil
 	}
@@ -103,13 +111,25 @@ func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, inp
 					}
 					continue
 				}
+				if route.localCofeed && route.start == head {
+					found = true
+					continue
+				}
 				if !finalMaterialReaches(graph, route.end, head, item) {
 					return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("产线%d物品%d的一条供料份额没有到达实际输入链", owner, item)}
 				}
 				found = true
 			}
 			if !input && route.from != nil && route.from.line == l {
-				if !finalMaterialReaches(graph, head, route.start, item) {
+				if route.localCofeed && route.end == head {
+					found = true
+					continue
+				}
+				source := route.start
+				if route.foundryTap && route.foundryOverflow {
+					source = route.routingEntry
+				}
+				if !finalMaterialReaches(graph, head, source, item) {
 					return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: fmt.Sprintf("产线%d物品%d的一条出货份额没有接到实际输出链", owner, item)}
 				}
 				found = true
@@ -135,6 +155,8 @@ func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, inp
 				found = found || finalMaterialReaches(graph, head, endpoint.link, item)
 			}
 		}
+	} else if b.policy.packedCollider {
+		return b.validatePackedColliderBoundary(head, item, input, graph)
 	} else {
 		for _, link := range b.stationLinks {
 			if link.owner == owner && link.item == item && link.output != input && link.head == head {
@@ -152,8 +174,53 @@ func (b *builder) validateFinalLineBoundary(l *line, head *placed, item int, inp
 	return nil
 }
 
-// validateFinalLineCoaters 职责：证明每个实际喷涂机的供剂槽均从本行已登记入口可达；使用：喷涂顺序之外的补充核验；边界：一台有供剂不能代表整行所有喷涂机均可用。
-func validateFinalLineCoaters(l *line, entities []*placed, graph map[*placed][]finalMaterialEdge) error {
+// validatePackedColliderBoundary 职责：核对集装设备的物料边界；使用：逐机终检；边界：塔口或本地产铁链必须具有真实同物料有向路径。
+func (b *builder) validatePackedColliderBoundary(head *placed, item int, input bool, graph map[*placed][]finalMaterialEdge) error {
+	for _, link := range b.stationLinks {
+		if link.item != item || link.output == input {
+			continue
+		}
+		if input && finalMaterialReaches(graph, link.head, head, item) ||
+			!input && finalMaterialReaches(graph, head, link.head, item) {
+			return nil
+		}
+	}
+	// 铁块只有局部机器出铁带，两个方向都需要实际有向链。
+	if item == packedIron {
+		for _, candidate := range b.machineLines {
+			if input && candidate.info.MachineID == 2319 && finalMaterialReaches(graph, candidate.outputs[0][0], head, item) {
+				return nil
+			}
+			if !input && candidate.info.MachineID == 2310 {
+				for i, ingredient := range candidate.recipe.Items {
+					if ingredient == item && finalMaterialReaches(graph, head, candidate.inputs[i][0], item) {
+						return nil
+					}
+				}
+			}
+		}
+	}
+	return packedColliderError("机器端点没有连接到同物料的实体供给或回收")
+}
+
+// finalCoaterBelts 职责：按局部坐标格索引真实带；使用：同一实体视图的逐行供剂证明；边界：坐标仅用于寻找实体，匹配仍按原始容差判定。
+type finalCoaterBelts map[[3]int][]*placed
+
+// indexFinalCoaterBelts 职责：为本次扫描收集供剂槽候选；使用：普通与密铺喷涂；边界：保留同坐标的所有实体以检出歧义。
+func indexFinalCoaterBelts(entities []*placed) finalCoaterBelts {
+	index := make(finalCoaterBelts)
+	for _, entity := range entities {
+		if surfaceIsBelt(entity.record.ItemID) {
+			point := entity.a
+			key := [3]int{int(math.Floor(point.x)), int(math.Floor(point.y)), int(math.Floor(point.z))}
+			index[key] = append(index[key], entity)
+		}
+	}
+	return index
+}
+
+// validateIndexedFinalLineCoaters 职责：按共享索引核对本行全部真实供剂槽；使用：批量喷涂核验；边界：必须持有当前实体视图的存活表和坐标索引。
+func validateIndexedFinalLineCoaters(l *line, alive map[*placed]bool, belts finalCoaterBelts, graph map[*placed][]finalMaterialEdge) error {
 	if len(l.coaters) == 0 {
 		return nil
 	}
@@ -161,30 +228,52 @@ func validateFinalLineCoaters(l *line, entities []*placed, graph map[*placed][]f
 	if item == 0 || l.coaterInput == nil {
 		return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "最终喷涂机缺少真实供剂入口"}
 	}
+	unreachable := &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "存在无法从实际入口取得增产剂的喷涂机"}
+	targets := make(map[*placed]bool, len(l.coaters))
 	for _, coater := range l.coaters {
-		angle := (float64(coater.record.Yaw) - 90) * math.Pi / 180
-		// 原生球面单元只对经向坐标做统一缩放，供剂槽必须使用同一尺度查找真实带节点。
-		scale := coater.nativeUnitScale
-		if scale <= 0 {
-			scale = 1
+		host, err := assembledCoaterDoseHost(coater, belts)
+		if err != nil {
+			return err
 		}
-		point := vector{coater.a.x - math.Cos(angle)*scale, coater.a.y + math.Sin(angle), coater.a.z + 1}
-		var host *placed
-		alive := false
-		for _, entity := range entities {
-			if entity == coater {
-				alive = true
-			}
-			if surfaceIsBelt(entity.record.ItemID) && flySamePoint(entity.a, point) {
-				if host != nil {
-					return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "喷涂供剂槽对应多个不明确节点"}
-				}
-				host = entity
-			}
+		if !alive[coater] || host == nil {
+			return unreachable
 		}
-		if !alive || host == nil || !finalMaterialReaches(graph, l.coaterInput, host, item) {
-			return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "存在无法从实际入口取得增产剂的喷涂机"}
-		}
+		targets[host] = true
+	}
+	// 同一行只从供剂入口遍历一次，直到证明全部宿主；过滤条件沿用其它物料路径的规则。
+	if !visitFinalMaterial(graph, l.coaterInput, item, func(node *placed) bool {
+		delete(targets, node)
+		return len(targets) == 0
+	}) {
+		return unreachable
 	}
 	return nil
+}
+
+// assembledCoaterDoseHost 职责：查找装配中的供剂带身份；使用：平面装配检查及原生槽位校正；边界：仿射坐标只标识预期连接，不能证明粘贴后物理槽位。
+func assembledCoaterDoseHost(coater *placed, belts finalCoaterBelts) (*placed, error) {
+	angle := (float64(coater.record.Yaw) - 90) * math.Pi / 180
+	scale := coater.nativeUnitScale
+	if scale <= 0 {
+		scale = 1
+	}
+	point := vector{coater.a.x - math.Cos(angle)*scale, coater.a.y + math.Sin(angle), coater.a.z + 1}
+	var host *placed
+	const tolerance = 1e-6
+	for x := int(math.Floor(point.x - tolerance)); x <= int(math.Floor(point.x+tolerance)); x++ {
+		for y := int(math.Floor(point.y - tolerance)); y <= int(math.Floor(point.y+tolerance)); y++ {
+			for z := int(math.Floor(point.z - tolerance)); z <= int(math.Floor(point.z+tolerance)); z++ {
+				for _, entity := range belts[[3]int{x, y, z}] {
+					if !flySamePoint(entity.a, point) {
+						continue
+					}
+					if host != nil {
+						return nil, &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "喷涂供剂槽对应多个不明确节点"}
+					}
+					host = entity
+				}
+			}
+		}
+	}
+	return host, nil
 }

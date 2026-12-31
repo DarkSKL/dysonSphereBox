@@ -4,6 +4,7 @@ frontend/dist
 deploy/*
 !deploy/build.bat
 !deploy/package-release.ps1
+!deploy/package-ai-engine.ps1
 remotion
 .gocache
 .cache
@@ -25,5 +26,8 @@ __pycache__/
 # 图标提取过程的临时输出
 /.codex/tmp-exe-icon.png
 .docs
-/docs
+/docs/*
+!/docs/添加MCP工具说明.md
+.output
+/output
 HANDOFF.md

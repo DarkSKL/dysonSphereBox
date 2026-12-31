@@ -14,6 +14,32 @@ import (
 // bufferedStationSpan 启用中间缓存时普通物流塔采用的行跨度，供预估和实际候选共用。
 const bufferedStationSpan = 32
 
+// StationFrameRefinements 职责：从实际球面窗口派生边缘回填与全宽机排候选。
+// 使用：全厂接线前重新摆放相同的生产单元；边界：沿用原选区和塔口，成品仍与已通过终检的基线比较。
+func (snapshot VerifiedSnapshot) StationFrameRefinements(spec StationCandidateSpec) []StationCandidateSpec {
+	geometry := snapshot.geometry.data
+	if spec.Kind != "blackbox" || spec.Density != densityDense || !spec.MaterialOrder || spec.LatitudeSpan <= 0 || spec.BackfillOuterRow ||
+		geometry == nil || snapshot.validation.data == nil || snapshot.validation.data.geometry != geometry ||
+		geometry.evidence == nil || geometry.evidence.polarFrame == nil {
+		return nil
+	}
+	// 初排可能只用了按机器数推算的窄条。球面修复可另选纬度，原窄条的经向长度却会保留下来。
+	// 两遍共用同一高度，让内部空位在布线前就能容纳完整机排。
+	frame := geometry.evidence.polarFrame
+	specs := []StationCandidateSpec{}
+	full := spec
+	full.LatitudeSpan = max(spec.LatitudeSpan, float64(frame.height))
+	if frame.compactLongitude && frame.position == "center" {
+		infill := full
+		infill.BackfillOuterRow = true
+		specs = append(specs, infill)
+	}
+	if full != spec {
+		specs = append(specs, full)
+	}
+	return specs
+}
+
 // resolveStationPlan 职责：按请求事实解析一个具名布局的有效几何；使用：候选枚举唯一解析入口；边界：只读配方与父上下文，不改变布局的拓扑修饰或高度选择。
 func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stationCandidatePlan, recipes []quant.Recipe, recycle bool) StationCandidateSpec {
 	spec := plan.spec
@@ -31,7 +57,7 @@ func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stat
 	probe := &builder{setting: b.setting, policy: b.policy, generationCtx: ctx}
 	streetSupported := false
 	for index, recipe := range recipes {
-		streetSupported = streetSupported || probe.denseStationStreetEligible(req.Plan.Productions[index], recipe)
+		streetSupported = streetSupported || probe.denseStationStreetEligible(req.productions[index], recipe)
 	}
 	spec.Street = spec.Street && streetSupported
 	if spec.MaterialOrder {
@@ -64,9 +90,9 @@ func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stat
 // stationCandidateSpecs 职责：规范化布局意图并保留首个完整有效规格；使用：普通与密铺候选枚举；边界：请求内配方只解析一次，不能按机器数、面积或诊断文字合并不同策略。
 func (b *builder) stationCandidateSpecs(ctx context.Context, req Request, dataset *quant.Dataset, scope string, plans []stationCandidatePlan) ([]StationCandidateSpec, error) {
 	normalized, inactive := b.normalizeStationPlans(ctx, req, plans)
-	recipes := make([]quant.Recipe, len(req.Plan.Productions))
+	recipes := make([]quant.Recipe, len(req.productions))
 	recycle := false
-	for index, production := range req.Plan.Productions {
+	for index, production := range req.productions {
 		recipe, err := datasetRecipeForProduction(dataset, production)
 		if err != nil {
 			return nil, err
@@ -74,9 +100,16 @@ func (b *builder) stationCandidateSpecs(ctx context.Context, req Request, datase
 		recipes[index] = recipe
 		recycle = recycle || recipeHasMachineRecycle(recipe)
 	}
+	singleStreetOutput := req.Mode == 4 && req.Density == densityDense && len(recipes) == 1 && !recycle &&
+		len(recipes[0].Results) == 1 && req.productions[0].IncreasePoints == 0 &&
+		!hasCascadeOutputs(b.flowGraph) && b.stationSingleOutputEdge()
 	specs := make([]StationCandidateSpec, 0, len(normalized))
 	for _, plan := range normalized {
-		specs = append(specs, b.resolveStationPlan(ctx, req, plan, recipes, recycle))
+		spec := b.resolveStationPlan(ctx, req, plan, recipes, recycle)
+		if singleStreetOutput {
+			inactive += stripInactiveStreetOutputModifiers(&spec)
+		}
+		specs = append(specs, spec)
 	}
 	unique := candidates.StableUnique(specs, func(spec StationCandidateSpec) StationCandidateSpec { return spec })
 	recordCandidatePlans(ctx, scope, len(plans), len(unique), inactive)

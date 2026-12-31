@@ -2,16 +2,16 @@
 // 说明：选中建筑后显示的游戏风格面板数据。普通建筑使用悬停浮窗样式，矩阵研究站与物流运输站使用游戏内的建筑窗口样式。
 // 边界：只描述展示数据，不携带蓝图参数原文；数值来自量化数据集、量化方案与蓝图记录，不是游戏运行时的库存或电量。
 
-/** 面板中的物品：product 为配方产物，input 为配方原料，marker 为传送带标记物品；count 为每次制作的件数 */
+/** 面板中的物品：product 为配方产物，input 为配方原料，beltInput / beltOutput 为传送带开放出入口，marker 为一般传送带标记；count 为每次制作的件数 */
 export interface BuildingPanelItem {
   readonly itemId: number
   readonly name: string
-  readonly role: 'product' | 'input' | 'marker'
+  readonly role: 'product' | 'input' | 'beltInput' | 'beltOutput' | 'marker'
   readonly count?: number
 }
 
 /** 建筑功率（瓦）：work 为满载工作功率（已计入增产剂耗电），idle 为待机功率 */
-export interface BuildingPanelPower {
+interface BuildingPanelPower {
   readonly work: number
   readonly idle: number
 }
@@ -79,7 +79,7 @@ export interface StationFacts {
 /** 物流逻辑：supply 供应、demand 需求、none 仓储 */
 export type StationLogic = 'none' | 'supply' | 'demand'
 
-export interface StationStorage {
+interface StationStorage {
   readonly itemId: number
   readonly local: StationLogic
   readonly remote: StationLogic
@@ -87,7 +87,7 @@ export interface StationStorage {
 }
 
 /** 物流站设置；距离与比例已换算为游戏界面单位 */
-export interface StationSettings {
+interface StationSettings {
   /** 最大充能功率（瓦） */
   readonly chargePower: number
   /** 运输机最远路程（度） */

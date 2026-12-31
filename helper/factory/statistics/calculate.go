@@ -1,30 +1,141 @@
 package statistics
 
-// 文件职责：从已守恒量化数据汇总物料、建筑和能量；使用：量化适配器；边界：不求解配方、不反写原方案、不假设燃料全部燃烧。
+// 文件职责：维护统计结果的数值投影、建筑分类和功率累加器；使用：量化统计和蓝图实体统计共用；边界：产线汇总由量化层完成，累加过程保留有理数精度。
 
 import (
+	"math/big"
+
 	"DysonSphereBox/helper/factory/statistics/facts"
-	"sort"
+	"DysonSphereBox/utils/exact"
 )
 
-// Number 职责：为可知数值建立独立指针；使用：区分零与未知；边界：调用方不共享可变缓存。
+// wattPerTickToMW 职责：表示戴森球每 tick 瓦数到 MW 的精确有理数换算系数（60 tick/s ÷ 1,000,000 W/MW = 3/50000）；使用：待机/工作/发电/燃料功率精确换算；边界：只读，使用时通过 exact.Mul 生成新值。
+var wattPerTickToMW = exact.Frac(3, 50000)
+
+// Number 职责：为可知浮点投影建立独立指针；使用：区分零与未知；边界：调用方不共享可变缓存。
 func Number(v float64) *float64 { return &v }
 
-// AddPower 职责：累加同口径功率并维护覆盖；使用：分类和全厂；边界：任一负载或原型未知则不提供总预测。
-func AddPower(total *Power, value Power) {
-	total.IdleMW += value.IdleMW
-	total.BaseWorkMW += value.BaseWorkMW
-	total.ConfiguredWorkMW += value.ConfiguredWorkMW
-	total.KnownExpectedMW += value.KnownExpectedMW
-	total.UnknownCount += value.UnknownCount
-	total.MissingCount += value.MissingCount
-	total.ExpectedMW = nil
-	if total.UnknownCount == 0 && total.MissingCount == 0 {
-		total.ExpectedMW = Number(total.KnownExpectedMW)
+// NewRate 职责：由精确有理数构造同时携带无损 Rational 与兼容浮点的 Rate；使用：统计产线、建筑与物料汇总；边界：仅在最终投影处调用 exact.Float64。
+func NewRate(id int, name string, r *big.Rat) Rate {
+	v := exact.Clone(r)
+	return Rate{
+		ItemID:        id,
+		Name:          name,
+		RatePerMinute: exact.Float64(v),
+		Exact:         exact.FromRat(v),
 	}
 }
 
-// Category 职责：按原版原型划分设施种类；使用：分类图表；边界：未知保留other，不能误算成制造设施。
+// optRat 职责：读取带精确伴随字段的标量有理数；使用：EnrichBlueprint 回读功率；边界：优先无损 Rational，旧报告回退有限浮点。
+func optRat(e *exact.Rational, fallback float64) *big.Rat {
+	if v, err := exact.ParseRationalInput(e, fallback); err == nil {
+		return v
+	}
+	return exact.Zero()
+}
+
+// exactPowerAcc 职责：在功率汇总期间以纯 *big.Rat 累加各口径功率，彻底消除大规模建筑叠加浮点漂移；使用：EnrichBlueprint 汇总建筑功率；边界：仅包内累加，最终一次性投影为 Power DTO。
+type exactPowerAcc struct {
+	// idleMW 职责：累计待机功率精确值；使用：汇总；边界：单位 MW。
+	idleMW *big.Rat
+	// baseWorkMW 职责：累计未喷涂额定工作功率精确值；使用：汇总；边界：单位 MW。
+	baseWorkMW *big.Rat
+	// configuredWorkMW 职责：累计配置额定工作功率精确值；使用：汇总；边界：单位 MW。
+	configuredWorkMW *big.Rat
+	// knownExpectedMW 职责：累计可估算平均预测功率精确值；使用：汇总；边界：单位 MW。
+	knownExpectedMW *big.Rat
+	// unknownCount 职责：累计负载未知设备数；使用：决定 ExpectedMW 是否可预测；边界：非负。
+	unknownCount int
+	// missingCount 职责：累计原型功耗缺失设备数；使用：决定 ExpectedMW 是否可预测；边界：非负。
+	missingCount int
+}
+
+// newExactPowerAcc 职责：构造全零精确功率累加器；使用：单线、建筑分组与全厂汇总初始化；边界：独立对象。
+func newExactPowerAcc() exactPowerAcc {
+	return exactPowerAcc{
+		idleMW:           exact.Zero(),
+		baseWorkMW:       exact.Zero(),
+		configuredWorkMW: exact.Zero(),
+		knownExpectedMW:  exact.Zero(),
+	}
+}
+
+// add 职责：精确累加另一组功率；使用：分组与全厂汇总；边界：不修改入参。
+func (a *exactPowerAcc) add(other exactPowerAcc) {
+	a.idleMW = exact.Add(a.idleMW, other.idleMW)
+	a.baseWorkMW = exact.Add(a.baseWorkMW, other.baseWorkMW)
+	a.configuredWorkMW = exact.Add(a.configuredWorkMW, other.configuredWorkMW)
+	a.knownExpectedMW = exact.Add(a.knownExpectedMW, other.knownExpectedMW)
+	a.unknownCount += other.unknownCount
+	a.missingCount += other.missingCount
+}
+
+// toDTO 职责：一次性将精确功率累加结果投影为 Power DTO（无损 Rational + 兼容浮点）；使用：所有统计功率出口；边界：存在未知或缺失设备时 ExpectedMW 与 ExpectedMWExact 均为 nil。
+func (a exactPowerAcc) toDTO() Power {
+	out := Power{
+		IdleMW:                exact.Float64(a.idleMW),
+		IdleMWExact:           exact.FromRat(a.idleMW),
+		BaseWorkMW:            exact.Float64(a.baseWorkMW),
+		BaseWorkMWExact:       exact.FromRat(a.baseWorkMW),
+		ConfiguredWorkMW:      exact.Float64(a.configuredWorkMW),
+		ConfiguredWorkMWExact: exact.FromRat(a.configuredWorkMW),
+		KnownExpectedMW:       exact.Float64(a.knownExpectedMW),
+		KnownExpectedMWExact:  exact.FromRat(a.knownExpectedMW),
+		UnknownCount:          a.unknownCount,
+		MissingCount:          a.missingCount,
+	}
+	if a.unknownCount == 0 && a.missingCount == 0 {
+		out.ExpectedMW = Number(exact.Float64(a.knownExpectedMW))
+		out.ExpectedMWExact = exact.FromRat(a.knownExpectedMW)
+	}
+	return out
+}
+
+// exactThermalAcc 职责：以纯 *big.Rat 累加物料热值通量与发电/燃料额定功率；使用：EnrichBlueprint 汇总热值；边界：仅包内累加。
+type exactThermalAcc struct {
+	// inputPotentialMW 职责：输入物料热值通量精确值；使用：汇总；边界：单位 MW。
+	inputPotentialMW *big.Rat
+	// outputPotentialMW 职责：输出物料热值通量精确值；使用：汇总；边界：单位 MW。
+	outputPotentialMW *big.Rat
+	// ratedGenerationMW 职责：额定发电功率精确值；使用：汇总；边界：单位 MW。
+	ratedGenerationMW *big.Rat
+	// ratedFuelUseMW 职责：额定燃料热消耗精确值；使用：汇总；边界：单位 MW。
+	ratedFuelUseMW *big.Rat
+}
+
+// newExactThermalAcc 职责：构造全零精确热值累加器；使用：单线、建筑分组与全厂汇总；边界：独立对象。
+func newExactThermalAcc() exactThermalAcc {
+	return exactThermalAcc{
+		inputPotentialMW:  exact.Zero(),
+		outputPotentialMW: exact.Zero(),
+		ratedGenerationMW: exact.Zero(),
+		ratedFuelUseMW:    exact.Zero(),
+	}
+}
+
+// add 职责：精确累加另一组热值指标；使用：分组与全厂汇总；边界：不修改入参。
+func (t *exactThermalAcc) add(other exactThermalAcc) {
+	t.inputPotentialMW = exact.Add(t.inputPotentialMW, other.inputPotentialMW)
+	t.outputPotentialMW = exact.Add(t.outputPotentialMW, other.outputPotentialMW)
+	t.ratedGenerationMW = exact.Add(t.ratedGenerationMW, other.ratedGenerationMW)
+	t.ratedFuelUseMW = exact.Add(t.ratedFuelUseMW, other.ratedFuelUseMW)
+}
+
+// toDTO 职责：一次性投影为 Thermal DTO（无损 Rational + 兼容浮点）；使用：所有热值统计出口；边界：DissipationMW 保持 nil。
+func (t exactThermalAcc) toDTO() Thermal {
+	return Thermal{
+		InputPotentialMW:       exact.Float64(t.inputPotentialMW),
+		InputPotentialMWExact:  exact.FromRat(t.inputPotentialMW),
+		OutputPotentialMW:      exact.Float64(t.outputPotentialMW),
+		OutputPotentialMWExact: exact.FromRat(t.outputPotentialMW),
+		RatedGenerationMW:      exact.Float64(t.ratedGenerationMW),
+		RatedGenerationMWExact: exact.FromRat(t.ratedGenerationMW),
+		RatedFuelUseMW:         exact.Float64(t.ratedFuelUseMW),
+		RatedFuelUseMWExact:    exact.FromRat(t.ratedFuelUseMW),
+	}
+}
+
+// Category 职责：按原版原型划分设施种类；使用：分类图表；边界：未知保留 other，不能误算成制造设施。
 func Category(id int) string {
 	switch {
 	case id >= 2001 && id <= 2003:
@@ -54,140 +165,19 @@ func Category(id int) string {
 	}
 }
 
-// LinePower 职责：计算按平均制造负载的工作/待机混合；使用：量化产线；边界：满载功率已包含增产，不再重复加成。
-func LinePower(c *facts.Catalog, id, count int, utilization, configured float64) Power {
-	p := Power{ConfiguredWorkMW: configured}
+// linePowerAcc 职责：以精确有理数计算制造产线按平均负载的工作/待机混合功率；使用：EnrichBlueprint 计算单台设备功率；边界：configured 已包含增产倍率，不再重复加成。
+func linePowerAcc(c *facts.Catalog, id, count int, utilization, configured *big.Rat) exactPowerAcc {
+	acc := newExactPowerAcc()
+	acc.configuredWorkMW = exact.Clone(configured)
 	f, ok := c.Lookup(id)
 	if !ok || !f.PowerKnown || f.Power == nil {
-		p.MissingCount = count
-		return p
+		acc.missingCount = count
+		return acc
 	}
-	p.IdleMW = float64(f.Power.Idle) * .00006 * float64(count)
-	p.BaseWorkMW = float64(f.Power.Work) * .00006 * float64(count)
-	p.KnownExpectedMW = configured*utilization + p.IdleMW*(1-utilization)
-	p.ExpectedMW = Number(p.KnownExpectedMW)
-	return p
-}
-
-// Sum 职责：按物品稳定汇总已求解数据；使用：Solve完成和实体统计前；边界：只计算已有口径，不把配置满产当期望外供。
-// 逻辑流：1. 汇总净边界 => 2. 累加毛流与同线回流 => 3. 热值换算和余量标记 => 4. 制造设备分类。
-func Sum(c *facts.Catalog, lines []Line, imports, targets, surplus []Rate) Report {
-	r := Report{SchemaVersion: "factory-statistics/v1", Scope: "planned-manufacturing", FactsVersion: c.Version, Lines: append([]Line{}, lines...), Buildings: []BuildingGroup{}, Materials: []Material{}, Heatmap: []HeatmapEntry{}, ProductionLineCount: len(lines),
-		Notes: []string{"所有速率单位为件/min，功率为MW；能力与能量均为静态预测。", "量化范围只包含制造设备；完整物流、缓存、监测和供电设施在生成后统计。", "制造设备按产线平均负载运行，平均功率=增产后工作功率×负载率+待机功率×(1-负载率)。", "逐线满载能力不代表全厂可同时满载；增产剂已计入毛输入，不能重复加成。", "热值通量以未喷涂物品热值换算，表示能量载体的进出，不表示已经燃烧或建筑散热；散热数据为空。"}}
-	materials := map[int]*Material{}
-	get := func(id int, name string) *Material {
-		if m := materials[id]; m != nil {
-			return m
-		}
-		m := &Material{ItemID: id, Name: name}
-		if f, ok := c.Lookup(id); ok {
-			m.HeatValueMJ = Number(float64(f.HeatValue) / 1e6)
-		}
-		materials[id] = m
-		return m
-	}
-	for _, v := range imports {
-		get(v.ItemID, v.Name).Imported += v.RatePerMinute
-	}
-	for _, v := range targets {
-		get(v.ItemID, v.Name).Target += v.RatePerMinute
-	}
-	for _, v := range surplus {
-		get(v.ItemID, v.Name).Surplus += v.RatePerMinute
-	}
-	groups := map[int]*BuildingGroup{}
-	for i := range r.Lines {
-		line := &r.Lines[i]
-		line.Thermal = Thermal{}
-		inputs := map[int]float64{}
-		for _, v := range line.NetInputs {
-			get(v.ItemID, v.Name).Consumed += v.RatePerMinute
-		}
-		for _, v := range line.NetOutputs {
-			get(v.ItemID, v.Name).Produced += v.RatePerMinute
-		}
-		for _, v := range line.Inputs {
-			m := get(v.ItemID, v.Name)
-			m.GrossInput += v.RatePerMinute
-			inputs[v.ItemID] += v.RatePerMinute
-			if m.HeatValueMJ != nil {
-				line.Thermal.InputPotentialMW += v.RatePerMinute * *m.HeatValueMJ / 60
-			}
-		}
-		for _, v := range line.Outputs {
-			m := get(v.ItemID, v.Name)
-			m.GrossOutput += v.RatePerMinute
-			m.LocalRecycle += min(inputs[v.ItemID], v.RatePerMinute)
-			if m.HeatValueMJ != nil {
-				line.Thermal.OutputPotentialMW += v.RatePerMinute * *m.HeatValueMJ / 60
-			}
-		}
-		for _, id := range line.JointProducts {
-			get(id, "").JointProduct = true
-		}
-		g := groups[line.MachineID]
-		if g == nil {
-			g = &BuildingGroup{ItemID: line.MachineID, Name: line.MachineName, Category: Category(line.MachineID), Utilization: Number(0)}
-			groups[line.MachineID] = g
-		}
-		g.Count += line.Count
-		g.Inputs = append(g.Inputs, line.Inputs...)
-		g.Outputs = append(g.Outputs, line.Outputs...)
-		g.ConfiguredInputs = append(g.ConfiguredInputs, line.ConfiguredInputs...)
-		g.ConfiguredOutputs = append(g.ConfiguredOutputs, line.ConfiguredOutputs...)
-		*g.Utilization += line.Utilization * float64(line.Count)
-		AddPower(&g.Power, line.Power)
-		AddPower(&r.Power, line.Power)
-		g.Thermal.InputPotentialMW += line.Thermal.InputPotentialMW
-		g.Thermal.OutputPotentialMW += line.Thermal.OutputPotentialMW
-		r.ProductionMachineCount += line.Count
-	}
-	r.BuildingCount = r.ProductionMachineCount
-	for _, m := range materials {
-		m.BalanceResidual = m.Imported + m.Produced - m.Consumed - m.Target - m.Surplus
-		m.HasSurplus = m.Surplus > 1e-8
-		if m.HasSurplus {
-			r.HasSurplus = true
-			r.SurplusItemCount++
-		}
-		if m.HeatValueMJ != nil {
-			m.ImportPotentialMW = m.Imported * *m.HeatValueMJ / 60
-			m.ExportPotentialMW = (m.Target + m.Surplus) * *m.HeatValueMJ / 60
-		}
-		r.Thermal.InputPotentialMW += m.ImportPotentialMW
-		r.Thermal.OutputPotentialMW += m.ExportPotentialMW
-		r.Materials = append(r.Materials, *m)
-	}
-	for _, g := range groups {
-		*g.Utilization /= float64(g.Count)
-		g.Inputs = MergeRates(g.Inputs)
-		g.Outputs = MergeRates(g.Outputs)
-		g.ConfiguredInputs = MergeRates(g.ConfiguredInputs)
-		g.ConfiguredOutputs = MergeRates(g.ConfiguredOutputs)
-		r.Buildings = append(r.Buildings, *g)
-	}
-	sort.Slice(r.Buildings, func(i, j int) bool { return r.Buildings[i].ItemID < r.Buildings[j].ItemID })
-	sort.Slice(r.Materials, func(i, j int) bool { return r.Materials[i].ItemID < r.Materials[j].ItemID })
-	if r.Power.ExpectedMW == nil && r.Power.MissingCount == 0 && r.Power.UnknownCount == 0 {
-		r.Power.ExpectedMW = Number(0)
-	}
-	return r
-}
-
-// MergeRates 职责：按ID稳定合并多条产线毛流；使用：建筑类型产能；边界：不抵消同名输入和输出。
-func MergeRates(input []Rate) []Rate {
-	values := map[int]Rate{}
-	for _, v := range input {
-		current := values[v.ItemID]
-		current.ItemID = v.ItemID
-		current.Name = v.Name
-		current.RatePerMinute += v.RatePerMinute
-		values[v.ItemID] = current
-	}
-	out := make([]Rate, 0, len(values))
-	for _, v := range values {
-		out = append(out, v)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ItemID < out[j].ItemID })
-	return out
+	countRat := exact.Int(int64(count))
+	acc.idleMW = exact.Mul(exact.Mul(exact.Int(f.Power.Idle), wattPerTickToMW), countRat)
+	acc.baseWorkMW = exact.Mul(exact.Mul(exact.Int(f.Power.Work), wattPerTickToMW), countRat)
+	idleWeight := exact.Sub(exact.One(), utilization)
+	acc.knownExpectedMW = exact.Add(exact.Mul(acc.configuredWorkMW, utilization), exact.Mul(acc.idleMW, idleWeight))
+	return acc
 }

@@ -17,8 +17,8 @@ func prepareStationLayoutInput(ctx context.Context, request Request, dataset *qu
 		return contract.StationLayoutInput{}, &blueprint.Error{Code: "GEN_E_FLOW", Message: "物流塔生成缺少规范物料图"}
 	}
 	reportProgress(ctx, "zones", "正在准备物流塔布局数据", 0, 0)
-	input := contract.StationLayoutInput{Plan: request.Plan, FlowGraph: graph, Productions: make([]contract.PreparedStationProduction, len(request.Plan.Productions))}
-	for index, production := range request.Plan.Productions {
+	input := contract.StationLayoutInput{Plan: request.Plan, FlowGraph: graph, Productions: make([]contract.PreparedStationProduction, len(request.productions))}
+	for index, production := range request.productions {
 		if ctx.Err() != nil {
 			return contract.StationLayoutInput{}, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "物流塔准备已取消或超时"}
 		}
@@ -43,12 +43,12 @@ func prepareStationLayoutInput(ctx context.Context, request Request, dataset *qu
 		if !validMachine {
 			return contract.StationLayoutInput{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "设施与配方不匹配"}
 		}
-		counts, err := layoutLineCounts(production, recipe, setting, dataset.ByID[production.MachineID].Speed, request.Density)
+		counts, err := layoutLineCounts(production, recipe, setting, request.Density)
 		if err != nil {
 			return contract.StationLayoutInput{}, err
 		}
 		input.Productions[index] = contract.PreparedStationProduction{Recipe: recipe, Counts: counts, SprayItemID: productionSprayItem(production)}
-		reportProgress(ctx, "production", "正在核验"+dataset.ByID[production.MainItemID].Name+"物流塔产线", index+1, len(request.Plan.Productions))
+		reportProgress(ctx, "production", "正在核验"+dataset.ByID[production.MainItemID].Name+"物流塔产线", index+1, len(request.productions))
 	}
 	return input, nil
 }

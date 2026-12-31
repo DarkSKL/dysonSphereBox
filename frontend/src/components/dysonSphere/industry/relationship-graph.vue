@@ -5,7 +5,7 @@ import {Handle, MarkerType, Position, VueFlow, useVueFlow, type EdgeMouseEvent, 
 import '@vue-flow/core/dist/style.css'
 import {ArrowDownToLine, ArrowRight, Box, Crosshair, Focus, GitFork, Maximize2, Minimize2, Minus, Orbit, Plus, TriangleAlert} from '@lucide/vue'
 import type {industryworkspace, industryplan} from '../../../../wailsjs/go/models'
-import {buildFlowGraph, groupProductionBlocks, relatedFlowElements, type FlowNodeData} from '../../../pages/services/dysonSphere/factory-graph'
+import {buildFlowGraph, groupProductionBlocks, relatedFlowElements, type FlowNodeData} from '../../../utils/dysonSphere/factory-graph'
 import type {IndustryReport} from '../../../services/industry-planner'
 import {delivered, demand, enteredRate, sumRates} from '../../../utils/industry-quantities'
 import ItemIcon from '../factory/item-icon.vue'
@@ -34,7 +34,7 @@ const number = (n: number) => n.toLocaleString('zh-CN', n > 0 && n < .001 ? {max
 const targets = computed(() => props.targets.filter(t => t.item != null && t.rate != null && t.rate > 0))
 const isReport = computed(() => props.report !== null)
 const showBlocks = ref(false)
-const individual = computed(() => props.graph ? buildFlowGraph(props.graph, props.itemName, () => 72, 'outputs') : null)
+const individual = computed(() => props.graph ? buildFlowGraph(props.graph, props.itemName, () => 72, {align: 'outputs'}) : null)
 const summary = computed(() => individual.value ? groupProductionBlocks(individual.value) : null)
 const materials = computed(() => showBlocks.value ? individual.value : summary.value)
 const gaps = computed(() => props.report?.resourceGaps ?? [])

@@ -7,6 +7,18 @@ import (
 	"time"
 )
 
+// enclosingSearchCutoff 记录上层候选比较的结束时间，供子候选为归约和终检预留时间。
+// 调用方取消和任务硬截止仍由原 context 传播。
+type enclosingSearchCutoff struct{}
+
+func parentCandidateCutoff(ctx context.Context) (time.Time, bool) {
+	hard, ok := ctx.Deadline()
+	if local, exists := ctx.Value(enclosingSearchCutoff{}).(time.Time); exists && (!ok || local.Before(hard)) {
+		return local, true
+	}
+	return hard, ok
+}
+
 // startCandidateSettle 在已有完整候选后启动选优时窗。可恢复规划只计有效计算，首个合规解仍沿用父搜索。
 func (e *executor) startCandidateSettle(ctx context.Context, spec *Candidates, cancel context.CancelCauseFunc) context.CancelFunc {
 	ms, cause := spec.SettleMs, localSettle
@@ -43,7 +55,7 @@ func (e *executor) candidateCutoff(ctx context.Context, spec *Candidates, starte
 		return time.Time{}
 	}
 	timeout, reserve := int64(spec.TimeoutMs), int64(spec.ReserveMs)
-	parent, hasDeadline := ctx.Deadline()
+	parent, hasDeadline := parentCandidateCutoff(ctx)
 	if hasDeadline && e.options.FirstVerifiedLayout && spec.Selection == "first" {
 		// 可迁星试摆的父时窗可能短于单带时限或收尾预留。给单带三分之一、给收尾八分之一，其余时间可尝试真实邻带。
 		if remaining := parent.Sub(started).Milliseconds(); remaining > 0 {

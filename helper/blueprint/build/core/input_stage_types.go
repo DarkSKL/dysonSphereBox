@@ -138,7 +138,7 @@ type productionCapacityObservation struct {
 	// RecipeID/MachineID/MachineCount/InputKinds/OutputKinds 职责：记录实际核验对象和端点口径；使用：证据摘要；边界：不从理论端口估算实体。
 	RecipeID, MachineID, MachineCount, InputKinds, OutputKinds int
 	// ExactMachineCount 职责：记录原型重算精确需求；使用：取整能力证据；边界：不改变整数机器数。
-	ExactMachineCount float64
+	ExactMachineCount materialRate
 	// LocalRecycle 职责：记录本地毛流回收需求；使用：能力证据；边界：不以净流远程端点替代。
 	LocalRecycle bool
 }
@@ -177,6 +177,8 @@ func (plan *InputTransportPlan) Levels() TransportCandidateSpec {
 type transportCapacityObservation struct {
 	// RecipeID/MachineID 职责：绑定拆行核验对象；使用：运输容量证据；边界：不创建实际机器。
 	RecipeID, MachineID int
+	// RequiresParallelPorts 表示固定机列不可行，后续只能由真实替代端口提供容量证明。
+	RequiresParallelPorts bool
 	// Counts 职责：保存确定档位下实际容量拆行；使用：证据摘要；边界：创建后私有只读。
 	Counts []int
 }
@@ -187,6 +189,7 @@ type TransportCapacityValidation struct {
 	// planID/observations 职责：绑定运输计划及实际容量拆行；使用：最终组合；边界：不暴露可写列表。
 	planID       string
 	observations []transportCapacityObservation
+	stationBanks stationBankInputPlan
 }
 
 // InputWorkloadFacts 职责：保存指定档位下机器与缓存模块的真实工作量估计；使用：原生坐标预算和最终组合；边界：不是空完成标记，不改变机器数。

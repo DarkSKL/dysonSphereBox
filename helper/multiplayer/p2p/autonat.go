@@ -8,6 +8,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
@@ -75,4 +76,16 @@ func ipMultiaddr(ip net.IP) ma.Multiaddr {
 	}
 	addr, _ := ma.NewMultiaddr(proto + ip.String())
 	return addr
+}
+
+// AutoNATText 职责：把官方 AutoNAT 状态转换成控制链路诊断枚举；使用：reachability 事件；边界：未知枚举保守上报 unknown。
+func AutoNATText(reachability network.Reachability) string {
+	switch reachability {
+	case network.ReachabilityPublic:
+		return "public"
+	case network.ReachabilityPrivate:
+		return "private"
+	default:
+		return "unknown"
+	}
 }

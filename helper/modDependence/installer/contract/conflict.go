@@ -4,6 +4,8 @@ package contract
 // 使用：installer 实现层在复制文件遇到冲突时生成，service 层接收前端选择后再传回 installer 继续执行。
 // 边界：只表达冲突上下文和用户选择，不直接读取文件、修改安装会话或执行覆盖/跳过操作。
 
+import "strings"
+
 // InstallConflictAction 表示用户对安装冲突的处理方式。
 // 职责：定义安装文件冲突的可选处理动作。
 // 使用：前端弹窗选择覆盖、跳过或终止安装后传回安装器继续执行。
@@ -17,6 +19,18 @@ const (
 	InstallConflictActionSkip InstallConflictAction = "skip"
 	// InstallConflictActionFail 职责：终止当前安装，并保留失败状态给用户重新处理；使用：用户放弃处理冲突时传入；边界：会进入失败/清理流程。
 	InstallConflictActionFail InstallConflictAction = "fail"
+)
+
+// 职责：定义冲突目标的稳定类型；使用：文件规划、任务续办和前端动作判定；边界：未知值不授予覆盖许可。
+const (
+	// ConflictTargetFile 职责：标记普通文件占位；使用：展示可确认覆盖的原目标；边界：真正覆盖前仍须复核内容和归属。
+	ConflictTargetFile = "file"
+	// ConflictTargetDirectory 职责：标记目录占位；使用：给出跳过或中止操作；边界：安装器不把目录替换为文件。
+	ConflictTargetDirectory = "directory"
+	// ConflictTargetMissing 职责：标记文件已缺失但仍有归属冲突；使用：指明当前路径状态；边界：缺失不授予接管其它模组登记的权限。
+	ConflictTargetMissing = "missing"
+	// ConflictTargetUnknown 职责：标记无法判定或不支持的类型；使用：限制冲突处理动作；边界：不将未知类型猜成可覆盖文件。
+	ConflictTargetUnknown = "unknown"
 )
 
 // InstallConflictDTO 描述一次需要用户处理的文件冲突。
@@ -36,6 +50,10 @@ type InstallConflictDTO struct {
 	TargetPath string `json:"targetPath"`
 	// RelativePath 职责：记录冲突目标相对游戏目录路径；使用：数据库匹配和前端简短展示；边界：由规划阶段生成。
 	RelativePath string `json:"relativePath"`
+	// TargetKind 职责：记录生成冲突时的目标类型；使用：动作判定和继续授权匹配；边界：旧快照可以缺省。
+	TargetKind string `json:"targetKind,omitempty"`
+	// OverwriteBlockedReason 职责：标记已确认不可覆盖及其原因；使用：弹窗与继续安装；边界：旧快照缺省时仍要复核当前归属。
+	OverwriteBlockedReason string `json:"overwriteBlockedReason,omitempty"`
 	// IncomingSha256 职责：记录即将写入文件哈希；使用：判断是否与已有文件相同；边界：目录冲突时可能为空。
 	IncomingSha256 string `json:"incomingSha256"`
 	// ExistingSha256 职责：记录现有目标文件哈希；使用：前端说明冲突差异；边界：目录冲突或读取失败时可能为空。
@@ -54,17 +72,25 @@ type InstallConflictDTO struct {
 	Message string `json:"message"`
 }
 
-// InstallRemotePackageOptions 表示安装器可恢复执行时使用的用户决策。
-// 职责：携带用户冲突决策和是否重置安装会话的控制参数。
-// 使用：初次安装、继续冲突安装和测试恢复流程传入。
-// 边界：冲突决策优先按具体文件匹配；同一组件的后续版本冲突会复用用户选择，避免 DLL/PDB/XML 等文件逐个弹窗。
-type InstallRemotePackageOptions struct {
-	// Decisions 职责：记录用户已做出的冲突决策；使用：继续安装时复用；边界：为空时遇到冲突会暂停。
-	Decisions []InstallConflictDecisionDTO `json:"decisions"`
-	// ResetSession 职责：控制是否重置既有安装会话；使用：初次安装时为 true，继续冲突时保持 false；边界：不导出到 JSON。
-	ResetSession bool `json:"-"`
-	// ForceRootReinstall 职责：更新时强制主包走文件校验与版本迁移；使用：已安装市场模组升级入口；边界：依赖继续复用，普通安装保持同版本跳过策略。
-	ForceRootReinstall bool `json:"-"`
+// ConflictTargetKind 职责：读取明确的目标类型并兼容旧快照；使用：处理动作、冲突证据比对；边界：只在缺少字段时识别旧目录提示与现有文件摘要。
+func ConflictTargetKind(dto InstallConflictDTO) string {
+	switch dto.TargetKind {
+	case ConflictTargetFile, ConflictTargetDirectory, ConflictTargetMissing:
+		return dto.TargetKind
+	case "":
+		path := strings.TrimRight(dto.RelativePath, "/\\")
+		if path == "" {
+			path = strings.TrimRight(dto.TargetPath, "/\\")
+		}
+		base := path[strings.LastIndexAny(path, "/\\")+1:]
+		if base != "" && dto.Message == base+" 已存在且是目录，请跳过或终止安装" {
+			return ConflictTargetDirectory
+		}
+		if strings.TrimSpace(dto.ExistingSha256) != "" {
+			return ConflictTargetFile
+		}
+	}
+	return ConflictTargetUnknown
 }
 
 // InstallConflictDecisionDTO 记录用户对一次组件文件冲突的选择。
@@ -76,6 +102,6 @@ type InstallConflictDecisionDTO struct {
 	TargetPath string `json:"targetPath"`
 	// ComponentKey 职责：记录决策对应组件；使用：复用同组件后续冲突决策；边界：不能为空。
 	ComponentKey string `json:"componentKey"`
-	// Action 职责：记录用户选择的冲突动作；使用：copyPlannedFiles 决定覆盖、跳过或失败；边界：非法值会被服务入口拒绝。
+	// Action 职责：记录用户选择的冲突动作；使用：归属计划逐文件核对确认；边界：非法值会被服务入口拒绝。
 	Action InstallConflictAction `json:"action"`
 }

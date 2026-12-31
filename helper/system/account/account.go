@@ -6,9 +6,11 @@ package account
 
 import (
 	"context"
-	"net/http"
+	"errors"
+	"strings"
 
 	systemAPI "DysonSphereBox/apiDefinition/system"
+	"DysonSphereBox/core/request"
 )
 
 // Captcha 获取一次性验证码。
@@ -16,11 +18,29 @@ import (
 // 使用：账号弹窗打开、切换模式或提交失败后刷新验证码。
 // 边界：不携带 token。
 func Captcha(ctx context.Context) (*systemAPI.AccountCaptcha, error) {
-	captcha, err := request[systemAPI.AccountCaptcha](ctx, http.MethodPost, systemAPI.APIURLCaptcha, nil, false)
+	captcha, err := accountRequest[systemAPI.AccountCaptcha](ctx, systemAPI.CaptchaAPI, request.Input{})
 	if err != nil {
 		return nil, err
 	}
 	return &captcha, nil
+}
+
+// DefaultAvatars 获取服务端维护的官方默认头像列表。
+// 使用：账号服务在注册或资料编辑进入时调用。
+// 边界：公开接口失败直接返回错误，成功时过滤 ID 或 URL 为空的条目并保持服务端顺序。
+func DefaultAvatars(ctx context.Context) ([]systemAPI.AccountDefaultAvatar, error) {
+	data, err := accountRequest[systemAPI.AccountDefaultAvatarsData](ctx, systemAPI.DefaultAvatarsAPI, request.Input{})
+	if err != nil {
+		return nil, err
+	}
+	avatars := make([]systemAPI.AccountDefaultAvatar, 0, len(data.List))
+	for _, avatar := range data.List {
+		if strings.TrimSpace(avatar.ID) == "" || strings.TrimSpace(avatar.URL) == "" {
+			continue
+		}
+		avatars = append(avatars, avatar)
+	}
+	return avatars, nil
 }
 
 // Register 注册账号。
@@ -28,26 +48,35 @@ func Captcha(ctx context.Context) (*systemAPI.AccountCaptcha, error) {
 // 使用：账号弹窗注册模式提交时调用。
 // 边界：注册成功不会登录，也不保存 token。
 func Register(ctx context.Context, payload systemAPI.AccountRegisterRequest) (*systemAPI.AccountUser, error) {
-	data, err := request[systemAPI.AccountRegisterData](ctx, http.MethodPost, systemAPI.APIURLRegister, payload, false)
+	payload.Email = normalizeEmail(payload.Email)
+	payload.EmailCode = strings.TrimSpace(payload.EmailCode)
+	payload.HeaderImg = strings.TrimSpace(payload.HeaderImg)
+	if err := validateEmailCode(payload.Email, payload.EmailCode); err != nil {
+		return nil, err
+	}
+	data, err := accountRequest[systemAPI.AccountRegisterData](ctx, systemAPI.RegisterAPI, request.Input{Payload: payload})
 	if err != nil {
 		return nil, err
 	}
 	return &data.User, nil
 }
 
-// Login 登录并保存 token。
-// 职责：转发登录请求，把 token 保存在后端并返回不含 token 的登录结果。
-// 使用：账号弹窗登录模式提交时调用。
-// 边界：token 保存失败视为登录失败，避免前端显示已登录但后续请求无 token。
+// Login 使用用户名或盒子账号已验证邮箱和密码登录。
+// 职责：归一化登录标识，校验必填项后请求登录并返回不含 token 的会话快照。
+// 使用：账号弹窗通过 AccountService.Login 提交，密码保持原样。
+// 边界：缺少账号或密码时在切换会话前返回脱敏提示，后端保存 token 失败视为登录失败。
 func Login(ctx context.Context, payload systemAPI.AccountLoginRequest) (*systemAPI.AccountLoginResult, error) {
-	snapshot := beginLoginRequest()
-	data, err := requestCaptured[systemAPI.AccountLoginData](ctx, snapshot, http.MethodPost, systemAPI.APIURLLogin, payload, false)
+	payload.Username = strings.TrimSpace(payload.Username)
+	if payload.Username == "" || payload.Password == "" {
+		return nil, &accountRequestError{Reason: systemAPI.AccountReasonInvalidRequest, Message: "请输入用户名或邮箱及密码。"}
+	}
+	if strings.Contains(payload.Username, "@") {
+		payload.Username = normalizeEmail(payload.Username)
+	}
+	data, err := accountRequest[systemAPI.AccountLoginData](ctx, systemAPI.LoginAPI, request.Input{Payload: payload})
 	if err != nil {
 		return nil, err
 	}
-	// 登录响应已经包含服务器确认的用户，写入会话缓存后前端无需再额外点击或请求一次资料。
-	SetSessionUser(&data.User)
-
 	return &systemAPI.AccountLoginResult{
 		User:               data.User,
 		ExpiresAt:          data.ExpiresAt,
@@ -62,26 +91,26 @@ func Login(ctx context.Context, payload systemAPI.AccountLoginRequest) (*systemA
 // 使用：启动恢复会话、登录后拉取资料时调用。
 // 边界：401 时会话已在 request 中清除。
 func CurrentUser(ctx context.Context) (*systemAPI.AccountUser, error) {
-	data, err := request[systemAPI.AccountCurrentUserData](ctx, http.MethodGet, systemAPI.APIURLGetUserInfo, nil, true)
+	data, err := accountRequest[systemAPI.AccountCurrentUserData](ctx, systemAPI.CurrentUserAPI, request.Input{})
 	if err != nil {
 		return nil, err
 	}
-	// 服务器已确认 token 与用户身份的对应关系，缓存资料供统一会话快照直接复用。
-	SetSessionUser(&data.UserInfo)
 	return &data.UserInfo, nil
 }
 
 // SetSelfInfo 修改当前用户资料。
 // 职责：转发资料修改请求。
 // 使用：账号资料编辑时调用。
-// 边界：nil 字段不更新，非 nil 空字符串清除头像和联系方式；需要最新资料时由调用方重新获取。
+// 边界：nil 字段不更新，非 nil 空字符串清除头像和手机号；需要最新资料时由调用方重新获取。
 func SetSelfInfo(ctx context.Context, payload systemAPI.AccountSelfInfoRequest) error {
-	if _, err := request[struct{}](ctx, http.MethodPut, systemAPI.APIURLSetSelfInfo, payload, true); err != nil {
+	access, err := ServerRequests().Capture(systemAPI.SetSelfInfoAPI, "")
+	if err != nil {
 		return err
 	}
-	// 资料更新接口不返回完整用户，把已确认字段合并进缓存，下一次本地会话读取不会立刻回退旧值。
-	applySessionUserInfo(payload)
-	return nil
+	if _, err := accountRequest[struct{}](ctx, systemAPI.SetSelfInfoAPI, request.Input{Session: &access, Payload: payload}); err != nil {
+		return err
+	}
+	return projectProfile(access, 0, func() { applySessionUserInfo(payload) })
 }
 
 // SetSelfSetting 覆盖保存个人界面配置。
@@ -92,7 +121,7 @@ func SetSelfSetting(ctx context.Context, settings map[string]interface{}) error 
 	if settings == nil {
 		settings = map[string]interface{}{}
 	}
-	_, err := request[struct{}](ctx, http.MethodPut, systemAPI.APIURLSetSelfSetting, settings, true)
+	_, err := accountRequest[struct{}](ctx, systemAPI.SetSelfSettingAPI, request.Input{Payload: settings})
 	return err
 }
 
@@ -101,7 +130,7 @@ func SetSelfSetting(ctx context.Context, settings map[string]interface{}) error 
 // 使用：账号弹窗改密模式提交时调用。
 // 边界：不自动注销；调用方按接口约定随后调用 Logout。
 func ChangePassword(ctx context.Context, payload systemAPI.AccountChangePasswordRequest) error {
-	if _, err := request[struct{}](ctx, http.MethodPost, systemAPI.APIURLChangePassword, payload, true); err != nil {
+	if _, err := accountRequest[struct{}](ctx, systemAPI.ChangePasswordAPI, request.Input{Payload: payload}); err != nil {
 		return err
 	}
 	return nil
@@ -112,10 +141,13 @@ func ChangePassword(ctx context.Context, payload systemAPI.AccountChangePassword
 // 使用：用户退出登录或改密后调用。
 // 边界：未持有 token 时只清除本地状态；服务端请求失败时仍返回该错误供界面提示。
 func Logout(ctx context.Context) error {
-	snapshot, err := beginLogoutRequest()
-	if err != nil || snapshot.token == "" {
+	access, err := ServerRequests().Capture(systemAPI.LogoutAPI, "")
+	if errors.Is(err, errLogoutWithoutToken) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	_, err = requestCaptured[struct{}](ctx, snapshot, http.MethodPost, systemAPI.APIURLLogout, nil, true)
+	_, err = accountRequest[struct{}](ctx, systemAPI.LogoutAPI, request.Input{Session: &access})
 	return err
 }

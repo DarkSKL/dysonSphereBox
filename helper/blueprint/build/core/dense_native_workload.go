@@ -4,8 +4,10 @@ package build
 // 使用：已归一化请求的布局入口；边界：不把物流负担伪装为生产设备，不改变目标、产量或设备等级。
 
 import (
-	"DysonSphereBox/helper/quant"
 	"context"
+
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseNativeWorkloadKey 职责：保存制造设备与缓存模块合计的几何负担；使用：候选预算与原生坐标分流；边界：不写入量化计划或蓝图。
@@ -26,7 +28,7 @@ func denseNativeWorkload(ctx context.Context, req Request, dataset *quant.Datase
 	if req.Density != densityDense || !req.Setting.EnableIntermediateBuffer || workload >= req.search.LargeLayoutThreshold {
 		return workload, nil
 	}
-	for _, production := range req.Plan.Productions {
+	for _, production := range req.productions {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
@@ -38,7 +40,7 @@ func denseNativeWorkload(ctx context.Context, req Request, dataset *quant.Datase
 		if err != nil {
 			return 0, err
 		}
-		counts, err := layoutLineCounts(production, recipe, req.Setting, dataset.ByID[production.MachineID].Speed, req.Density)
+		counts, err := layoutLineCounts(production, recipe, req.Setting, req.Density)
 		if err != nil {
 			return 0, err
 		}
@@ -47,8 +49,8 @@ func denseNativeWorkload(ctx context.Context, req Request, dataset *quant.Datase
 			return 0, err
 		}
 		outputs := 0
-		for _, output := range production.Capacity.Outputs {
-			if output.RatePerMinute > 0 {
+		for _, amount := range production.facts.ConfiguredNetOutputs {
+			if exact.IsPositive(amount) {
 				outputs++
 			}
 		}

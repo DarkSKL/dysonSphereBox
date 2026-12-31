@@ -6,9 +6,9 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // commitDenseStationSprayNetwork 职责：沿实际输出指针展开每行供剂的源到入口路径；使用：共享原料网络与附件提交之后；边界：只更新本网络的原始份额对象。
@@ -54,11 +54,12 @@ func (b *builder) commitDenseStationSprayNetwork(ctx context.Context) error {
 			if !ok {
 				return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "供剂串供链遗漏实际行入口"}
 			}
-			route := member.route
-			route.start, route.end, route.boundary = physical.start, member.entry, physical.boundary
-			route.path = append([]*placed(nil), chain[:end+1]...)
-			route.sharedPath = nil
-			route.filters = nil
+			for _, route := range member.doseRoutes() {
+				route.start, route.end, route.boundary = physical.start, member.entry, physical.boundary
+				route.path = append([]*placed(nil), chain[:end+1]...)
+				route.sharedPath = nil
+				route.filters = nil
+			}
 		}
 		group.chain = chain
 		aggregates[physical] = group
@@ -76,8 +77,10 @@ func (b *builder) commitDenseStationSprayNetwork(ctx context.Context) error {
 	for _, route := range b.transportRoutes {
 		if group := aggregates[route]; group != nil {
 			for _, member := range group.members {
-				if err := appendRoute(member.route); err != nil {
-					return err
+				for _, share := range member.doseRoutes() {
+					if err := appendRoute(share); err != nil {
+						return err
+					}
 				}
 			}
 		} else if err := appendRoute(route); err != nil {
@@ -91,7 +94,7 @@ func (b *builder) commitDenseStationSprayNetwork(ctx context.Context) error {
 	}
 	b.transportRoutes = restored
 	plan.committed = true
-	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-station-spray-network", Status: "passed", Message: fmt.Sprintf("%d条原始外供剂份额由%d个真实塔供剂口串接；所有喷涂机保留，逐行规范rate和owner不变，整组配置毛需求限制在所选单带内，不采用自喷节省", len(plan.byRoute), len(plan.groups))})
+	b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-station-spray-network", Status: "passed", Message: fmt.Sprintf("%d条原始外供剂份额由%d个真实塔供剂口串接；保留逐行规范rate和owner及各份额的实物供剂映射，整组配置毛需求限制在所选单带内，不采用自喷节省", len(plan.byRoute), len(plan.groups))})
 	return nil
 }
 
@@ -135,26 +138,28 @@ func (b *builder) validateDenseStationSprayNetwork(ctx context.Context) error {
 				return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "供剂串供链出现未声明的额外喂料"}
 			}
 		}
-		rate, maximum := 0., 0.
+		rate, maximum := exact.Zero(), exact.Zero()
 		for _, member := range group.members {
-			route, row := member.route, member.route.to
-			full, err := configuredRoleInputRate(row.info, row.recipe, route.edge.ItemID, sprayInputRole)
-			if err != nil {
-				return err
-			}
-			maximum += full * float64(len(row.line.machines)) / float64(row.info.MachineCount)
-			rate += route.rate
-			end, exists := positions[member.entry]
-			if !exists || route.inputRole != sprayInputRole || route.from != nil || route.start != group.physical.start || route.end != member.entry || route.boundary != group.physical.boundary || len(route.path) != end+1 {
-				return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "最终供剂份额没有保留实际行入口和唯一源路径"}
-			}
-			for i, node := range route.path {
-				if group.chain[i] != node {
-					return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "供剂份额路径与真实串供链不一致"}
+			for _, route := range member.doseRoutes() {
+				row := route.to
+				full, err := configuredRoleInputRate(row.info, row.recipe, route.edge.ItemID, sprayInputRole)
+				if err != nil {
+					return err
+				}
+				maximum = exact.Add(maximum, exact.MustQuo(exact.Mul(full, exact.Int(int64(len(row.line.machines)))), exact.Int(int64(row.info.MachineCount))))
+				rate = exact.Add(rate, route.rate)
+				end, exists := positions[member.entry]
+				if !exists || route.inputRole != sprayInputRole || route.from != nil || route.start != group.physical.start || route.end != member.entry || route.boundary != group.physical.boundary || len(route.path) != end+1 {
+					return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "最终供剂份额没有保留实际行入口和唯一源路径"}
+				}
+				for i, node := range route.path {
+					if group.chain[i] != node {
+						return &blueprint.Error{Code: "GEN_E_SPRAY_ORDER", Message: "供剂份额路径与真实串供链不一致"}
+					}
 				}
 			}
 		}
-		if math.Abs(rate-group.physical.rate) > 1e-6 || math.Abs(maximum-group.maximum) > 1e-6 || maximum > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if !exact.Equal(rate, group.physical.rate) || !exact.Equal(maximum, group.maximum) || exact.Cmp(maximum, b.logistics.beltCapacity) > 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "串供剂的计划份额或配置毛流超过已验证物理单带能力"}
 		}
 	}
@@ -168,7 +173,15 @@ func (b *builder) denseStationSprayMonitorViews(routes []*transportRoute) []*tra
 		return routes
 	}
 	match := func(view *transportRoute, member *denseStationSprayMember, group *denseStationSprayGroup) bool {
-		return view != nil && view.from == nil && view.inputRole == sprayInputRole && view.edge.ID == member.route.edge.ID && view.edge.ItemID == member.route.edge.ItemID && view.to == member.route.to && view.end == member.entry && view.start == group.physical.start && view.boundary == group.physical.boundary
+		if view == nil || view.from != nil || view.inputRole != sprayInputRole || view.end != member.entry || view.start != group.physical.start || view.boundary != group.physical.boundary {
+			return false
+		}
+		for _, share := range member.doseRoutes() {
+			if view.edge.ID == share.edge.ID && view.edge.ItemID == share.edge.ItemID && view.to == share.to {
+				return true
+			}
+		}
+		return false
 	}
 	firstViews := map[*denseStationSprayGroup]*transportRoute{}
 	for _, group := range plan.groups {

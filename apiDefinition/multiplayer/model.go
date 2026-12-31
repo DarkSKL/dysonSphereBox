@@ -87,6 +87,19 @@ type RoomSnapshot struct {
 	Members []Member `json:"members"`
 }
 
+// RoomMemberSummary 是大厅与预览房间条目中的轻量玩家摘要。
+// 职责：描述房间内房主与当前成员的公开展示信息；使用：RoomSummary.Members、大厅卡片头像栈与加入预览弹窗；边界：禁止携带任何网络地址、临时 PeerID、token、邮箱或手机号。
+type RoomMemberSummary struct {
+	// UserID 职责：账户 ID，房间内唯一；使用：前端头像失败隔离键与列表 key；边界：number。
+	UserID int64 `json:"userId"`
+	// Nickname 职责：握手快照昵称；使用：界面与悬停提示展示；边界：仅展示。
+	Nickname string `json:"nickname"`
+	// HeaderImg 职责：保留握手快照头像原值；使用：经前端头像解析器安全展示；边界：缺省为空字符串，加载失败回退默认头像。
+	HeaderImg string `json:"headerImg,omitempty"`
+	// IsHost 职责：标识该成员是否为房主；使用：房主高亮与文案标注；边界：房主为 true，普通成员省略或 false。
+	IsHost bool `json:"isHost,omitempty"`
+}
+
 // RoomSummary 是大厅与预览中的房间条目。
 // 职责：描述可加入房间的摘要；使用：lobby.list、lobby.change、room.resolve；边界：不含任何地址。
 type RoomSummary struct {
@@ -108,6 +121,8 @@ type RoomSummary struct {
 	Ports []PortDecl `json:"ports"`
 	// CreatedAtMs 职责：创建时间；使用：展示；边界：服务器时钟。
 	CreatedAtMs int64 `json:"createdAtMs"`
+	// Members 职责：房间内当前全部玩家轻量摘要（含房主）；使用：大厅卡片与加入预览头像栈展示；边界：房主固定排在下标 0，其余按加入顺序排列，旧服务端缺省时为 nil。
+	Members []RoomMemberSummary `json:"members,omitempty"`
 }
 
 // NetInfo 是 peer.addrs 上报的网络诊断。

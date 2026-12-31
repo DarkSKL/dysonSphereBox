@@ -18,6 +18,9 @@ const FADE_PIXELS: readonly [number, number] = [4, 8];
 /** 精灵图每格四周内缩的像素：mipmap 缩小采样时不会混入相邻格的颜色 */
 const CELL_INSET = 2;
 
+/** 图标样式编号：0 机器建筑、1 传送带入口、2 传送带出口 */
+export type IconStyle = 0 | 1 | 2;
+
 export class IconLayer {
   private readonly geometry = new THREE.PlaneGeometry(1, 1);
   private readonly material: THREE.ShaderMaterial;
@@ -36,14 +39,18 @@ export class IconLayer {
   /** onReady 在精灵图加载完成后调用一次，场景据此为已有对象补建图标 */
   constructor(parent: THREE.Object3D, uniforms: Record<string, THREE.IUniform>, sheet: AlgoVizIconSheet | undefined, onReady: () => void) {
     this.sheet = sheet;
-    // 与建筑、阴影共用同一 uniform 引用；旧调用方没有平台表时使用零偏移默认值。
+    // 与建筑、阴影共用同一 uniform 引用；旧调用方没有平台表或出入口配色时使用默认值。
     const stages = uniforms.uStages ??= { value: Array.from({ length: 10 }, () => new THREE.Vector4(0, 0, 0, 0)) };
+    const iconInput = uniforms.uIconInput ??= { value: new THREE.Color('#3ee0b0') };
+    const iconOutput = uniforms.uIconOutput ??= { value: new THREE.Color('#ffc15a') };
     this.material = new THREE.ShaderMaterial({
       vertexShader: ICON_VERTEX,
       fragmentShader: ICON_FRAGMENT,
       uniforms: {
         ...uniforms,
         uStages: stages,
+        uIconInput: iconInput,
+        uIconOutput: iconOutput,
         uIconMap: { value: null },
         uWorldPerPixel: { value: 1 },
         uIconPx: { value: new THREE.Vector2(MIN_PIXELS, MAX_PIXELS) },
@@ -55,7 +62,7 @@ export class IconLayer {
     });
     this.pool = new InstancePool('icon', this.geometry, this.material, [
       { name: 'aRect', itemSize: 4 },
-      { name: 'aIcon', itemSize: 2 },
+      { name: 'aIcon', itemSize: 3 },
       { name: 'aStage', itemSize: 1, fill: [0] },
     ], parent, 64, 30);
     this.slots = new IconSlots<VizObject>(this.pool);
@@ -92,14 +99,14 @@ export class IconLayer {
     this.slots.release(obj);
   }
 
-  /** 写入局部锚点与自身染红强度；stage 默认 0 兼容旧调用，平台位移及失败红度合并由 shader 负责。 */
-  set(slot: number, icon: AlgoVizIcon, x: number, y: number, z: number, size: number, alpha: number, fail: number, stage = 0): void {
+  /** 写入局部锚点、自身染红强度与图标样式；stage 默认 0 兼容旧调用，平台位移及失败红度合并由 shader 负责。 */
+  set(slot: number, icon: AlgoVizIcon, x: number, y: number, z: number, size: number, alpha: number, fail: number, stage = 0, style: IconStyle = 0): void {
     if (!this.sheet) return;
     this.matrix.makeScale(size, size, size).setPosition(x, y, z);
     this.pool.setMatrix(slot, this.matrix);
     const [u, v, du, dv] = iconRect(this.sheet, icon, CELL_INSET, this.rect);
     this.pool.set('aRect', slot, u, v, du, dv);
-    this.pool.set('aIcon', slot, alpha, fail);
+    this.pool.set('aIcon', slot, alpha, fail, style);
     this.pool.set('aStage', slot, stage);
   }
 

@@ -21,9 +21,9 @@ func (env *transportEnvironment) guardDenseRouteSuffixNodes(start vector, suffix
 	restore = func() {
 		for point, existed := range added {
 			if existed {
-				env.blocked[point] = false
+				env.setTransportCellBlocked(point, false)
 			} else {
-				delete(env.blocked, point)
+				env.removeTransportCellBlock(point)
 			}
 		}
 	}
@@ -40,7 +40,7 @@ func (env *transportEnvironment) guardDenseRouteSuffixNodes(start vector, suffix
 				return restore, false
 			}
 			if blocked, existed := env.blocked[cell]; !blocked {
-				env.blocked[cell] = true
+				env.setTransportCellBlocked(cell, true)
 				added[cell] = existed
 			}
 		}

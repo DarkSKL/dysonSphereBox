@@ -58,8 +58,12 @@ func (b *builder) denseTrack(positions []float64, y float64) []*placed {
 
 // machineBeltAnchor 职责：读取与机器槽位对应的带实体；使用：普通或密集机器臂装配；边界：普通路径保留原索引，dense 按实际锚点匹配而不是截断小数节距。
 func (b *builder) machineBeltAnchor(belt []*placed, machine, slot int, spacing, start, pre float64) (*placed, error) {
-	if b.policy == nil || b.policy.density != densityDense {
-		return belt[machine*int(spacing)+int(start)+slot+int(pre)], nil
+	if b.policy == nil || b.policy.density != densityDense || b.policy.groundRowGeometry {
+		at := machine*int(spacing) + int(start) + slot + int(pre)
+		if at < 0 || at >= len(belt) || belt[at] == nil {
+			return nil, &blueprint.Error{Code: "GEN_E_DENSITY_PORT", Message: "机器槽位缺少对应的整数带锚点"}
+		}
+		return belt[at], nil
 	}
 	x := float64(machine)*spacing + float64(int(start)+slot+int(pre))
 	index := sort.Search(len(belt), func(index int) bool { return belt[index].a.x >= x-1e-6 })

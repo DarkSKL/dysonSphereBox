@@ -10,3 +10,13 @@ func machineSpacing(typ int, conf geometry, configuredExtra int) float64 {
 	}
 	return conf.Space + float64(configuredExtra+safety)
 }
+
+// productionRowPitch 在共同供料候选中先试原型整数机距，其余候选可用较宽的精炼、化工行。
+// 用户设定的附加间距对两种形态都生效，所有实体仍按最终球面模型检查。
+func (s Setting) productionRowPitch(typ int, conf geometry, policy *assemblyPolicy) float64 {
+	extra := s.extraSpace(typ)
+	if policy.usesGroundRows() && policy.sharedSupply {
+		return conf.Space + float64(extra)
+	}
+	return machineSpacing(typ, conf, extra)
+}

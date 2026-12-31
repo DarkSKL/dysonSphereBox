@@ -9,6 +9,7 @@ import (
 	"time"
 
 	environmentHelper "DysonSphereBox/helper/environment"
+	"DysonSphereBox/helper/sphereblueprint"
 )
 
 // EnvironmentOverview 描述环境页顶部和遮罩所需的环境概览。
@@ -24,6 +25,12 @@ type EnvironmentOverview struct {
 	BlueprintRoot environmentHelper.RootResolution `json:"blueprintRoot"`
 	// SaveRoot 职责：展示真实存档目录解析结果；使用：存档标签遮罩和扫描；边界：路径缺失时列表为空。
 	SaveRoot environmentHelper.RootResolution `json:"saveRoot"`
+	// MechaRoot 职责：标识游戏机甲目录；使用：展示和确认；边界：不同于应用内镜像。
+	MechaRoot environmentHelper.RootResolution `json:"mechaRoot"`
+	// MechaCount 职责：统计机甲皮肤；使用：本机摘要；边界：同名同内容镜像只计一次。
+	MechaCount int `json:"mechaCount"`
+	// ShellCount 职责：统计托管球壳；使用：本机摘要；边界：仅统计有效的 DYBP 文本。
+	ShellCount int `json:"shellCount"`
 	// LibraryCounts 职责：展示客户端资源库中 Mod、蓝图和文件夹数量；使用：页头摘要和工具栏计数；边界：只统计当前文件系统。
 	LibraryCounts EnvironmentLibraryCounts `json:"libraryCounts"`
 	// InitialSync 职责：展示本机真实目录中可纳管资源数量；使用：首次同步提示入口；边界：第一阶段只预览不执行纳管。
@@ -315,8 +322,12 @@ type EnvironmentModItem struct {
 	Supported bool `json:"supported"`
 	// Warning 职责：保存扫描警告；使用：前端提示；边界：为空表示无提示。
 	Warning string `json:"warning"`
-	// InstallerManaged 职责：标记资源库目录与模组市场安装器托管的插件目录重名；使用：前端禁用启用/禁用并引导到模组页处理；边界：只按目录名判断，不比较文件内容。
+	// InstallerManaged 职责：提示市场版本已占用对应目录或可信包身份。使用：前端引导点击后确认切换。边界：仅作提示，实际授权以文件预检为准。
 	InstallerManaged bool `json:"installerManaged"`
+	// BackedUp 职责：标记本机旧版正在备份中。使用：界面禁用暂停来源的操作。边界：仅暂停时返回，不改变库项名称。
+	BackedUp bool `json:"backedUp,omitempty"`
+	// ModPackage 职责：提供模组五路布局摘要；使用：创作台和详情入口；边界：历史或非法包为空。
+	ModPackage *environmentHelper.ModPackageInspection `json:"modPackage,omitempty"`
 }
 
 // EnvironmentModDetail 描述 Mod 详情弹窗数据。
@@ -346,6 +357,8 @@ type EnvironmentModDetail struct {
 	Warning string `json:"warning"`
 	// RawManifest 职责：保存 manifest 原始 JSON 文本；使用：详情弹窗展示原始解析信息；边界：缺失时为空对象文本。
 	RawManifest string `json:"rawManifest"`
+	// ModPackage 职责：提供完整布局、依赖和预览信息；使用：详情页；边界：解析失败为空。
+	ModPackage *environmentHelper.ModPackageInspection `json:"modPackage,omitempty"`
 }
 
 // EnvironmentModDependency 描述 Mod manifest 中的单条依赖。
@@ -414,21 +427,69 @@ type EnvironmentBlueprintItem struct {
 	Extension string `json:"extension"`
 	// ChildCount 职责：保存文件夹直接子项数量；使用：文件夹卡片展示；边界：蓝图文件为 0。
 	ChildCount int `json:"childCount"`
+	// BlueprintKind 职责：标识蓝图类别（factory 地面工厂蓝图、sphere 戴森球蓝图、空字符串表示未识别）；使用：前端区分真实图标组与详情预览方式；边界：文件夹为空。
+	BlueprintKind string `json:"blueprintKind,omitempty"`
+	// IconLayout 职责：保存蓝图信封声明的原生图标布局编号；使用：前端按游戏布局排版蓝图图标组；边界：无图标或文件夹为 0。
+	IconLayout int `json:"iconLayout,omitempty"`
+	// Icons 职责：保存蓝图信封声明的最多 5 个图标 ID（0 表示空槽）；使用：前端渲染真实蓝图图标组；边界：无图标或文件夹为空。
+	Icons []int `json:"icons,omitempty"`
 }
 
 // EnvironmentBlueprintDetail 描述单个蓝图文件详情。
-// 职责：把资源库扫描摘要、文件位置、原始编码和解析后的蓝图结构返回给前端。
+// 职责：把资源库扫描摘要、文件位置、原始编码、预览兼容编码和解析后的蓝图结构返回给前端。
 // 使用：环境页蓝图右键“查看详情”打开 Drawer 时调用 GetBlueprintDetail。
-// 边界：只读客户端蓝图镜像文件，不修改文件或启用状态；完整编码仅用于前端嵌入式模型预览器渲染模型。
+// 边界：只读客户端蓝图镜像文件，不修改文件或启用状态；factory 蓝图通过 PreviewCode 兼容旧版二进制预览，sphere 蓝图通过 Sphere 返回球壳模型。
 type EnvironmentBlueprintDetail struct {
+	// Kind 职责：标识详情预览类型（factory 或 sphere）；使用：前端切换 3D 工厂模型或戴森球预览器；边界：仅包含两种受支持预览形态。
+	Kind string `json:"kind"`
 	// Item 职责：保存当前蓝图卡片摘要；使用：详情标题、路径和状态展示；边界：来自当前扫描结果，资源被移动后可能变化。
 	Item EnvironmentBlueprintItem `json:"item"`
 	// LibraryPath 职责：保存相对客户端资源库的路径；使用：诊断和 UI 展示；边界：不暴露 AppData 绝对路径。
 	LibraryPath string `json:"libraryPath"`
-	// Code 职责：保存原始 BLUEPRINT 编码；使用：前端嵌入式模型预览器调用 loadBlueprint 渲染；边界：只读传输，不用于前端编辑或写回文件。
+	// Code 职责：保存去 BOM 后的原始蓝图编码；使用：在生成器中打开、论坛插入与导出复用；边界：只读传输，不改动原始二进制内容。
 	Code string `json:"code"`
-	// Parsed 职责：保存蓝图编码解析结果；使用：详情 Drawer 展示元信息、区域和建筑统计；边界：解析失败时服务方法直接返回错误。
+	// PreviewCode 职责：保存供嵌入式 3D 预览器稳定渲染的兼容编码；使用：详情抽屉优先传入 BlueprintViewerPanel；边界：仅针对 factory 蓝图生成，不写回磁盘。
+	PreviewCode string `json:"previewCode,omitempty"`
+	// Parsed 职责：保存地面工厂蓝图编码解析结果（摘要、元信息与区域）；使用：详情 Drawer 与论坛选择器展示统计；边界：为避免巨型蓝图 IPC 膨胀，Binary.Buildings 保持空切片。
 	Parsed environmentHelper.BlueprintDecodeResult `json:"parsed"`
+	// Sphere 职责：保存戴森球（DYBP）蓝图解析模型；使用：详情 Drawer 渲染 3D 球壳预览与层数统计；边界：非 DYBP 蓝图为 nil。
+	Sphere *sphereblueprint.Blueprint `json:"sphere,omitempty"`
+}
+
+// EnvironmentBatchDeleteFailure 描述批量删除中的单条失败记录。
+// 职责：向前端反馈具体哪一项未能删除以及失败原因，便于保留选中态并排查冲突。
+// 使用：EnvironmentBatchDeleteResult.FailedItems 汇总返回。
+// 边界：只记录可读名称与错误摘要，不暴露堆栈。
+type EnvironmentBatchDeleteFailure struct {
+	// ItemID 职责：保存删除失败的资源 ID；使用：前端保持该项选中或高亮定位；边界：与请求传入的 ID 一致。
+	ItemID string `json:"itemId"`
+	// Name 职责：保存失败资源的展示名；使用：前端汇总提示；边界：找不到资源时回退为 ItemID。
+	Name string `json:"name"`
+	// Reason 职责：保存失败原因文案；使用：前端错误提示；边界：不作为程序分支依据。
+	Reason string `json:"reason"`
+}
+
+// EnvironmentBatchDeleteResult 描述批量删除模组、蓝图或存档的汇总结果。
+// 职责：一次返回成功数、失败明细、操作记录 ID 以及刷新后的当前视图列表。
+// 使用：BatchDeleteMods、BatchDeleteBlueprints、BatchDeleteSaves 返回给前端。
+// 边界：允许部分成功（单条安全禁用失败只跳过该项并继续其余项），前端应结合 FailedCount 与 FailedItems 提示用户。
+type EnvironmentBatchDeleteResult struct {
+	// Message 职责：保存面向用户的汇总提示；使用：前端 toast 展示；边界：不用于程序状态判断。
+	Message string `json:"message"`
+	// OperationID 职责：保存本次批量删除操作记录 ID；使用：审计查询；边界：数据库未启用时为 0。
+	OperationID uint `json:"operationId"`
+	// DeletedCount 职责：保存成功删除的条目数；使用：前端统计提示；边界：蓝图文件夹按传入顶层条目计数。
+	DeletedCount int `json:"deletedCount"`
+	// FailedCount 职责：保存删除失败的条目数；使用：前端区分成功与部分失败提示；边界：等于 len(FailedItems)。
+	FailedCount int `json:"failedCount"`
+	// FailedItems 职责：保存失败条目列表；使用：前端保留失败项选中并展示首条原因；边界：全部成功时为空切片。
+	FailedItems []EnvironmentBatchDeleteFailure `json:"failedItems"`
+	// Mods 职责：保存批量删除后的最新 Mod 列表；使用：BatchDeleteMods 刷新页面；边界：非 Mod 批量删除为空。
+	Mods []EnvironmentModItem `json:"mods,omitempty"`
+	// BlueprintPage 职责：保存批量删除后的当前蓝图目录页；使用：BatchDeleteBlueprints 刷新页面；边界：非蓝图批量删除为空。
+	BlueprintPage *EnvironmentBlueprintPage `json:"blueprintPage,omitempty"`
+	// Saves 职责：保存批量删除后的最新存档列表；使用：BatchDeleteSaves 刷新页面；边界：非存档批量删除为空。
+	Saves []EnvironmentSaveItem `json:"saves,omitempty"`
 }
 
 // EnvironmentSaveItem 描述存档卡片数据。

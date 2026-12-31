@@ -42,6 +42,8 @@ type ModResource struct {
 	Supported bool `json:"supported"`
 	// Warning 职责：保存只读扫描警告；使用：前端卡片或详情提示；边界：不阻断其它资源展示。
 	Warning string `json:"warning"`
+	// ModPackage 职责：保存统一 BepInEx 五路布局摘要；使用：列表、详情和市场预览；边界：解析失败时为空并保留 Warning。
+	ModPackage *ModPackageInspection `json:"modPackage,omitempty"`
 }
 
 // BlueprintResource 描述客户端资源库中的蓝图文件或文件夹。
@@ -93,7 +95,7 @@ type SaveResource struct {
 // ScanMods 扫描客户端 Mod 资源库。
 // 职责：读取 AppData/plugins 下的一级 Mod 目录并生成摘要。
 // 使用：ListMods 和概览计数调用。
-// 边界：裸 DLL 只作为不支持项提示；不会写入数据库或复制到游戏目录。
+// 边界：跳过一级模组暂存对象。扫描只读取资源，不写入数据库或复制文件。
 func ScanMods(libraryRoot string) ([]ModResource, error) {
 	entries, err := os.ReadDir(libraryRoot)
 	if err != nil {
@@ -105,10 +107,14 @@ func ScanMods(libraryRoot string) ([]ModResource, error) {
 
 	resources := make([]ModResource, 0, len(entries))
 	for _, entry := range entries {
+		if IsModStagingName(entry.Name()) || entry.IsDir() && isCommonTemporaryEnvironmentDir(entry.Name()) {
+			continue
+		}
 		fullPath := filepath.Join(libraryRoot, entry.Name())
 		if !entry.IsDir() {
 			if strings.EqualFold(filepath.Ext(entry.Name()), ".dll") {
 				info, _ := entry.Info()
+				inspection, inspectErr := InspectModSource(fullPath)
 				resources = append(resources, ModResource{
 					ID:          stableIDFromPath("mod", entry.Name()),
 					Name:        strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
@@ -116,15 +122,20 @@ func ScanMods(libraryRoot string) ([]ModResource, error) {
 					SizeBytes:   fileSize(info),
 					UpdatedAt:   fileModTime(info),
 					LibraryPath: filepath.ToSlash(filepath.Join("plugins", entry.Name())),
-					Supported:   false,
-					Warning:     "第一版暂不支持裸 DLL Mod，请导入目录或压缩包",
+					Supported:   inspectErr == nil,
+					Warning:     errorText(inspectErr),
+					ModPackage:  inspectionPtr(inspection, inspectErr),
 				})
 			}
 			continue
 		}
 
 		sizeBytes, updatedAt := scanPathSummary(fullPath)
-		manifest := readManifestJSON(filepath.Join(fullPath, "manifest.json"))
+		inspection, inspectErr := InspectModSource(fullPath)
+		manifest := inspection.Manifest
+		if len(manifest) == 0 {
+			manifest = readManifestJSON(filepath.Join(fullPath, "manifest.json"))
+		}
 		name := stringFromManifest(manifest, "name")
 		if name == "" {
 			name = entry.Name()
@@ -132,15 +143,17 @@ func ScanMods(libraryRoot string) ([]ModResource, error) {
 		resources = append(resources, ModResource{
 			ID:          stableIDFromPath("mod", entry.Name()),
 			Name:        name,
-			Version:     stringFromManifest(manifest, "version_number"),
-			Author:      stringFromManifest(manifest, "author"),
-			Description: stringFromManifest(manifest, "description"),
+			Version:     firstNonEmpty(inspection.Version, stringFromManifest(manifest, "version_number")),
+			Author:      firstNonEmpty(inspection.Author, stringFromManifest(manifest, "author")),
+			Description: firstNonEmpty(inspection.Description, stringFromManifest(manifest, "description")),
 			Manifest:    manifest,
 			State:       EnvironmentStateDefault,
 			SizeBytes:   sizeBytes,
 			UpdatedAt:   updatedAt,
 			LibraryPath: filepath.ToSlash(filepath.Join("plugins", entry.Name())),
-			Supported:   true,
+			Supported:   inspectErr == nil,
+			Warning:     errorText(inspectErr),
+			ModPackage:  inspectionPtr(inspection, inspectErr),
 		})
 	}
 
@@ -180,6 +193,9 @@ func ScanBlueprints(libraryRoot string) ([]BlueprintResource, error) {
 		}
 
 		if entry.IsDir() {
+			if isCommonTemporaryEnvironmentDir(entry.Name()) {
+				return filepath.SkipDir
+			}
 			sizeBytes, updatedAt := scanPathSummary(path)
 			resources = append(resources, BlueprintResource{
 				ID:           stableIDFromPath("bpf", relativePath),
@@ -246,7 +262,7 @@ func ScanSaves(saveRoot string) ([]SaveResource, error) {
 			return nil
 		}
 		if entry.IsDir() {
-			if entry.Name() == ".dsbox-tmp" {
+			if isCommonTemporaryEnvironmentDir(entry.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -284,24 +300,6 @@ func ScanSaves(saveRoot string) ([]SaveResource, error) {
 	return resources, nil
 }
 
-// CountFirstLevelDirs 统计指定目录下一级目录数量。
-// 职责：为首次同步预览统计游戏侧已有 Mod 数量。
-// 使用：PreviewInitialSync 调用。
-// 边界：目录不存在返回 0；普通文件不计入目录型 Mod。
-func CountFirstLevelDirs(root string) int {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return 0
-	}
-	count := 0
-	for _, entry := range entries {
-		if entry.IsDir() {
-			count++
-		}
-	}
-	return count
-}
-
 // CountBlueprintFiles 统计蓝图根目录下可纳管蓝图文件数量。
 // 职责：为首次同步预览统计游戏侧已有蓝图文件。
 // 使用：PreviewInitialSync 调用。
@@ -312,7 +310,13 @@ func CountBlueprintFiles(root string) int {
 	}
 	count := 0
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() {
+		if walkErr != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if path != root && isCommonTemporaryEnvironmentDir(entry.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(entry.Name()))
@@ -334,6 +338,9 @@ func scanPathSummary(root string) (int64, time.Time) {
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
+		}
+		if entry.IsDir() && path != root && isCommonTemporaryEnvironmentDir(entry.Name()) {
+			return filepath.SkipDir
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -366,6 +373,31 @@ func stringFromManifest(manifest map[string]interface{}, key string) string {
 	return text
 }
 
+// modStagingPrefix 职责：标识模组文件事务暂存命名空间。使用：模组扫描和路径核对。边界：前缀本身不标识暂存对象。
+const modStagingPrefix = ".dsbox-mod-"
+
+// IsModStagingName 职责：识别模组文件事务保留的一级暂存名。
+// 使用：模组枚举及库路径校验。边界：按 Windows 大小写规则匹配完整的 26 位日志编号，名称不提供对象归属或清理凭据。
+func IsModStagingName(name string) bool {
+	return len(name) == len(modStagingPrefix)+26 && strings.EqualFold(name[:len(modStagingPrefix)], modStagingPrefix) &&
+		strings.Trim(name[len(modStagingPrefix):], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz234567") == ""
+}
+
+// isTemporaryEnvironmentDir 职责：识别一级模组目录中的暂存和回退名称。
+// 使用：首次纳管与整包导入校验目录名。边界：只判定名字，其他资源使用通用规则。
+func isTemporaryEnvironmentDir(name string) bool {
+	return IsModStagingName(name) || isCommonTemporaryEnvironmentDir(name)
+}
+
+// isCommonTemporaryEnvironmentDir 判断各类资源共用的临时目录名。
+// 职责：过滤替换快照和环境写入临时目录。使用：遍历资源目录或验证资源名称。
+// 边界：只按目录名做只读过滤，不删除任何文件或目录。
+func isCommonTemporaryEnvironmentDir(name string) bool {
+	lowerName := strings.ToLower(name)
+	return lowerName == ".dsbox-tmp" || strings.HasPrefix(lowerName, ".dsbox-write-") ||
+		strings.HasPrefix(lowerName, ".dsbox-replace-") || strings.HasPrefix(lowerName, ".dsbox.")
+}
+
 // isTemporarySaveFile 判断存档扫描应忽略的临时文件。
 // 职责：过滤环境管理导入过程中的半成品文件。
 // 使用：ScanSaves 遍历文件时调用。
@@ -395,4 +427,27 @@ func fileModTime(info os.FileInfo) time.Time {
 		return time.Time{}
 	}
 	return info.ModTime()
+}
+
+func inspectionPtr(value ModPackageInspection, err error) *ModPackageInspection {
+	if err != nil {
+		return nil
+	}
+	return &value
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }

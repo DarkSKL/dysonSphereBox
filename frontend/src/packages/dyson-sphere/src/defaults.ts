@@ -26,9 +26,10 @@ export const DEFAULT_PARAMS: Readonly<DysonSphereParams> = Object.freeze<DysonSp
   nebulaIntensity: 1,
 });
 
-/** 默认交互开关：全部开启 */
+/** 默认保留中键旋转，左键旋转由预览器按需启用 */
 export const DEFAULT_INTERACTION: Readonly<DysonInteraction> = Object.freeze<DysonInteraction>({
   wheelZoom: true,
   orbitDrag: true,
+  primaryOrbitDrag: false,
   pointerAttract: true,
 });

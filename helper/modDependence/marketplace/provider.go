@@ -5,15 +5,14 @@ package marketplace
 // 边界：只分派 Thunderstore 和手动来源，不访问本项目服务器、不安装文件或写安装记录。
 
 import (
-	modDependenceResponse "DysonSphereBox/apiDefinition/modDependence"
-	sourceConstant "DysonSphereBox/constant/modDependence/source"
-	"DysonSphereBox/helper/modDependence/marketplace/contract"
-	"DysonSphereBox/helper/modDependence/marketplace/thunderstoreindex"
-	"DysonSphereBox/helper/modDependence/marketplace/thunderstoremeta"
-	"DysonSphereBox/helper/modDependence/marketplace/thunderstoreview"
 	"context"
 	"fmt"
-	"strings"
+
+	modDependenceResponse "DysonSphereBox/apiDefinition/modDependence"
+	sourceConstant "DysonSphereBox/constant/modDependence/source"
+	"DysonSphereBox/helper/modDependence/engine/domain"
+	"DysonSphereBox/helper/modDependence/marketplace/contract"
+	"DysonSphereBox/helper/modDependence/marketplace/thunderstoreindex"
 )
 
 // ListRemotePackages 按来源返回统一 Mod 包分页数据。
@@ -39,59 +38,35 @@ func ListRemotePackages(ctx context.Context, query contract.RemotePackageQuery) 
 	}
 }
 
-// ResolveLatestRemotePackage 按 Thunderstore namespace/name 解析最新 active 版本。
-// 职责：为 R2 同款普通 Mod 依赖策略提供最新可用版本的统一 DTO。
-// 使用：安装依赖解析器在普通 Mod 安装时调用。
-// 边界：只支持 Thunderstore；无 active 版本或索引加载失败时返回错误。
-func ResolveLatestRemotePackage(ctx context.Context, namespace string, name string) (*modDependenceResponse.RemoteModPackageDTO, error) {
-	packages, err := thunderstoreindex.LoadPackages(ctx, true)
+// ResolveLatestRemotePackage 职责：解析指定身份的最新 active 包。使用：市场单包查询及旧安装入口。边界：批量查询使用 LoadIndex 复用同一个索引。
+func ResolveLatestRemotePackage(ctx context.Context, namespace, name string) (*modDependenceResponse.RemoteModPackageDTO, error) {
+	index, err := thunderstoreindex.LoadIndex(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	for _, pkg := range packages {
-		if !strings.EqualFold(pkg.Owner, namespace) || !strings.EqualFold(pkg.Name, name) {
-			continue
-		}
-		version, ok := thunderstoremeta.LatestActiveVersion(pkg.Versions)
-		if !ok {
-			return nil, fmt.Errorf("Thunderstore package has no active version: %s-%s", namespace, name)
-		}
-		result := thunderstoreview.PackageToRemote(pkg, version, packages)
-		return &result, nil
+	pack, version, ok := index.Latest(namespace, name)
+	if !ok {
+		return nil, fmt.Errorf("Thunderstore 包没有可用版本：%s-%s", namespace, name)
 	}
-	return nil, fmt.Errorf("Thunderstore package not found: %s-%s", namespace, name)
+	result := index.Remote(pack, version)
+	return &result, nil
 }
 
-// ResolveRemotePackage 根据统一 key 解析单个远端包。
-// 职责：根据统一包 key 从来源索引中解析完整远端包 DTO。
-// 使用：V2 安装器递归解析 Thunderstore 依赖时调用。
-// 边界：目前只有 Thunderstore 支持按 key 回查；其它来源返回未实现错误。
-// 逻辑流：1. 拆分统一 key => 2. 判断来源 => 3. Thunderstore 加载包索引 => 4. 遍历版本匹配 key => 5. 转换为统一 DTO 返回。
+// ResolveRemotePackage 职责：按完整 key 查询指定版本。使用：市场详情和历史恢复。边界：保留查询 inactive 版本的能力。
 func ResolveRemotePackage(ctx context.Context, key string) (*modDependenceResponse.RemoteModPackageDTO, error) {
-	parts := strings.Split(key, ":")
-	if len(parts) < 2 {
-		return nil, fmt.Errorf("invalid package key: %s", key)
+	if domain.Identity(key) == "" {
+		return nil, fmt.Errorf("无效的 Thunderstore 包 key：%q", key)
 	}
-	source := sourceConstant.ModSource(parts[0])
-	switch source {
-	case sourceConstant.ModSourceThunderstore:
-		packages, err := thunderstoreindex.LoadPackages(ctx, true)
-		if err != nil {
-			return nil, err
-		}
-		for _, pkg := range packages {
-			for _, version := range pkg.Versions {
-				candidate := thunderstoreview.PackageKey(pkg, version)
-				if candidate == key {
-					result := thunderstoreview.PackageToRemote(pkg, version, packages)
-					return &result, nil
-				}
-			}
-		}
-		return nil, fmt.Errorf("Thunderstore package not found: %s", key)
-	default:
-		return nil, fmt.Errorf("resolve package is not implemented for source: %s", source)
+	index, err := thunderstoreindex.LoadIndex(ctx, true)
+	if err != nil {
+		return nil, err
 	}
+	pack, version, ok := index.Exact(key)
+	if !ok {
+		return nil, fmt.Errorf("找不到 Thunderstore 版本：%q", key)
+	}
+	result := index.Remote(pack, version)
+	return &result, nil
 }
 
 // normalizeRemotePackageQuery 归一化市场查询参数。

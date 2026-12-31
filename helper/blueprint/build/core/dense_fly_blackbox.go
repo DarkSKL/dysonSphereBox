@@ -9,12 +9,19 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseFlyBlackboxState 职责：收集真实边界箱体及分流证据；使用：候选收尾；边界：不把内部物料边登记为远程配送。
 type denseFlyBlackboxState struct {
 	facilities []*denseFlyBoundaryFacility
 	stores     []*denseFlyBoundaryStore
+	// shortBelts 职责：在冻结后保留短带候选的箱臂原生证明选择；边界：旧候选继续使用原精确对位。
+	shortBelts bool
+	// localSupplyCells 职责：登记按实物流组装的配送候选；使用：球面箱臂测量及局部单元放置；边界：与短带精修独立。
+	localSupplyCells bool
+	// placedSupplyCells 职责：原生装箱内收后在固定落点短接；边界：接线阶段不移动任何实体。
+	placedSupplyCells bool
 }
 
 // denseFlyBoundaryStore 职责：登记一个单物料真实库存与最多两面对置接口；使用：同物料边界份额共享箱体；边界：每面独立带不超过带宽，六个箱臂槽位全局唯一，不共享不同配送物品或方向。
@@ -52,9 +59,9 @@ func (b *builder) configureDenseFlyBlackbox() error {
 	policy.logistics = logisticsFinalization{validateConnectedRoutes: true, validateSelfSprays: true, validateEdgeConservation: true}
 	b.policy = &policy
 	b.directBoundaryUnits = b.prepareDenseFlyBoundaryUnits
-	b.directBoundaryLaneLimit = math.Min(b.logistics.BeltCapacityPerMinute, 3*inserterCapacityPerMinute(b.setting.InserterLv, 1))
+	b.directBoundaryLaneLimit = exact.Min(b.logistics.beltCapacity, exact.Mul(exact.Int(3), inserterCapacityPerMinute(b.setting.InserterLv, 1)))
 	if b.nativeCapacityReserve {
-		b.directBoundaryLaneLimit = math.Min(b.logistics.BeltCapacityPerMinute, 3*inserterCapacityPerMinute(b.setting.InserterLv, 3))
+		b.directBoundaryLaneLimit = exact.Min(b.logistics.beltCapacity, exact.Mul(exact.Int(3), inserterCapacityPerMinute(b.setting.InserterLv, 3)))
 	}
 	b.denseFlyBlackbox = &denseFlyBlackboxState{}
 	b.connectedCompactBelts, b.connectedGlobalPower, b.densePairedOutputs = true, true, true
@@ -65,6 +72,49 @@ func (b *builder) configureDenseFlyBlackbox() error {
 func (b *builder) assembleDenseFlyBlackbox(ctx context.Context, req Request, dataset *quant.Dataset, scale float64, street bool) error {
 	if err := b.configureDenseFlyBlackbox(); err != nil {
 		return err
+	}
+	options := productionPackingOptions(ctx)
+	compactFly := options.CompactFlyCells
+	dockFly := compactFly && b.canAssembleCompactFlyCells(req, street)
+	if compactFly && !dockFly {
+		// 走线精修沿用胜者的机器、箱位及分流出口。短带行架只在单排整单元候选使用。
+		options.ShortBelts = false
+		ctx = options.apply(ctx)
+	}
+	if shortProductionBelts(ctx) {
+		b.denseFlyBlackbox.shortBelts = true
+		ctx = shortLogisticsContext(ctx)
+		if req.Density == densityDense {
+			ctx = context.WithValue(ctx, denseSpatialCompactKey{}, true)
+			ctx = context.WithValue(ctx, denseShortPairedOutputsKey{}, true)
+		}
+		if !street && !compactProductionLayout(ctx) && !compactProductionPorts(ctx) {
+			b.directBoundaryAttach = func(units []denseSpatialUnit) ([]denseSpatialUnit, error) {
+				return b.dockLogisticsBoundaries(ctx, units)
+			}
+		}
+	}
+	if productionPackingOptions(ctx).LocalSupplyCells {
+		b.denseFlyBlackbox.localSupplyCells = true
+		b.denseFlyBlackbox.placedSupplyCells = req.Density == densityDense && productionPackingOptions(ctx).MatchInputs
+		if req.Density == densityDense {
+			ctx = WithNativeStationBackfill(ctx)
+		}
+		if !b.denseFlyBlackbox.placedSupplyCells {
+			b.directBoundaryAttach = func(units []denseSpatialUnit) ([]denseSpatialUnit, error) {
+				return b.buildFlySupplyCells(ctx, units)
+			}
+			b.denseUnitOrder = func(ctx context.Context, units []denseSpatialUnit) ([]denseSpatialUnit, error) {
+				return b.denseStationMaterialUnitOrder(ctx, units, true)
+			}
+		}
+	}
+	if dockFly {
+		ctx = context.WithValue(ctx, compactFlyDockKey{}, true)
+		ctx = context.WithValue(ctx, denseGroundTracksKey{}, true)
+		b.directBoundaryAttach = func(units []denseSpatialUnit) ([]denseSpatialUnit, error) {
+			return b.assembleCompactFlyCells(ctx, units)
+		}
 	}
 	b.denseStreetCandidate = street
 	b.directBoundaryExtentScale = scale
@@ -82,13 +132,44 @@ func (b *builder) assembleDenseFlyBlackbox(ctx context.Context, req Request, dat
 			b.denseMaxSpan = span
 		}
 	}
+	if field, ok := largeDistributorAssembly(ctx); ok {
+		b.configureLargeDistributorRows(field.Compact)
+	}
+	if shortProductionBelts(ctx) && req.Density == densityDense && !street {
+		b.denseMaxSpan = shortLogisticsRowSpan(req.Plan.MachineCount, b.denseMaxSpan)
+	}
+	if b.denseFlyBlackbox.localSupplyCells && !b.denseFlyBlackbox.placedSupplyCells {
+		// 大轮廓供给单元先占位，相同轮廓继续按实物连接排序。
+		b.denseSpatialOrder = 2
+	}
+	if b.denseFlyBlackbox.localSupplyCells && req.Density == densityStandard &&
+		req.SurfaceLayout != nil && req.SurfaceLayout.Mode != "planar" {
+		// 装配与阵列都使用已有的大厂球面余量，配方和拆排仍按前面确定的原规格。
+		ctx = context.WithValue(ctx, largeDistributorFieldKey{}, DistributorCandidateSpec{LargeField: true})
+	}
 	// 机器数只给有限搜索边长，输入短轨、过滤臂及真实箱体同样需要进入该空间；评分仍按最终实际包络收紧。
 	limit := math.Max(24, math.Ceil(math.Sqrt(float64(req.Plan.MachineCount)*32)*scale))
 	if err := b.prepareConnectedRows(ctx, req, dataset, limit, true); err != nil {
 		return err
 	}
-	if err := b.routeTransport(ctx); err != nil {
+	if err := b.preflightFlySingleBand(req); err != nil {
 		return err
+	}
+	if err := b.preflightFixedRoutingGeometry(ctx, req); err != nil {
+		return err
+	}
+	if b.denseFlyBlackbox.placedSupplyCells {
+		if err := b.connectPlacedFlySupplyCells(ctx); err != nil {
+			return err
+		}
+	}
+	if err := b.routeFlyBlackbox(ctx, req); err != nil {
+		return err
+	}
+	if b.denseFlyBlackbox.placedSupplyCells || compactFly {
+		if err := b.shortenPlacedFlyFeeds(ctx); err != nil {
+			return err
+		}
 	}
 	if err := b.commitDenseConnectedStreets(); err != nil {
 		return err
@@ -100,7 +181,7 @@ func (b *builder) assembleDenseFlyBlackbox(ctx context.Context, req Request, dat
 	if req.SurfaceLayout != nil && req.SurfaceLayout.Mode != "planar" {
 		return b.completeConnectedSurfacePower(ctx, req)
 	}
-	if err := b.completeBoundaryFlowMonitors(ctx, req.Mode); err != nil {
+	if err := b.completeMonitorsBeforeGlobalPower(ctx, req.Mode); err != nil {
 		return err
 	}
 	return b.completeConnectedPower(ctx)

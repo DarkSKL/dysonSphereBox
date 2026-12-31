@@ -1,8 +1,8 @@
 package installed
 
-// 文件职责：定义 V2 Thunderstore 安装主包持久化模型。
-// 使用：model/modDependence 注册入口聚合给 core 自动迁移，service/helper 通过 ModInstalledPackage 读写主包状态。
-// 边界：只描述主包表结构，不包含组件模型、文件清单模型、远端接口 DTO 或服务编排。
+// 文件职责：定义统一来源的已安装主包登记。
+// 使用：模型注册入口聚合给 core 自动迁移，安装登记及旧会话迁移读取本表。
+// 边界：进度与待处理冲突由独立任务表维护，稳定清单记录安装根，并兼容旧版恢复证据。
 
 import (
 	"time"
@@ -10,14 +10,14 @@ import (
 	"gorm.io/datatypes"
 )
 
-// ModInstalledPackage 记录 V2 Thunderstore 安装包。
-// 职责：保存统一来源安装包的元数据、安装状态、进度和原始来源数据。
-// 使用：V2 安装器写入安装记录，市场页读取安装状态，卸载流程按 PackageKey 定位主包。
+// ModInstalledPackage 记录统一来源的已安装主包。
+// 职责：保存安装包元数据、稳定登记状态和原始来源数据。
+// 使用：安装登记提交后供市场列表、版本替换与卸载按 PackageKey 查询。
 // 边界：ID 只作为本地数据库主键，跨来源身份必须使用 PackageKey。
 type ModInstalledPackage struct {
 	// ID 职责：保存本地数据库自增主键；使用：GORM 维护记录身份；边界：业务跨来源身份必须使用 PackageKey。
 	ID uint `json:"id" gorm:"primaryKey;comment:本地主键ID;column:id;"`
-	// PackageKey 职责：保存跨来源安装包唯一标识；使用：安装、卸载、冲突恢复和前端状态映射定位主包；边界：不能为空且必须稳定。
+	// PackageKey 职责：保存跨来源安装包唯一标识；使用：安装登记、卸载和前端状态映射定位主包；边界：不能为空且必须稳定。
 	PackageKey string `json:"packageKey" gorm:"uniqueIndex;size:255;not null;comment:跨来源安装包唯一标识;column:package_key;"`
 	// Source 职责：保存安装包来源；使用：查询和展示 thunderstore/manual 来源；边界：只存来源枚举文本，不验证来源可用性。
 	Source string `json:"source" gorm:"index;size:32;not null;comment:安装包来源;column:source;"`
@@ -57,21 +57,21 @@ type ModInstalledPackage struct {
 	GameVersions datatypes.JSON `json:"gameVersions" gorm:"comment:游戏版本;column:game_versions;"`
 	// Trustworthiness 职责：保存来源可信度或评分快照；使用：展示和诊断；边界：不作为安全校验依据。
 	Trustworthiness int64 `json:"trustworthiness" gorm:"comment:可信度;column:trustworthiness;"`
-	// InstallManifest 职责：保存安装会话清单和恢复证据；使用：失败清理、冲突继续和启动恢复读取；边界：成功后也可保留用于诊断。
+	// InstallManifest 职责：保存稳定登记的游戏根并兼容旧安装清单；使用：跨根复用、卸载和启动迁移；边界：新文件事务单独保存恢复证据。
 	InstallManifest datatypes.JSON `json:"installManifest" gorm:"comment:安装文件清单;column:install_manifest;"`
-	// InstallState 职责：保存安装状态机当前状态；使用：进度恢复、冲突继续和已安装过滤；边界：状态迁移合法性由安装器控制。
+	// InstallState 职责：区分稳定登记与旧版未完成状态；使用：已安装过滤及启动迁移；边界：新任务的活动状态由独立任务表保存。
 	InstallState string `json:"installState" gorm:"index;size:32;comment:安装状态;column:install_state;"`
-	// InstallStage 职责：保存当前安装阶段；使用：前端进度卡片展示和恢复；边界：只描述阶段名，不代表最终状态。
+	// InstallStage 职责：保留安装阶段文本；使用：旧进度迁移和完成记录；边界：不承载当前任务进度。
 	InstallStage string `json:"installStage" gorm:"size:64;comment:安装阶段;column:install_stage;"`
-	// InstallStatus 职责：保存当前安装状态文案；使用：前端进度卡片展示；边界：不用于程序分支判断。
+	// InstallStatus 职责：保留安装状态文案；使用：兼容旧进度与完成记录；边界：不用于程序分支判断。
 	InstallStatus string `json:"installStatus" gorm:"type:text;comment:安装状态文案;column:install_status;"`
-	// InstallProgress 职责：保存安装进度百分比；使用：前端恢复进度和状态展示；边界：由进度 helper 负责裁剪到合法范围。
+	// InstallProgress 职责：保留旧进度和完成百分比；使用：兼容迁移；边界：当前进度从独立任务表读取。
 	InstallProgress int `json:"installProgress" gorm:"comment:安装进度百分比;column:install_progress;"`
-	// ErrorMessage 职责：保存安装失败或冲突错误文案；使用：前端失败卡片展示；边界：成功安装应为空。
+	// ErrorMessage 职责：保存旧安装失败或冲突的错误文案；使用：启动兼容迁移；边界：稳定登记为空。
 	ErrorMessage string `json:"errorMessage" gorm:"type:text;comment:安装失败错误信息;column:error_message;"`
-	// CurrentSpeed 职责：保存最近下载速度字节每秒；使用：前端下载进度展示；边界：非下载阶段可为 0。
+	// CurrentSpeed 职责：保留旧记录的下载速度；使用：历史列兼容；边界：稳定登记不记录实时下载速度。
 	CurrentSpeed int64 `json:"currentSpeed" gorm:"comment:最近下载速度，单位字节每秒;column:current_speed;"`
-	// Raw 职责：保存来源原始 DTO JSON；使用：冲突继续、恢复安装和诊断回放；边界：不直接暴露给用户编辑。
+	// Raw 职责：保存来源 DTO JSON；使用：依赖兼容、旧记录迁移和诊断；边界：新冲突意图保存在任务表。
 	Raw datatypes.JSON `json:"raw" gorm:"comment:来源原始信息;column:raw;"`
 	// InstalledAt 职责：保存安装完成或记录创建时间；使用：前端排序和审计；边界：失败/冲突记录可能表示会话开始时间。
 	InstalledAt time.Time `json:"installedAt" gorm:"comment:安装时间;column:installed_at;"`
@@ -79,7 +79,7 @@ type ModInstalledPackage struct {
 	UpdatedAt time.Time `json:"updatedAt" gorm:"comment:更新时间;column:updated_at;"`
 }
 
-// TableName 指定 V2 统一安装包表名。
+// TableName 指定统一的已安装包表名。
 // 职责：覆盖 GORM 默认表名。
 // 使用：GORM AutoMigrate 和 CRUD 时自动调用。
 // 边界：只返回静态表名，不执行数据库操作。

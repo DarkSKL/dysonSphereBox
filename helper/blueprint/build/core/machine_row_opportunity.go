@@ -30,16 +30,15 @@ func CompactRowOpportunity(plan quant.Result, setting Setting) bool {
 		span = bufferedStationSpan
 	}
 	before, after := 0, 0
-	for _, p := range plan.Productions {
-		if CanRaiseLabStack(p, s) {
+	for _, raw := range plan.Productions {
+		if CanRaiseLabStack(raw, s) {
 			return true
 		}
-		idx, ok := data.RecipeByID[p.RecipeID]
-		if !ok {
+		p, r, err := validatedProductionRecipe(data, raw)
+		if err != nil {
 			return false
 		}
-		r, speed := data.Recipes[idx], data.ByID[p.MachineID].Speed
-		ordinary, err := lineCounts(p, r, s, speed)
+		ordinary, err := lineCounts(p, r, s)
 		if err != nil {
 			return false
 		}
@@ -51,7 +50,7 @@ func CompactRowOpportunity(plan quant.Result, setting Setting) bool {
 		if err != nil {
 			return false
 		}
-		joint, err := lineCountsWithStrategy(p, r, s, speed, false, columns)
+		joint, err := compactLineCounts(p, r, s, columns)
 		if err != nil {
 			return false
 		}
@@ -64,12 +63,12 @@ func CompactRowOpportunity(plan quant.Result, setting Setting) bool {
 
 // CompactModuleSize 使用与紧凑模板一致的行宽、分拣器、带速和层数推算占用。
 // 使用：为同一配方的相邻块选取边界。边界：返回预估行数与地面机位，实际落位和机臂负荷仍需按实体核验。
-func CompactModuleSize(d *quant.Dataset, p quant.Production, setting Setting) (lines, ground int, ok bool) {
-	if d == nil || p.Capacity == nil || p.MachineCount <= 0 || p.IncreaseLv < 0 || p.IncreaseLv > 3 {
+func CompactModuleSize(d *quant.Dataset, raw quant.Production, setting Setting) (lines, ground int, ok bool) {
+	if d == nil || raw.Capacity == nil || raw.MachineCount <= 0 || raw.IncreaseLv < 0 || raw.IncreaseLv > 3 {
 		return 0, 0, false
 	}
-	idx, found := d.RecipeByID[p.RecipeID]
-	if !found || idx < 0 || idx >= len(d.Recipes) {
+	p, recipe, err := validatedProductionRecipe(d, raw)
+	if err != nil {
 		return 0, 0, false
 	}
 	s, err := normalizeSetting(setting)
@@ -84,8 +83,7 @@ func CompactModuleSize(d *quant.Dataset, p quant.Production, setting Setting) (l
 	if err != nil {
 		return 0, 0, false
 	}
-	recipe := d.Recipes[idx]
-	rows, err := lineCountsWithStrategy(p, recipe, s, d.ByID[p.MachineID].Speed, false, columns)
+	rows, err := compactLineCounts(p, recipe, s, columns)
 	if err != nil || len(rows) == 0 {
 		return 0, 0, false
 	}

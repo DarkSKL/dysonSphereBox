@@ -4,10 +4,11 @@ package build
 // 使用：纯核心单规则入口及外部独立工具登记；边界：不依赖工作流、YAML或反射，未知或遗漏规则不能获得最终批准。
 
 import (
-	"DysonSphereBox/helper/blueprint"
 	"context"
 	"fmt"
 	"unsafe"
+
+	"DysonSphereBox/helper/blueprint"
 )
 
 // RuleKind 职责：标识一个真实规则或度量职责；使用：独立工具登记；边界：不作为可关闭硬约束的策略参数。
@@ -291,7 +292,11 @@ func (proof RuleProof) Logistics() *LogisticsSummary {
 		return nil
 	}
 	c := newFinalizationCloner()
-	return copyFinalizationPointer(c, proof.data.logistics.summary, c.buildLogisticsSummary)
+	summary := copyFinalizationPointer(c, proof.data.logistics.summary, c.buildLogisticsSummary)
+	if err := transferLogistics(summary, false); err != nil {
+		return nil
+	}
+	return summary
 }
 
 // Metrics 职责：按值返回已存在指标；使用：独立度量证明；边界：没有度量输出时返回零，不冒充可编码批准。
@@ -364,7 +369,7 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 		}
 	}()
 	reportProgress(ctx, "validation", ruleProgressMessage(kind), 0, 0)
-	if err = checkFinalGeometry(ctx, g); err != nil {
+	if err = checkGeometryInputs(ctx, g); err != nil {
 		return RuleProof{}, err
 	}
 	if !validRuleKind(kind) {
@@ -373,11 +378,21 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 	if g.data.proofIdentity == nil {
 		return RuleProof{}, ruleProofError("几何定稿缺少独立证明身份")
 	}
+	required := RuleDependencies(kind)
+	// 每次从根规则启动一轮验证都要核对正式摘要。同轮后续规则须有同一快照的有效前置证明，
+	// 不能把上次启动的成功结论缓存到下一轮。批准和编码仍分别重新核对完整内容。
+	if len(required) == 0 {
+		if err := g.checkFingerprint(); err != nil {
+			return RuleProof{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return RuleProof{}, err
+	}
 	profile, err := verifiedRuleProfile()
 	if err != nil {
 		return RuleProof{}, &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 	}
-	required := RuleDependencies(kind)
 	if len(required) != len(deps) {
 		return RuleProof{}, ruleProofError("规则前置证明数量不匹配")
 	}
@@ -407,7 +422,7 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 	if err := env.checkUnchanged(); err != nil {
 		return RuleProof{}, err
 	}
-	// 输入已在入口核对，规则只操作独占复制视图且上面已核对该视图内容；无需第三次序列化同一冻结输入。
+	// 规则输入已核对正式摘要，独占文档及需求也已核对未被规则修改。
 	if err := ctx.Err(); err != nil {
 		return RuleProof{}, err
 	}

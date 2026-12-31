@@ -8,6 +8,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseConnectedStreetFeedback 职责：关联回料臂、出货取点与待接喷涂入口；使用：辅助路径完成后建立最终回路证据；边界：prefix包含真实过滤臂落料带及路由起点。
@@ -23,15 +24,15 @@ func (b *builder) prepareDenseConnectedStreetFeedback(assembly *denseStreetAssem
 	result := []*denseConnectedStreetFeedback{}
 	for group, row := range rows {
 		item := productionSprayItem(row.info)
-		if item == 0 || productionItemRate(row.info.Inputs, item) > 0 || len(row.recipe.Results) != 1 || row.recipe.Results[0] != item {
+		if item == 0 || exact.IsPositive(row.info.netInputs[item]) || len(row.recipe.Results) != 1 || row.recipe.Results[0] != item {
 			continue
 		}
 		capacity := row.info.Capacity
-		if capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || !finitePositive(capacity.OutputPerMinute) {
+		if capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || !exact.IsPositive(row.info.facts.FullOutputPerMinute) {
 			return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "街道自产剂回流缺少可信毛流"}
 		}
-		rate := productionItemRate(capacity.GrossInputs, item) * row.info.OutputCount / capacity.OutputPerMinute * float64(row.count) / float64(row.info.MachineCount)
-		if !finitePositive(rate) || rate > b.logistics.BeltCapacityPerMinute+1e-6 {
+		rate := row.info.facts.RowExpectedSprayInput(row.count)
+		if !exact.IsPositive(rate) || exact.Cmp(rate, b.logistics.beltCapacity) > 0 {
 			return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "街道自产剂回流毛流无效或超过单带容量"}
 		}
 		var supply *placed
@@ -64,7 +65,7 @@ func (b *builder) prepareDenseConnectedStreetFeedback(assembly *denseStreetAssem
 			if err != nil {
 				return nil, err
 			}
-			assembly.links = append(assembly.links, &denseStreetAccessoryLink{group: group, item: item, purpose: "material", start: core[0], end: module.join, requiredRate: outputRates[0] * float64(row.count), accessory: module})
+			assembly.links = append(assembly.links, &denseStreetAccessoryLink{group: group, item: item, purpose: "material", start: core[0], end: module.join, requiredRate: exact.Mul(outputRates[0], exact.Int(int64(row.count))), accessory: module})
 			for i, port := range assembly.ports {
 				if port.group == group && !port.input && port.item == item {
 					assembly.ports[i].head, assembly.ports[i].inner = module.head, module.inner
@@ -97,7 +98,7 @@ func (b *builder) prepareDenseConnectedStreetFeedback(assembly *denseStreetAssem
 		if err != nil {
 			return nil, err
 		}
-		if actual+1e-6 < rate {
+		if exact.Cmp(actual, rate) < 0 {
 			return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "街道自产剂真实回料臂不足所需毛流"}
 		}
 		module.entities = append(module.entities, local.all...)
@@ -113,7 +114,7 @@ func (b *builder) prepareDenseConnectedStreetFeedback(assembly *denseStreetAssem
 // validateDenseConnectedSelfBranch 职责：拒绝仅凭密铺标志免去自产剂分流；使用：独立出货证明；边界：这里只核对真实支路，毛流叠加仍由validateConnectedSelfSprays执行。
 func validateDenseConnectedSelfBranch(row *transportRow, item int) error {
 	r := row.selfSpray
-	if r == nil || r.row != row || r.item != item || !finitePositive(r.rate) || r.source == nil || r.arm == nil || len(r.path) < 2 || r.arm.input != r.source || r.arm.output != r.path[0] || int(r.arm.record.FilterID) != item || r.path[len(r.path)-1] != row.line.coaterInput {
+	if r == nil || r.row != row || r.item != item || !exact.IsPositive(r.rate) || r.source == nil || r.arm == nil || len(r.path) < 2 || r.arm.input != r.source || r.arm.output != r.path[0] || int(r.arm.record.FilterID) != item || r.path[len(r.path)-1] != row.line.coaterInput {
 		return fmt.Errorf("自产剂必须有真实过滤臂和完整回料分支")
 	}
 	for i := 1; i < len(r.path); i++ {
@@ -125,7 +126,7 @@ func validateDenseConnectedSelfBranch(row *transportRow, item int) error {
 	if err != nil {
 		return err
 	}
-	if actual+1e-6 < r.rate {
+	if exact.Cmp(actual, r.rate) < 0 {
 		return fmt.Errorf("自产剂回料臂真实能力不足")
 	}
 	return nil

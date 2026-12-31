@@ -1,6 +1,6 @@
 package quant
 
-// 文件职责：校验量化输入并形成产线桥梁；使用：factory Solve 和对拍；边界：只计算，不写数据或代替游戏验收。
+// 文件职责：校验量化输入、编排全链路精确求解并生成产线桥梁、守恒流图、联产收支、统计与冷启动告警；使用：factory Solve 和对拍；边界：零中间浮点运算，最多 5 秒，失败不返回部分结果。
 
 import (
 	"context"
@@ -8,15 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"math"
 	"math/big"
-	"slices"
-	"time"
+	"sort"
 )
-
-// materialSolveTimeout 职责：限定量化耗时；使用：正式求解与候选预览；边界：调用方可提供更短的截止时间。
-const materialSolveTimeout = 5 * time.Second
 
 // MachineKind 职责：按原型返回参考机器类型和等级；使用：量化到生成桥梁；边界：不支持的设施返回 -1，不伪造可生成产线。
 func MachineKind(id int) (int, int) {
@@ -31,191 +25,184 @@ func MachineKind(id int) (int, int) {
 	return -1, 0
 }
 
-// WithUnlockedRecipes 职责：限定实际制造可用的配方；使用：读取存档科技后传入查询函数；边界：返回独立请求，nil 保留普通量化行为。
-func (req Request) WithUnlockedRecipes(unlocked func(int) bool) Request {
-	req.recipeUnlocked = unlocked
-	return req
-}
-
-// WithByproductProducts 职责：开启按列表顺序消耗原订单余料的可选工序；使用：提交产业请求时设置候选产品；边界：空列表关闭，不改变原订单净交付。
-func (req Request) WithByproductProducts(productIDs []int, onlySurplusInputs bool) Request {
-	req.byproductProducts = slices.Clone(productIDs)
-	req.onlySurplusInputs = onlySurplusInputs
-	return req
-}
-
-// WithByproductOutputLimits 职责：按实际施工条件限制可选产量；使用：产业规划重试；边界：保留候选顺序与补料设置，零表示本次不加工该产品。
-func (req Request) WithByproductOutputLimits(limits map[int]float64) Request {
-	req.byproductOutputLimits = maps.Clone(limits)
-	return req
-}
-
-// limitByproductQuantity 职责：在物料上限内进一步约束可选交付；使用：按固定产量回求辅料前；边界：不直接修改配方执行量或库存。
-func (req Request) limitByproductQuantity(itemID int, maximum *big.Rat) *big.Rat {
-	if rate, ok := req.byproductOutputLimits[itemID]; ok && !math.IsNaN(rate) && !math.IsInf(rate, 0) {
-		if cap := materialNumber(max(0, rate)); cap.Cmp(maximum) < 0 {
-			return cap
-		}
+// Solve 职责：执行有界金融级精确量化；使用：工作区目标、定量原输入、锁定产线及扩展请求；边界：最多 5 秒，失败不返回部分结果。
+// 逻辑流：1. 加载原版数据集并校验混合驱动入参 => 2. 执行配方级全有理数 LP 求解 => 3. 经统一 recipeFact 构造产线与满负荷能力 => 4. 合并最终交付、外供与持续剩余 => 5. 生成精确流图、联产账、统计与冷启动告警。
+func Solve(parent context.Context, req Request) (Result, error) {
+	out := Result{
+		Targets:              []Target{},
+		DerivedTargetItemIDs: []int{},
+		DerivedTargets:       []DerivedTarget{},
+		Productions:          []Production{},
+		RawInputs:            []ItemRate{},
+		ExternalInputItemIDs: []int{},
+		Leftovers:            []ItemRate{},
+		Byproducts:           []ByproductBalance{},
+		KeyItems:             []int{},
+		Warnings:             []string{},
+		Amounts:              map[string]float64{},
 	}
-	return maximum
-}
-
-// unlockedChoices 职责：替换尚未解锁的默认制造配方；使用：存档模式构图前；边界：保留玩家显式选择，实际执行时再报告锁定配方，外供及未使用的配方不阻塞规划。
-func (req Request) unlockedChoices(d *Dataset) map[string]int {
-	choices := maps.Clone(req.Scheme.ItemRecipeChoices)
-	for name, indices := range d.Choices {
-		if choices[name] != 0 || req.Settings.MineralizeList[name] || slices.Contains(req.Settings.DirectResourceItemIDs, d.ByName[name].ID) || req.recipeUnlocked(d.Recipes[indices[0]].ID) {
-			continue
-		}
-		alternative := slices.IndexFunc(indices, func(i int) bool { return req.recipeUnlocked(d.Recipes[i].ID) })
-		if alternative >= 0 {
-			if choices == nil {
-				choices = make(map[string]int)
-			}
-			choices[name] = alternative + 1
-		}
-	}
-	return choices
-}
-
-// prepareMaterialGraph 职责：校验主目标并解析所用配方；使用：量化与余料预览的共同入口；边界：只回填本次请求副本的自动解锁选项。
-func prepareMaterialGraph(req *Request) (*graph, *rates, error) {
-	if len(req.Targets) == 0 || len(req.Targets) > 100 {
-		return nil, nil, qerror("Q_E_BAD_REQUEST", "请设置 1 到 100 个正产量目标")
-	}
+	ctx, cancel := context.WithTimeout(parent, materialSolveTimeout)
+	defer cancel()
 	d, err := LoadDataset(req.Dataset)
 	if err != nil {
-		return nil, nil, err
-	}
-	needs := newRates()
-	for _, target := range req.Targets {
-		if target.RatePerMinute <= 0 || target.RatePerMinute > 1e9 || math.IsNaN(target.RatePerMinute) || math.IsInf(target.RatePerMinute, 0) {
-			return nil, nil, qerror("Q_E_BAD_REQUEST", "目标每分钟产量必须为有限正数，且不超过 10 亿")
-		}
-		item, ok := d.ByID[target.ItemID]
-		if !ok {
-			return nil, nil, qerror("Q_E_NO_RECIPE", fmt.Sprintf("物品 %d 不在数据集中", target.ItemID))
-		}
-		if len(d.Choices[item.Name]) == 0 && !d.ExternalOnly[item.Name] && !req.Settings.MineralizeList[item.Name] {
-			return nil, nil, qerror("Q_E_NO_RECIPE", fmt.Sprintf("物品 %d %s 没有配方", item.ID, item.Name))
-		}
-		needs.add(item.Name, target.RatePerMinute)
+		return out, err
 	}
 	if req.recipeUnlocked != nil {
 		req.Scheme.ItemRecipeChoices = req.unlockedChoices(d)
 	}
-	g, err := makeGraph(d, req.Scheme, req.Settings)
-	return g, needs, err
-}
-
-// Solve 职责：执行有界量化；使用：工作区目标请求；边界：最多 5 秒，失败不返回部分结果。
-// 逻辑流：1. 校验目标和版本 => 2. 建立所选配方依赖 => 3. 联立净物料并核算余料加工 => 4. 取整与能力 => 5. 守恒流图、联产收支及稳定指纹。
-func Solve(parent context.Context, req Request) (Result, error) {
-	out := Result{Productions: []Production{}, RawInputs: []ItemRate{}, ExternalInputItemIDs: []int{}, Leftovers: []ItemRate{}, KeyItems: []int{}, Warnings: []string{}}
-	ctx, cancel := context.WithTimeout(parent, materialSolveTimeout)
-	defer cancel()
-	g, needs, err := prepareMaterialGraph(&req)
+	solved, err := solveMaterialsExact(ctx, d, req)
 	if err != nil {
 		return out, err
 	}
 	if ctx.Err() != nil {
 		return out, qerror("Q_E_TIMEOUT", "量化超过 5 秒")
 	}
-	materials, err := g.calculateMaterials(ctx, needs)
-	if err != nil {
-		return out, err
+
+	if len(req.byproductProducts) > 0 && len(solved.leftovers) > 0 {
+		out.ByproductTargets = solved.useByproductProducts(ctx, d, req)
+		if len(out.ByproductTargets) > 0 {
+			solved.canonicalRequestPayload = struct {
+				Order            any
+				ByproductTargets []Target
+			}{solved.canonicalRequestPayload, out.ByproductTargets}
+		}
 	}
-	cost := materials.cost
-	if len(req.byproductProducts) != 0 && len(materials.leftovers) != 0 {
-		var extraCost float64
-		out.ByproductTargets, extraCost = g.useByproductProducts(ctx, req, materials.executions, materials.leftovers)
-		cost += extraCost
-	}
-	out.Targets = append(slices.Clone(req.Targets), out.ByproductTargets...)
-	d := g.dataset
 	out.Dataset = d.Info.Key
 	out.DataVersion = d.Info.DataVersion
 	out.GameVersion = d.Info.GameVersion
-	out.LPCost = cost
-	out.Amounts = make(map[string]float64, len(materials.executions))
-	req.Dataset = d.Info.Key
-	req.Settings = g.settings
-	canonical, err := json.Marshal(struct {
-		Request          Request
-		Version          string
-		ByproductTargets []Target `json:"byproductTargets,omitempty"`
-	}{req, d.Info.DataVersion, out.ByproductTargets})
+	out.LPCost = ratFloat64(solved.lpCost)
+	out.LPCostExact = exactFromRat(solved.lpCost)
+
+	canonicalBytes, err := json.Marshal(solved.canonicalRequestPayload)
 	if err != nil {
 		return out, qerror("Q_E_BAD_REQUEST", "配置包含非有限值")
 	}
-	sum := sha256.Sum256(canonical)
+	sum := sha256.Sum256(canonicalBytes)
 	out.PlanID = hex.EncodeToString(sum[:16])
-	for _, name := range g.keys {
-		out.KeyItems = append(out.KeyItems, d.ByName[name].ID)
-	}
+	out.DeliverItemIDs = solved.deliverItemIDs
+
+	// 1. 组装制造产线并累计精确功耗与兼容 Amounts。
+	totalPower := ratZero()
+	itemTotals := map[int]*big.Rat{}
+	activeRunFacts := make([]*recipeFact, 0, len(solved.recipeOrder))
 	selfWarning := false
-	for _, name := range g.order {
-		execution := materials.executions[name]
-		if execution == nil || execution.Sign() <= 0 {
-			continue
-		}
-		amount, _ := execution.Float64()
-		out.Amounts[name] = amount
-		if amount <= 1e-8 {
-			continue
-		}
-		n := g.nodes[name]
-		if *g.settings.ProliferateItself && !n.raw && n.scheme.ProductionMode > 0 && n.scheme.IncreasePoints > 0 && !selfWarning {
+	for _, rIdx := range solved.recipeOrder {
+		fact := solved.facts[rIdx]
+		runs := solved.runs[rIdx]
+		if *solved.settings.ProliferateItself && fact.scheme.ProductionMode > 0 && fact.scheme.IncreasePoints > 0 && !selfWarning {
 			out.Warnings = append(out.Warnings, "当前蓝图未生成增产剂自喷设施；已忽略自喷节省假设，内产与外供增产剂均按未自喷消耗计算，不要求预喷增产剂")
 			selfWarning = true
 		}
-		if n.invalid != "" {
-			return Result{}, qerror("Q_E_NO_RECIPE", n.invalid)
-		}
-		typ, lv := MachineKind(n.factory.ID)
-		if n.raw || typ < 0 {
-			out.RawInputs = append(out.RawInputs, ItemRate{ItemID: d.ByName[name].ID, Name: name, RatePerMinute: amount})
-			if n.raw && !n.directResource && !n.unsupportedFactory && (!d.ExternalOnly[name] || g.settings.MineralizeList[name]) {
-				out.ExternalInputItemIDs = append(out.ExternalInputItemIDs, d.ByName[name].ID)
-			}
-			if n.unsupportedFactory {
-				out.UnsupportedInputs = append(out.UnsupportedInputs, out.RawInputs[len(out.RawInputs)-1])
-				out.Warnings = append(out.Warnings, fmt.Sprintf("%s 的设施 %s 不在六类可生成制造设备中，需外部供应；其功耗未计入制造功耗", name, n.factory.Name))
-			}
-			continue
-		}
-		exact, count, err := g.requiredProductionCount(req, name, amount)
-		if err != nil {
-			return Result{}, err
-		}
-		r := d.Recipes[n.recipe]
-		level := 0
-		if n.scheme.IncreasePoints > 0 {
-			level = 1
-			if n.scheme.IncreasePoints >= 2 {
-				level = 2
-			}
-			if n.scheme.IncreasePoints >= 4 {
-				level = 3
+		mainID := solved.recipeMainItem[rIdx]
+		if mainID == 0 {
+			for _, rid := range fact.recipe.Results {
+				if v := fact.net[rid]; v != nil && v.Sign() > 0 {
+					mainID = rid
+					break
+				}
 			}
 		}
-		p := Production{RecipeID: r.ID, MachineCount: count, ExactMachineCount: exact, RoundingMargin: float64(count) - exact, MachineType: typ, MachineLv: lv, BeltLv: 1, MachineID: n.factory.ID, OutputCount: amount, MainItemID: d.ByName[name].ID, ProductionMode: blueprintMode(n.scheme.ProductionMode), ProliferatorMode: n.scheme.ProductionMode, IncreaseLv: level, IncreasePoints: n.scheme.IncreasePoints}
-		power := 1.
-		if n.scheme.ProductionMode > 0 {
-			_, _, power = effects(n.scheme.IncreasePoints)
-		}
-		p.PowerMW = exact * n.factory.WorkEnergyPerTick * .00006 * power
-		p.Inputs, p.Outputs = flows(d, n, amount)
-		p.Capacity, err = productionCapacity(d, n, p)
-		if err != nil {
-			return Result{}, err
+		p, powerExact, pErr := fact.buildProduction(d, mainID, runs)
+		if pErr != nil {
+			return Result{}, pErr
 		}
 		out.Productions = append(out.Productions, p)
-		out.MachineCount += count
-		out.PowerMW += p.PowerMW
+		out.MachineCount += p.MachineCount
+		totalPower = ratAdd(totalPower, powerExact)
+		activeRunFacts = append(activeRunFacts, fact)
+		// Amounts 兼容口径：累加各主产物净产出（同物品多配方时合并为该物品总净产出）。
+		if v := fact.net[mainID]; v != nil && v.Sign() > 0 {
+			itemTotals[mainID] = ratAdd(itemTotals[mainID], ratMul(v, runs))
+		}
 	}
+	out.PowerMW = ratFloat64(totalPower)
+	out.PowerMWExact = exactFromRat(totalPower)
+	out.KeyItems = detectCycleKeyItems(d, activeRunFacts)
+
+	// 2. 组装实际外供与去重的显式外供标识。
+	externalSet := map[int]bool{}
+	for _, id := range solved.itemOrder {
+		rate := solved.rawInputs[id]
+		if rate == nil || rate.Sign() <= 0 {
+			continue
+		}
+		name := d.ByID[id].Name
+		out.RawInputs = append(out.RawInputs, itemRateFromRat(d, id, rate))
+		itemTotals[id] = ratAdd(itemTotals[id], rate)
+		if !solved.drivers.directResources[id] && solved.unsupportedFactory[id] == "" && (!d.ExternalOnly[name] || solved.settings.MineralizeList[name]) {
+			if !externalSet[id] {
+				externalSet[id] = true
+				out.ExternalInputItemIDs = append(out.ExternalInputItemIDs, id)
+			}
+		}
+		if facName := solved.unsupportedFactory[id]; facName != "" {
+			out.UnsupportedInputs = append(out.UnsupportedInputs, out.RawInputs[len(out.RawInputs)-1])
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s 的设施 %s 不在六类可生成制造设备中，需外部供应；其功耗未计入制造功耗", name, facName))
+		}
+	}
+	sort.Ints(out.ExternalInputItemIDs)
+	for _, id := range solved.itemOrder {
+		if total := itemTotals[id]; total != nil && total.Sign() > 0 {
+			out.Amounts[d.ByID[id].Name] = ratFloat64(total)
+		}
+	}
+
+	// 3. 组装最终合并 Targets 与 DerivedTargets（顺序稳定：原显式目标顺序在前，纯派生交付按物品 ID 升序在后）。
+	seenTarget := map[int]bool{}
+	targetOrder := make([]int, 0, len(solved.explicitTargetOrder)+len(solved.derivedDeliveries))
+	for _, id := range solved.explicitTargetOrder {
+		if !seenTarget[id] {
+			seenTarget[id] = true
+			targetOrder = append(targetOrder, id)
+		}
+	}
+	derivedIDs := make([]int, 0, len(solved.derivedDeliveries))
+	for id, rate := range solved.derivedDeliveries {
+		if rate != nil && rate.Sign() > 0 {
+			derivedIDs = append(derivedIDs, id)
+		}
+	}
+	sort.Ints(derivedIDs)
+	for _, id := range derivedIDs {
+		rate := solved.derivedDeliveries[id]
+		out.DerivedTargetItemIDs = append(out.DerivedTargetItemIDs, id)
+		out.DerivedTargets = append(out.DerivedTargets, DerivedTarget{
+			ItemID:        id,
+			Name:          d.ByID[id].Name,
+			RatePerMinute: ratFloat64(rate),
+			Exact:         exactFromRat(rate),
+		})
+		if !seenTarget[id] {
+			seenTarget[id] = true
+			targetOrder = append(targetOrder, id)
+		}
+	}
+	for _, id := range targetOrder {
+		total := ratAdd(solved.explicitDemands[id], solved.derivedDeliveries[id])
+		if total.Sign() <= 0 {
+			continue
+		}
+		exact := exactFromRat(total)
+		out.Targets = append(out.Targets, Target{
+			ItemID:        id,
+			RatePerMinute: ratFloat64(total),
+			RateExact:     total.RatString(),
+			Exact:         exact,
+		})
+	}
+
+	// 余料加工是独立增量，即使与原订单同物品，也必须单列供施工拆分与交付验收。
+	out.Targets = append(out.Targets, out.ByproductTargets...)
+
+	// 4. 组装持续剩余副产物（保留所有精确正余量，不按 1e-8 截断）。
+	for _, id := range solved.itemOrder {
+		if rate := solved.leftovers[id]; rate != nil && rate.Sign() > 0 {
+			out.Leftovers = append(out.Leftovers, itemRateFromRat(d, id, rate))
+		}
+	}
+
+	// 5. 先归属目标，再构建精确规范流图、联产平衡、统计报告与告警。
 	attributeTargets(&out)
-	out.Leftovers = g.materialLeftovers(materials.leftovers)
 	if ctx.Err() != nil {
 		return Result{}, qerror("Q_E_TIMEOUT", "量化超过 5 秒")
 	}
@@ -229,26 +216,30 @@ func Solve(parent context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, qerror("Q_E_STATISTICS", err.Error())
 	}
+	out.Warnings = append(out.Warnings, coldStartWarnings(d, activeRunFacts, out.RawInputs)...)
 	for _, balance := range out.Byproducts {
-		if balance.SurplusPerMinute > 1e-8 {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("%s 持续过剩 %.6g/min：已优先分配内部需求，剩余需从副产物出口持续外运或消耗；出口或缓存装满会阻塞同配方的其他产物", balance.Name, balance.SurplusPerMinute))
+		hasSurplus := balance.SurplusPerMinute > 0
+		if balance.SurplusExact != nil {
+			if r, rErr := ratFromExact(balance.SurplusExact); rErr == nil {
+				hasSurplus = r.Sign() > 0
+			}
+		}
+		if hasSurplus {
+			surplusText := fmt.Sprintf("%.6g", balance.SurplusPerMinute)
+			if balance.SurplusExact != nil {
+				if balance.SurplusExact.Decimal != "" && balance.SurplusExact.Decimal != "0" {
+					surplusText = balance.SurplusExact.Decimal
+				} else if balance.SurplusExact.Numerator != "" && balance.SurplusExact.Denominator != "" {
+					surplusText = balance.SurplusExact.Numerator + "/" + balance.SurplusExact.Denominator
+				}
+			}
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s 持续过剩 %s/min：已优先分配内部需求，剩余需从副产物出口持续外运或消耗；出口或缓存装满会阻塞同配方的其他产物", balance.Name, surplusText))
 		}
 	}
+	if err := validateResultDTO(out); err != nil {
+		return Result{}, err
+	}
 	return out, nil
-}
-
-// requiredProductionCount 职责：校验实际制造使用的科技和能力，再核定机器数；使用：量化与预览主订单；边界：外供和不支持的设施由调用方先排除。
-func (g *graph) requiredProductionCount(req Request, name string, amount float64) (float64, int, error) {
-	n := g.nodes[name]
-	r := g.dataset.Recipes[n.recipe]
-	if req.recipeUnlocked != nil && !req.recipeUnlocked(r.ID) {
-		return 0, 0, qerror("Q_E_RECIPE_LOCKED", fmt.Sprintf("当前存档尚未解锁「%s」配方", r.Name))
-	}
-	singleOutput := machineOutputPerMinute(n)
-	if singleOutput <= 0 || math.IsNaN(singleOutput) || math.IsInf(singleOutput, 0) {
-		return 0, 0, qerror("Q_E_BAD_REQUEST", "设备配置满负荷速率超出计算范围: "+name)
-	}
-	return requiredMachineCount(amount, singleOutput)
 }
 
 // attributeTargets 职责：沿物料流反向追溯每个目标依赖的产线；使用：Solve 末尾；边界：只读产线 Inputs/Outputs，循环由 visited 截断。
@@ -281,26 +272,6 @@ func attributeTargets(out *Result) {
 			}
 		}
 	}
-}
-
-// flows 职责：把单次执行物料换算为每分钟净流量；使用：节点图边；边界：同一物品出入相抵，主产物净值与 amount 一致。
-func flows(d *Dataset, n *node, amount float64) ([]ItemRate, []ItemRate) {
-	inputs, outputs := []ItemRate{}, []ItemRate{}
-	if n.runNet <= 0 {
-		return inputs, outputs
-	}
-	runs := amount / n.runNet
-	for _, name := range n.runInputs.keys() {
-		if v := (n.runInputs.values[name] - n.runOutputs.values[name]) * runs; v > 1e-9 {
-			inputs = append(inputs, ItemRate{ItemID: d.ByName[name].ID, Name: name, RatePerMinute: v})
-		}
-	}
-	for _, name := range n.runOutputs.keys() {
-		if v := (n.runOutputs.values[name] - n.runInputs.values[name]) * runs; v > 1e-9 {
-			outputs = append(outputs, ItemRate{ItemID: d.ByName[name].ID, Name: name, RatePerMinute: v})
-		}
-	}
-	return inputs, outputs
 }
 
 // blueprintMode 职责：转换人工喷涂为游戏参数枚举；使用：量化桥梁；边界：无喷涂为 -1，额外产出为 0，加速为 1。

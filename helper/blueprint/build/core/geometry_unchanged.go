@@ -9,13 +9,21 @@ import (
 
 // advanceUnchangedGeometry 职责：只推进不可变快照的阶段标识；使用：调用者已核实本步骤没有可处理对象；边界：错误阶段、零值和取消拒绝。
 func advanceUnchangedGeometry(ctx context.Context, draft GeometryDraft, from, to geometryPhase) (GeometryDraft, error) {
-	if err := ctx.Err(); err != nil {
+	if err := draft.checkPhase(ctx, from); err != nil {
 		return GeometryDraft{}, err
-	}
-	if draft.data == nil || draft.data.assembly.data == nil || draft.data.phase != from {
-		return GeometryDraft{}, fmt.Errorf("几何步骤缺少正确前置阶段：需要%d", from)
 	}
 	next := *draft.data
 	next.phase = to
 	return GeometryDraft{&next}, nil
+}
+
+// checkPhase 职责：核验读写步骤的前置阶段和取消状态；使用：共享冻结值和恢复私有工作图共用相同入口。
+func (draft GeometryDraft) checkPhase(ctx context.Context, from geometryPhase) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if draft.data == nil || draft.data.assembly.data == nil || draft.data.phase != from {
+		return fmt.Errorf("几何步骤缺少正确前置阶段：需要%d", from)
+	}
+	return nil
 }

@@ -1,229 +1,445 @@
 <script setup lang="ts">
-import {Copy, ExternalLink} from '@lucide/vue'
-import {useMessage} from 'naive-ui'
-import {onMounted} from 'vue'
-import {BrowserOpenURL, ClipboardSetText} from '../../../wailsjs/runtime/runtime'
+import {Minus, Plus, RefreshCw} from '@lucide/vue'
+import {computed, onMounted, ref} from 'vue'
+import {BrowserOpenURL} from '../../../wailsjs/runtime/runtime'
+import AboutDeveloperDock from '../../components/system/about/developer-dock.vue'
+import AboutOrbitalTimeline from '../../components/system/about/orbital-timeline.vue'
+import {useAboutChronicle} from '../../composables/system/useAboutChronicle'
 import {useAppVersion} from '../../composables/useAppVersion'
+import {usePageAnimations} from '../../composables/usePageAnimations'
+import {useThemeMode} from '../../composables/useThemeMode'
 
-definePage({ meta: { layout: 'main', title: '关于我们' } })
+definePage({ meta: { layout: 'main', title: '星纪', fullBleed: true } })
 
-interface AboutLink {
-  readonly label: string
-  readonly url: string
+// =============== 版本、双层星纪同步与偏好状态 ===============
+// 说明：先展示打包期主分支快照或本地缓存，再在后台同步远端提交与贡献者档案。
+const { appVersion, loadAppVersion } = useAppVersion()
+const { pageAnimationsEnabled, loadPageAnimations } = usePageAnimations()
+const { isDarkMode } = useThemeMode()
+const {
+  chronicle,
+  sourceLabel,
+  latestShortSha,
+  syncedAtText,
+  lastSyncNote,
+  isSyncing,
+  initChronicle,
+  refreshChronicle,
+} = useAboutChronicle()
+
+const syncTooltipText = computed(() => {
+  if (isSyncing.value) return '正在同步远端主分支记录…'
+  const parts = [sourceLabel.value]
+  if (latestShortSha.value) parts.push(latestShortSha.value)
+  if (syncedAtText.value) parts.push(syncedAtText.value)
+  const summary = parts.join(' · ')
+  return lastSyncNote.value ? `${summary}（${lastSyncNote.value}，点击重试）` : `${summary} · 点击同步最新记录`
+})
+
+const handleForceSync = (): void => {
+  void refreshChronicle(true)
 }
-
-interface AboutContact {
-  readonly label: string
-  readonly value: string
-}
-
-interface AboutCredit {
-  readonly role: string
-  readonly names: string
-  readonly url?: string
-}
-
-const PROJECT_URL = 'https://gitee.com/Dark-Skl/dyson-sphere-box'
-
-const projectLinks: readonly AboutLink[] = [
-  {label: '项目主页', url: PROJECT_URL},
-  {label: 'Gitee Issues', url: `${PROJECT_URL}/issues`},
-]
-
-const contacts: readonly AboutContact[] = [
-  {label: '微信号', value: 'DarkSKL'},
-  {label: 'QQ 群', value: '779182569'},
-]
-
-const credits: readonly AboutCredit[] = [
-  {role: '模组社区', names: 'Thunderstore', url: 'https://thunderstore.io/c/dyson-sphere-program/'},
-  {role: '联机框架', names: 'Nebula Multiplayer 团队', url: 'https://github.com/NebulaModTeam/nebula'},
-  {role: '模组框架', names: 'BepInEx 项目', url: 'https://github.com/BepInEx/BepInEx'},
-  {role: '模组作者', names: 'AssemblerUI、BottleneckUI、DSPCalculator、FactoryLocator、CAAP_N'},
-  {role: '蓝图生成器', names: 'B站 UP：神不在的黄昏'},
-  {role: '蓝图预览器', names: '志同道合'},
-]
-
-const message = useMessage()
-const {appVersion, loadAppVersion} = useAppVersion()
 
 onMounted(() => {
   void loadAppVersion()
+  void loadPageAnimations()
+  void initChronicle()
 })
 
-// =============== 外链与复制 ===============
-// 说明：外链交给系统浏览器打开；联系方式复制到剪贴板，便于粘贴到微信/QQ 搜索。
-// 边界：复制失败只提示，不影响页面其它内容。
-const openUrl = (url: string): void => {
-  BrowserOpenURL(url)
+// =============== 开发者轨道与缩放协同状态 ===============
+const visibleDevelopers = computed(() => chronicle.value.developers)
+
+const developerNodeCounts = computed<Record<string, number>>(() => {
+  const counts: Record<string, number> = {}
+  const nodes = chronicle.value.nodes
+  for (const dev of visibleDevelopers.value) {
+    counts[dev.id] = nodes.filter(
+      node => node.authors.includes(dev.id) || node.lane === dev.id,
+    ).length
+  }
+  return counts
+})
+
+const activeAuthorId = ref<string | null>(null)
+const hoveredDevId = ref<string | null>(null)
+const zoomPercent = ref(100)
+const timelineRef = ref<InstanceType<typeof AboutOrbitalTimeline> | null>(null)
+
+const activeAuthor = computed(() => (
+  activeAuthorId.value
+    ? visibleDevelopers.value.find(dev => dev.id === activeAuthorId.value) ?? null
+    : null
+))
+
+const toggleAuthorFilter = (devId: string): void => {
+  activeAuthorId.value = activeAuthorId.value === devId ? null : devId
 }
 
-const copyContact = async (contact: AboutContact): Promise<void> => {
-  try {
-    await ClipboardSetText(contact.value)
-    message.success(`已复制${contact.label}`)
-  } catch {
-    message.error('复制失败，请手动记录')
-  }
+const clearAuthorFilter = (): void => {
+  activeAuthorId.value = null
+}
+
+const handleZoomSliderInput = (event: Event): void => {
+  const target = event.target as HTMLInputElement | null
+  if (!target) return
+  timelineRef.value?.setZoomPercent(Number(target.value), true)
+}
+
+const handleZoomStep = (delta: number): void => {
+  timelineRef.value?.stepZoom(delta)
+}
+
+const handleZoomReset = (): void => {
+  timelineRef.value?.focusCurrentVersion(true)
+}
+
+const openUrl = (url: string): void => {
+  BrowserOpenURL(url)
 }
 </script>
 
 <template>
-  <!-- ~ 关于我们页面 -->
-  <!-- * 说明：展示应用版本、开发者、项目主页与反馈入口、联系方式、鸣谢与免责声明 -->
-  <!-- * 交互：链接通过系统浏览器打开；联系方式可一键复制 -->
-  <!-- * 依赖：依赖 useAppVersion 读取构建版本，依赖 Wails BrowserOpenURL / ClipboardSetText 运行时 -->
-  <!-- * 边界：页面只展示静态信息，不触发更新检查；检查更新入口在全局设置页 -->
-  <section class="about-page" aria-labelledby="about-title">
-    <h1 id="about-title" class="about-title">关于我们</h1>
-    <dl class="about-list">
-      <div class="about-row">
-        <dt>版本</dt>
-        <dd class="about-mono">{{ appVersion }}</dd>
-      </div>
-      <div class="about-row">
-        <dt>开发者</dt>
-        <dd>DarkSKL、白雨雨</dd>
-      </div>
-      <div class="about-row">
-        <dt>项目主页与反馈</dt>
-        <dd class="about-actions">
-          <n-button v-for="link in projectLinks" :key="link.url" text @click="openUrl(link.url)">
-            <template #icon>
-              <ExternalLink :size="14" :stroke-width="1.8" />
-            </template>
-            {{ link.label }}
-          </n-button>
-        </dd>
-      </div>
-      <div class="about-row">
-        <dt>联系方式</dt>
-        <dd class="about-actions">
-          <n-button
-            v-for="contact in contacts"
-            :key="contact.label"
-            text
-            :aria-label="`复制${contact.label} ${contact.value}`"
-            @click="copyContact(contact)"
-          >
-            <template #icon>
-              <Copy :size="14" :stroke-width="1.8" />
-            </template>
-            {{ contact.label }}：<span class="about-mono">{{ contact.value }}</span>
-          </n-button>
-        </dd>
-      </div>
-    </dl>
+  <!-- ~ 星纪 · 全幅通透 Three.js 多轨星图页 -->
+  <!-- * 说明：Three.js 星云画布满幅铺底，右上角头像群/致谢与右下角缩放条全透明悬浮于星云之上，无实色切边 -->
+  <!-- * 交互：滚轮缩放、拖拽惯性平移、悬停/点击节点在标题反方向浮现切角气泡、点击开发者头像筛选专属轨道 -->
+  <!-- * 依赖：依赖 useAboutChronicle、AboutDeveloperDock、AboutOrbitalTimeline、useAppVersion、useThemeMode、usePageAnimations -->
+  <!-- * 边界：通过 fullBleed 锁定视口高度无外层滚动条；所有主题变量均通过局部类名 .is-dark 切换，零全局样式泄漏 -->
+  <section
+    class="about-page"
+    :class="{ 'is-dark': isDarkMode, 'is-motion-off': !pageAnimationsEnabled }"
+    aria-label="星纪"
+  >
+    <!-- ~ 满幅交互式多轨星图舞台（星云贯穿顶底整幅视口） -->
+    <AboutOrbitalTimeline
+      ref="timelineRef"
+      :developers="visibleDevelopers"
+      :nodes="chronicle.nodes"
+      :months="chronicle.months"
+      :major-gaps="chronicle.majorGaps"
+      :launch-date="chronicle.launchDate"
+      :snapshot-date="chronicle.snapshotDate"
+      :current-version="appVersion"
+      kind-filter="all"
+      :active-author-id="activeAuthorId"
+      :hovered-dev-id="hoveredDevId"
+      :is-dark="isDarkMode"
+      :animations-enabled="pageAnimationsEnabled"
+      @hover-dev="(id) => { hoveredDevId = id }"
+      @toggle-author="toggleAuthorFilter"
+      @clear-author="clearAuthorFilter"
+      @zoom-change="(pct) => { zoomPercent = pct }"
+    />
 
-    <!-- ~ 鸣谢 -->
-    <!-- * 说明：按角色列出依赖的社区、框架与作者；有公开主页的条目可点击打开 -->
-    <section class="about-section" aria-labelledby="about-credits-title">
-      <h2 id="about-credits-title" class="about-section-title">鸣谢</h2>
-      <dl class="about-list">
-        <div v-for="credit in credits" :key="credit.role" class="about-row">
-          <dt>{{ credit.role }}</dt>
-          <dd>
-            <n-button v-if="credit.url" text @click="openUrl(credit.url)">
-              {{ credit.names }}
-              <template #icon>
-                <ExternalLink :size="14" :stroke-width="1.8" />
-              </template>
-            </n-button>
-            <template v-else>{{ credit.names }}</template>
-          </dd>
-        </div>
-      </dl>
-    </section>
+    <!-- ~ 右上角透明悬浮层：仅保留开发者头像群、致谢按钮与按需筛选恢复芯片 -->
+    <header class="about-header">
+      <button
+        v-if="activeAuthor"
+        type="button"
+        class="author-filter-chip"
+        @click="clearAuthorFilter"
+      >
+        仅看 {{ activeAuthor.name }} 轨道 ×
+      </button>
 
-    <!-- ~ 免责声明 -->
-    <section class="about-section" aria-labelledby="about-disclaimer-title">
-      <h2 id="about-disclaimer-title" class="about-section-title">免责声明</h2>
-      <p class="about-disclaimer">本工具仅提供模组安装便利，模组版权归原作者所有。使用模组可能影响游戏稳定性，请自行承担风险。</p>
-    </section>
+      <AboutDeveloperDock
+        class="header-interactive"
+        :developers="visibleDevelopers"
+        :active-author-id="activeAuthorId"
+        :node-counts="developerNodeCounts"
+        :total-nodes="chronicle.nodes.length"
+        :animations-enabled="pageAnimationsEnabled"
+        @hover-dev="(id) => { hoveredDevId = id }"
+        @toggle-author="toggleAuthorFilter"
+        @open-url="openUrl"
+      />
+    </header>
+
+    <!-- ~ 右下角透明悬浮缩放控制条 -->
+    <footer class="about-statusbar" aria-label="时间线缩放控制">
+      <div class="st-right">
+        <button
+          type="button"
+          class="z-step"
+          title="缩小"
+          aria-label="缩小时间线"
+          @click="handleZoomStep(-25)"
+        >
+          <Minus :size="12" :stroke-width="2" />
+        </button>
+        <input
+          class="z-slider"
+          type="range"
+          min="50"
+          max="200"
+          step="5"
+          :value="zoomPercent"
+          aria-label="时间线缩放比例"
+          @input="handleZoomSliderInput"
+        />
+        <button
+          type="button"
+          class="z-step"
+          title="放大"
+          aria-label="放大时间线"
+          @click="handleZoomStep(25)"
+        >
+          <Plus :size="12" :stroke-width="2" />
+        </button>
+        <button
+          type="button"
+          class="z-pct type-mono"
+          title="恢复 100% 舒适视野并定位到当前版本"
+          @click="handleZoomReset"
+        >
+          {{ zoomPercent }}%
+        </button>
+        <span class="z-ver type-mono">{{ appVersion }}</span>
+        <n-tooltip placement="top" :delay="120">
+          <template #trigger>
+            <span class="inline-flex">
+              <button
+                type="button"
+                class="z-step"
+                :disabled="isSyncing"
+                aria-label="同步远端主分支记录"
+                :aria-busy="isSyncing"
+                @click="handleForceSync"
+              >
+                <RefreshCw :size="12" :stroke-width="2" :class="{ 'is-spinning': isSyncing }" />
+              </button>
+            </span>
+          </template>
+          <span>{{ syncTooltipText }}</span>
+        </n-tooltip>
+      </div>
+    </footer>
   </section>
 </template>
 
 <style scoped lang="scss">
-// 内容区宽于 --ds-page-max-width 时水平居中，与全局设置页保持相同的页面边界
+// =============== 星纪页局部双主题语义变量（与首页戴森球动画及全局 style.scss 同源） ===============
+// 说明：日间延续 #ebebeb 白灰黑无彩色基调（不使用蓝色），配合石墨黑 / 松绿 / 古铜金；
+//       夜间延续 #03060d 星云深空黑 + 戴森炫蓝 #5aaefc / 能量青 #42d8c8 / 里程碑金 #ffc93a；
+//       严格通过本页根元素 .is-dark 类切换，不依赖 :global() 选择器。
 .about-page {
-  width: 100%;
-  max-width: var(--ds-page-max-width);
-  margin-inline: auto;
-  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) var(--ds-page-padding-bottom);
-}
+  --about-shell: var(--ds-bg-shell);
+  --about-panel: var(--ds-bg-panel);
+  --about-panel-elevated: #f8f8f8;
+  --about-recess: #e2e2e4;
+  --about-brand: var(--ds-brand);
+  --about-star-cyan: #3a3a3e;
+  --about-gold: #a88418;
+  --about-teal: #0e8f7e;
+  --about-purple: #5c5c62;
+  --about-current-accent: #94682a;
+  --about-grid: rgb(24 24 26 / 0.036);
+  --about-grid-major: rgb(24 24 26 / 0.072);
+  --about-axis: rgb(24 24 26 / 0.34);
+  --about-rail-faint: rgb(24 24 26 / 0.11);
+  --about-shadow: 0 12px 28px rgb(24 24 26 / 0.12);
+  --about-ease: cubic-bezier(0.23, 1, 0.32, 1);
 
-.about-title {
-  margin: 0 0 20px;
-  color: var(--ds-text-primary);
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.3;
-}
-
-.about-section {
-  margin-top: 32px;
-}
-
-.about-section-title {
-  margin: 0 0 8px;
-  color: var(--ds-text-primary);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.about-list {
-  margin: 0;
-  border-top: 1px solid var(--ds-border-subtle);
-}
-
-.about-row {
-  display: grid;
-  grid-template-columns: 140px minmax(0, 1fr);
-  align-items: center;
-  gap: 16px;
-  min-height: 44px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--ds-border-subtle);
-
-  dt {
-    color: var(--ds-text-muted);
-    font-size: 12px;
-  }
-
-  dd {
-    margin: 0;
-    color: var(--ds-text-primary);
-    font-size: 13px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-  }
-}
-
-.about-actions {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  // 背景保持完全透明，直接复用主壳层的全局 CosmicBackdrop 宇宙背景，与其它系统页面完全统一
+  background: transparent;
+  color: var(--ds-text-primary);
 }
 
-.about-mono {
-  font-family: var(--ds-font-mono);
+.about-page.is-dark {
+  --about-panel-elevated: #0f1624;
+  --about-recess: #080d17;
+  --about-star-cyan: #5aaefc;
+  --about-gold: #ffc93a;
+  --about-teal: #42d8c8;
+  --about-purple: #7a8cff;
+  --about-current-accent: #5fe0ff;
+  --about-grid: rgb(214 230 255 / 0.028);
+  --about-grid-major: rgb(214 230 255 / 0.058);
+  --about-axis: rgb(140 186 248 / 0.32);
+  --about-rail-faint: rgb(110 156 226 / 0.12);
+  --about-shadow: 0 14px 36px rgb(0 0 0 / 0.64);
+
+  background: transparent;
 }
 
-.about-disclaimer {
-  margin: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
+// =============== 顶栏透明悬浮层（直接透出满幅星云背景） ===============
+.about-header {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 45;
+  display: flex;
+  height: 54px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 0 24px;
+  background: transparent;
+  pointer-events: none;
+}
+
+.header-interactive {
+  pointer-events: auto;
+}
+
+.author-filter-chip {
+  appearance: none;
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  padding: 0 9px;
+  border: 1px solid var(--about-gold);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--about-panel-elevated) 78%, transparent);
+  color: var(--about-gold);
+  font-family: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    transform 160ms var(--about-ease);
+}
+
+.author-filter-chip:hover {
+  background: color-mix(in srgb, var(--about-gold) 18%, var(--about-panel-elevated));
+}
+
+.author-filter-chip:active {
+  transform: scale(0.97);
+}
+
+// =============== 底部透明悬浮缩放条（直接透出满幅星云背景） ===============
+.about-statusbar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+  display: flex;
+  height: 44px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 22px;
+  background: transparent;
+  pointer-events: none;
+}
+
+.st-right {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  pointer-events: auto;
+}
+
+.z-step {
+  appearance: none;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--about-panel-elevated) 72%, transparent);
   color: var(--ds-text-secondary);
-  font-size: 12px;
-  line-height: 1.7;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 160ms var(--about-ease);
 }
 
-@media (max-width: 560px) {
-  .about-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
+.z-step:hover {
+  border-color: var(--ds-border-strong);
+  color: var(--ds-text-primary);
+}
+
+.z-step:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.z-step:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.z-step .is-spinning {
+  animation: about-sync-spin 1s linear infinite;
+}
+
+@keyframes about-sync-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.z-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 82px;
+  height: 2px;
+  background: var(--ds-border-default);
+  outline: none;
+  cursor: pointer;
+}
+
+.z-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--about-panel-elevated);
+  border-radius: 1px;
+  background: var(--about-brand);
+  cursor: pointer;
+}
+
+.z-pct {
+  appearance: none;
+  min-width: 38px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: 11px;
+  text-align: center;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+
+.z-pct:hover {
+  color: var(--ds-text-primary);
+}
+
+.z-ver {
+  padding-left: 8px;
+  border-left: 1px solid var(--ds-border-subtle);
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.about-page.is-motion-off .author-filter-chip,
+.about-page.is-motion-off .z-step,
+.about-page.is-motion-off .z-step .is-spinning {
+  transition: none;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .author-filter-chip,
+  .z-step,
+  .z-step .is-spinning {
+    transition: none;
+    animation: none;
   }
 }
 </style>

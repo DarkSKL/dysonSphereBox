@@ -9,6 +9,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // completeBoundaryFlowMonitors 职责：保证每条独立外供 lane 的合流前原料带存在一个合法监测器；使用：直连候选全部落位后调用；边界：其它模式复用本地机器带监测，不创建额外外部带；失败撤回本函数新增设施。
@@ -50,7 +51,7 @@ func (b *builder) completeBoundaryFlowMonitors(ctx context.Context, mode int) (e
 	incoming := make(map[*placed]int, len(b.all))
 	existing := map[vector][]*placed{}
 	items := map[*placed]map[int]bool{}
-	routes := b.uniqueMaterialBoundaryRoutes(b.denseBoundaryMonitorRoutes())
+	routes := b.denseBoundaryMonitorRoutes()
 	for index, entity := range b.all {
 		if index%64 == 0 {
 			if err = b.checkGeneration("原料入口监测占位索引"); err != nil {
@@ -302,5 +303,5 @@ func boundaryFlowMonitorError(route *transportRoute, reason string) error {
 	if route == nil {
 		return &blueprint.Error{Code: "GEN_E_FLOW_MONITOR", Message: "原料入口流速监测器布设失败：" + reason}
 	}
-	return &blueprint.Error{Code: "GEN_E_FLOW_MONITOR", Message: fmt.Sprintf("原料入口流速监测器布设失败（物品 %d、边 %s、%.3f/min）：%s", route.edge.ItemID, route.edge.ID, route.rate, reason)}
+	return &blueprint.Error{Code: "GEN_E_FLOW_MONITOR", Message: fmt.Sprintf("原料入口流速监测器布设失败（物品 %d、边 %s、%.3f/min）：%s", route.edge.ItemID, route.edge.ID, exact.Float64(route.rate), reason)}
 }

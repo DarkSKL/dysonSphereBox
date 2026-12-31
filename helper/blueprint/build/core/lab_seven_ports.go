@@ -3,9 +3,7 @@ package build
 // 文件职责：为六原料研究站提供第三侧的独立产物口。
 // 使用：宇宙矩阵的行预算、分拣器规划和装配；边界：每个单元只含一列堆叠，不以混带或虚拟槽位替代实体。
 
-import (
-	"DysonSphereBox/helper/quant"
-)
+import "DysonSphereBox/helper/quant"
 
 // stackableLab 识别共用垂直连接槽和底层供电规则的原版矩阵研究站、自演化研究站。
 func stackableLab(itemID int) bool {
@@ -13,12 +11,12 @@ func stackableLab(itemID int) bool {
 }
 
 // labSevenPorts 职责：限定已覆盖的原版研究站七物料结构；使用：端口门禁与规划；边界：其它多物料机器仍须独立实现。
-func labSevenPorts(p quant.Production, r quant.Recipe) bool {
+func labSevenPorts(p productionLine, r quant.Recipe) bool {
 	return p.MachineType == 6 && stackableLab(p.MachineID) && len(r.Items) == 6 && len(r.Results) == 1
 }
 
 // planLabSevenInserters 职责：保留南北六原料口并从西侧出货；使用：通用规划前；边界：逐层核算所选分拣器能力，不提升等级。
-func planLabSevenInserters(p quant.Production, r quant.Recipe, s Setting, count int) machineInserterPlan {
+func planLabSevenInserters(p productionLine, r quant.Recipe, s Setting, count int) machineInserterPlan {
 	plan := orderedMachineInserters(6, 0, max(1, min(count, s.MaxLays)), 3, []int{0, 1, 2, 3, 4, 5})
 	plan.outputs = []machineInserterPort{{reach: 1, slots: []int{1}, lateral: true}}
 	for plan.layers > 1 && machineInserterPlanError(p, r, s, plan) != nil {

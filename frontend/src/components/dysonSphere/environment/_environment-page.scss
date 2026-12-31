@@ -1,0 +1,676 @@
+.environment-page {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--ds-page-padding-top) var(--ds-page-padding-x) 0;
+  color: var(--ds-text-primary);
+}
+
+// =============== 唯一单行顶栏（对齐论坛 44px 内缩底线命令轨） ===============
+// 说明：采用 44px 内缩细底线顶栏，承接本机 5 类资源标签与右侧数量摘要，与内容列左右齐平。
+.environment-tabs {
+  display: flex;
+  min-height: 44px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 18px;
+  padding: 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.environment-tab {
+  display: inline-flex;
+  height: 44px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  border-bottom: 2px solid transparent;
+  color: var(--ds-text-muted);
+  font-size: 13px;
+  white-space: nowrap;
+  transition:
+    color 160ms ease,
+    border-color 160ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+
+    .environment-tab-icon {
+      opacity: 1;
+    }
+  }
+
+  &.is-active {
+    border-bottom-color: var(--ds-brand);
+    color: var(--ds-text-primary);
+    font-weight: 600;
+
+    .environment-tab-icon {
+      color: var(--ds-brand);
+      opacity: 1;
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-focus-ring);
+    outline-offset: -2px;
+  }
+}
+
+.environment-tab-icon {
+  opacity: 0.85;
+}
+
+.environment-summary {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+  font-family: var(--ds-font-display);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.env-ghost-trigger {
+  display: inline-flex;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+// =============== 工具栏 ===============
+.environment-panel {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.environment-toolbar {
+  display: flex;
+  min-height: 46px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.environment-search {
+  width: min(260px, 40vw);
+  --n-padding-left: 2px !important;
+  --n-border: none !important;
+  --n-border-hover: none !important;
+  --n-border-focus: none !important;
+  --n-box-shadow-focus: none !important;
+  --n-color: transparent !important;
+  --n-color-focus: transparent !important;
+  --n-text-color: var(--ds-text-secondary) !important;
+  --n-placeholder-color: var(--ds-text-disabled) !important;
+}
+
+.environment-toolbar-actions {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.environment-toolbar-divider {
+  width: 1px;
+  height: 14px;
+  flex-shrink: 0;
+  background: var(--ds-border-default);
+}
+
+.environment-toolbar-button,
+.environment-sync-button {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--ds-text-muted);
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--ds-hover-bg);
+    color: var(--ds-text-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+
+  &.is-active {
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+}
+
+.environment-sync-button {
+  &:disabled {
+    cursor: progress;
+    opacity: 1;
+  }
+
+  .is-spinning {
+    animation: environment-spin 1s linear infinite;
+  }
+}
+
+@keyframes environment-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+// 说明：路径靠右排列，层级过深时左侧被裁掉，始终保留当前所在文件夹
+.environment-breadcrumb {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+
+  > svg {
+    flex-shrink: 0;
+  }
+
+  button {
+    flex-shrink: 0;
+    max-width: 14rem;
+    overflow: hidden;
+    padding: 2px 6px;
+    border-radius: 4px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:hover {
+      color: var(--ds-text-primary);
+    }
+
+    &.is-drop-target {
+      background: color-mix(in srgb, var(--ds-info) 14%, transparent);
+      color: var(--ds-info);
+    }
+  }
+}
+
+// =============== 内容区 ===============
+.environment-scroll {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding: 4px 0 var(--ds-page-padding-bottom);
+
+  &::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  &.is-drop-zone {
+    --wails-drop-target: drop;
+  }
+}
+
+// 备份项的虚线边框与禁用光标已表明不可操作，名称和恢复状态保持可读。
+.environment-grid :deep(.resource-card.is-backed-up) {
+  --ds-res-off: var(--ds-text-secondary);
+  opacity: 1;
+}
+
+.environment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(118px, 100%), 1fr));
+  gap: 12px;
+
+  &.is-mecha {
+    grid-template-columns: repeat(auto-fill, minmax(min(154px, 100%), 1fr));
+  }
+}
+
+.environment-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 10px;
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+
+  &:first-of-type {
+    margin-top: 6px;
+  }
+
+  em {
+    color: var(--ds-text-muted);
+    font-style: normal;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    font-family: var(--ds-font-display);
+  }
+}
+
+.environment-section-link {
+  margin-left: auto;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+
+  &:hover {
+    color: var(--ds-brand);
+  }
+}
+
+.environment-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 4px;
+  padding: 7px 8px 7px 12px;
+  border: 1px solid var(--ds-warning-border);
+  border-radius: 4px;
+  background: var(--ds-warning-bg);
+  color: var(--ds-warning);
+  font-size: 12px;
+
+  span {
+    min-width: 0;
+    flex: 1;
+  }
+}
+
+.environment-empty {
+  display: grid;
+  min-height: 11rem;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  border: 1px dashed var(--ds-border-default);
+  border-radius: 4px;
+  color: var(--ds-text-muted);
+  font-size: 13px;
+
+  &.is-compact {
+    min-height: 6rem;
+  }
+
+  p {
+    max-width: 30rem;
+    margin: 0;
+    padding: 0 16px;
+    line-height: 1.7;
+    text-align: center;
+  }
+
+  button {
+    color: var(--ds-brand);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+
+    &:disabled {
+      cursor: wait;
+      opacity: 0.6;
+    }
+  }
+}
+
+.environment-drop-mask {
+  position: absolute;
+  z-index: 5;
+  inset: 8px 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  border: 1px dashed var(--ds-border-strong);
+  border-radius: 4px;
+  background: var(--ds-overlay-bg);
+  color: var(--ds-text-primary);
+  pointer-events: none;
+
+  svg {
+    color: var(--ds-brand);
+  }
+
+  strong {
+    font-size: 14px;
+  }
+
+  span {
+    color: var(--ds-text-muted);
+    font-size: 12px;
+  }
+}
+
+// =============== 弹窗内容 ===============
+.environment-field-group {
+  display: grid;
+  gap: 14px;
+  padding-top: 8px;
+}
+
+.environment-field {
+  display: block;
+  padding-top: 8px;
+  font-size: 13px;
+
+  > span {
+    display: block;
+    margin-bottom: 8px;
+    color: var(--ds-text-primary);
+    font-weight: 500;
+  }
+}
+
+.environment-confirm-text {
+  margin: 0;
+  padding-top: 8px;
+  color: var(--ds-text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.environment-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 14px;
+  font-size: 13px;
+}
+
+.environment-detail-grid {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  min-width: 0;
+
+  dt {
+    color: var(--ds-text-muted);
+    line-height: 1.65;
+  }
+
+  dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+    color: var(--ds-text-primary);
+    line-height: 1.65;
+  }
+}
+
+.environment-detail-description {
+  word-break: break-word;
+
+  :deep(.community-emoji-text) {
+    display: inline;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  :deep(.community-emoji) {
+    width: 20px;
+    height: 20px;
+    margin: 0 2px;
+    vertical-align: -5px;
+  }
+}
+
+.environment-detail-section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+
+  &.is-separated {
+    padding-top: 14px;
+    border-top: 1px solid var(--ds-border-subtle);
+  }
+
+  > span {
+    color: var(--ds-text-primary);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  > p {
+    margin: 0;
+    color: var(--ds-text-muted);
+    font-size: 12px;
+  }
+}
+
+.environment-plain-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ds-border-subtle);
+
+  li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 2px;
+    color: var(--ds-text-primary);
+    font-size: 12px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+
+    & + li {
+      border-top: 1px solid var(--ds-border-subtle);
+    }
+
+    em {
+      flex-shrink: 0;
+      color: var(--ds-text-muted);
+      font-style: normal;
+      font-size: 11.5px;
+    }
+  }
+}
+
+// =============== 本机模组详情：原始 Manifest 折叠区 ===============
+.environment-manifest {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
+.environment-manifest__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.environment-manifest__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+}
+
+.environment-manifest__chevron {
+  flex-shrink: 0;
+  transition: transform 160ms ease;
+
+  &.is-open {
+    transform: rotate(180deg);
+  }
+}
+
+.environment-manifest__copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+  }
+}
+
+.environment-code {
+  margin: 0;
+  min-width: 0;
+  max-height: 11rem;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: 4px;
+  background: var(--ds-bg-shell);
+  color: var(--ds-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.environment-detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.blueprint-detail-header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+
+  strong {
+    flex-shrink: 0;
+  }
+}
+
+.blueprint-detail-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blueprint-detail-spin {
+  height: 100%;
+}
+
+.blueprint-detail-body {
+  height: 100%;
+}
+
+// 提升权重以稳定覆盖 Naive UI 运行时注入的 .n-card 默认规则；
+// 固定标题与底栏，仅让正文区弹性收缩并内部滚动，防止详情内容超出底边。
+:global(.n-card.environment-detail-modal) {
+  width: min(640px, calc(100vw - 48px));
+  max-height: min(calc(100vh - 48px), 780px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+:global(.n-card.environment-detail-modal > .n-card-header),
+:global(.n-card.environment-detail-modal > .n-card__footer) {
+  flex-shrink: 0;
+}
+
+:global(.n-card.environment-detail-modal > .n-card-content),
+:global(.n-card.environment-detail-modal > .environment-detail-modal-body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

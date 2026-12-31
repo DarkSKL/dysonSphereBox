@@ -22,7 +22,20 @@ import (
 // 职责：查询、写入和重置教程阅读状态。
 // 使用：全局框架教程与各主页面教程通过 Wails 绑定调用。
 // 边界：只管理数据库状态，不关心 Driver.js 实例生命周期或页面元素是否存在。
-type TutorialService struct{}
+type TutorialService struct {
+	// DatabaseReady 职责：同步首屏教程状态读写与启动阶段数据库迁移；使用：由桌面入口在绑定前注入，各公开读写方法入口等待其关闭；边界：独立构造为空时直接沿用已有数据库。
+	DatabaseReady <-chan struct{}
+}
+
+// waitForDatabase 等待启动阶段的数据库初始化完成。
+// 职责：避免前端首屏查询早于 SQLite 迁移完成时触发 database is not initialized 错误。
+// 使用：由 TutorialService 的公开读写方法在访问数据库前调用。
+// 边界：DatabaseReady 为 nil 时立即返回，不阻塞独立测试或直接构造的服务实例。
+func (service *TutorialService) waitForDatabase() {
+	if service.DatabaseReady != nil {
+		<-service.DatabaseReady
+	}
+}
 
 // TutorialProgressDTO 是前端读取教程状态时使用的数据传输对象。
 // 职责：屏蔽数据库时间字段和内部主键，只暴露页面 key、版本、状态与便捷布尔值。
@@ -61,6 +74,7 @@ type TutorialProgressDTO struct {
 // 使用：前端页面挂载或激活后、自动启动 Driver.js 前调用。
 // 边界：没有记录不视为错误，返回空状态；数据库未初始化或参数非法时返回错误。
 func (service *TutorialService) GetTutorialProgress(pageKey string, tutorialVersion int) (TutorialProgressDTO, error) {
+	service.waitForDatabase()
 	normalizedPageKey, err := service.validateTutorialIdentity(pageKey, tutorialVersion)
 	if err != nil {
 		return TutorialProgressDTO{}, err
@@ -95,6 +109,7 @@ func (service *TutorialService) GetTutorialProgress(pageKey string, tutorialVers
 // 使用：Driver.js 最后一步完成按钮回调调用。
 // 边界：会清空 skipped_at，表示当前版本最终状态以完成为准；参数非法或数据库未初始化时返回错误。
 func (service *TutorialService) MarkTutorialCompleted(pageKey string, tutorialVersion int) (TutorialProgressDTO, error) {
+	service.waitForDatabase()
 	return service.upsertTutorialProgress(pageKey, tutorialVersion, systemConstant.TutorialStatusCompleted)
 }
 
@@ -103,6 +118,7 @@ func (service *TutorialService) MarkTutorialCompleted(pageKey string, tutorialVe
 // 使用：Driver.js 关闭按钮回调调用。
 // 边界：会清空 completed_at，表示当前版本最终状态以跳过为准；参数非法或数据库未初始化时返回错误。
 func (service *TutorialService) SkipTutorial(pageKey string, tutorialVersion int) (TutorialProgressDTO, error) {
+	service.waitForDatabase()
 	return service.upsertTutorialProgress(pageKey, tutorialVersion, systemConstant.TutorialStatusSkipped)
 }
 
@@ -111,6 +127,7 @@ func (service *TutorialService) SkipTutorial(pageKey string, tutorialVersion int
 // 使用：后续调试入口或设置页重置教程状态时调用。
 // 边界：只删除教程进度表，不影响系统配置、日志或前端 registry；数据库未初始化时返回错误。
 func (service *TutorialService) ResetTutorialProgress(pageKey string) (int64, error) {
+	service.waitForDatabase()
 	if core.GLOBAL.DB == nil {
 		return 0, errors.New("database is not initialized")
 	}

@@ -134,7 +134,7 @@ func prepareExpansionFireIce(ctx context.Context, req Request, fixed World, best
 				q.Targets = append(q.Targets, quant.Target{ItemID: fuel.ItemID, RatePerMinute: rate})
 			}
 		}
-		return quant.Solve(ctx, q)
+		return quant.SolveForIndustry(ctx, q)
 	}
 	base, err := quote(baseReq)
 	if err != nil {

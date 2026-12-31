@@ -35,6 +35,14 @@ func candidatePath(node string) string {
 	return node[:end]
 }
 
+func connectedPhysicalComparisonGroup(node string) string {
+	path := candidatePath(node)
+	if at := strings.LastIndex(path, "/candidate:"); at >= 0 {
+		return path[:at]
+	}
+	return ""
+}
+
 // attachWorkflowDiagnostics 职责：恢复公开候选报告及有界评估计数；使用：获选编码投影；边界：所有状态以真实调用结果为依据，不把未运行项当无解。
 func attachWorkflowDiagnostics(result *core.Result, trace *workflow.RunResult) {
 	if result.LogisticsSummary == nil || trace == nil {
@@ -73,7 +81,14 @@ func attachWorkflowDiagnostics(result *core.Result, trace *workflow.RunResult) {
 		}
 		if step.Failure != "" {
 			record.Status = "rejected"
-			record.Reason = boundedDiagnostic(step.Failure, 512)
+			reason := step.Failure
+			// 完整节点路径已有独立的 Key。多层布局的路径很长，先取失败工具及其原始原因再限长。
+			if strings.HasPrefix(reason, "node ") {
+				if at := strings.LastIndex(reason, " tool "); at >= 0 {
+					reason = reason[at+len(" tool "):]
+				}
+			}
+			record.Reason = boundedDiagnostic(reason, 512)
 			for _, message := range step.Diagnostics {
 				if strings.HasPrefix(message, "failure-code:") {
 					record.ErrorCode = strings.TrimPrefix(message, "failure-code:")

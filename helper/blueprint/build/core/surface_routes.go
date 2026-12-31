@@ -20,6 +20,7 @@ type surfaceAreaOrigin struct {
 }
 
 // surfaceWorldPositionsFor 职责：复现指定端点的建议锚点坐标；使用：第一、第二端点共用映射；边界：未知主网格拒绝，不修改记录或浮点计算顺序。
+// 逻辑流：解析区域父链，首次引用时计算该区经向步长，再按原记录顺序逐点投影。
 func (encoding *surfaceEncoding) surfaceWorldPositionsFor(records []blueprint.Building, secondary bool) ([]vector, error) {
 	var first []vector
 	if snapshot := encoding.positionSnapshot; secondary && snapshot.matches(records) {

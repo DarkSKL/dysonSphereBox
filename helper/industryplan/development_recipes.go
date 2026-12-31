@@ -110,7 +110,7 @@ func developmentRecipeTrials(ctx context.Context, submitted, active Request, wor
 			}
 		}
 		req.Quant = req.Quant.WithUnlockedRecipes(world.RecipeUnlocked)
-		base, err := quant.Solve(ctx, req.Quant)
+		base, err := quant.SolveForIndustry(ctx, req.Quant)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -126,7 +126,7 @@ func developmentRecipeTrials(ctx context.Context, submitted, active Request, wor
 					q.Targets = append(q.Targets, quant.Target{ItemID: need.ItemID, RatePerMinute: need.RatePerMinute})
 				}
 			}
-			price, err = quant.Solve(ctx, q)
+			price, err = quant.SolveForIndustry(ctx, q)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()

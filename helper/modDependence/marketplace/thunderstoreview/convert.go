@@ -9,18 +9,19 @@ import (
 	thunderstoreAPI "DysonSphereBox/apiDefinition/modDependence/thunderstore"
 	artifactConstant "DysonSphereBox/constant/modDependence/artifact"
 	sourceConstant "DysonSphereBox/constant/modDependence/source"
-	"fmt"
+	"DysonSphereBox/helper/modDependence/engine/domain"
 	"strings"
 )
 
-// PackageToRemote 将 Thunderstore 包版本转换为统一远端包 DTO。
-// 职责：映射 Thunderstore 包、版本、依赖和下载元数据到前端统一结构。
-// 使用：marketplace 列表过滤和 ResolveRemotePackage 匹配版本后调用。
-// 边界：只转换调用方传入的数据，不判断包是否应展示，不下载文件。
-func PackageToRemote(pkg thunderstoreAPI.Package, version thunderstoreAPI.Version, packages []thunderstoreAPI.Package) modDependenceResponse.RemoteModPackageDTO {
+// Remote 职责：复用已解析的依赖转换指定版本。使用：市场列表、精确查询和更新。边界：指定版本的 active 策略由调用方决定。
+func (i *Index) Remote(pkg thunderstoreAPI.Package, version thunderstoreAPI.Version) modDependenceResponse.RemoteModPackageDTO {
 	dependencies := make([]modDependenceResponse.RemoteModDependencyDTO, 0, len(version.Dependencies))
 	for _, dependency := range version.Dependencies {
-		dependencies = append(dependencies, parseDependency(dependency, packages))
+		resolved, ok := i.deps[dependency]
+		if !ok {
+			resolved = i.parseDependency(dependency)
+		}
+		dependencies = append(dependencies, resolved)
 	}
 	return modDependenceResponse.RemoteModPackageDTO{
 		Key:                 PackageKey(pkg, version),
@@ -48,60 +49,72 @@ func PackageToRemote(pkg thunderstoreAPI.Package, version thunderstoreAPI.Versio
 	}
 }
 
-// parseDependency 解析 Thunderstore 原始依赖声明。
-// 职责：把 `namespace-name-version` 依赖字符串转换为统一依赖 DTO。
-// 使用：PackageToRemote 和依赖链判断逻辑调用。
-// 边界：格式异常时保留 Raw 并尽量填充名称，不中断市场列表展示。
-func parseDependency(raw string, packages []thunderstoreAPI.Package) modDependenceResponse.RemoteModDependencyDTO {
-	fullPackageName := ""
-	version := ""
-	for _, pkg := range packages {
-		candidate := fullName(pkg)
-		prefix := candidate + "-"
-		if strings.HasPrefix(raw, prefix) && len(candidate) > len(fullPackageName) {
-			fullPackageName = candidate
-			version = strings.TrimPrefix(raw, prefix)
-		}
+// 职责：跨所有包名分界查找唯一的精确版本。使用：索引构建与 DTO 转换。边界：无精确版本时保留最长包名的历史兼容，歧义只保留原声明。
+func (i *Index) parseDependency(raw string) modDependenceResponse.RemoteModDependencyDTO {
+	dep := modDependenceResponse.RemoteModDependencyDTO{
+		Source: sourceConstant.ModSourceThunderstore, ArtifactKind: artifactConstant.ArtifactKindRemoteZip, Raw: raw,
 	}
-	if fullPackageName == "" {
-		parts := strings.Split(raw, "-")
-		if len(parts) >= 3 {
-			fullPackageName = parts[0] + "-" + parts[1]
-			version = strings.Join(parts[2:], "-")
-		} else {
-			fullPackageName = raw
+	fallback, exact := dep, dep
+	sawPrefix := false
+	for end := len(raw); end > 0; {
+		cut := strings.LastIndexByte(raw[:end], '-')
+		if cut < 0 {
+			break
 		}
-	}
-
-	namespace, name := splitFullName(fullPackageName)
-	key := fmt.Sprintf("thunderstore:%s:%s:%s", namespace, name, version)
-	dependency := modDependenceResponse.RemoteModDependencyDTO{
-		Key:                key,
-		Source:             sourceConstant.ModSourceThunderstore,
-		SourceDependencyID: fullPackageName,
-		Namespace:          namespace,
-		Name:               name,
-		DisplayName:        name,
-		Version:            version,
-		ArtifactKind:       artifactConstant.ArtifactKindRemoteZip,
-		Raw:                raw,
-	}
-
-	for _, pkg := range packages {
-		if fullName(pkg) != fullPackageName {
-			continue
-		}
-		for _, pkgVersion := range pkg.Versions {
-			if pkgVersion.VersionNumber != version || !pkgVersion.IsActive {
+		prefix, version := raw[:cut], raw[cut+1:]
+		end = cut
+		candidates := i.prefixes[strings.ToLower(prefix)]
+		for _, id := range candidates {
+			pack := i.packages[id]
+			_, selected, ok := i.Exact(PackageKey(pack, thunderstoreAPI.Version{VersionNumber: version}))
+			if !ok {
 				continue
 			}
-			dependency.Description = pkgVersion.Description
-			dependency.DownloadURL = pkgVersion.DownloadURL
-			dependency.PackageURL = pkg.PackageURL
-			dependency.Deprecated = pkg.IsDeprecated
-			return dependency
+			if exact.Key != "" {
+				return dep
+			}
+			setDependency(&exact, pack, fullName(pack), version)
+			if selected.IsActive {
+				exact.Description, exact.DownloadURL = selected.Description, selected.DownloadURL
+			}
+		}
+		if sawPrefix {
+			continue
+		}
+		// 已下架的框架历史版本仍可通过其固定来源身份识别。
+		if owner, name, ok := strings.Cut(prefix, "-"); ok && domain.IsBepInEx(owner, name) {
+			setDependency(&fallback, thunderstoreAPI.Package{Owner: owner, Name: name}, prefix, version)
+			sawPrefix = true
+		} else if len(candidates) > 0 {
+			if len(candidates) == 1 {
+				pack := i.packages[candidates[0]]
+				setDependency(&fallback, pack, fullName(pack), version)
+			}
+			sawPrefix = true
 		}
 	}
+	if exact.Key != "" {
+		return exact
+	}
+	if sawPrefix {
+		return fallback
+	}
+	// 索引中缺失且形状明确的名字仍可由已安装清单离线恢复。
+	parts := strings.Split(raw, "-")
+	if len(parts) == 3 {
+		pack := thunderstoreAPI.Package{Owner: parts[0], Name: parts[1]}
+		setDependency(&dep, pack, fullName(pack), parts[2])
+	}
+	return dep
+}
 
-	return dependency
+// 职责：将已识别的依赖身份填入 DTO。使用：目录命中及历史兼容。边界：无效版本保留 Raw，不构造伪 key。
+func setDependency(dep *modDependenceResponse.RemoteModDependencyDTO, pkg thunderstoreAPI.Package, full, version string) {
+	key := PackageKey(pkg, thunderstoreAPI.Version{VersionNumber: version})
+	if domain.Identity(key) == "" {
+		return
+	}
+	dep.Key, dep.SourceDependencyID = key, full
+	dep.Namespace, dep.Name, dep.DisplayName, dep.Version = pkg.Owner, pkg.Name, pkg.Name, version
+	dep.PackageURL, dep.Deprecated = pkg.PackageURL, pkg.IsDeprecated
 }

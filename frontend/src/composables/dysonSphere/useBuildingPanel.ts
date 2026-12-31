@@ -1,11 +1,10 @@
 import {computed, ref, watch, type Ref} from 'vue'
-import type {blueprint, quant} from '../../../wailsjs/go/models'
+import type {blueprint, factorycontract, quant} from '../../../wailsjs/go/models'
 import buildingData from '../../data/encyclopedia/building.json'
 import type {AlgoVizBuilding, AlgoVizSelection} from '../../packages/algorithm-viz/src'
-import {factoryEncyclopediaName} from '../../pages/services/dysonSphere/factory-icons'
+import {factoryEncyclopediaName} from '../../services/dysonSphere/factory-icons'
 import type {BuildingPanel, BuildingPanelHead, BuildingPanelItem, LabProliferatorEffect, StationParameters} from '../../types/building-panel'
-import {parseStationParameters, STATION_FACTS} from '../../utils/station-parameters'
-import type {QuantWorkspace} from './useQuantWorkspace'
+import {parseStationParameters, STATION_FACTS} from '../../utils/dysonSphere/station-parameters'
 
 // =============== 选中建筑的游戏风格面板 ===============
 // 说明：把算法可视化中选中的建筑整理为面板数据：矩阵研究站与物流运输站对应游戏内的建筑窗口，其余建筑对应光标悬停浮窗。
@@ -15,14 +14,17 @@ import type {QuantWorkspace} from './useQuantWorkspace'
 
 const LAB_ITEMS = new Set([2901, 2902])
 
-// 图鉴建筑功率（瓦），按图鉴中文名与稳定 ID 索引
-type EncyclopediaBuilding = {id: string; name?: {zh?: string}; properties?: {label: string; value: number}[]}
-const encyclopediaPower = new Map<string, {work: number; idle: number}>()
-for (const entry of buildingData as unknown as EncyclopediaBuilding[]) {
-  const value = (label: string): number => entry.properties?.find(property => property.label === label)?.value ?? 0
-  const power = {work: value('工作功率'), idle: value('待机功率')}
+// 图鉴建筑功率（瓦）优先按原版数字 ID 索引，缺少对应编号时再用译名解析出的稳定键。
+const encyclopediaPower = new Map<number | string, {work: number; idle: number}>()
+for (const entry of buildingData) {
+  const watts = (label: string): number | undefined => {
+    const value = entry.properties.find(property => property.label === label)?.value
+    return typeof value === 'number' ? value : undefined
+  }
+  // 分馏塔实际功率随流量变化，量化数据缺失时采用原型标注的基础值。
+  const power = {work: watts('工作功率') ?? watts('基础工作功率') ?? 0, idle: watts('待机功率') ?? 0}
   encyclopediaPower.set(entry.id, power)
-  if (entry.name?.zh) encyclopediaPower.set(entry.name.zh, power)
+  encyclopediaPower.set(entry.gameId, power)
 }
 
 /** 增产剂效果表，与后端 helper/quant/graph.go effects 一致：返回产出倍率、速度倍率与耗电倍率 */
@@ -41,14 +43,23 @@ interface StationState {
   readonly notice: string
 }
 
-export interface BuildingPanelOptions {
+export interface BuildingPanelWorkspace {
+  readonly detail: factorycontract.DatasetDetail | null
+  readonly replay: boolean
+  readonly plan: quant.Result | null
+  readonly code: string
+  readonly generating: boolean
+  itemName(id: number): string
+}
+
+interface BuildingPanelOptions {
   /** 产线归属文案 */
   readonly owner: (building: AlgoVizBuilding) => string
   /** 按记录下标读取当前蓝图的建筑记录 */
   readonly recordAt: (index: number) => Promise<blueprint.Building | null>
 }
 
-export const useBuildingPanel = (w: QuantWorkspace, selection: Ref<AlgoVizSelection | null>, options: BuildingPanelOptions) => {
+export const useBuildingPanel = (w: BuildingPanelWorkspace, selection: Ref<AlgoVizSelection | null>, options: BuildingPanelOptions) => {
   const items = computed(() => new Map((w.detail?.items ?? []).map(item => [item.id, item] as const)))
   const recipes = computed(() => new Map((w.detail?.recipes ?? []).map(recipe => [recipe.id, recipe] as const)))
 
@@ -111,7 +122,7 @@ export const useBuildingPanel = (w: QuantWorkspace, selection: Ref<AlgoVizSelect
     const recipe = building.recipeId ? recipes.value.get(building.recipeId) : undefined
     const production = productionOf(building)
     const spray = sprayOf(production)
-    const reference = encyclopediaPower.get(factoryEncyclopediaName(head.name))
+    const reference = encyclopediaPower.get(building.itemId) ?? encyclopediaPower.get(factoryEncyclopediaName(head.name))
     const baseWork = machine && machine.workEnergyPerTick > 0 ? machine.workEnergyPerTick * 60 : reference?.work ?? 0
     const workPower = baseWork * spray.effects.power
     const idlePower = machine && machine.idleEnergyPerTick > 0 ? machine.idleEnergyPerTick * 60 : reference?.idle ?? 0
@@ -148,9 +159,16 @@ export const useBuildingPanel = (w: QuantWorkspace, selection: Ref<AlgoVizSelect
       }
     }
 
-    // 普通建筑：机器显示配方产物与原料，带节点显示标记物品；有耗电的建筑显示功率
+    // 普通建筑：机器显示配方产物与原料，开放带节点显示出入口物品；有耗电的建筑显示功率
     const {products, inputs} = recipeItems(recipe)
-    const marker: BuildingPanelItem[] = !recipe && building.iconItemId ? [{itemId: building.iconItemId, name: w.itemName(building.iconItemId), role: 'marker'}] : []
+    const markerRole: BuildingPanelItem['role'] = building.iconRole === 'input'
+      ? 'beltInput'
+      : building.iconRole === 'output'
+        ? 'beltOutput'
+        : 'marker'
+    const marker: BuildingPanelItem[] = !recipe && building.iconItemId
+      ? [{itemId: building.iconItemId, name: w.itemName(building.iconItemId), role: markerRole}]
+      : []
     return {
       ...head,
       kind: 'brief',

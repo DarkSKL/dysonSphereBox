@@ -34,7 +34,7 @@ type primaryOpening struct {
 // 边界：先确定主单，不能用加工后的机数、耗电和余料回头选择自动配方。
 func quantifyPrimaryOpening(ctx context.Context, req Request, world World) (primaryOpening, error) {
 	req.Quant = req.Quant.WithByproductProducts(nil, false)
-	base, err := quant.Solve(ctx, req.Quant)
+	base, err := quant.SolveForIndustry(ctx, req.Quant)
 	if err != nil {
 		return primaryOpening{}, err
 	}
@@ -57,7 +57,7 @@ func quantifyPrimaryOpening(ctx context.Context, req Request, world World) (prim
 func comparePhotonRecipe(ctx context.Context, req Request, base quant.Result) (Request, quant.Result, bool) {
 	trial := req
 	trial.Quant.Scheme.CostWeight.Power = energyRecipeWeight
-	next, err := quant.Solve(ctx, trial.Quant)
+	next, err := quant.SolveForIndustry(ctx, trial.Quant)
 	if err != nil {
 		return req, base, false
 	}
@@ -96,7 +96,7 @@ func tryOilCracking(ctx context.Context, req Request, world World, base quant.Re
 		trial.Quant.Scheme.ItemRecipeChoices = map[string]int{}
 	}
 	trial.Quant.Scheme.ItemRecipeChoices["氢"] = choice + 1
-	next, err := quant.Solve(ctx, trial.Quant)
+	next, err := quant.SolveForIndustry(ctx, trial.Quant)
 	if err != nil || !retainsByproductOutput(base, next) || next.PowerMW >= base.PowerMW || next.MachineCount > base.MachineCount ||
 		!energyCovered(base.RawInputs, next.RawInputs) || !energyCovered(base.Leftovers, next.Leftovers) ||
 		!slices.ContainsFunc(next.Productions, func(p quant.Production) bool { return p.RecipeID == 58 }) {
@@ -107,11 +107,11 @@ func tryOilCracking(ctx context.Context, req Request, world World, base quant.Re
 			return req, base, false
 		}
 		// 先独立核对没有附带加工的制造和净物料账，确保裂解只替换辅料来源。
-		primary, err := quant.Solve(ctx, req.Quant.WithByproductProducts(nil, false))
+		primary, err := quant.SolveForIndustry(ctx, req.Quant.WithByproductProducts(nil, false))
 		if err != nil {
 			return req, base, false
 		}
-		unchanged, err := quant.Solve(ctx, trial.Quant.WithByproductProducts(nil, false))
+		unchanged, err := quant.SolveForIndustry(ctx, trial.Quant.WithByproductProducts(nil, false))
 		if err != nil || unchanged.FlowGraph.Digest != primary.FlowGraph.Digest {
 			return req, base, false
 		}
@@ -145,7 +145,7 @@ func compareFireIce(ctx context.Context, req Request, world World, base quant.Re
 		trial.Quant.Scheme.ItemRecipeChoices = map[string]int{}
 	}
 	trial.Quant.Scheme.ItemRecipeChoices["氢"] = choice + 1
-	next, err := quant.Solve(ctx, trial.Quant)
+	next, err := quant.SolveForIndustry(ctx, trial.Quant)
 	// 补料也会产生余油；不能把替代后少做或不做选定加工品所省下的机器算作改善。
 	if err != nil || !retainsByproductOutput(base, next) || next.MachineCount >= base.MachineCount || next.PowerMW >= base.PowerMW ||
 		recipeItemRate(next.RawInputs, 1007) >= oldOil || !slices.Equal(next.ExternalInputItemIDs, base.ExternalInputItemIDs) {
@@ -175,7 +175,7 @@ func compareLattice(ctx context.Context, req Request, world World, data *quant.D
 	trial := req
 	trial.Quant.Scheme.ItemRecipeChoices = maps.Clone(req.Quant.Scheme.ItemRecipeChoices)
 	trial.Quant.Scheme.ItemRecipeChoices["卡西米尔晶体"] = choice + 1
-	next, err := quant.Solve(ctx, trial.Quant)
+	next, err := quant.SolveForIndustry(ctx, trial.Quant)
 	if err != nil || !retainsByproductOutput(base, next) || next.MachineCount >= base.MachineCount || next.PowerMW >= base.PowerMW ||
 		recipeItemRate(next.RawInputs, 1007) >= recipeItemRate(base.RawInputs, 1007) ||
 		!slices.Equal(next.ExternalInputItemIDs, base.ExternalInputItemIDs) {

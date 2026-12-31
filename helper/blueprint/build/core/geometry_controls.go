@@ -19,7 +19,7 @@ type assemblyControls struct {
 	denseStreetGroupLimit      int
 	densePairedOutputs         bool
 	denseCapacityFill          bool
-	directBoundaryLaneLimit    float64
+	directBoundaryLaneLimit    materialRate
 	directBoundaryExtentScale  float64
 	owner                      int
 	flyLayoutHeight            float64
@@ -48,7 +48,7 @@ func captureAssemblyControls(b *builder) assemblyControls {
 		denseStreetGroupLimit:      b.denseStreetGroupLimit,
 		densePairedOutputs:         b.densePairedOutputs,
 		denseCapacityFill:          b.denseCapacityFill,
-		directBoundaryLaneLimit:    b.directBoundaryLaneLimit,
+		directBoundaryLaneLimit:    cloneMaterialRate(b.directBoundaryLaneLimit),
 		directBoundaryExtentScale:  b.directBoundaryExtentScale,
 		owner:                      b.owner,
 		flyLayoutHeight:            b.flyLayoutHeight,
@@ -77,7 +77,7 @@ func (c assemblyControls) apply(b *builder) {
 	b.denseStreetGroupLimit = c.denseStreetGroupLimit
 	b.densePairedOutputs = c.densePairedOutputs
 	b.denseCapacityFill = c.denseCapacityFill
-	b.directBoundaryLaneLimit = c.directBoundaryLaneLimit
+	b.directBoundaryLaneLimit = cloneMaterialRate(c.directBoundaryLaneLimit)
 	b.directBoundaryExtentScale = c.directBoundaryExtentScale
 	b.owner = c.owner
 	b.flyLayoutHeight = c.flyLayoutHeight

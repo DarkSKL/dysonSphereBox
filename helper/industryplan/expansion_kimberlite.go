@@ -136,7 +136,7 @@ func expansionKimberliteRequest(ctx context.Context, req Request, fixed World, p
 		return req, false, err
 	}
 	ordinary := planningDefaults(normalized, planets, fixed.ResolveResources != nil)
-	base, err := quant.Solve(ctx, ordinary.Quant)
+	base, err := quant.SolveForIndustry(ctx, ordinary.Quant)
 	if err != nil {
 		return req, false, err
 	}
@@ -150,7 +150,7 @@ func expansionKimberliteRequest(ctx context.Context, req Request, fixed World, p
 	}
 	trial.Quant.Scheme.ItemRecipeChoices[diamond] = choice + 1
 	ordinary.Quant.Scheme.ItemRecipeChoices = trial.Quant.Scheme.ItemRecipeChoices
-	next, err := quant.Solve(ctx, ordinary.Quant)
+	next, err := quant.SolveForIndustry(ctx, ordinary.Quant)
 	if err != nil || recipeItemRate(next.RawInputs, coalItemID) >= recipeItemRate(base.RawInputs, coalItemID) ||
 		!slices.Equal(next.ExternalInputItemIDs, base.ExternalInputItemIDs) {
 		return req, false, ctx.Err()

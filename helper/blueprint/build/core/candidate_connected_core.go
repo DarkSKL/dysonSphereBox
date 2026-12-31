@@ -6,9 +6,11 @@ package build
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
+	"DysonSphereBox/helper/blueprint/build/contract"
 	mode1common "DysonSphereBox/helper/blueprint/build/planning/connected"
 )
 
@@ -33,6 +35,19 @@ type ConnectedObjectiveBound struct {
 
 // ConnectedCandidateSpec 职责：描述一个完整且可解释的直连空间策略；使用：单次求解；边界：只包含值，不持有实体、胜者或调度回调。
 type ConnectedCandidateSpec struct {
+	// BufferedShelf 职责：把含中转缓存的普通机排收在实际单纬带行阵；使用：原布局失败后的完整候选；边界：不修改带档、配方或规范物料图。
+	BufferedShelf bool `json:"bufferedShelf,omitempty"`
+	// ProductionPacking 职责：比较接驳和机排的占地；使用：公共行装配；边界：零值使用原规格。
+	ProductionPacking ProductionPackingOptions `json:"productionPacking,omitempty,omitzero"`
+	// CascadeModel 指定多级净产出通道的真实分流模型；使用：独立候选比较；边界：零值沿用原布局。
+	CascadeModel int16        `json:"cascadeModel,omitempty"`
+	MallCells    MallCellSpec `json:"mallCells"`
+	// MachineDirect 指定小型单机制造组的拓扑、偏好和位置种子；空值沿用普通行。
+	MachineDirect *MachineDirectSpec `json:"machineDirect,omitempty"`
+	// TurnNativeRows 职责：比较原生窗口内封闭短行的竖置布局；使用：密铺直连；边界：不旋转共享设施或改变原料边界方向。
+	TurnNativeRows bool `json:"turnNativeRows,omitempty"`
+	// PolarNorthAnchor 职责：先放一条较窄的生产行锚定北缘；使用：授权扩带的密铺直连；边界：保留普通装箱候选。
+	PolarNorthAnchor bool `json:"polarNorthAnchor,omitempty"`
 	// SpatialRows 职责：启用共同的独立短行装箱；使用：普通模式近方形候选；边界：物理间距仍由原密度策略决定。
 	SpatialRows bool `json:"spatialRows"`
 	// ObjectiveBound 职责：保存当前步骤的明确剪枝界；使用：可选安全剪枝；边界：不从全局胜者读取。
@@ -85,6 +100,8 @@ func (spec ConnectedCandidateSpec) InputGroup() ConnectedInputGroup {
 
 // ConnectedSearchOptions 职责：提供可由配置完整传入的候选生成参数；使用：先取默认工厂再显式覆盖；边界：零值不等同默认，核心不偷偷补值。
 type ConnectedSearchOptions struct {
+	// BufferedShelfRecovery 职责：追加符合资格的缓存行阵备用；使用：普通直连原规格之后；边界：禁用时既有枚举保持不变。
+	BufferedShelfRecovery bool `json:"bufferedShelfRecovery" yaml:"bufferedShelfRecovery"`
 	// SurfaceHeightSeeds 职责：为原生矩形大厂追加实际窗口高度的基础种子；使用：显式配置；边界：默认关闭，保留旧候选，不展开拓扑组合。
 	SurfaceHeightSeeds bool `json:"surfaceHeightSeeds" yaml:"surfaceHeightSeeds"`
 	// SharedRows 职责：将已配置跨度交给共同短行装箱；使用：普通模式的有限形状候选；边界：不展开密铺专属拓扑或修改设备。
@@ -248,7 +265,8 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 	if err := validateConnectedSearchOptions(options, input.request.Density == densityDense); err != nil {
 		return nil, err
 	}
-	if denseNativeLatitude(input.request) && input.request.Plan.MachineCount >= options.MaterialNetworkThreshold {
+	materialNetworks := denseNativeLatitude(input.request) && input.request.Plan.MachineCount >= options.MaterialNetworkThreshold
+	if materialNetworks {
 		ctx = context.WithValue(ctx, denseMaterialNetworksKey{}, true)
 	}
 	assembly, err := input.newAssembly(ctx, nil)
@@ -280,12 +298,50 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 	if options.SurfaceHeightSeeds {
 		planned = connectedSurfaceHeightSeeds(ctx, input, planned)
 	}
+	if hasCascadeOutputs(input.graph) {
+		// 级联机排、分流门和供电统一落位，普通行的水平回填及独立街道在此拓扑中不会执行。
+		// 先消除这些不生效的参数，避免同一组真实排布随三种门模型重复占用候选预算。
+		for i := range planned {
+			spec := &planned[i]
+			spec.Compact, spec.Horizontal, spec.GlobalPower = false, false, true
+			spec.Street, spec.StreetRotation, spec.StreetGroupLimit = false, 0, 0
+		}
+	}
 	planned = deduplicateConnectedCandidates(ctx, input.request, planned, keys, capacityKeys)
-	planned, err = deduplicateConnectedRows(ctx, input, planned, options.FlowAwareRowThreshold)
+	planned, err = deduplicateConnectedRows(ctx, input, planned, options.FlowAwareRowThreshold, materialNetworks)
 	if err != nil {
 		return nil, err
 	}
+	if connectedPolarWindow(input) && input.request.Plan.MachineCount == 1 {
+		for _, spec := range planned {
+			if !spec.Street && !spec.Refine && !spec.CapacityFill && !spec.ProducerSplits && !spec.TranslateCompact && !spec.BentRows {
+				spec.TurnNativeRows = true
+				planned = append(planned, spec)
+			}
+		}
+	} else if connectedMonitoredShortRowWindow(input) {
+		planned = addConnectedMonitoredTurn(ctx, input, planned)
+	}
+	if input.geometry.Strategy == "native-window" && input.PreferAdjacentConnectedPolarWindow() && len(planned) > 0 {
+		seed := planned[0]
+		seed.PolarNorthAnchor = true
+		planned = append([]ConnectedCandidateSpec{seed}, planned...)
+	}
 	specs := make([]ConnectedCandidateSpec, 0, len(planned)*len(options.InputGroups))
+	if !input.policy.separateBelts && machineDirectEligible(input.request) {
+		if probe, err := input.newAssembly(ctx, nil); err == nil {
+			for _, seed := range probe.enumerateMachineDirect(ctx, input.request, input.dataset) {
+				specs = append(specs, ConnectedCandidateSpec{MachineDirect: &seed})
+			}
+		}
+	}
+	if mallCellsEligible(input) {
+		cells := mallRatioCandidates(input)
+		for _, cell := range mallCellCandidates(input.request.Plan.MachineCount) {
+			cells = append(cells, ConnectedCandidateSpec{MallCells: cell})
+		}
+		specs = append(cells, specs...)
+	}
 	seenGroups := map[ConnectedInputGroup]bool{}
 	for _, group := range options.InputGroups {
 		if seenGroups[group] {
@@ -294,12 +350,21 @@ func EnumerateConnectedCandidates(ctx context.Context, input *PreparedInput, opt
 		seenGroups[group] = true
 		for _, spec := range planned {
 			spec.LegacyInputs = group == ConnectedConcentratedInputs
-			spec.MaterialNetworks = denseNativeLatitude(input.request) && input.request.Plan.MachineCount >= options.MaterialNetworkThreshold
+			spec.MaterialNetworks = materialNetworks
 			specs = append(specs, spec)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	specs = cascadeCandidates(input.graph, specs, func(spec *ConnectedCandidateSpec) *int16 {
+		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 {
+			return nil
+		}
+		return &spec.CascadeModel
+	})
+	if options.BufferedShelfRecovery {
+		specs = append(specs, connectedBufferedShelfSpecs(ctx, input, options.InputGroups)...)
 	}
 	return specs, nil
 }
@@ -309,7 +374,7 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if spec.Limit <= 0 || math.IsNaN(spec.Limit) || math.IsInf(spec.Limit, 0) {
+	if spec.MallCells.MachinesPerCell == 0 && spec.MachineDirect == nil && (spec.Limit <= 0 || math.IsNaN(spec.Limit) || math.IsInf(spec.Limit, 0)) {
 		return nil, fmt.Errorf("直连候选高度必须为有限正数")
 	}
 	if spec.DenseSpan < 0 || math.IsNaN(spec.DenseSpan) || math.IsInf(spec.DenseSpan, 0) || spec.DenseOrder < 0 || spec.DenseOrder > 3 || spec.StreetRotation < 0 || spec.StreetRotation > 3 || spec.StreetGroupLimit != 0 && spec.StreetGroupLimit != 2 && spec.StreetGroupLimit != -1 {
@@ -324,9 +389,33 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 			return nil, fmt.Errorf("直连目标界必须包含有限正面积及有效长宽比")
 		}
 	}
+	ctx, err := cascadeCandidateContext(ctx, input.graph, spec.CascadeModel)
+	if err != nil {
+		return nil, err
+	}
+	ctx = spec.ProductionPacking.apply(ctx)
 	candidate, err := input.newAssembly(ctx, preview)
 	if err != nil {
 		return nil, err
+	}
+	if spec.MallCells.MachinesPerCell > 0 {
+		candidate.beginPreview()
+		if err := candidate.assembleMallCells(ctx, input, contract.StationConfig{}, spec.MallCells); err != nil {
+			candidate.rollbackPreview()
+			return candidate, &ConnectedPreparationError{Cause: err}
+		}
+		return candidate, nil
+	}
+	if spec.MachineDirect != nil {
+		if input.policy.separateBelts {
+			return nil, fmt.Errorf("单机直递候选参数无效")
+		}
+		candidate.beginPreview()
+		if err := candidate.assembleMachineDirect(ctx, input.request, input.dataset, *spec.MachineDirect); err != nil {
+			candidate.rollbackPreview()
+			return candidate, &ConnectedPreparationError{Cause: err}
+		}
+		return candidate, nil
 	}
 	if spec.ObjectiveBound.Enabled {
 		objective := spec.ObjectiveBound.Metrics
@@ -342,7 +431,24 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 	candidate.connectedLegacyInputs = spec.LegacyInputs
 	candidate.connectedHorizontalPacking = spec.Horizontal
 	candidate.connectedGlobalPower = spec.GlobalPower
-	if input.request.Density == densityDense || input.geometry.Strategy == "native-window" || spec.SpatialRows {
+	if spec.BufferedShelf {
+		if err := candidate.configureConnectedBufferedShelf(ctx, input, spec); err != nil {
+			return nil, err
+		}
+	}
+	if spec.PolarNorthAnchor {
+		if input.geometry.Strategy != "native-window" || !input.PreferAdjacentConnectedPolarWindow() {
+			return nil, fmt.Errorf("北极北缘锚定需要已授权的密铺直连原生窗口")
+		}
+		ctx = context.WithValue(ctx, connectedPolarNorthAnchorKey{}, true)
+	}
+	if input.request.Density == densityDense || input.geometry.Strategy == "native-window" || spec.SpatialRows || spec.ProductionPacking.ClusterRows {
+		if spec.TurnNativeRows {
+			if !connectedPolarWindow(input) && !connectedMonitoredShortRowWindow(input) {
+				return nil, fmt.Errorf("原生短行策略需要合资格的密铺直连窗口")
+			}
+			ctx = context.WithValue(ctx, denseLocalRectangleTurnKey{}, true)
+		}
 		if spec.MaterialNetworks {
 			ctx = context.WithValue(ctx, denseMaterialNetworksKey{}, true)
 		}
@@ -370,8 +476,11 @@ func assembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 		candidate.rollbackPreview()
 		return candidate, &ConnectedPreparationError{Cause: err}
 	}
-	if err := candidate.completePreparedConnected(ctx, input.request); err != nil {
+	if err := candidate.preflightConnectedBufferedBand(ctx, input); err != nil {
 		candidate.rollbackPreview()
+		return candidate, err
+	}
+	if err := candidate.completePreparedConnected(ctx, input.request); err != nil {
 		return candidate, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -393,14 +502,28 @@ func AssembleConnectedCandidate(ctx context.Context, input *PreparedInput, spec 
 	if input.request.Mode != 1 {
 		return AssemblySnapshot{}, fmt.Errorf("直连候选只支持模式1")
 	}
-	candidate, err := assembleConnectedCandidate(ctx, input, spec, previewFromContext(ctx).fork())
+	preview := previewFromContext(ctx).fork()
+	candidate, err := assembleConnectedCandidate(ctx, input, spec, preview)
+	var overflow *mode1MonitorBoundaryOverflow
+	if errors.As(err, &overflow) && ctx.Err() == nil {
+		// 原布局只在实际终检已拒绝时才重建。独立装配器复用预览会话，失败几何不进入冻结或评分。
+		retryCtx := context.WithValue(ctx, mode1MonitorBoundaryRetryKey{}, overflow)
+		retry, retryErr := assembleConnectedCandidate(retryCtx, input, spec, preview)
+		if retry != nil {
+			candidate = retry
+		}
+		err = retryErr
+	}
 	if err != nil {
+		if candidate != nil {
+			candidate.rollbackPreview()
+		}
 		if ctx.Err() != nil {
 			return AssemblySnapshot{}, ctx.Err()
 		}
 		return AssemblySnapshot{}, err
 	}
-	geometry, err := freezeAssembly(candidate.generationCtx, candidate, input.request, input.dataset)
+	geometry, err := freezeAssembly(candidate.generationCtx, candidate, input.request, input)
 	if err != nil {
 		candidate.rollbackPreview()
 		if ctx.Err() != nil {
@@ -438,6 +561,10 @@ func BetterConnectedCandidate(input *PreparedInput, a, b FinalValidation) (bool,
 	}
 	if LayoutShapeAccepted(first) != LayoutShapeAccepted(second) {
 		return LayoutShapeAccepted(first), nil
+	}
+	if shelfA, shelfB := connectedBufferedShelfProof(a), connectedBufferedShelfProof(b); shelfA != shelfB {
+		// 行阵用于恢复原布局无解的输入，已有同档成品继续使用原候选。
+		return !shelfA, nil
 	}
 	if edge := compareDenseLatitudeEdge(input.request.SurfaceLayout, a.data.surfacePlan, b.data.surfacePlan); edge != 0 {
 		return edge < 0, nil

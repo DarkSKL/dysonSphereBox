@@ -4,11 +4,12 @@ package build
 // 使用：无喷涂、无监测的等离子精炼密铺候选；边界：保留机器等级、总数和独立物流，最终仍逐项核验原生几何及货物采样。
 
 import (
+	"fmt"
+	"math"
+
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/density"
 	"DysonSphereBox/helper/quant"
-	"fmt"
-	"math"
 )
 
 // denseRefineryPitch 职责：为Yaw零度炼油厂保留实际横向建造盒净距；使用：行装配及细分预算；边界：仍叠加用户额外间距，并接受最终球面核验。
@@ -28,7 +29,7 @@ func refineryLayoutVariants(req Request) []bool {
 	if req.Setting.EnableFlowMonitor {
 		return []bool{true}
 	}
-	for _, production := range req.Plan.Productions {
+	for _, production := range req.productions {
 		if production.MachineID == 2308 && production.RecipeID == 16 && production.IncreasePoints == 0 {
 			return []bool{true, false}
 		}
@@ -37,7 +38,7 @@ func refineryLayoutVariants(req Request) []bool {
 }
 
 // denseRefineryEligible 职责：只选择来源已覆盖的三物料单臂配方；使用：局部装配与行预算；边界：不提升分拣器、不伪造其它配方或附属设施。
-func (b *builder) denseRefineryEligible(p quant.Production, r quant.Recipe) bool {
+func (b *builder) denseRefineryEligible(p productionLine, r quant.Recipe) bool {
 	if b.generationCtx != nil {
 		if ground, _ := b.generationCtx.Value(denseGroundTracksKey{}).(bool); ground {
 			return false
@@ -50,7 +51,7 @@ func (b *builder) denseRefineryEligible(p quant.Production, r quant.Recipe) bool
 }
 
 // buildDenseRefineryLine 职责：重复来源机器及三根独立取放臂；使用：密铺局部候选；边界：旧offset仅用于还原目标，新轨必须重新绑定真实货物采样。
-func (b *builder) buildDenseRefineryLine(p quant.Production, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, error) {
+func (b *builder) buildDenseRefineryLine(p productionLine, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, error) {
 	template, err := loadReferenceTemplate(2308)
 	if err != nil {
 		return nil, err

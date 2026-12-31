@@ -76,7 +76,7 @@ func (f *fuelQuantifier) resolve(ctx context.Context, needs []quant.ItemRate, re
 			q.Targets = append(q.Targets, quant.Target{ItemID: need.ItemID, RatePerMinute: need.RatePerMinute})
 		}
 		var err error
-		entry.unsplit, err = quant.Solve(ctx, q)
+		entry.unsplit, err = quant.SolveForIndustry(ctx, q)
 		if err != nil {
 			return quant.Result{}, err
 		}

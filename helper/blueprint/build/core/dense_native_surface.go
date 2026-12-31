@@ -29,8 +29,15 @@ func (b *builder) validateNativeSurfaceCandidates(ctx context.Context, req Reque
 	if err := b.alignFlowMonitorDirections(ctx, encoding, records, true); err != nil {
 		return records, err
 	}
+	localFlyNative := encoding.rootCoordinates && b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells
 	if !denseNativeLatitude(req) {
-		return records, encoding.validateAnchorCandidates(ctx, records)
+		if err := b.validateStationAnchorCandidates(ctx, req, encoding, records); err != nil {
+			return records, err
+		}
+		if localFlyNative {
+			return records, b.measureLocalFlySupplyArms(ctx, encoding, records)
+		}
+		return records, nil
 	}
 	var last error = &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "高纬没有可验证的原生锚点"}
 	for _, anchor := range encoding.anchorCandidates {

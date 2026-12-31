@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  Heart,
   List,
   Minus,
   Moon,
@@ -9,71 +10,359 @@ import {
   Sun,
   X,
 } from '@lucide/vue'
-import {useMessage} from 'naive-ui'
+import {type MessageReactive, useMessage} from 'naive-ui'
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useRoute} from 'vue-router'
 import {Quit, WindowMinimise, WindowToggleMaximise} from '../../wailsjs/runtime/runtime'
 import AppUpdateDialog from '../components/system/app-update-dialog.vue'
+import {useModSourceSwitch} from '../composables/dysonSphere/useModSourceSwitch'
 import {useAppUpdateState} from '../composables/system/useAppUpdateState'
+import {useSponsorAccess} from '../composables/system/useSponsorAccess'
+import {useSponsorModal} from '../composables/system/useSponsorModal'
+import {providePetDock} from '../composables/layout/usePetDock'
 import {useAppVersion} from '../composables/useAppVersion'
-import {usePageTutorial} from '../composables/usePageTutorial'
-import {useThemeMode} from '../composables/useThemeMode'
-import AccountModal from '../components/layout/account-modal.vue'
-import AnnouncementModal from '../components/layout/announcement-modal.vue'
-import AnnouncementHistoryPopover from '../components/layout/announcement-history-popover.vue'
-import {workspaceNavigationRegistry, globalNavigationEntries} from '../navigation/registry'
+import {useCreatorStudio} from '../composables/community/useCreatorStudio'
 import {
+  DISPLAY_SCALE_MODE_AUTO,
+  installDisplayScaleShortcuts,
+  useDisplayScale,
+  type DisplayScaleFeedback,
+} from '../composables/useDisplayScale'
+import {setTutorialOverlayBlocked, usePageTutorial} from '../composables/usePageTutorial'
+import {usePreloadedAvatar} from '../composables/usePreloadedAvatar'
+import {useThemeMode} from '../composables/useThemeMode'
+import {formatErrorMessage} from '../utils/format'
+import RailPet from '../components/layout/rail-pet.vue'
+import AccountModal from '../components/system/account/account-modal.vue'
+import AnnouncementDetailModal from '../components/system/notifications/announcement-detail-modal.vue'
+import AnnouncementModal from '../components/system/notifications/announcement-modal.vue'
+import CosmicBackdrop from '../components/layout/cosmic-backdrop.vue'
+import OrbitalLoader from '../components/common/orbital-loader.vue'
+import NotificationCenter from '../components/system/notifications/notification-center.vue'
+import SponsorModal from '../components/system/sponsor/sponsor-modal.vue'
+import TutorialLauncher from '../components/tutorial/launcher.vue'
+import {findWorkspace, findWorkspaceNavIndex, globalNavigationEntries, workspaceNavigationRegistry} from '../navigation/registry'
+import {
+  accountAutoLoginInProgress,
   accountIsAuthenticated,
+  accountIsSyncing,
+  accountLastError,
+  accountModalRequestCount,
+  accountNeedsPasswordChange,
   accountSessionKey,
+  accountSessionReady,
   accountSessionStatus,
   accountUser,
-  defaultAvatarUrl,
-  refreshAccountSession,
+  bootstrapAccountSession,
+  nudgeAccountRecovery,
+  notifyAccountModalClosed,
   resolveAvatarUrl,
   verifiedAccountSession,
-} from '../pages/services/account'
+} from '../services/system/account'
 import {useAnnouncements} from '../composables/useAnnouncements'
-import {serverAddressReady, serverEffectiveAddress} from '../pages/services/server'
+import {CONTROL_CHAT_PATH, CONTROL_HOME_PATH, controlSessionOpen} from '../services/control-navigation'
+import {serverAddressReady, serverEffectiveAddress} from '../services/system/server'
 
 const route = useRoute()
+providePetDock()
 const message = useMessage()
+useModSourceSwitch()
+const {
+  openTabsCount: studioOpenTabsCount,
+  hasDirtyTabs: studioHasDirtyTabs,
+  hasSubmittingTabs: studioHasSubmittingTabs,
+} = useCreatorStudio()
 const isGlobalMenuOpen = ref(false)
 const isAccountModalOpen = ref(false)
 const isAccountAuthenticated = accountIsAuthenticated
-const accountDisplayName = computed(() => accountUser.value?.nickName || accountUser.value?.userName || '已登录')
-const accountEntryTitle = computed(() => isAccountAuthenticated.value ? accountDisplayName.value : '登录或注册账号')
-// 快捷栏复用账号头像解析规则；登录、换图或切换账号后重新加载，失败时保留用户图标。
-const accountAvatarFailed = ref(false)
-const accountAvatarSource = computed(() => isAccountAuthenticated.value
-  ? resolveAvatarUrl(accountUser.value?.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
+const {sponsorModalOpen, toggleSponsorModal} = useSponsorModal()
+const {isActiveSponsor} = useSponsorAccess()
+
+// =============== 左侧常驻赞助入口 ===============
+// 说明：被动感知当前账号赞助身份（零额外网络请求），点击时与全局菜单互斥并切换全局居中赞助弹窗。
+const sponsorEntryTitle = computed(() => {
+  if (sponsorModalOpen.value) return '收起赞助弹窗'
+  return isActiveSponsor.value ? '赞助支持（感谢赞助）' : '赞助支持'
+})
+
+const handleSponsorEntry = (): void => {
+  if (!sponsorModalOpen.value) {
+    closeGlobalMenu()
+  }
+  toggleSponsorModal()
+}
+
+// =============== 头像自动登录与会话视觉状态 ===============
+// 说明：把账号同步阶段归一为左上角头像的清晰视觉态，消除“未验证却显示已登录”的表意割裂，
+//       并在自动登录/登录核验完成瞬间播放一次克制的星环锁定反馈。
+type AvatarVisualState =
+  | 'anonymous'
+  | 'verifying'
+  | 'reconnecting'
+  | 'offline'
+  | 'verified'
+  | 'passwordRequired'
+  | 'expired'
+  | 'error'
+
+const avatarVisualState = computed<AvatarVisualState>(() => {
+  const status = accountSessionStatus.value
+  if (verifiedAccountSession.value) return 'verified'
+  if (accountNeedsPasswordChange.value || status === 'passwordRequired') return 'passwordRequired'
+  if (status === 'offline') return accountIsSyncing.value ? 'reconnecting' : 'offline'
+  if (accountAutoLoginInProgress.value) return 'verifying'
+  if (status === 'expired') return 'expired'
+  if (status === 'error') return 'error'
+  return 'anonymous'
+})
+
+const isAvatarOrbitActive = computed(() => (
+  avatarVisualState.value === 'verifying' || avatarVisualState.value === 'reconnecting'
+))
+
+const avatarBadgeTone = computed<'warning' | 'error' | null>(() => {
+  switch (avatarVisualState.value) {
+    case 'offline':
+    case 'reconnecting':
+    case 'passwordRequired':
+      return 'warning'
+    case 'expired':
+    case 'error':
+      return 'error'
+    default:
+      return null
+  }
+})
+
+// 自动登录或手动登录完成核验时触发一次性星环锁定脉冲（420ms），随后自动复位。
+const avatarLockInPulse = ref(false)
+let avatarLockInTimer: ReturnType<typeof setTimeout> | null = null
+let avatarLockInFrame: number | null = null
+const triggerAvatarLockIn = (): void => {
+  if (avatarLockInTimer !== null) clearTimeout(avatarLockInTimer)
+  if (avatarLockInFrame !== null) cancelAnimationFrame(avatarLockInFrame)
+  avatarLockInPulse.value = false
+  avatarLockInFrame = requestAnimationFrame(() => {
+    avatarLockInFrame = null
+    avatarLockInPulse.value = true
+    avatarLockInTimer = setTimeout(() => {
+      avatarLockInPulse.value = false
+      avatarLockInTimer = null
+    }, 480)
+  })
+}
+
+watch(accountSessionKey, (nextKey, prevKey) => {
+  if (nextKey && nextKey !== prevKey) {
+    triggerAvatarLockIn()
+  }
+})
+
+const accountDisplayName = computed(() => accountUser.value?.nickName || accountUser.value?.userName || '账号信息')
+const accountEntryTitle = computed(() => {
+  switch (avatarVisualState.value) {
+    case 'verifying':
+      return '正在自动登录…'
+    case 'reconnecting':
+      return '正在重新连接账号…'
+    case 'offline':
+      return '账号离线待验证（点击重试）'
+    case 'passwordRequired':
+      return '需要先修改账号密码'
+    case 'expired':
+      return '登录已过期，点击重新登录'
+    case 'error':
+      return '账号服务初始化异常，点击重试'
+    case 'verified':
+      return accountDisplayName.value
+    default:
+      return '登录或注册账号'
+  }
+})
+// 快捷栏复用账号头像解析规则；先离屏预加载并解码远端头像后再叠加淡入，避免登录加载期空白闪烁。
+const accountAvatarSource = computed(() => isAccountAuthenticated.value && accountUser.value?.headerImg
+  ? resolveAvatarUrl(accountUser.value.headerImg, serverEffectiveAddress.value, serverAddressReady.value)
   : '')
-watch([accountAvatarSource, () => accountUser.value?.ID], () => { accountAvatarFailed.value = false })
+const {
+  displayedUrl: renderedAccountAvatar,
+  loading: isAccountAvatarLoading,
+  hasLoadedRemote: hasLoadedAccountAvatar,
+  handleRenderError: handleAccountAvatarError,
+} = usePreloadedAvatar(accountAvatarSource, {
+  identity: () => accountUser.value?.ID,
+})
+const isRailAvatarInitialLoading = computed(() => isAccountAvatarLoading.value && !hasLoadedAccountAvatar.value)
+const isRailAvatarSwitching = computed(() => isAccountAvatarLoading.value && hasLoadedAccountAvatar.value)
 const globalMenuTrigger = ref<HTMLButtonElement | null>(null)
 const globalMenuRoot = ref<HTMLDivElement | null>(null)
+const notificationLayer = ref<HTMLDivElement | null>(null)
 const isUpdateDialogOpen = ref(false)
 const {appVersion, loadAppVersion} = useAppVersion()
-const {appUpdateInfo, checkAppUpdate} = useAppUpdateState()
-const hasAppUpdate = computed(() => Boolean(appUpdateInfo.value?.hasUpdate && appUpdateInfo.value.assetName))
+const {
+  hasAvailableAppUpdate,
+  canAutoPromptAppUpdate,
+  checkAppUpdate,
+  retryAppUpdateCheckIfNeeded,
+  consumeAppUpdateAutoPrompt,
+} = useAppUpdateState()
 const {isDarkMode, isSavingThemeMode, loadThemeMode, toggleThemeMode} = useThemeMode()
-const {isTutorialRunning, tryAutoStartTutorial: tryAutoStartGlobalTutorial} = usePageTutorial('global')
+const {syncAutoDisplayScale} = useDisplayScale()
+let disposeDisplayScaleShortcuts: (() => void) | null = null
+let activeScaleToast: MessageReactive | null = null
+
+// =============== 快捷键界面缩放反馈 ===============
+// 说明：通过单一可替换提示条反馈 Ctrl + / - / 0 的即时缩放结果，连按不堆叠多条消息。
+const showDisplayScaleShortcutFeedback = (feedback: DisplayScaleFeedback): void => {
+  activeScaleToast?.destroy()
+  let text = feedback.mode === DISPLAY_SCALE_MODE_AUTO
+    ? `界面缩放：自动（${feedback.effectivePercent}%）`
+    : `界面缩放：${feedback.effectivePercent}%`
+  if (feedback.boundary === 'max') {
+    text = `界面缩放已达最大 ${feedback.effectivePercent}%`
+  } else if (feedback.boundary === 'min') {
+    text = `界面缩放已达最小 ${feedback.effectivePercent}%`
+  }
+  activeScaleToast = message.info(text, {duration: 1400})
+}
+const {
+  isTutorialRunning,
+  tryAutoStartTutorial: tryAutoStartGlobalTutorial,
+  destroyTutorial: destroyGlobalTutorial,
+} = usePageTutorial('global')
 const announcements = useAnnouncements()
-// 账号身份或服务器变化时撤销旧公告展示；同一作用域只自动检查一次，失败后由聚焦或手动入口重试。
-// 账号快照在同一轮状态应用里已校准服务器地址，因此只要出现已验证作用域即可检查，不依赖启动引导是否收尾。
-watch(accountSessionKey, (key, previousKey) => {
-  if (key === previousKey) return
-  announcements.resetSession()
-  if (key) void announcements.check()
-}, {immediate: true, flush: 'sync'})
+const isRetryingAccountBootstrap = ref(false)
+let pendingAutoGlobalTutorial = false
+const autoGlobalTutorialInFlight = ref(false)
 
 // =============== 当前工作区上下文 ===============
 // 说明：根据当前路由解析游戏或社区工作区，第二层菜单读取对应注册数据；全局页面不挂载子菜单。
-const currentWorkspace = computed(() => (
-  workspaceNavigationRegistry.find((workspace) => route.path === workspace.to || route.path.startsWith(`${workspace.to}/`))
-))
+const currentWorkspace = computed(() => findWorkspace(route))
 const currentWorkspaceNavigation = computed(() => currentWorkspace.value?.navigation ?? [])
-const activeNavIndex = computed(() => currentWorkspaceNavigation.value.findIndex((item) => (
-  route.path === item.to || (item.to !== currentWorkspace.value?.to && route.path.startsWith(`${item.to}/`))
-)))
+// 工作区的授权同时管控直达、历史导航和当前页面。会话失效时立即卸载业务视图。
+const requiresWorkspaceSession = computed(() => Boolean(currentWorkspace.value?.requiresAuth))
+const workspaceAllowed = computed(() => !requiresWorkspaceSession.value || !!accountSessionKey.value)
+const isWorkspaceGateError = computed(() => (
+  accountSessionStatus.value === 'error' && !isRetryingAccountBootstrap.value
+))
+const workspaceGateText = computed(() => {
+  if (isRetryingAccountBootstrap.value) return '正在重新初始化账号服务…'
+  if (avatarVisualState.value === 'verifying' || avatarVisualState.value === 'reconnecting') return '正在自动验证账号…'
+  if (accountSessionStatus.value === 'error') {
+    return accountLastError.value || '账号服务初始化失败，请重试或打开账号窗口检查连接。'
+  }
+  if (accountSessionStatus.value === 'passwordRequired') return '请先修改账号密码，再进入社区。'
+  if (accountSessionStatus.value === 'offline') return '当前暂无法连接账号服务器，正在后台重试，也可在账号窗口手动重试。'
+  if (accountSessionStatus.value === 'expired') return '登录状态已过期，请重新登录后访问社区。'
+  return accountSessionReady.value ? '登录并验证账号后，即可访问社区。' : '正在验证账号…'
+})
+const handleRetryAccountBootstrap = async (): Promise<void> => {
+  if (isRetryingAccountBootstrap.value) return
+  isRetryingAccountBootstrap.value = true
+  try {
+    await bootstrapAccountSession()
+  } finally {
+    isRetryingAccountBootstrap.value = false
+  }
+}
+const scheduleAutoGlobalTutorial = (): void => {
+  if (isAccountModalOpen.value || isUpdateDialogOpen.value || sponsorModalOpen.value) {
+    pendingAutoGlobalTutorial = true
+    return
+  }
+  pendingAutoGlobalTutorial = false
+  autoGlobalTutorialInFlight.value = true
+  void tryAutoStartGlobalTutorial().finally(() => {
+    autoGlobalTutorialInFlight.value = false
+  })
+}
+watch(
+  [
+    isAccountModalOpen,
+    isUpdateDialogOpen,
+    sponsorModalOpen,
+    announcements.open,
+    announcements.pending,
+    announcements.directDetailOpen,
+    announcements.historyDetailOpen,
+  ],
+  ([accountOpen, updateOpen, sponsorOpen, annOpen, annPending, annDirect, annHistory]) => {
+    setTutorialOverlayBlocked(Boolean(
+      accountOpen || updateOpen || sponsorOpen || annOpen || annPending || annDirect || annHistory,
+    ))
+  },
+  {immediate: true},
+)
+
+watch([isAccountModalOpen, isUpdateDialogOpen, sponsorModalOpen], ([accountOpen, updateOpen, sponsorOpen]) => {
+  if (accountOpen || updateOpen || sponsorOpen) {
+    if (autoGlobalTutorialInFlight.value) {
+      pendingAutoGlobalTutorial = true
+    }
+    destroyGlobalTutorial()
+  } else if (pendingAutoGlobalTutorial) {
+    scheduleAutoGlobalTutorial()
+  }
+})
+
+// =============== 应用更新首次自动弹窗协调 ===============
+// 说明：正式版本（排除 0.0.0/dev 开发版）在本次运行周期内首次检测到可用更新时自动弹出更新弹窗；
+//       与账号弹窗、赞助弹窗、引导教程、启动及详情公告互斥排队，不叠层打断当前浮层。
+// 边界：用户已在全局设置页看到更新、或手动打开过更新弹窗后，本周期内不再自动弹出。
+const isOnGlobalSettingsPage = computed(() => route.path === '/system/settings')
+const isUpdateAutoPromptBlocked = computed(() => (
+  isAccountModalOpen.value
+  || sponsorModalOpen.value
+  || isTutorialRunning.value
+  || autoGlobalTutorialInFlight.value
+  || announcements.open.value
+  || announcements.pending.value
+  || announcements.directDetailOpen.value
+  || announcements.historyDetailOpen.value
+))
+
+const openUpdateDialog = (): void => {
+  consumeAppUpdateAutoPrompt()
+  isUpdateDialogOpen.value = true
+}
+
+const syncAutoUpdatePrompt = (): void => {
+  if (!canAutoPromptAppUpdate.value) return
+  if (isUpdateDialogOpen.value) {
+    consumeAppUpdateAutoPrompt()
+    return
+  }
+  if (isUpdateAutoPromptBlocked.value) return
+  if (isOnGlobalSettingsPage.value) {
+    consumeAppUpdateAutoPrompt()
+    return
+  }
+  consumeAppUpdateAutoPrompt()
+  isUpdateDialogOpen.value = true
+}
+
+watch(
+  [canAutoPromptAppUpdate, isUpdateAutoPromptBlocked, isOnGlobalSettingsPage, isUpdateDialogOpen],
+  () => {
+    syncAutoUpdatePrompt()
+  },
+)
+watch([workspaceAllowed, accountSessionReady], ([allowed, ready]) => {
+  if (!allowed && ready) isAccountModalOpen.value = true
+}, {immediate: true})
+watch(accountModalRequestCount, (count) => {
+  if (count > 0) isAccountModalOpen.value = true
+})
+const activeNavIndex = computed(() => {
+  const workspace = currentWorkspace.value
+  return workspace ? findWorkspaceNavIndex(workspace, route.path) : -1
+})
+
+// =============== 工作区导航目标 ===============
+// 说明：主控入口按会话打开状态返回会话或首页。
+const workspaceNavigationTarget = (item: {readonly to: string}): string => {
+  if (item.to !== CONTROL_HOME_PATH) return item.to
+  return controlSessionOpen.value ? CONTROL_CHAT_PATH : CONTROL_HOME_PATH
+}
 
 // =============== 工作区选项收起状态 ===============
 // 说明：收起后只保留图标，状态保存在本地存储中，重启应用后沿用上次选择。
@@ -112,6 +401,13 @@ const closeGlobalMenu = (restoreFocus = false): void => {
   }
 }
 
+const handleGlobalMenuEscape = (event: KeyboardEvent): void => {
+  if (!isGlobalMenuOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeGlobalMenu(true)
+}
+
 const handleDocumentPointerDown = (event: PointerEvent): void => {
   if (isGlobalMenuOpen.value && !globalMenuRoot.value?.contains(event.target as Node)) {
     closeGlobalMenu()
@@ -135,15 +431,38 @@ const handleUserEntry = (): void => {
 }
 
 // =============== 登录限制入口 ===============
-// 说明：requiresAuth 入口在未登录时保持可见但降低亮度；点击时提示先登录并打开账号弹窗，不进入页面。
-// 边界：在捕获阶段 preventDefault，RouterLink 检测到 defaultPrevented 后跳过导航；只拦截点击，不拦截已在页面内的停留。
+// 说明：requiresAuth 入口在未验证时保持可见；点击时复用同一账号弹窗。
 const isEntryLocked = (entry: {readonly requiresAuth?: boolean}): boolean => (
-  Boolean(entry.requiresAuth) && !isAccountAuthenticated.value
+  Boolean(entry.requiresAuth) && !accountSessionKey.value
 )
 
 const guardLockedEntry = (event: MouseEvent, entry: {readonly requiresAuth?: boolean, readonly label: string}): void => {
   if (!isEntryLocked(entry)) return
   event.preventDefault()
+  if (avatarVisualState.value === 'verifying' || avatarVisualState.value === 'reconnecting') {
+    message.info(`正在自动登录验证，完成后即可进入${entry.label}`)
+    return
+  }
+  if (avatarVisualState.value === 'offline') {
+    message.warning(`当前暂无法连接账号服务器，请稍候或在账号窗口重试后再使用${entry.label}`)
+    isAccountModalOpen.value = true
+    return
+  }
+  if (avatarVisualState.value === 'passwordRequired') {
+    message.warning(`请先修改账号密码，再使用${entry.label}`)
+    isAccountModalOpen.value = true
+    return
+  }
+  if (avatarVisualState.value === 'expired') {
+    message.warning(`登录状态已过期，请重新登录后使用${entry.label}`)
+    isAccountModalOpen.value = true
+    return
+  }
+  if (avatarVisualState.value === 'error') {
+    message.error(`账号服务初始化失败，请重试后再使用${entry.label}`)
+    isAccountModalOpen.value = true
+    return
+  }
   message.warning(`请先登录账号，再使用${entry.label}`)
   isAccountModalOpen.value = true
 }
@@ -151,35 +470,49 @@ const guardLockedEntry = (event: MouseEvent, entry: {readonly requiresAuth?: boo
 const title = computed(() => route.meta.title || '戴森球盒子')
 const themeToggleTitle = computed(() => (isDarkMode.value ? '切换到日间模式' : '切换到夜间模式'))
 
-// 说明：公告自动检查失败后，用户回到窗口或网络恢复时允许在同一作用域重试；成功检查过的作用域由 composable 去重。
-const retryAnnouncementCheck = (): void => {
-  if (accountSessionKey.value) void announcements.check()
+// 说明：启动超时、网络短暂不可达或离线待验证时，窗口聚焦或网络恢复触发账号自愈，并按退避策略补检此前失败的应用更新检查；
+//       聚焦时同步刷新自动界面缩放，兼容用户调整 Windows 显示比例或跨显示器切换。
+const handleWindowFocus = (): void => {
+  nudgeAccountRecovery('focus-retry')
+  void retryAppUpdateCheckIfNeeded('focus').catch(() => undefined)
+  void syncAutoDisplayScale().catch(() => undefined)
 }
-// 说明：启动时服务器暂时不可达会保留 token 但无法取得已验证身份；回到窗口或网络恢复时重新走统一刷新。
-// 边界：离线状态即使保留了缓存用户也强制重新验证，避免只读本地快照而永远停在离线阶段。
-const retryAccountSync = (): void => {
-  const status = accountSessionStatus.value
-  if (accountIsAuthenticated.value && (status === 'offline' || status === 'pending' || !verifiedAccountSession.value)) {
-    void refreshAccountSession({force: status === 'offline', reason: 'focus-retry'})
-  }
-}
-const retryAccountAndAnnouncements = (): void => {
-  retryAccountSync()
-  retryAnnouncementCheck()
+const handleWindowOnline = (): void => {
+  nudgeAccountRecovery('focus-retry')
+  void retryAppUpdateCheckIfNeeded('online').catch(() => undefined)
 }
 
 onMounted(() => {
   void loadAppVersion()
-  // 启动时检查一次；设置页复用本次结果，网络失败时可在设置页重新检查。
+  // 启动时检查一次；设置页复用本次结果，网络失败时在联网/聚焦时按退避补检，也可在设置页手动重试。
   void checkAppUpdate().catch(() => undefined)
-  window.addEventListener('focus', retryAccountAndAnnouncements)
-  window.addEventListener('online', retryAccountAndAnnouncements)
+  window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('online', handleWindowOnline)
+  disposeDisplayScaleShortcuts = installDisplayScaleShortcuts({
+    onFeedback: showDisplayScaleShortcutFeedback,
+    onError: (error) => {
+      message.error(`界面缩放调整失败：${formatErrorMessage(error)}`)
+    },
+  })
   void loadThemeMode()
-  void tryAutoStartGlobalTutorial()
+  scheduleAutoGlobalTutorial()
+  syncAutoUpdatePrompt()
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('focus', retryAccountAndAnnouncements)
-  window.removeEventListener('online', retryAccountAndAnnouncements)
+  if (avatarLockInTimer !== null) {
+    clearTimeout(avatarLockInTimer)
+    avatarLockInTimer = null
+  }
+  if (avatarLockInFrame !== null) {
+    cancelAnimationFrame(avatarLockInFrame)
+    avatarLockInFrame = null
+  }
+  window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('online', handleWindowOnline)
+  disposeDisplayScaleShortcuts?.()
+  disposeDisplayScaleShortcuts = null
+  activeScaleToast?.destroy()
+  activeScaleToast = null
 })
 
 // =============== 主题切换交互 ===============
@@ -216,6 +549,10 @@ const toggleMaximizeWindow = (): void => {
 }
 
 const closeWindow = (): void => {
+  if (studioHasSubmittingTabs.value) {
+    message.warning('正在上传资源文件，请勿关闭盒子')
+    return
+  }
   Quit()
 }
 </script>
@@ -223,16 +560,11 @@ const closeWindow = (): void => {
 <template>
   <div class="app-shell" :class="{'is-global-context': !currentWorkspace, 'is-sidebar-collapsed': isSidebarCollapsed}">
     <!-- ~ 动态宇宙背景 -->
-    <!-- * 说明：两层漂移星云 + 平移星流 + 闪烁星点，配色与首页戴森球场景背景对齐 -->
-    <!-- * 交互：纯装饰层，不响应指针事件，不进入可访问性树 -->
-    <!-- * 依赖：依赖 style.scss 中的 --ds-cosmos-* 与 --ds-bg-twinkle Token -->
-    <!-- * 边界：只使用 CSS 合成动画；首页场景为不透明画布，会覆盖内容区内的这一层 -->
-    <div class="app-cosmos" aria-hidden="true">
-      <div class="app-cosmos-nebula is-a" />
-      <div class="app-cosmos-nebula is-b" />
-      <div class="app-cosmos-stars" />
-      <div class="app-cosmos-twinkle" />
-    </div>
+    <!-- * 说明：铺满整窗的简洁深空场景：双层柔光星云、三层视差星点与偶发流星，配色与首页戴森球场景同源 -->
+    <!-- * 交互：纯装饰层；快捷栏、侧边栏、标题栏以半透明底色叠在其上 -->
+    <!-- * 依赖：CosmicBackdrop 组件与 useCosmicBackdrop 渲染循环 -->
+    <!-- * 边界：首页场景为不透明画布，会覆盖内容区内的这一层；窗口隐藏时暂停绘制 -->
+    <CosmicBackdrop />
 
     <!-- ~ 快捷入口栏 -->
     <!-- * 说明：快捷栏承载用户、游戏切换、全局页面和全局设置入口 -->
@@ -240,22 +572,67 @@ const closeWindow = (): void => {
     <!-- * 依赖：依赖游戏注册表、全局导航入口、Vue Router 与本地图标组件 -->
     <!-- * 边界：会话信息不可用时头像仍可打开登录弹窗；当前仅支持戴森球计划 -->
     <aside class="app-quick-rail" aria-label="快捷入口">
+      <!-- ~ 账号头像入口与自动登录星环 -->
+      <!-- * 说明：圆形头像承载账号入口，外圈星环与角标直观呈现自动登录验证、离线重连、核验锁定与异常提醒 -->
+      <!-- * 交互：点击打开账号弹窗；悬停提示随真实会话阶段变化；自动登录完成后播放一次性星环锁定确认 -->
+      <!-- * 依赖：依赖 avatarVisualState、isAvatarOrbitActive、avatarLockInPulse 与 accountAvatarSource -->
+      <!-- * 边界：仅使用 transform/opacity 驱动动效，无 token 游客态静默不闪烁，低动态模式退化为柔和透明度指示 -->
       <button
         type="button"
         class="app-rail-avatar"
+        :class="[`is-${avatarVisualState}`, {'is-lockin': avatarLockInPulse}]"
         :title="accountEntryTitle"
         :aria-label="accountEntryTitle"
+        :aria-busy="isAvatarOrbitActive || undefined"
         @click="handleUserEntry"
       >
-        <img
-          v-if="accountAvatarSource && !accountAvatarFailed"
-          :key="accountAvatarSource"
-          :src="accountAvatarSource"
-          alt=""
-          referrerpolicy="no-referrer"
-          @error="accountAvatarFailed = true"
+        <span class="app-rail-avatar-orbit-wrap" :class="{'is-visible': isAvatarOrbitActive}" aria-hidden="true">
+          <svg class="app-rail-avatar-orbit" viewBox="0 0 52 52" fill="none">
+            <defs>
+              <linearGradient id="ds-rail-avatar-orbit-tail" x1="2.82" y1="32.21" x2="26" y2="2" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
+                <stop offset="55%" stop-color="currentColor" stop-opacity="0.48" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="1" />
+              </linearGradient>
+            </defs>
+            <circle class="app-rail-avatar-track" cx="26" cy="26" r="24" />
+            <path class="app-rail-avatar-arc" d="M 2.82 32.21 A 24 24 0 0 1 26 2" stroke="url(#ds-rail-avatar-orbit-tail)" />
+            <circle class="app-rail-avatar-node" cx="26" cy="2" r="1.9" />
+          </svg>
+        </span>
+
+        <span class="app-rail-avatar-lockin" aria-hidden="true" />
+
+        <span class="app-rail-avatar-core">
+          <Transition name="app-rail-avatar-swap">
+            <img
+              v-if="!isRailAvatarInitialLoading"
+              :key="renderedAccountAvatar"
+              :src="renderedAccountAvatar"
+              :class="{'is-switching': isRailAvatarSwitching}"
+              alt=""
+              referrerpolicy="no-referrer"
+              @error="handleAccountAvatarError"
+            />
+          </Transition>
+          <span
+            v-if="isAccountAvatarLoading"
+            class="app-rail-avatar-loader"
+            :class="{'is-overlay': isRailAvatarSwitching}"
+            aria-hidden="true"
+          >
+            <svg class="app-rail-avatar-spinner" viewBox="0 0 24 24" fill="none">
+              <circle class="app-rail-avatar-spinner-track" cx="12" cy="12" r="9.5" />
+              <path class="app-rail-avatar-spinner-arc" d="M 12 2.5 A 9.5 9.5 0 0 1 21.5 12" />
+            </svg>
+          </span>
+        </span>
+
+        <span
+          class="app-rail-avatar-badge"
+          :class="[avatarBadgeTone ? `is-${avatarBadgeTone}` : '', {'is-visible': Boolean(avatarBadgeTone)}]"
+          aria-hidden="true"
         />
-        <img v-else :src="defaultAvatarUrl" alt="" referrerpolicy="no-referrer" />
       </button>
 
       <div class="app-rail-divider" />
@@ -280,58 +657,91 @@ const closeWindow = (): void => {
       </nav>
 
       <div class="app-rail-spacer" />
-      <!-- ~ 全局入口 -->
-      <!-- * 说明：底部列表按钮向上展开一列与其同尺寸的快捷按钮，承载日志、关于和全局设置 -->
-      <!-- * 交互：点击切换展开；点击外部、选择入口或按 Escape 收起；悬停或聚焦时在右侧显示名称 -->
-      <!-- * 依赖：依赖 globalNavigationEntries、Vue Router 与 Tabler 导航图标 -->
-      <!-- * 边界：收起时列表不渲染，避免隐藏按钮进入 Tab 顺序；当前处于全局页面时触发按钮保持选中态 -->
-      <div ref="globalMenuRoot" class="app-rail-global" @keydown.esc.prevent.stop="closeGlobalMenu(true)">
+      <!-- ~ 快捷栏底部操作（宠物、全局菜单、常驻赞助入口与教程重看） -->
+      <!-- * 说明：底部列表按钮向上展开星纪、致谢、日志与全局设置，其下为常驻赞助入口，最底端固定应用框架教程重看问号按钮 -->
+      <!-- * 交互：点击切换全局菜单；打开赞助弹窗时先收起全局菜单；问号按钮随时重看应用教程 -->
+      <!-- * 依赖：依赖 globalNavigationEntries、useSponsorModal、useSponsorAccess 与 TutorialLauncher -->
+      <!-- * 边界：菜单展开时宠物让出位置，保留实例及当前表情，避免从菜单间隙透出或误触 -->
+      <div class="app-rail-footer">
+        <RailPet v-show="!isGlobalMenuOpen" />
+        <div ref="globalMenuRoot" class="app-rail-global" @keydown.esc="handleGlobalMenuEscape">
+          <button
+            ref="globalMenuTrigger"
+            type="button"
+            class="app-rail-button app-rail-menu-button"
+            :class="{'is-selected': isGlobalRouteActive}"
+            :title="isGlobalMenuOpen ? '收起全局菜单' : '打开全局菜单'"
+            :aria-label="isGlobalMenuOpen ? '收起全局菜单' : '打开全局菜单'"
+            aria-controls="app-global-menu"
+            :aria-expanded="isGlobalMenuOpen"
+            :data-tour="currentWorkspace ? undefined : 'main-nav'"
+            @click="toggleGlobalMenu"
+          >
+            <List :size="19" :stroke-width="1.8" class="app-rail-menu-icon" />
+          </button>
+
+          <!-- 动画作用在子按钮上，Transition 无法从根节点推断时长，需显式声明（含最长错峰延迟）。 -->
+          <Transition name="app-rail-global-menu" :duration="{enter: 360, leave: 150}">
+            <nav
+              v-if="isGlobalMenuOpen"
+              id="app-global-menu"
+              class="app-rail-global-menu"
+              aria-label="全局入口"
+            >
+              <RouterLink
+                v-for="(item, index) in globalNavigationEntries"
+                :key="item.key"
+                :to="item.to"
+                class="app-rail-button app-rail-global-link"
+                :style="{'--item-order': globalNavigationEntries.length - 1 - index}"
+                :aria-label="item.label"
+                :aria-current="route.path === item.to ? 'page' : undefined"
+                @click="closeGlobalMenu()"
+              >
+                <component :is="item.icon" :size="19" :stroke="1.8" aria-hidden="true" />
+                <span class="app-rail-tip" aria-hidden="true">{{ item.label }}</span>
+              </RouterLink>
+            </nav>
+          </Transition>
+        </div>
+
+        <!-- ~ 左侧常驻赞助入口 -->
+        <!-- * 说明：常驻于全局菜单与教程问号按钮之间，以克制暖金爱心标识提供全端一键直达赞助弹窗 -->
+        <!-- * 交互：点击先收起全局菜单再切换全局居中赞助弹窗，悬停/聚焦展示动态语义气泡 -->
+        <!-- * 依赖：sponsorModalOpen、isActiveSponsor、sponsorEntryTitle 与 handleSponsorEntry -->
+        <!-- * 边界：被动订阅赞助权益状态，不触发额外网络请求；窄屏同步随 .app-rail-button 缩至 38px -->
         <button
-          ref="globalMenuTrigger"
           type="button"
-          class="app-rail-button app-rail-menu-button"
-          :class="{'is-selected': isGlobalRouteActive}"
-          :title="isGlobalMenuOpen ? '收起全局菜单' : '打开全局菜单'"
-          :aria-label="isGlobalMenuOpen ? '收起全局菜单' : '打开全局菜单'"
-          aria-controls="app-global-menu"
-          :aria-expanded="isGlobalMenuOpen"
-          :data-tour="currentWorkspace ? undefined : 'main-nav'"
-          @click="toggleGlobalMenu"
+          class="app-rail-button app-rail-sponsor-button"
+          :class="{'is-selected': sponsorModalOpen, 'is-active-sponsor': isActiveSponsor}"
+          :title="sponsorEntryTitle"
+          :aria-label="sponsorEntryTitle"
+          :aria-expanded="sponsorModalOpen"
+          aria-haspopup="dialog"
+          @click="handleSponsorEntry"
         >
-          <List :size="19" :stroke-width="1.8" class="app-rail-menu-icon" />
+          <Heart :size="19" :stroke-width="1.85" class="app-rail-sponsor-icon" aria-hidden="true" />
+          <span class="app-rail-tip" aria-hidden="true">{{ sponsorEntryTitle }}</span>
         </button>
 
-        <!-- 动画作用在子按钮上，Transition 无法从根节点推断时长，需显式声明（含最长错峰延迟）。 -->
-        <Transition name="app-rail-global-menu" :duration="{enter: 320, leave: 150}">
-          <nav
-            v-if="isGlobalMenuOpen"
-            id="app-global-menu"
-            class="app-rail-global-menu"
-            aria-label="全局入口"
-          >
-            <RouterLink
-              v-for="(item, index) in globalNavigationEntries"
-              :key="item.key"
-              :to="item.to"
-              class="app-rail-button app-rail-global-link"
-              :style="{'--item-order': globalNavigationEntries.length - 1 - index}"
-              :aria-label="item.label"
-              :aria-current="route.path === item.to ? 'page' : undefined"
-              @click="closeGlobalMenu()"
-            >
-              <component :is="item.icon" :size="19" :stroke="1.8" aria-hidden="true" />
-              <span class="app-rail-tip" aria-hidden="true">{{ item.label }}</span>
-            </RouterLink>
-          </nav>
-        </Transition>
+        <TutorialLauncher />
       </div>
     </aside>
 
-    <AccountModal :open="isAccountModalOpen" @close="isAccountModalOpen = false" />
-    <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning" @close="announcements.close" />
+    <AccountModal :open="isAccountModalOpen" @close="isAccountModalOpen = false; notifyAccountModalClosed()" />
+    <SponsorModal />
+    <AnnouncementModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !sponsorModalOpen" @close="announcements.close" />
+    <AnnouncementDetailModal :open="!isAccountModalOpen && !isTutorialRunning && !isUpdateDialogOpen && !sponsorModalOpen && !announcements.open.value" />
     <AppUpdateDialog v-model:show="isUpdateDialogOpen" />
 
     <section class="app-workspace">
+      <!-- ~ 消息中心挂载层 -->
+      <!-- * 说明：右侧面板与页面内容叠放，顶部对齐标题栏下沿 -->
+      <!-- * 交互：面板范围外的页面仍接收鼠标操作 -->
+      <!-- * 依赖：NotificationCenter 将面板挂载到此处 -->
+      <!-- * 边界：挂载层裁切滑出动画，窗口标题栏保持可操作 -->
+      <div ref="notificationLayer" class="app-notification-layer" />
+
       <!-- ~ 无边框窗口标题栏 -->
       <!-- * 说明：跨越工作区选项与页面内容，统一承载当前标题、版本、主题和窗口控制 -->
       <!-- * 交互：标题空白区可拖动窗口；右侧按钮调用主题与 Wails 窗口 API -->
@@ -346,18 +756,21 @@ const closeWindow = (): void => {
         <div class="app-window-controls">
           <button
             type="button"
-            v-if="hasAppUpdate"
+            v-if="hasAvailableAppUpdate"
             class="app-version-pill is-update-available"
             title="发现新版本，点击查看更新内容"
             aria-label="发现新版本，查看更新内容"
             aria-haspopup="dialog"
-            @click="isUpdateDialogOpen = true"
+            @click="openUpdateDialog"
           >
             <span>{{ appVersion }}</span>
             <span class="app-version-update-label">更新</span>
           </button>
           <span v-else class="app-version-pill">{{ appVersion }}</span>
-          <AnnouncementHistoryPopover :disabled="!isAccountAuthenticated || !verifiedAccountSession || isAccountModalOpen || isTutorialRunning || announcements.open.value || announcements.checking.value || announcements.pending.value" :has-latest="announcements.hasUnread.value && isAccountAuthenticated" />
+          <NotificationCenter
+            :mount-target="notificationLayer"
+            :disabled="!verifiedAccountSession || isAccountModalOpen || isTutorialRunning || isUpdateDialogOpen || sponsorModalOpen || announcements.open.value || announcements.pending.value || announcements.directDetailOpen.value"
+          />
           <!-- ~ 日夜模式切换 -->
           <!-- * 说明：在窗口工具栏中提供主题切换入口 -->
           <!-- * 交互：点击后从按钮中心揭示新主题，并将选择保存到系统配置 -->
@@ -411,17 +824,25 @@ const closeWindow = (): void => {
             <RouterLink
               v-for="item in currentWorkspaceNavigation"
               :key="item.key"
-              :to="item.to"
+              :to="workspaceNavigationTarget(item)"
               class="app-nav-link"
               :class="{'is-locked': isEntryLocked(item)}"
               exact-active-class="app-nav-link-active"
               :aria-label="item.label"
               :aria-disabled="isEntryLocked(item) || undefined"
-              :title="isEntryLocked(item) ? `${item.label}（登录后可用）` : isSidebarCollapsed ? item.label : undefined"
+              :title="isEntryLocked(item) ? `${item.label}（登录后可用）` : isSidebarCollapsed ? (item.key === 'studio' && studioOpenTabsCount > 0 ? `${item.label}（${studioOpenTabsCount} 个标签进行中）` : item.label) : undefined"
               @click.capture="guardLockedEntry($event, item)"
             >
               <component :is="item.icon" :size="20" class="app-nav-icon" aria-hidden="true" />
               <span class="app-nav-label">{{ item.label }}</span>
+              <span
+                v-if="item.key === 'studio' && studioOpenTabsCount > 0 && !isEntryLocked(item)"
+                class="app-nav-badge"
+                :class="{'is-dirty': studioHasDirtyTabs}"
+                :title="studioHasDirtyTabs ? `${studioOpenTabsCount} 个创作标签（含未保存改动）` : `${studioOpenTabsCount} 个创作标签进行中`"
+              >
+                {{ studioOpenTabsCount }}
+              </span>
             </RouterLink>
           </nav>
 
@@ -446,7 +867,33 @@ const closeWindow = (): void => {
 
         <section class="app-main-column">
           <main class="app-page-host">
-            <slot />
+            <!-- ~ 工作区登录门禁 -->
+            <!-- * 说明：账号验证通过后才挂载社区内容。 -->
+            <!-- * 交互：直接访问或失去会话时使用统一账号窗口。 -->
+            <!-- * 依赖：导航注册表和已验证的会话键。 -->
+            <!-- * 边界：门禁关闭时不会保留受限内容。 -->
+            <slot v-if="workspaceAllowed" />
+            <section v-else class="workspace-auth-gate" aria-labelledby="workspace-auth-title">
+              <h1 id="workspace-auth-title">{{ currentWorkspace?.label || '社区' }}</h1>
+              <p v-if="isRetryingAccountBootstrap || (!accountSessionReady && !isWorkspaceGateError)">
+                <OrbitalLoader size="sm" inline :label="workspaceGateText" />
+              </p>
+              <p v-else :role="isWorkspaceGateError ? 'alert' : 'status'" :class="{'is-error': isWorkspaceGateError}">
+                {{ workspaceGateText }}
+              </p>
+              <div class="workspace-auth-actions">
+                <n-button
+                  v-if="accountSessionStatus === 'error'"
+                  size="small"
+                  type="primary"
+                  :loading="isRetryingAccountBootstrap"
+                  @click="handleRetryAccountBootstrap"
+                >
+                  重试
+                </n-button>
+                <n-button size="small" @click="handleUserEntry">打开账号窗口</n-button>
+              </div>
+            </section>
           </main>
         </section>
       </div>
@@ -460,7 +907,7 @@ const closeWindow = (): void => {
   --app-sidebar-width: 232px;
   position: relative;
   display: flex;
-  min-width: 720px;
+  min-width: 0;
   width: 100%;
   height: 100vh;
   overflow: hidden;
@@ -468,116 +915,12 @@ const closeWindow = (): void => {
   color: var(--ds-text-primary);
 }
 
-// =============== 动态宇宙背景 ===============
-// 说明：铺满整个窗口，快捷栏、侧边栏、标题栏以半透明底色叠在其上，整窗连成一片流动的星域。
-// 边界：各层只做 transform / opacity 动画，由合成器处理，不触发重绘；减少动态时全部静止。
-.app-cosmos {
-  position: absolute;
-  z-index: 0;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.app-cosmos > * {
-  position: absolute;
-  will-change: transform, opacity;
-}
-
-// 星云层：比窗口四周各大 10%，缓慢漂移与呼吸，漂移幅度不超过预留边距，不会露边。
-.app-cosmos-nebula {
-  inset: -10%;
-}
-
-.app-cosmos-nebula.is-a {
-  background: var(--ds-cosmos-nebula-a);
-  animation: app-nebula-drift-a 46s ease-in-out infinite alternate;
-}
-
-.app-cosmos-nebula.is-b {
-  background: var(--ds-cosmos-nebula-b);
-  animation: app-nebula-drift-b 62s ease-in-out infinite alternate;
-}
-
-// 星点层：宽高各多出一个平铺单元（360×320），平移恰好一个单元后无缝循环，形成星流。
-.app-cosmos-stars {
-  top: 0;
-  left: 0;
-  width: calc(100% + 360px);
-  height: calc(100% + 320px);
-  background: var(--ds-cosmos-stars);
-  animation: app-stars-flow 240s linear infinite;
-}
-
-// 闪烁星点层：只做透明度呼吸。
-.app-cosmos-twinkle {
-  inset: 0;
-  background: var(--ds-bg-twinkle);
-  animation: app-star-twinkle 5.2s ease-in-out infinite alternate;
-}
-
-@keyframes app-nebula-drift-a {
-  0% {
-    transform: translate3d(-3%, -2%, 0) scale(1);
-  }
-
-  50% {
-    transform: translate3d(1.5%, 1.5%, 0) scale(1.05);
-  }
-
-  100% {
-    transform: translate3d(3%, -1%, 0) scale(1.02);
-  }
-}
-
-@keyframes app-nebula-drift-b {
-  0% {
-    opacity: 0.7;
-    transform: translate3d(2.5%, 2%, 0) scale(1.04);
-  }
-
-  50% {
-    opacity: 1;
-    transform: translate3d(-1.5%, -1%, 0) scale(1);
-  }
-
-  100% {
-    opacity: 0.8;
-    transform: translate3d(-3%, 1.5%, 0) scale(1.03);
-  }
-}
-
-@keyframes app-stars-flow {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-
-  to {
-    transform: translate3d(-360px, -320px, 0);
-  }
-}
-
-@keyframes app-star-twinkle {
-  from {
-    opacity: 0.2;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .app-cosmos > * {
-    animation: none;
-  }
-}
-
 .app-shell.is-global-context {
   --app-sidebar-width: 0px;
 }
 
 .app-workspace {
+  --app-header-height: 54px;
   position: absolute;
   inset: 0 0 0 var(--app-rail-width);
   display: flex;
@@ -585,13 +928,28 @@ const closeWindow = (): void => {
   flex-direction: column;
 }
 
+.app-notification-layer {
+  position: absolute;
+  z-index: 20;
+  inset: var(--app-header-height) 0 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+// 工作区主体创建独立层叠上下文并固定在 z-index: 0，确保内部页面的粘性头或画布浮层绝不压过标题栏与右侧消息抽屉。
 .app-workspace-body {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
   display: flex;
   min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
 }
 
+// =============== 主快捷栏（亚克力玻璃） ===============
+// 说明：最左侧主标签栏采用更沉稳的亚克力磨砂层，通过背景模糊、微粒噪点与右切边微光区分于子菜单与深空画布。
+// 边界：不在外层添加 overflow: hidden，保留全局入口悬停提示向右伸出的空间；伪元素置于 z-index: -1 位于自身层叠上下文内。
 .app-quick-rail {
   position: fixed;
   z-index: 30;
@@ -601,8 +959,23 @@ const closeWindow = (): void => {
   flex-direction: column;
   align-items: center;
   padding: 20px 0 16px;
-  border-right: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-rail);
+  border-right: 1px solid var(--ds-acrylic-border);
+  background: var(--ds-acrylic-rail-sheen), var(--ds-bg-rail);
+  box-shadow: inset -1px 0 0 var(--ds-acrylic-edge);
+  -webkit-backdrop-filter: var(--ds-acrylic-rail-filter);
+  backdrop-filter: var(--ds-acrylic-rail-filter);
+}
+
+.app-quick-rail::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image: var(--ds-acrylic-noise);
+  background-size: 128px 128px;
+  mix-blend-mode: overlay;
+  opacity: var(--ds-acrylic-noise-opacity);
+  pointer-events: none;
+  content: '';
 }
 
 .app-rail-button {
@@ -629,8 +1002,13 @@ const closeWindow = (): void => {
   color: var(--ds-brand);
 }
 
-// 用户头像：圆形入口与方形游戏标签区分，未登录时使用中性色。
+// =============== 用户头像与自动登录星环 ===============
+// 说明：圆形入口与方形游戏标签区分；自动登录验证期间外圈旋转星环运行于合成层（仅 transform/opacity），
+//       核验完成瞬间释放一次性成功锁定脉冲，离线/过期/改密以克制角标呈现，日间严守中性石墨灰阶不溢蓝。
 .app-rail-avatar {
+  --avatar-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+  position: relative;
   display: grid;
   width: 42px;
   height: 42px;
@@ -642,23 +1020,322 @@ const closeWindow = (): void => {
   background: var(--ds-bg-panel);
   color: var(--ds-text-muted);
   cursor: pointer;
+  overflow: visible;
   transition:
     border-color 160ms ease,
-    color 160ms ease;
+    color 160ms ease,
+    transform 140ms var(--avatar-ease-out);
 }
 
-.app-rail-avatar:hover {
+.app-rail-avatar.is-verified {
   border-color: var(--ds-border-strong);
+}
+
+.app-rail-avatar.is-verifying {
+  border-color: transparent;
   color: var(--ds-brand);
 }
 
-.app-rail-avatar img {
+.app-rail-avatar.is-reconnecting {
+  border-color: transparent;
+  color: var(--ds-warning);
+}
+
+.app-rail-avatar.is-offline,
+.app-rail-avatar.is-passwordRequired {
+  border-color: var(--ds-warning-border);
+}
+
+.app-rail-avatar.is-expired,
+.app-rail-avatar.is-error {
+  border-color: var(--ds-error-border);
+}
+
+.app-rail-avatar:active {
+  transform: scale(0.95);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .app-rail-avatar:hover {
+    border-color: var(--ds-border-strong);
+    color: var(--ds-brand);
+  }
+
+  .app-rail-avatar.is-verifying:hover,
+  .app-rail-avatar.is-reconnecting:hover {
+    border-color: transparent;
+  }
+}
+
+.app-rail-avatar-core {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: inherit;
+  // 真透明底官方默认头像日间哑光圆盘衬底：去重内阴影，清晰分离白衣与深色线稿
+  background: radial-gradient(circle at 50% 36%, #f6f7f9 0%, #e5e7ec 100%);
+  transition: opacity 180ms ease;
+}
+
+:root[data-theme='dark'] .app-rail-avatar-core {
+  // 真透明底官方默认头像夜间哑光圆盘衬底：温润深空蓝灰微光衬底，确保人物边缘通透不沉底
+  background: radial-gradient(circle at 50% 34%, #223250 0%, #131d31 100%);
+}
+
+.app-rail-avatar-core img {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   min-height: 0;
   border-radius: inherit;
   object-fit: cover;
+  transition: opacity 160ms ease;
+}
+
+.app-rail-avatar-core img.is-switching {
+  opacity: 0.45;
+}
+
+.app-rail-avatar-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  color: rgb(28 28 30 / 0.56);
+  pointer-events: none;
+}
+
+.app-rail-avatar-loader.is-overlay {
+  background: rgb(246 247 249 / 0.52);
+}
+
+:root[data-theme='dark'] .app-rail-avatar-loader {
+  color: var(--ds-brand);
+}
+
+:root[data-theme='dark'] .app-rail-avatar-loader.is-overlay {
+  background: rgb(10 15 26 / 0.46);
+}
+
+.app-rail-avatar-spinner {
+  display: block;
+  width: 18px;
+  height: 18px;
+  transform-origin: center;
+  animation: app-rail-avatar-spin 880ms linear infinite;
+}
+
+:root[data-theme='dark'] .app-rail-avatar-spinner {
+  filter: drop-shadow(0 0 3px rgb(76 194 255 / 0.36));
+}
+
+.app-rail-avatar-spinner-track {
+  stroke: currentColor;
+  stroke-width: 1.55;
+  stroke-opacity: 0.2;
+}
+
+.app-rail-avatar-spinner-arc {
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+}
+
+.app-rail-avatar.is-verifying .app-rail-avatar-core,
+.app-rail-avatar.is-reconnecting .app-rail-avatar-core {
+  animation: app-rail-avatar-breathe 1800ms ease-in-out infinite;
+}
+
+.app-rail-avatar-orbit-wrap {
+  position: absolute;
+  z-index: 2;
+  inset: -5px;
+  display: block;
+  opacity: 0;
+  transform: scale(0.94);
+  pointer-events: none;
+  transition:
+    opacity 180ms var(--avatar-ease-out),
+    transform 220ms var(--avatar-ease-out);
+}
+
+.app-rail-avatar-orbit-wrap.is-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.app-rail-avatar-orbit {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform-origin: center;
+  animation: app-rail-avatar-spin 1050ms linear infinite;
+  animation-play-state: paused;
+}
+
+.app-rail-avatar-orbit-wrap.is-visible .app-rail-avatar-orbit {
+  animation-play-state: running;
+  will-change: transform;
+}
+
+.app-rail-avatar-track {
+  stroke: currentColor;
+  stroke-width: 1.2;
+  opacity: 0.16;
+}
+
+.app-rail-avatar-arc {
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+.app-rail-avatar-node {
+  fill: currentColor;
+}
+
+:root[data-theme='dark'] .app-rail-avatar.is-verifying .app-rail-avatar-orbit-wrap {
+  filter: drop-shadow(0 0 3px var(--ds-brand-glow));
+}
+
+.app-rail-avatar-lockin {
+  position: absolute;
+  z-index: 2;
+  inset: -3px;
+  border: 1.5px solid var(--ds-success);
+  border-radius: 50%;
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+}
+
+.app-rail-avatar.is-lockin .app-rail-avatar-lockin {
+  animation: app-rail-avatar-lockin 420ms var(--avatar-ease-out) forwards;
+}
+
+.app-rail-avatar-badge {
+  position: absolute;
+  z-index: 3;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ds-bg-shell);
+  opacity: 0;
+  transform: scale(0.82);
+  pointer-events: none;
+  transition:
+    opacity 160ms var(--avatar-ease-out),
+    transform 180ms var(--avatar-ease-out),
+    background-color 160ms ease;
+}
+
+.app-rail-avatar-badge.is-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.app-rail-avatar-badge.is-warning {
+  background-color: var(--ds-warning);
+}
+
+.app-rail-avatar-badge.is-error {
+  background-color: var(--ds-error);
+}
+
+// 新头像预解码完成后叠在旧头像上方平滑淡入，旧图全程保持不透明垫底，避免任何露底空白帧。
+.app-rail-avatar-swap-enter-active {
+  z-index: 2;
+  transition: opacity 220ms var(--avatar-ease-out);
+}
+
+.app-rail-avatar-swap-leave-active {
+  z-index: 1;
+  transition: opacity 220ms var(--avatar-ease-out);
+}
+
+.app-rail-avatar-swap-enter-from {
+  opacity: 0;
+}
+
+.app-rail-avatar-swap-leave-to {
+  opacity: 1;
+}
+
+@keyframes app-rail-avatar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes app-rail-avatar-breathe {
+  0%,
+  100% {
+    opacity: 0.82;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes app-rail-avatar-lockin {
+  0% {
+    opacity: 0.68;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-rail-avatar-orbit,
+  .app-rail-avatar-spinner {
+    animation: none;
+  }
+
+  .app-rail-avatar.is-verifying .app-rail-avatar-core,
+  .app-rail-avatar.is-reconnecting .app-rail-avatar-core {
+    animation: none;
+    opacity: 0.84;
+  }
+
+  .app-rail-avatar.is-lockin .app-rail-avatar-lockin {
+    animation: none;
+  }
+
+  .app-rail-avatar-swap-enter-active,
+  .app-rail-avatar-swap-leave-active {
+    transition: none;
+  }
+}
+
+:global(.ds-page-animations-off) .app-rail-avatar-spinner {
+  animation: none;
+}
+
+.ds-page-animations-off .app-rail-avatar-orbit,
+.ds-page-animations-off .app-rail-avatar.is-verifying .app-rail-avatar-core,
+.ds-page-animations-off .app-rail-avatar.is-reconnecting .app-rail-avatar-core,
+.ds-page-animations-off .app-rail-avatar.is-lockin .app-rail-avatar-lockin {
+  animation: none;
+}
+
+.ds-page-animations-off .app-rail-avatar-swap-enter-active,
+.ds-page-animations-off .app-rail-avatar-swap-leave-active {
+  transition: none;
 }
 
 .app-rail-divider {
@@ -671,6 +1348,13 @@ const closeWindow = (): void => {
 
 .app-rail-games {
   display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+
+.app-rail-footer {
+  display: grid;
+  flex: 0 0 auto;
   justify-items: center;
   gap: 8px;
 }
@@ -729,6 +1413,68 @@ const closeWindow = (): void => {
   color: var(--ds-brand);
 }
 
+// =============== 左侧常驻赞助入口按钮 ===============
+// 说明：复用 .app-rail-button 尺寸体系，日间采用璀璨金 #d49408、夜间采用恒星金 #ffc93a 克制暖金点缀。
+.app-rail-sponsor-button {
+  --rail-sponsor-gold: #d49408;
+
+  position: relative;
+  flex: 0 0 auto;
+  background: transparent;
+  color: var(--rail-sponsor-gold);
+  cursor: pointer;
+  --wails-draggable: no-drag;
+}
+
+:root[data-theme='dark'] .app-rail-sponsor-button {
+  --rail-sponsor-gold: #ffc93a;
+}
+
+.app-rail-sponsor-icon {
+  fill: transparent;
+  transition:
+    fill 160ms ease,
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.app-rail-sponsor-button:hover {
+  border-color: color-mix(in srgb, var(--rail-sponsor-gold) 54%, transparent);
+  background: color-mix(in srgb, var(--rail-sponsor-gold) 12%, transparent);
+  color: var(--rail-sponsor-gold);
+}
+
+.app-rail-sponsor-button:hover .app-rail-sponsor-icon {
+  fill: color-mix(in srgb, var(--rail-sponsor-gold) 24%, transparent);
+}
+
+.app-rail-sponsor-button.is-selected,
+.app-rail-sponsor-button.is-selected:hover {
+  border-color: color-mix(in srgb, var(--rail-sponsor-gold) 78%, transparent);
+  background: color-mix(in srgb, var(--rail-sponsor-gold) 16%, transparent);
+  color: var(--rail-sponsor-gold);
+}
+
+.app-rail-sponsor-button.is-selected .app-rail-sponsor-icon {
+  fill: color-mix(in srgb, var(--rail-sponsor-gold) 34%, transparent);
+}
+
+.app-rail-sponsor-button:active .app-rail-sponsor-icon {
+  transform: scale(0.92);
+}
+
+.app-rail-sponsor-button:focus-visible {
+  outline: 2px solid var(--rail-sponsor-gold);
+  outline-offset: 2px;
+}
+
+.app-rail-sponsor-button:hover .app-rail-tip,
+.app-rail-sponsor-button:focus-visible .app-rail-tip {
+  opacity: 1;
+  transform: translate(0, -50%);
+}
+
+// =============== 工作区子菜单（通透亚克力玻璃） ===============
+// 说明：比左侧主标签栏更通透一层，透出深空星云与柔和虚化星光，同时用切边高光与细阴影稳住内容区边界。
 .app-sidebar {
   position: relative;
   z-index: 5;
@@ -739,11 +1485,26 @@ const closeWindow = (): void => {
   flex-direction: column;
   overflow: hidden;
   padding: 16px 14px 18px;
-  border-right: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-sidebar);
+  border-right: 1px solid var(--ds-acrylic-border);
+  background: var(--ds-acrylic-sidebar-sheen), var(--ds-bg-sidebar);
+  box-shadow: inset -1px 0 0 var(--ds-acrylic-edge);
+  -webkit-backdrop-filter: var(--ds-acrylic-sidebar-filter);
+  backdrop-filter: var(--ds-acrylic-sidebar-filter);
   transition:
     width 240ms cubic-bezier(0.22, 1, 0.36, 1),
     flex-basis 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-sidebar::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image: var(--ds-acrylic-noise);
+  background-size: 128px 128px;
+  mix-blend-mode: overlay;
+  opacity: var(--ds-acrylic-noise-opacity);
+  pointer-events: none;
+  content: '';
 }
 
 // 收起状态：宽度让图标中心与展开时保持一致，切换过程中图标不发生位移，只裁切并淡出文本。
@@ -847,6 +1608,86 @@ const closeWindow = (): void => {
   white-space: nowrap;
 }
 
+// =============== 导航项计数徽标（创作台标签数） ===============
+// 说明：展开态以紧凑胶囊靠右对齐；收起态与窄窗图标模式下转为不透明右上角角标，
+//       配合底色隔离环彻底避开图标笔划与左上/右下括角流光。
+.app-nav-badge {
+  --nav-badge-bg: var(--ds-brand);
+  --nav-badge-fg: var(--ds-brand-contrast-text);
+  --nav-badge-shadow: 0 2px 6px rgb(0 0 0 / 0.16);
+  --nav-badge-dirty-bg: linear-gradient(135deg, #f5ca48 0%, #e4a310 100%);
+  --nav-badge-dirty-fg: #261600;
+  --nav-badge-dirty-shadow: 0 2px 6px rgb(216 150 8 / 0.3);
+
+  display: inline-flex;
+  min-width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--ds-brand) 26%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ds-brand) 10%, var(--ds-bg-panel-elevated));
+  color: var(--ds-brand);
+  font-family: var(--ds-font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  pointer-events: none;
+
+  &.is-dirty {
+    border-color: rgb(224 166 28 / 0.56);
+    background: linear-gradient(135deg, #fff8de 0%, #fcedb8 100%);
+    color: #a86c00;
+  }
+}
+
+:root[data-theme='dark'] .app-nav-badge {
+  --nav-badge-shadow: 0 2px 8px rgb(76 194 255 / 0.34);
+  --nav-badge-dirty-bg: #ffc15a;
+  --nav-badge-dirty-fg: #181002;
+  --nav-badge-dirty-shadow: 0 2px 8px rgb(255 193 90 / 0.34);
+
+  &.is-dirty {
+    border-color: var(--ds-warning-border);
+    background: var(--ds-warning-bg);
+    color: var(--ds-warning);
+  }
+}
+
+.app-shell.is-sidebar-collapsed .app-nav-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  z-index: 2;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--nav-badge-bg);
+  color: var(--nav-badge-fg);
+  box-shadow:
+    0 0 0 2px var(--ds-bg-shell),
+    var(--nav-badge-shadow);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+
+  &.is-dirty {
+    border: 0;
+    background: var(--nav-badge-dirty-bg);
+    color: var(--nav-badge-dirty-fg);
+    box-shadow:
+      0 0 0 2px var(--ds-bg-shell),
+      var(--nav-badge-dirty-shadow);
+  }
+}
+
 .app-nav-link:hover:not(.app-nav-link-active) {
   background: var(--ds-hover-bg);
   color: var(--ds-text-primary);
@@ -875,7 +1716,7 @@ const closeWindow = (): void => {
   transform: translateX(-50%);
 }
 
-// 快捷栏底色为半透明，悬浮在其上的全局入口使用实色面板，避免与下方按钮叠色。
+// 快捷栏底色为半透明，悬浮在其上的全局入口始终使用不透明实色底叠加状态层，避免 hover 或激活态透出下方快捷栏按钮。
 .app-rail-global-link {
   position: relative;
   background: var(--ds-bg-panel);
@@ -883,8 +1724,15 @@ const closeWindow = (): void => {
 
 .app-rail-global-link:hover:not(.router-link-active) {
   border-color: var(--ds-border-default);
-  background: var(--ds-hover-bg);
+  background: linear-gradient(var(--ds-hover-bg), var(--ds-hover-bg)), var(--ds-bg-panel);
   color: var(--ds-text-primary);
+}
+
+.app-rail-global-link.router-link-active,
+.app-rail-global-link.router-link-active:hover {
+  border-color: var(--ds-border-strong);
+  background: linear-gradient(var(--ds-active-bg), var(--ds-active-bg)), var(--ds-bg-panel);
+  color: var(--ds-brand);
 }
 
 // 名称提示：悬停或键盘聚焦时在按钮右侧出现，不占用快捷栏宽度。
@@ -957,6 +1805,7 @@ const closeWindow = (): void => {
   }
 
   .app-rail-menu-icon,
+  .app-rail-sponsor-icon,
   .app-rail-tip {
     transition: none;
   }
@@ -988,14 +1837,17 @@ const closeWindow = (): void => {
   position: relative;
   z-index: 10;
   display: flex;
-  height: 54px;
+  height: var(--app-header-height);
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   padding: 0 18px 0 34px;
-  border-bottom: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-header);
+  border-bottom: 1px solid var(--ds-acrylic-border);
+  background: var(--ds-acrylic-header-sheen), var(--ds-acrylic-header-bg);
+  box-shadow: inset 0 -1px 0 var(--ds-acrylic-edge-soft);
+  -webkit-backdrop-filter: var(--ds-acrylic-header-filter);
+  backdrop-filter: var(--ds-acrylic-header-filter);
 }
 
 // 标题栏底部左侧的品牌渐变光线，自左向右淡出，营造舰载终端的扫描线感。
@@ -1075,8 +1927,23 @@ const closeWindow = (): void => {
   min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
-  overflow: auto;
-  scrollbar-gutter: stable;
+  overflow: hidden;
+}
+
+.workspace-auth-gate {
+  margin: 24px;
+  color: var(--ds-text-primary);
+
+  h1 { margin: 0; font-size: 20px; font-weight: 650; }
+  p { margin: 8px 0 14px; color: var(--ds-text-secondary); }
+  p.is-error { color: var(--ds-error); }
+}
+
+.workspace-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .app-version-pill,
@@ -1215,6 +2082,36 @@ const closeWindow = (): void => {
     padding: 0;
   }
 
+  .app-nav-badge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    z-index: 2;
+    min-width: 16px;
+    height: 16px;
+    margin-left: 0;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--nav-badge-bg);
+    color: var(--nav-badge-fg);
+    box-shadow:
+      0 0 0 2px var(--ds-bg-shell),
+      var(--nav-badge-shadow);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+
+    &.is-dirty {
+      border: 0;
+      background: var(--nav-badge-dirty-bg);
+      color: var(--nav-badge-dirty-fg);
+      box-shadow:
+        0 0 0 2px var(--ds-bg-shell),
+        var(--nav-badge-dirty-shadow);
+    }
+  }
+
   .app-header {
     padding-left: 18px;
   }
@@ -1225,6 +2122,10 @@ const closeWindow = (): void => {
     min-width: 0;
     --app-rail-width: 52px;
     --app-sidebar-width: 56px;
+  }
+
+  .app-workspace {
+    --app-header-height: 48px;
   }
 
   .app-shell.is-sidebar-collapsed {
@@ -1251,7 +2152,7 @@ const closeWindow = (): void => {
   }
 
   .app-header {
-    height: 48px;
+    height: var(--app-header-height);
     gap: 8px;
     padding: 0 8px;
   }

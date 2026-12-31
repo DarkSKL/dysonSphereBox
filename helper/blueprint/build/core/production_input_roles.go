@@ -4,11 +4,10 @@ package build
 // 使用：全部模式的真实输入端口、附件及机器分拣能力；边界：不把聚合需求重复分给两个角色，不修改量化计划。
 
 import (
-	"fmt"
-	"math"
+	"slices"
 
-	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // productionInputRole 职责：标识同物品的实际消耗位置；使用：角色速率选择；边界：配方口进入机器，供剂口进入喷涂通道。
@@ -22,95 +21,59 @@ const (
 	sprayInputRole
 )
 
-// productionRecipeInputCount 职责：返回一次配方执行对指定物品的原始计量；使用：分离供剂附加消耗；边界：沿用有效配方顺序，不按净流推测原料系数。
-func productionRecipeInputCount(recipe quant.Recipe, item int) float64 {
-	count := 0.
-	for i, id := range recipe.Items {
-		if id == item && i < len(recipe.ItemCounts) {
-			count += recipe.ItemCounts[i]
+// configuredRoleInputRate 职责：读取整线满负荷的配方或供剂份额。使用：机器与喷涂带能力。边界：角色分别核算。
+func configuredRoleInputRate(p productionLine, recipe quant.Recipe, item int, role productionInputRole) (materialRate, error) {
+	if p.facts == nil {
+		return nil, machineMaterialFlowError(recipe.ID, "配置缺少产线事实")
+	}
+	switch role {
+	case recipeInputRole:
+		return p.facts.ConfiguredRecipeInputs[item], nil
+	case sprayInputRole:
+		if item == p.facts.SprayItemID {
+			return p.facts.ConfiguredSprayInput, nil
 		}
+		return exact.Zero(), nil
+	default:
+		return nil, machineMaterialFlowError(recipe.ID, "未知输入用途")
 	}
-	return count
 }
 
-// productionInputRoleExists 职责：拒绝把一个角色套到不使用该物品的端点；使用：两种速率入口；边界：不存在的有效角色返回零，未知角色由调用入口报错。
-func productionInputRoleExists(p quant.Production, recipe quant.Recipe, item int, role productionInputRole) bool {
-	if role == sprayInputRole {
-		return item > 0 && item == productionSprayItem(p)
+// productionRoleInputRate 职责：在总净输入中分配机器和供剂用途。使用：各模式配对。边界：同线回流优先供给本地，两个外部份额之和为净输入。
+func productionRoleInputRate(p productionLine, recipe quant.Recipe, item int, role productionInputRole) (materialRate, error) {
+	if p.facts == nil {
+		return nil, machineMaterialFlowError(recipe.ID, "输入缺少产线事实")
 	}
-	return productionRecipeInputCount(recipe, item) > 0
-}
-
-// configuredRoleInputRate 职责：返回整条产线配置满负荷时单个输入角色的毛流；使用：机器能力及真实附件带宽；边界：自产剂仍有正供剂毛流，调用者另外按机器组份额拆分。
-func configuredRoleInputRate(p quant.Production, recipe quant.Recipe, item int, role productionInputRole) (float64, error) {
-	fail := func(reason string) (float64, error) {
-		return 0, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("配方%d物品%d输入角色无法拆分：%s", recipe.ID, item, reason)}
+	net := p.netInputs[item]
+	if !exact.IsPositive(net) {
+		return exact.Zero(), nil
 	}
-	if role != recipeInputRole && role != sprayInputRole {
-		return fail("未知输入用途")
+	// 同品兼作配方原料和供剂时按权威物理用途拆分；纯旧图按同一比例分派其已匹配总额。
+	if item != p.facts.SprayItemID {
+		if role == recipeInputRole {
+			return net, nil
+		}
+		if role == sprayInputRole {
+			return exact.Zero(), nil
+		}
+		return nil, machineMaterialFlowError(recipe.ID, "未知输入用途")
 	}
-	if !productionInputRoleExists(p, recipe, item, role) {
-		return 0, nil
+	raw := exact.Min(p.facts.ExpectedNetInputs[item], p.facts.ExpectedRecipeInputs[item])
+	if !p.facts.StrictExact && !exact.Equal(net, p.facts.ExpectedNetInputs[item]) {
+		if !exact.IsPositive(p.facts.ExpectedNetInputs[item]) {
+			return nil, machineMaterialFlowError(recipe.ID, "旧计划供剂角色缺少可信份额")
+		}
+		raw = exact.Mul(net, exact.MustQuo(raw, p.facts.ExpectedNetInputs[item]))
 	}
-	capacity := p.Capacity
-	if capacity == nil || capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || p.MachineCount <= 0 || !finitePositive(capacity.CyclesPerMinute) {
-		return fail("缺少可信满负荷执行次数")
-	}
-	total := productionItemRate(capacity.GrossInputs, item)
-	if !finitePositive(total) {
-		return fail("缺少可信满负荷毛输入")
-	}
-	count := productionRecipeInputCount(recipe, item)
-	if item != productionSprayItem(p) || count <= 0 {
-		return total, nil
-	}
-	raw := count * capacity.CyclesPerMinute * float64(p.MachineCount)
-	spray := total - raw
-	if !finitePositive(raw) || !finitePositive(spray) {
-		return fail("配方计量与供剂附加消耗不能组成两条正毛流")
-	}
-	if role == recipeInputRole {
+	switch role {
+	case recipeInputRole:
 		return raw, nil
+	case sprayInputRole:
+		return exact.Sub(net, raw), nil
+	default:
+		return nil, machineMaterialFlowError(recipe.ID, "未知输入用途")
 	}
-	return spray, nil
 }
 
-// productionRoleInputRate 职责：返回整条产线规范净输入中某个真实用途的份额；使用：塔、配送和直连规范入口；边界：双用途份额之和必须仍等于原净输入，自产供剂净需求为零时不伪造外供。
-func productionRoleInputRate(p quant.Production, recipe quant.Recipe, item int, role productionInputRole) (float64, error) {
-	fail := func(reason string) (float64, error) {
-		return 0, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("配方%d物品%d输入角色无法绑定：%s", recipe.ID, item, reason)}
-	}
-	if role != recipeInputRole && role != sprayInputRole {
-		return fail("未知输入用途")
-	}
-	if !productionInputRoleExists(p, recipe, item, role) {
-		return 0, nil
-	}
-	total := productionItemRate(p.Inputs, item)
-	if total < 0 || math.IsNaN(total) || math.IsInf(total, 0) {
-		return fail("规范输入不是有限非负数")
-	}
-	if item != productionSprayItem(p) || productionRecipeInputCount(recipe, item) <= 0 {
-		return total, nil
-	}
-	raw, err := configuredRoleInputRate(p, recipe, item, recipeInputRole)
-	if err != nil {
-		return 0, err
-	}
-	spray, err := configuredRoleInputRate(p, recipe, item, sprayInputRole)
-	if err != nil {
-		return 0, err
-	}
-	if !finitePositive(p.OutputCount) || !finitePositive(p.Capacity.OutputPerMinute) {
-		return fail("缺少有效主产物缩放基准")
-	}
-	scale := p.OutputCount / p.Capacity.OutputPerMinute
-	raw, spray = raw*scale, spray*scale
-	if !finitePositive(raw) || !finitePositive(spray) || math.Abs(raw+spray-total) > machineMaterialRateTolerance(raw+spray, total, total) {
-		return fail("配方与供剂份额不等于规范净输入，需要独立回流角色而非重复供给")
-	}
-	if role == recipeInputRole {
-		return raw, nil
-	}
-	return spray, nil
-}
+// hasRecipeInput 职责：按原型物品编号识别机器槽。使用：端口与供剂分流。边界：不从投影计量判零。
+func hasRecipeInput(r quant.Recipe, item int) bool { return slices.Contains(r.Items, item) }

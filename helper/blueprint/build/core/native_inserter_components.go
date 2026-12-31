@@ -136,7 +136,7 @@ func nativeInserterConflictGraph(ctx context.Context, domains []nativeInserterDo
 }
 
 // solveNativeInserterDomains 职责：分组件执行带前向检查的有限回溯；使用：保留最小改动候选优先顺序；边界：所有组件共享原20000次预算，任一无解则整体失败。
-func solveNativeInserterDomains(ctx context.Context, domains []nativeInserterDomain) ([]int, error) {
+func solveNativeInserterDomains(ctx context.Context, records []blueprint.Building, domains []nativeInserterDomain) ([]int, error) {
 	// 首选组合已无冲突时不必构造备选约束图；空间索引仍执行同一OBB检查。
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -265,7 +265,7 @@ func solveNativeInserterDomains(ctx context.Context, domains []nativeInserterDom
 					break
 				}
 				if len(domains[index].choices) > 0 {
-					r := domains[index].choices[0].record
+					r := records[domains[index].index]
 					detail += fmt.Sprintf(" %d(%d:%d→%d:%d)", domains[index].index, r.InputObjIdx, r.InputFromSlot, r.OutputObjIdx, r.OutputToSlot)
 				}
 			}

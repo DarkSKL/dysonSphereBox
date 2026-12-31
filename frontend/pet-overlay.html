@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>悬浮宠物</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" />
+    <!-- PET_STYLE -->
+  </head>
+  <body>
+    <main aria-label="悬浮宠物">
+      <div class="field" id="playfield">
+        <!-- 球心是唯一的定位原点，环盘和工具外壳沿用同一套坐标。 -->
+        <div class="pet-anchor" id="pet-anchor" data-state="floating" hidden>
+          <button class="pet-button" id="pet-button" type="button" aria-label="展开环形菜单" aria-controls="pet-ring" aria-expanded="false" aria-keyshortcuts="Shift+F10" title="点击展开 · 拖动移动 · 右键管理"></button>
+          <div class="pet-ring" id="pet-ring" role="group" aria-label="环形菜单" inert></div>
+          <canvas class="pet-canvas" id="pet-canvas" aria-hidden="true"></canvas>
+          <!-- 外壳负责镜像、裁切和缩放，正文由独立的 Vue 组件挂载。 -->
+          <section id="tool-shell" class="tool-shell" aria-labelledby="tool-title" aria-description="右键选择卡片大小，拖动边角调整，双击边角恢复标准大小。" tabindex="0" aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+F10" inert>
+            <svg class="shell-frame" aria-hidden="true" width="100%" height="100%">
+              <defs>
+                <linearGradient id="panel-glass" x1="0" y1="0" x2=".7" y2="1">
+                  <stop stop-color="#171d26" stop-opacity=".98"/>
+                  <stop offset=".41" stop-color="#0d1117" stop-opacity=".95"/>
+                  <stop offset="1" stop-color="#090c11" stop-opacity=".97"/>
+                </linearGradient>
+                <linearGradient id="panel-bevel" x1="0" y1="0" x2="1" y2="1">
+                  <stop stop-color="#a4acb7"/><stop offset=".48" stop-color="#444e5b"/><stop offset="1" stop-color="#252d38"/>
+                </linearGradient>
+                <linearGradient id="panel-contact" x1="0" y1="0" x2="1" y2="0">
+                  <stop stop-color="#ffb830" stop-opacity=".25"/><stop offset=".22" stop-color="#ffb830"/>
+                  <stop offset=".5" stop-color="#fff4c2"/><stop offset=".78" stop-color="#ffb830"/>
+                  <stop offset="1" stop-color="#ffb830" stop-opacity=".25"/>
+                </linearGradient>
+                <clipPath id="panel-grip-clip"><use href="#panel-outline"/></clipPath>
+              </defs>
+              <g class="shell-plate">
+                <path id="panel-outline" class="shell-face" fill="url(#panel-glass)" stroke="url(#panel-bevel)"/>
+                <path class="shell-collar" fill="none" stroke="url(#panel-contact)" stroke-width="2"/>
+              </g>
+            </svg>
+            <header class="shell-bar">
+              <svg class="shell-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"></svg>
+              <h2 class="shell-title" id="tool-title"></h2>
+              <button type="button" class="shell-close" aria-label="关闭工具卡片" title="关闭工具卡片">
+                <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M3 3l10 10m0-10L3 13"/>
+                </svg>
+              </button>
+            </header>
+            <div class="shell-content"></div>
+          </section>
+        </div>
+      </div>
+      <!-- 右键和 Shift+F10 共用管理菜单，卡片档位仅在打开工具后出现。 -->
+      <div class="pet-management" id="pet-management" role="menu" aria-label="宠物管理" hidden>
+        <button type="button" role="menuitem" data-action="restore">返回盒子</button>
+        <button type="button" role="menuitemcheckbox" data-action="independent" aria-checked="false">独立悬浮</button>
+        <div class="size-presets pet-sizes" role="group" aria-label="宠物大小">
+          <span aria-hidden="true">宠物大小</span>
+        </div>
+        <div class="size-presets card-sizes" role="group" aria-label="卡片大小" hidden>
+          <span aria-hidden="true">卡片大小</span>
+          <button type="button" role="menuitemradio" data-preset="compact" aria-checked="false">紧凑</button>
+          <button type="button" role="menuitemradio" data-preset="standard" aria-checked="false">标准</button>
+          <button type="button" role="menuitemradio" data-preset="expanded" aria-checked="false">展开</button>
+        </div>
+        <button type="button" role="menuitemcheckbox" data-action="passthrough" aria-checked="false">鼠标穿透<kbd></kbd></button>
+        <button type="button" role="menuitem" data-action="hide">暂时隐藏<kbd></kbd></button>
+        <p id="shortcut-hint" role="status" hidden>快捷键不可用。可在「戴森球 → 游戏设置 → 悬浮宠物」中恢复显示或关闭鼠标穿透。</p>
+      </div>
+    </main>
+    <!-- PET_SCRIPT -->
+  </body>
+</html>

@@ -1,7 +1,7 @@
 package build
 
-// 文件职责：共用侧向接驳的物理守卫，保留既有半格候选的逐项行为。
-// 使用：原完整寻路失败后；边界：不移动端点、不更改2.15米硬上限或任何净空、端三跳、预留及整链规则，不作为主候选替代。
+// 文件职责：共用端口接驳的物理检查，生成既有侧向候选。
+// 使用：主路径、局部搜索及侧向接驳；边界：端点位置、最长带段、端口权限、预留及整链净距由各自检查约束。
 
 import (
 	"math"
@@ -82,11 +82,29 @@ func (env *transportEnvironment) denseLateralPortals(endpoint, source, target *p
 // densePortalPointClear 职责：统一有限接驳的新节点、真实连续段、端三跳权限及路径自距判断。
 // 使用：半格、外侧及先升层源端接驳共用；边界：不豁免已有端点以外的节点，不放宽米制段长或连续预留。
 func (env *transportEnvironment) densePortalPointClear(path []vector, point vector, source, target *placed, linked map[*placed]int) bool {
-	if point.x < env.minimum.x || point.x > env.maximum.x || point.y < env.minimum.y || point.y > env.maximum.y || point.z < 0 || point.z > transportMaxHeight || !env.densePorts.nodeClear(point, nil) || env.reservedByOther(point, source, target) || !env.reservedSpanClear(path[len(path)-1], point, source, target) || !env.densePorts.spanClearWithLinks(path[len(path)-1], point, densePortalLinkPermissions(linked, len(path)-1, len(path))) {
-		return false
-	}
+	last := path[len(path)-1]
+	return env.densePortalNodeClear(point, source, target) &&
+		env.densePortalEdgeClear(last, point, source, target, densePortalLinkPermissions(linked, len(path)-1, len(path))) &&
+		env.densePorts.densePortalSelfClear(path, point)
+}
+
+// densePortalNodeClear 职责：检查有限接驳点的范围、动态净距和预留；使用：半格侧移及局部短链；边界：端点复用权限由边检查单独处理。
+func (env *transportEnvironment) densePortalNodeClear(point vector, source, target *placed) bool {
+	return point.x >= env.minimum.x && point.x <= env.maximum.x &&
+		point.y >= env.minimum.y && point.y <= env.maximum.y && point.z >= 0 && point.z <= transportMaxHeight &&
+		env.densePorts.nodeClear(point, nil) && !env.reservedByOther(point, source, target)
+}
+
+// densePortalEdgeClear 职责：检查有限接驳边的连续预留和物理净空；使用：两点已在接驳范围时；边界：仅按当前方向及端口跳数授权。
+func (env *transportEnvironment) densePortalEdgeClear(first, second vector, source, target *placed, permissions map[*placed][2]bool) bool {
+	return env.reservedSpanClear(first, second, source, target) && env.densePorts.spanClearWithLinks(first, second, permissions)
+}
+
+// densePortalSelfClear 职责：检查新节点与同一前缀已有各点的净距；使用：路径扩展；边界：总是按当前前缀逐点核对，不在不同前缀间复用结果。
+func (index *denseRoutePortIndex) densePortalSelfClear(path []vector, point vector) bool {
+	world := index.world(point)
 	for _, previous := range path {
-		delta := env.densePorts.world(previous).Sub(env.densePorts.world(point))
+		delta := index.world(previous).Sub(world)
 		if delta.Dot(delta) < denseRouteNodeClearance*denseRouteNodeClearance-1e-9 {
 			return false
 		}

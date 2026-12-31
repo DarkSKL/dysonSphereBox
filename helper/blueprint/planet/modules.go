@@ -513,7 +513,6 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					break
 				}
 			}
-			buildCtx, cancel := ctx, func() {}
 			attemptMisses := misses
 			short := false
 			if singleVerified && largeDirect && len(group) > 2 &&
@@ -549,7 +548,6 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					continue
 				}
 				short = true
-				buildCtx, cancel = context.WithTimeoutCause(ctx, fastSitePairWindow, errFastSitePairWindow)
 				attemptMisses = nil
 			}
 			var objects []Object
@@ -584,11 +582,16 @@ func appendManufacturingRows(ctx context.Context, req *Request, input Production
 					continue
 				}
 			}
+			retryPair := false
 			if len(objects) == 0 {
+				buildCtx, cancel := ctx, func() {}
+				if short {
+					buildCtx, cancel = context.WithTimeoutCause(ctx, fastSitePairWindow, errFastSitePairWindow)
+				}
 				objects, template, err = placeDirectModules(buildCtx, *req, input, group, parallel, regions[0], occupied, catalog, templates, cursors, attemptMisses, short)
+				retryPair = fastPlan && short && len(objects) == 0 && retryTailPair(ctx, buildCtx, group, input.Plan.Plan.Productions, template.err)
+				cancel()
 			}
-			retryPair := fastPlan && short && len(objects) == 0 && retryTailPair(ctx, buildCtx, group, input.Plan.Plan.Productions, template.err)
-			cancel()
 			if retryPair {
 				// 直连首轮的局部时窗耗尽。按同一工区和原模板复核，不挪用下一组的快试机会。
 				objects, template, err = placeDirectModules(ctx, *req, input, group, parallel, regions[0], occupied, catalog, templates, cursors, nil, false)

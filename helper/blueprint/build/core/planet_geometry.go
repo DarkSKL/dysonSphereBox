@@ -129,7 +129,8 @@ func validatePlanetGeometry(ctx context.Context, document blueprint.Document, la
 		return err
 	}
 	spans := make(map[int32]int32)
-	boxes, err := encoding.surfaceInserterBoxesMeasured(ctx, document.Buildings, spans)
+	// 机对机直递必须保持已核验的配置跨度，普通机器与带之间的变长臂再按整星毛流单独核定。
+	boxes, err := encoding.measureSurfaceInserterBoxes(ctx, document.Buildings, spans, true)
 	if err != nil {
 		return err
 	}

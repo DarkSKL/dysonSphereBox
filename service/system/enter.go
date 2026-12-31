@@ -9,10 +9,14 @@ package system
 // 使用：根 service.RegisterServices 调用本组 RegisterServices 后绑定给 Wails。
 // 边界：只保存服务结构体，不执行初始化、数据库访问或业务调用。
 type ServiceGroup struct {
+	// GameBridgeService 职责：暴露常驻游戏桥状态；使用：桌面按需读取；边界：注册阶段不创建端点。
+	GameBridgeService
 	// EnvironmentService 职责：暴露游戏目录探测和校验服务；使用：RegisterServices 绑定给设置页；边界：注册时不读取或修改配置。
 	EnvironmentService
 	// ConfigurationService 职责：暴露系统配置读取和写入服务；使用：RegisterServices 绑定给配置页面；边界：注册时不触发配置迁移。
 	ConfigurationService
+	// DisplayService 职责：暴露高分辨率界面缩放状态查询、档位切换与跨屏同步服务；使用：RegisterServices 绑定给全局设置页与顶层快捷键；边界：注册时不探测屏幕或操作窗口。
+	DisplayService
 	// UpdateService 职责：暴露版本读取、检查更新和自更新服务；使用：RegisterServices 绑定给更新入口；边界：注册时不访问远端 Release。
 	UpdateService
 	// LogService 职责：暴露系统日志查询、补充记录和清理服务；使用：RegisterServices 绑定给日志页；边界：注册时不查询或写入日志。
@@ -24,6 +28,10 @@ type ServiceGroup struct {
 	// AccountService 职责：暴露账号认证与资料服务；使用：RegisterServices 绑定给前端账号模块；边界：注册时不发起网络请求、不读取 token。
 	AccountService
 	AnnouncementService
+	// NotificationService 职责：提供收件箱；使用：全局消息入口；边界：注册时不建立连接。
+	NotificationService
+	// ChronicleService 职责：提供星纪页主分支记录缓存读取与在线同步；使用：星纪页双层数据加载；边界：注册时不发起网络请求。
+	ChronicleService
 }
 
 // RegisterServices 返回系统领域需要绑定给前端的服务实例。
@@ -32,13 +40,17 @@ type ServiceGroup struct {
 // 边界：只注册服务结构体，不在这里执行初始化或业务调用。
 func (serviceGroup *ServiceGroup) RegisterServices() []interface{} {
 	return []interface{}{
+		&serviceGroup.GameBridgeService,
 		&serviceGroup.EnvironmentService,
 		&serviceGroup.ConfigurationService,
+		&serviceGroup.DisplayService,
 		&serviceGroup.UpdateService,
 		&serviceGroup.LogService,
 		&serviceGroup.TutorialService,
 		&serviceGroup.ServerService,
 		&serviceGroup.AccountService,
 		&serviceGroup.AnnouncementService,
+		&serviceGroup.NotificationService,
+		&serviceGroup.ChronicleService,
 	}
 }

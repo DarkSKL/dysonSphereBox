@@ -53,7 +53,6 @@ interface Item {
   holder: THREE.Group;
   body: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
   halo: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
-  hit: THREE.Mesh;
   trail: ParticleTrail;
   trailLen: number;
   bodyUniforms: Uniforms;
@@ -84,8 +83,7 @@ export class AchievementLayer {
 
   private readonly bodyGeometry = new THREE.SphereGeometry(1, 48, 32);
   private readonly haloGeometry = new THREE.PlaneGeometry(2, 2);
-  private readonly hitGeometry = new THREE.SphereGeometry(1, 8, 6);
-  private readonly hitMaterial = new THREE.MeshBasicMaterial({ visible: false });
+  private readonly hitSphere = new THREE.Sphere();
 
   private readonly _v = new THREE.Vector3();
   private readonly _v2 = new THREE.Vector3();
@@ -103,14 +101,15 @@ export class AchievementLayer {
   /** 按成就列表重建节点；列表对象被直接引用，调用方需传入场景持有的副本 */
   setAchievements(list: DysonAchievement[]): void {
     this.clearItems();
-    const byTier: Record<AchievementTier, number[]> = { bronze: [], silver: [], gold: [] };
-    list.forEach((a, i) => byTier[a.tier].push(i));
+    const totals = { bronze: 0, silver: 0, gold: 0 };
+    const slots = { bronze: 0, silver: 0, gold: 0 };
+    for (const a of list) totals[a.tier]++;
 
     list.forEach((data, index) => {
       const tier = data.tier;
       const o = ORBITS[tier];
-      const slot = byTier[tier].indexOf(index);
-      const total = byTier[tier].length;
+      const slot = slots[tier]++;
+      const total = totals[tier];
       const phase = (slot / total) * Math.PI * 2 + TIERS.indexOf(tier) * 0.9;
       const unlocked = isAchievementUnlocked(data);
 
@@ -154,13 +153,8 @@ export class AchievementLayer {
       halo.renderOrder = RENDER_ORDER.achNear;
       halo.scale.setScalar(o.size * HALO_EXTENT);
 
-      // 拾取用的不可见球体，比天体本身大，方便鼠标命中
-      const hit = new THREE.Mesh(this.hitGeometry, this.hitMaterial);
-      hit.scale.setScalar(o.size * 2.6);
-      hit.userData.index = index;
-
       const holder = new THREE.Group();
-      holder.add(body, halo, hit);
+      holder.add(body, halo);
       this.group.add(holder);
 
       const trail = new ParticleTrail({
@@ -182,7 +176,6 @@ export class AchievementLayer {
         holder,
         body,
         halo,
-        hit,
         trail,
         trailLen: unlocked ? TRAIL_LEN.unlocked : TRAIL_LEN.locked,
         bodyUniforms,
@@ -201,12 +194,17 @@ export class AchievementLayer {
 
   /** 射线拾取，返回成就下标或 -1 */
   pick(raycaster: THREE.Raycaster): number {
-    if (this.items.length === 0) return -1;
-    const hits = raycaster.intersectObjects(
-      this.items.map((it) => it.hit),
-      false,
-    );
-    return hits.length ? (hits[0].object.userData.index as number) : -1;
+    let nearest = Infinity, index = -1;
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      this.hitSphere.center.setFromMatrixPosition(it.holder.matrixWorld);
+      this.hitSphere.radius = ORBITS[it.tier].size * 2.6;
+      const hit = raycaster.ray.intersectSphere(this.hitSphere, this._v);
+      if (!hit) continue;
+      const distance = hit.distanceToSquared(raycaster.ray.origin);
+      if (distance < nearest) { nearest = distance; index = i; }
+    }
+    return index;
   }
 
   setHovered(index: number): void {
@@ -269,7 +267,7 @@ export class AchievementLayer {
       st.highlight = damp(st.highlight, tier === selectedTier || tier === hoverTier ? 1 : 0, 8, dt);
     }
 
-    camera.updateMatrixWorld();
+    if (!this.items.length) return;
     const starView = this._v2.setFromMatrixPosition(this.group.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
 
     this.items.forEach((it, i) => {
@@ -277,7 +275,6 @@ export class AchievementLayer {
       const st = this.orbitState[it.tier];
       const a = it.phase + st.angle;
       it.holder.position.set(Math.cos(a) * o.radius, 0, Math.sin(a) * o.radius).applyMatrix3(st.matrix);
-      it.holder.updateMatrixWorld();
 
       it.hover = damp(it.hover, i === this.hovered || i === this.selected ? 1 : 0, 10, dt);
       it.selected = damp(it.selected, i === this.selected ? 1 : 0, 10, dt);
@@ -292,7 +289,7 @@ export class AchievementLayer {
       it.halo.renderOrder = near ? RENDER_ORDER.achNear : RENDER_ORDER.achFar;
 
       // 光照方向：天体指向恒星（视空间）
-      const nodeView = this._v.setFromMatrixPosition(it.holder.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+      const nodeView = this._v.copy(it.holder.position).applyMatrix4(this.group.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
       it.bodyUniforms.uLightDir.value.subVectors(starView, nodeView).normalize();
 
       it.bodyUniforms.uHover.value = it.hover;
@@ -340,7 +337,5 @@ export class AchievementLayer {
     this.clearItems();
     this.bodyGeometry.dispose();
     this.haloGeometry.dispose();
-    this.hitGeometry.dispose();
-    this.hitMaterial.dispose();
   }
 }

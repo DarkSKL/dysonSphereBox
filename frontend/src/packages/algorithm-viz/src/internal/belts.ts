@@ -28,6 +28,7 @@ interface Frame {
 interface Section {
   readonly side: Vector3;
   readonly up: Vector3;
+  readonly head: number;
 }
 
 export interface BeltShape {
@@ -82,6 +83,7 @@ export class BeltFlow {
 
   /** 仅向相位实际变化的上游传播；静止帧不遍历全场，闭环用整数个箭头周期消除闭合缝。 */
   update(objects: Objects, inputs: Inputs, dirty: Set<VizObject>): void {
+    if (!this.pending.size) return;
     // 同一批更新中，已解出的下游不会再改变；汇流支路只解算自己的前缀。
     // 缓存仅存活于本次调用，下一批移动、断链或闭环仍重新求解，不能直接复用历史相位。
     const settled = new Set<VizObject>();
@@ -162,9 +164,9 @@ export class BeltGeometry {
     const next = output(obj, objects);
     const start = position(obj);
     const end = next ? position(next) : start.clone().addScaledVector(frame.direction, 0.5);
-    const head = this.previous(obj, objects, inputs) ? 0 : 0.5;
-    start.addScaledVector(frame.direction, -head);
     const a = this.section(obj, objects, inputs);
+    const head = a.head;
+    start.addScaledVector(frame.direction, -head);
     const b = next ? this.section(next, objects, inputs) : a;
     const grow = Math.max(obj.grow, 1e-3);
     end.lerpVectors(start, end, grow);
@@ -211,10 +213,17 @@ export class BeltGeometry {
 
   /** 汇流时优先延续最直的输入；所有接入带仍共享该节点的截面。 */
   private previous(obj: VizObject, objects: Objects, inputs: Inputs): VizObject | undefined {
+    const upstream = inputs.get(obj.id);
+    if (!upstream?.size) return;
+    // 绝大多数带段只有一个上游，只有汇流处才需要求方向和点积。
+    if (upstream.size === 1) {
+      const candidate = upstream.values().next().value!;
+      return !candidate.removing && objects.get(candidate.id) === candidate && output(candidate, objects) === obj ? candidate : undefined;
+    }
     const direction = this.direction(obj, objects);
     let best: VizObject | undefined;
     let score = -Infinity;
-    for (const candidate of inputs.get(obj.id) ?? []) {
+    for (const candidate of upstream) {
       if (candidate.removing || objects.get(candidate.id) !== candidate || output(candidate, objects) !== obj) continue;
       const dot = this.direction(candidate, objects).dot(direction);
       if (dot > score) { best = candidate; score = dot; }
@@ -261,6 +270,7 @@ export class BeltGeometry {
     const previous = this.previous(obj, objects, inputs);
     const incoming = previous ? this.frame(previous, objects, inputs) : current;
     const section = {
+      head: previous ? 0 : 0.5,
       side: this.miter(incoming.side, current.side).multiplyScalar(BELT_WIDTH * obj.scale),
       up: this.miter(incoming.up, current.up).multiplyScalar(BELT_THICKNESS),
     };

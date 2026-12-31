@@ -8,6 +8,8 @@ import (
 	"math"
 	"reflect"
 	"slices"
+
+	"DysonSphereBox/helper/quant"
 )
 
 // exchangeWitnesses 只修改供 verifyCandidate 比对的副本，原工包仍是失败后备。
@@ -53,10 +55,14 @@ func sameExchangeSite(before, after PlanetPlan) bool {
 	}
 	for i, e := range old.Edges {
 		n := now.Edges[i]
-		if !sameExchangeRate(e.RatePerMinute, n.RatePerMinute) {
+		// 针对重投影得到的独立精确值先核验数值，再按原换线标准核对浮点尾差和其余字段。
+		_, oldErr := quant.FlowEdgeExactRate(e)
+		_, newErr := quant.FlowEdgeExactRate(n)
+		if oldErr != nil || newErr != nil || !sameExchangeRate(e.RatePerMinute, n.RatePerMinute) {
 			return false
 		}
-		e.RatePerMinute = n.RatePerMinute
+		e.Exact, n.Exact = nil, nil
+		e.RatePerMinute, n.RatePerMinute = 0, 0
 		if e != n {
 			return false
 		}

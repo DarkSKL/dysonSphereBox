@@ -13,7 +13,7 @@ import (
 )
 
 // referenceLowRecipe 职责：声明参考三槽局部拓扑的适用范围；使用：容量拆分和装配；边界：喷涂从地面入口接入，机器回流另行处理，未知原型不套用来源姿态。
-func referenceLowRecipe(p quant.Production, r quant.Recipe) bool {
+func referenceLowRecipe(p productionLine, r quant.Recipe) bool {
 	if denseReferenceSource(p.MachineID) == 0 || len(r.Items) < 1 || len(r.Results) < 1 || len(r.Items)+len(r.Results) > 3 {
 		return false
 	}

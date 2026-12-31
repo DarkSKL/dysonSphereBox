@@ -9,6 +9,8 @@ import (
 
 // LogQuery 职责：承载检索条件；使用：分页、时间线和导出；边界：多选 nil 表示不限、空数组表示无结果，同维度多选优先于旧单选字段。
 type LogQuery struct {
+	// GroupAgent 职责：按提问合并 AI 事件；使用：日志主列表开启；边界：默认逐条返回，导出忽略此选项。
+	GroupAgent bool `json:"groupAgent,omitempty"`
 	// Namespaces 职责：模块多选；使用：匹配任一完整值或子命名空间；边界：nil 兼容旧 Namespace，空数组不匹配任何记录。
 	Namespaces []string `json:"namespaces"`
 	// Levels 职责：级别多选；使用：匹配任一选中级别；边界：nil 兼容旧 Level，空数组不匹配任何记录。
@@ -39,8 +41,18 @@ type LogQuery struct {
 	PageSize int `json:"pageSize"`
 }
 
+// LogGroup 职责：描述提问关联事件；使用：列表计数与详情定位；边界：不写入原始记录。
+type LogGroup struct {
+	// Count 职责：统计整组事件；使用：列表摘要；边界：包含提问，不受筛选限制。
+	Count int `json:"count"`
+	// MatchID 职责：标识最早命中事件；使用：详情初选；边界：提问命中时优先。
+	MatchID string `json:"matchId"`
+}
+
 // LogListResult 职责：分页结果；使用：日志页；边界：索引异常返回文件读取结果及告警。
 type LogListResult struct {
+	// Groups 职责：按提问日志 ID 提供摘要；使用：主列表；边界：原始查询省略。
+	Groups map[string]LogGroup `json:"groups,omitempty"`
 	// Items 职责：当前页；使用：列表；边界：可为空。
 	Items []logging.Entry `json:"items"`
 	// Total 职责：筛选后总数；使用：分页；边界：文件降级只统计保留文件。

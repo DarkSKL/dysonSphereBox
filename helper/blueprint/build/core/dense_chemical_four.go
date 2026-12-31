@@ -4,18 +4,19 @@ package build
 // 使用：塔模式的独立密铺候选；边界：保留原设备、数量、三种输入与产物，外带在两排外侧串接，不把不同物料混带。
 
 import (
-	"DysonSphereBox/helper/blueprint/build/placement"
-	"DysonSphereBox/helper/quant"
 	"fmt"
 	"math"
 	"sort"
+
+	"DysonSphereBox/helper/blueprint/build/placement"
+	"DysonSphereBox/helper/quant"
 )
 
 // chemicalFourKey 职责：只为已注册的独立候选启用四物料化工单元；使用：候选上下文；边界：原有候选和普通模式保持原布局。
 type chemicalFourKey struct{}
 
 // referenceChemicalFourEligible 职责：限定四物料单元的型号、配方和真实单臂能力；使用：装配及容量拆行；边界：无喷涂、无监测，三输入一产物，原型一致性仍在参考装配入口核验。
-func (b *builder) referenceChemicalFourEligible(p quant.Production, r quant.Recipe) bool {
+func (b *builder) referenceChemicalFourEligible(p productionLine, r quant.Recipe) bool {
 	if b.generationCtx == nil || b.policy == nil || b.policy.density != densityDense || b.setting.EnableFlowMonitor {
 		return false
 	}

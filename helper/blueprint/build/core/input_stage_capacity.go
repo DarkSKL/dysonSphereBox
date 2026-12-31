@@ -20,15 +20,12 @@ func ValidateInputProductionCapacity(ctx context.Context, production *Production
 	}
 	dataset := production.facts.dataset
 	reportProgress(ctx, "capacity", "正在核验物料与设备端口容量", 0, 0)
-	observations := make([]productionCapacityObservation, 0, len(production.request.Plan.Productions))
-	for _, p := range production.request.Plan.Productions {
+	observations := make([]productionCapacityObservation, 0, len(production.request.productions))
+	for _, p := range production.request.productions {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := validateProductionCapacity(p, dataset, production.request.Setting); err != nil {
-			return nil, inputStageCause(ctx, err)
-		}
-		recipe, err := datasetRecipeForProduction(dataset, p)
+		recipe, err := validateProductionPorts(p, dataset)
 		if err != nil {
 			return nil, inputStageCause(ctx, err)
 		}
@@ -36,7 +33,7 @@ func ValidateInputProductionCapacity(ctx context.Context, production *Production
 		if !production.policy.supportsMachineRecycle && recycle {
 			return nil, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: fmt.Sprintf("配方 %d 需要本地毛流回收，但当前装配策略尚未实现；净流物流端点不能代替实际回收链", p.RecipeID)}
 		}
-		observations = append(observations, productionCapacityObservation{RecipeID: p.RecipeID, MachineID: p.MachineID, MachineCount: p.MachineCount, ExactMachineCount: p.ExactMachineCount, InputKinds: len(p.Inputs), OutputKinds: len(p.Outputs), LocalRecycle: recycle})
+		observations = append(observations, productionCapacityObservation{RecipeID: p.RecipeID, MachineID: p.MachineID, MachineCount: p.MachineCount, ExactMachineCount: p.facts.ExactMachineCount, InputKinds: len(p.Inputs), OutputKinds: len(p.Outputs), LocalRecycle: recycle})
 	}
 	identity, err := makeInputStageIdentity(ctx, "production-capacity-validation", observations, production.fingerprint)
 	if err != nil {
@@ -53,7 +50,8 @@ func PlanMinimumInputTransport(ctx context.Context, production *ProductionInputF
 	if production == nil || production.fingerprint == "" || production.facts == nil || production.facts.dataset == nil || capacity == nil || capacity.fingerprint == "" || capacity.productionID != production.fingerprint {
 		return nil, inputStageError("最低运输档位缺少同版本生产容量证明")
 	}
-	setting, err := upgradeProductionTransport(ctx, production.request.Plan, production.facts.dataset, production.request.Setting)
+	setting, err := upgradeProductionTransport(ctx, production.request.productions, production.facts.dataset, production.request.Setting,
+		mallStarterEligible(production.request, production.policy))
 	if err != nil {
 		return nil, inputStageCause(ctx, err)
 	}
@@ -72,10 +70,8 @@ func PlanMinimumInputTransport(ctx context.Context, production *ProductionInputF
 			return nil, inputStageCause(ctx, err)
 		}
 	}
-	request, err := cloneInputRequest(production.request)
-	if err != nil {
-		return nil, inputStageCause(ctx, err)
-	}
+	// 来源已封闭，后续阶段只读共享生产事实；这里只变更按值复制的设置。
+	request := production.request
 	request.Setting = setting
 	identity, err := makeInputStageIdentity(ctx, "minimum-transport-plan", inputRequestIdentity(request), production.fingerprint, capacity.fingerprint)
 	if err != nil {
@@ -107,8 +103,9 @@ func ValidateInputTransportCapacity(ctx context.Context, plan *InputTransportPla
 	if err := inputBoundaryCapacity(plan.request, plan.request.Setting); err != nil {
 		return nil, inputStageCause(ctx, err)
 	}
-	observations := make([]transportCapacityObservation, 0, len(plan.request.Plan.Productions))
-	for _, p := range plan.request.Plan.Productions {
+	allowParallelPorts := mallStarterEligible(plan.request, plan.policy)
+	observations := make([]transportCapacityObservation, 0, len(plan.request.productions))
+	for _, p := range plan.request.productions {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -116,20 +113,33 @@ func ValidateInputTransportCapacity(ctx context.Context, plan *InputTransportPla
 		if err != nil {
 			return nil, inputStageCause(ctx, err)
 		}
+		deferred := false
 		if err := validateMachineInserterCapacity(p, recipe, plan.request.Setting); err != nil {
-			return nil, inputStageCause(ctx, err)
+			_, capacity := transportUpgradeNeeds(err)
+			if !capacity || !allowParallelPorts || !mallStarterSlotBound(p, recipe, plan.request.Setting.InserterLv) {
+				return nil, inputStageCause(ctx, err)
+			}
+			deferred = true
 		}
-		counts, err := lineCounts(p, recipe, plan.request.Setting, plan.dataset.ByID[p.MachineID].Speed)
+		counts, err := lineCounts(p, recipe, plan.request.Setting)
 		if err != nil {
 			return nil, inputStageCause(ctx, err)
 		}
-		observations = append(observations, transportCapacityObservation{RecipeID: p.RecipeID, MachineID: p.MachineID, Counts: append([]int(nil), counts...)})
+		observations = append(observations, transportCapacityObservation{RecipeID: p.RecipeID, MachineID: p.MachineID, Counts: counts, RequiresParallelPorts: deferred})
 	}
-	identity, err := makeInputStageIdentity(ctx, "transport-capacity-validation", observations, plan.fingerprint)
+	stationBanks := planStationBankInputs(plan.request, plan.dataset)
+	var facts any = observations
+	if stationBanks.rows > 0 {
+		facts = struct {
+			Ordinary []transportCapacityObservation
+			Station  [4]int
+		}{observations, stationBanks.counts}
+	}
+	identity, err := makeInputStageIdentity(ctx, "transport-capacity-validation", facts, plan.fingerprint)
 	if err != nil {
 		return nil, err
 	}
-	return &TransportCapacityValidation{inputStageIdentity: identity, planID: plan.fingerprint, observations: observations}, nil
+	return &TransportCapacityValidation{inputStageIdentity: identity, planID: plan.fingerprint, observations: observations, stationBanks: stationBanks}, nil
 }
 
 // EstimateInputWorkload 职责：按明确档位估计机器与中转缓存模块工作量；使用：原生选择前的独立预算步骤；边界：不签发容量证明，不替代真实几何或改变产量。

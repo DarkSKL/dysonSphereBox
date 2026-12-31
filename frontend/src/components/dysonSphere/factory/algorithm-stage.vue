@@ -1,54 +1,28 @@
 <script setup lang="ts">
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch, watchEffect} from 'vue'
 import {ChevronsRight, Crosshair, Eye, EyeOff, Pause, Play, RefreshCw, RotateCcw, RotateCw, Save, Sparkles} from '@lucide/vue'
-import basisTranscoderJs from 'three/examples/jsm/libs/basis/basis_transcoder.js?url'
-import basisTranscoderWasm from 'three/examples/jsm/libs/basis/basis_transcoder.wasm?url'
-import {ALGORITHM_VIZ_MODEL_KEYS, createAlgorithmViz, type AlgorithmVizController, type AlgoVizBuilding, type AlgoVizIcon, type AlgoVizIconGroup, type AlgoVizProgress, type AlgoVizScreenAnchor, type AlgoVizSelection} from '../../../packages/algorithm-viz/src'
+import {createAlgorithmViz, type AlgorithmVizController, type AlgoVizBuilding, type AlgoVizIcon, type AlgoVizIconGroup, type AlgoVizProgress, type AlgoVizScreenAnchor, type AlgoVizSelection} from '../../../packages/algorithm-viz/src'
 import {recordAlgorithmActivity, resetAlgorithmActivity} from '../../../composables/dysonSphere/useAlgorithmActivity'
 import {useThemeMode} from '../../../composables/useThemeMode'
-import {algorithmFollow, algorithmFollowKey, useAlgorithmFeed} from '../../../composables/dysonSphere/useAlgorithmFeed'
+import {algorithmFollow, algorithmFollowKey} from '../../../composables/dysonSphere/generation-options'
+import {useAlgorithmFeed} from '../../../composables/dysonSphere/useAlgorithmFeed'
 import {useBuildingPanel} from '../../../composables/dysonSphere/useBuildingPanel'
 import type {QuantWorkspace} from '../../../composables/dysonSphere/useQuantWorkspace'
-import {ensureFactoryIcons, factoryIconCell, factoryIconsReady} from '../../../pages/services/dysonSphere/factory-icons'
-import {encyclopediaManifest} from '../../../pages/services/encyclopedia/catalog'
+import {
+  algorithmVizIconSheet,
+  algorithmVizMaskUrls,
+  algorithmVizModelUrls,
+  algorithmVizTranscoderUrls,
+  readAlgorithmVizIconPrefs,
+  saveAlgorithmVizIconPrefs,
+} from '../../../services/dysonSphere/algorithm-viz-assets'
+import {ensureFactoryIcons, factoryIconCell, factoryIconsReady} from '../../../services/dysonSphere/factory-icons'
 import {eventBus} from '../../../utils/event-bus'
 import BriefCard from './panel/brief-card.vue'
 import LabWindow from './panel/lab-window.vue'
 import StationWindow from './panel/station-window.vue'
 
 const props = defineProps<{w: QuantWorkspace; active: boolean}>()
-
-// =============== 模型资源 ===============
-// 说明：只打包建筑模型；无人机、运输船、火箭等非建筑模型与空的传送带占位文件不进入构建产物。
-// 模型贴图为 KTX2 格式，Basis 转码器随 three 提供，以 ?url 导入后交给渲染包按实际地址加载。
-// 边界：模型按需加载，缺失或加载失败的建筑由场景以几何体占位，不影响播放。
-const modelFiles = import.meta.glob([
-  '../../../data/models/*.glb',
-  '!**/belt-*.glb',
-  '!**/*-drone.glb',
-  '!**/logistic-vessel.glb',
-  '!**/rocket.glb',
-  '!**/space-capsule.glb',
-  '!**/stone-wall.glb',
-  '!**/energy-exchanger-mcl-*.glb',
-], {as: 'url', eager: true})
-// 涂装遮罩：游戏只把材质颜色染在贴图 alpha 通道标出的涂装区，GLB 的贴图没有保留这个通道，单独以图片提供
-const maskFiles = import.meta.glob('../../../data/models/masks/mask-*.png', {as: 'url', eager: true})
-const maskUrls: Record<string, string> = {}
-for (const [path, url] of Object.entries(maskFiles)) {
-  maskUrls[path.slice(path.lastIndexOf('mask-') + 'mask-'.length, -'.png'.length)] = url
-}
-// 发光与特效图沿用遮罩的按需加载和回收机制，保留原图的透明通道。
-const lightFiles = import.meta.glob('../../../data/models/lighting/light-*.webp', {as: 'url', eager: true})
-for (const [path, url] of Object.entries(lightFiles)) {
-  maskUrls[path.slice(path.lastIndexOf('/') + 1, -'.webp'.length)] = url
-}
-const knownKeys = new Set(ALGORITHM_VIZ_MODEL_KEYS)
-const modelUrls: Record<string, string> = {}
-for (const [path, url] of Object.entries(modelFiles)) {
-  const key = path.slice(path.lastIndexOf('/') + 1, -'.glb'.length)
-  if (knownKeys.has(key)) modelUrls[key] = url
-}
 
 // =============== 场景与数据源 ===============
 // 说明：挂载时创建 three.js 场景，数据源把生成事件与结果翻译为场景操作；卸载时释放 WebGL 资源。
@@ -69,33 +43,43 @@ const productionLabel = (building: AlgoVizBuilding): string => {
   const production = props.w.replay ? undefined : props.w.plan?.productions[group]
   return production ? `${props.w.itemName(production.mainItemId)} 产线` : props.w.replay ? `配方组 ${group + 1}` : `产线 ${group + 1}`
 }
-const describe = (building: AlgoVizBuilding): string => `${props.w.itemName(building.itemId)} · ${productionLabel(building)}`
+const describe = (building: AlgoVizBuilding): string => {
+  if (building.iconRole && building.iconItemId) {
+    const roleText = building.iconRole === 'input' ? '传送带入口' : '传送带出口'
+    return `${roleText} · ${props.w.itemName(building.iconItemId)}（${props.w.itemName(building.itemId)}）`
+  }
+  return `${props.w.itemName(building.itemId)} · ${productionLabel(building)}`
+}
 
 // =============== 世界图标 ===============
-// 说明：传送带入口（带标记的原料入口与成品出口）与机器建筑上方的物品图标，由工具栏「显示」菜单分别开关，选择记在本机。
-// 数据：带标记取后端随建筑下发的标记物品，机器取配方的首个产物；图鉴精灵与量化数据集迟到时由下方监听重新解析。
+// 说明：传送带开放入口、开放出口与机器建筑上方的物品图标，由工具栏「显示」菜单分别开关，选择记在本机。
+// 数据：带边界图标仅取具明确 input/output 角色的开放端，机器取配方的首个产物；图鉴精灵与量化数据集迟到时由下方监听重新解析。
 // 边界：开关只改变渲染层的可见性，不改变场景对象、播放队列与蓝图数据；精灵图不可用或名称未收录的物品不显示图标。
 ensureFactoryIcons()
-const sprite = encyclopediaManifest.sprite
-const iconSheet = {url: sprite.path, width: sprite.width, height: sprite.height, cell: sprite.cell}
-const iconPrefsKey = 'dsbox.algoviz.icons'
-const readIconPrefs = (): Record<AlgoVizIconGroup, boolean> => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(iconPrefsKey) ?? '{}') as Partial<Record<AlgoVizIconGroup, unknown>>
-    return {belt: saved.belt !== false, building: saved.building !== false}
-  } catch { return {belt: true, building: true} }
-}
-const iconVisible = reactive(readIconPrefs())
-const anyIconVisible = computed(() => iconVisible.belt || iconVisible.building)
-watch(iconVisible, value => { try { localStorage.setItem(iconPrefsKey, JSON.stringify(value)) } catch { /* 存储不可用时只保留本次会话 */ } })
+const iconVisible = reactive(readAlgorithmVizIconPrefs())
+const anyIconVisible = computed(() => iconVisible.beltInput || iconVisible.beltOutput || iconVisible.building)
+watch(iconVisible, saveAlgorithmVizIconPrefs)
 const recipeMainItem = computed(() => new Map((props.w.detail?.recipes ?? []).map(recipe => [recipe.id, recipe.results[0]] as const)))
 const resolveIcon = (building: AlgoVizBuilding): AlgoVizIcon | null => {
-  const itemId = building.iconItemId ?? (building.recipeId ? recipeMainItem.value.get(building.recipeId) : undefined)
+  const itemId = building.iconRole && building.iconItemId
+    ? building.iconItemId
+    : building.recipeId
+      ? recipeMainItem.value.get(building.recipeId)
+      : undefined
   return itemId ? factoryIconCell(props.w.itemName(itemId)) : null
 }
 const setIconVisible = (group: AlgoVizIconGroup, visible: boolean): void => {
   iconVisible[group] = visible
   viz?.setIconsVisible(group, visible)
+}
+const syncIconPrefsFromStorage = (): void => {
+  const saved = readAlgorithmVizIconPrefs()
+  for (const group of ['beltInput', 'beltOutput', 'building'] as const) {
+    if (iconVisible[group] !== saved[group]) {
+      iconVisible[group] = saved[group]
+      viz?.setIconsVisible(group, saved[group])
+    }
+  }
 }
 
 // 选中建筑时同步工作区：节点图高亮对应产线，蓝图预览定位同一建筑
@@ -186,15 +170,15 @@ onMounted(async () => {
   observeSizes()
   viz = createAlgorithmViz(host.value, {
     theme: themeMode.value,
-    modelUrls,
-    maskUrls,
-    transcoderUrls: {js: basisTranscoderJs, wasm: basisTranscoderWasm},
+    modelUrls: algorithmVizModelUrls,
+    maskUrls: algorithmVizMaskUrls,
+    transcoderUrls: algorithmVizTranscoderUrls,
     speed: speed.value,
     viewPaddingTop: 64,
     describe,
-    iconSheet,
+    iconSheet: algorithmVizIconSheet,
     icon: resolveIcon,
-    iconsVisible: {belt: iconVisible.belt, building: iconVisible.building},
+    iconsVisible: {beltInput: iconVisible.beltInput, beltOutput: iconVisible.beltOutput, building: iconVisible.building},
     onProgress: value => { progress.value = value; recordAlgorithmActivity(value) },
     // 建筑通知由姿态生命周期触发，与后端生成进度独立。
     onBuildingBefore: event => eventBus.emit('algorithm:building:before', event),
@@ -219,7 +203,7 @@ onBeforeUnmount(() => {
 // 说明：标签页可见且所在页面处于激活状态时，生成请求开启过程差量，画面边计算边播放；
 //       切走标签或离开页面（KeepAlive 停用）即关闭，避免后台生成承担额外事件开销。
 const pageActive = ref(true)
-onActivated(() => { pageActive.value = true })
+onActivated(() => { pageActive.value = true; syncIconPrefsFromStorage() })
 onDeactivated(() => { pageActive.value = false })
 watchEffect(() => { algorithmFollow.active = props.active && pageActive.value })
 const followUnsupported = computed(() => algorithmFollow.unsupported.has(algorithmFollowKey(props.w.mode, props.w.density)))
@@ -318,17 +302,18 @@ const showSave = computed(() => {
       <n-tooltip><template #trigger><button type="button" class="tool-button icon-only" aria-label="复位视角" @click="viz?.resetView()"><Crosshair :size="14" /></button></template>复位视角并恢复自动取景</n-tooltip>
       <span class="tool-divider" />
       <!-- ~ 显示设置 -->
-      <!-- * 说明：控制传送带入口与机器建筑上方的物品图标是否渲染；两类可分别开关，选择记在本机 -->
-      <!-- * 交互：点击「显示」展开菜单，勾选即时生效；全部关闭时按钮高亮取消，悬停可看到当前状态 -->
-      <!-- * 依赖：iconVisible 本机偏好、viz.setIconsVisible；图标数据来自后端随建筑下发的带标记与配方 -->
+      <!-- * 说明：控制传送带开放入口、开放出口与机器建筑上方的物品图标是否渲染；三类可分别开关，选择记在本机 -->
+      <!-- * 交互：点击「显示」展开菜单，勾选即时生效；色块与场景内图标边框颜色对应，全部关闭时按钮高亮取消 -->
+      <!-- * 依赖：iconVisible 本机偏好、viz.setIconsVisible；带边界角色来自实时协议或蓝图记录拓扑，内部中段带不展示 -->
       <!-- * 边界：只切换渲染层可见性，不影响场景对象、播放与蓝图数据；图鉴精灵不可用时菜单仍可操作，但没有图标可显示 -->
       <n-popover trigger="click" placement="bottom-end" :show-arrow="false" :style="{padding: '8px 10px'}">
         <template #trigger>
           <button type="button" class="tool-button display" :class="{'is-on': anyIconVisible}" aria-label="显示设置" aria-haspopup="true"><Eye v-if="anyIconVisible" :size="14" /><EyeOff v-else :size="14" /><span>显示</span></button>
         </template>
         <div class="display-menu" role="group" aria-label="图标显示">
-          <n-checkbox :checked="iconVisible.belt" size="small" @update:checked="setIconVisible('belt', $event)">传送带入口图标</n-checkbox>
-          <n-checkbox :checked="iconVisible.building" size="small" @update:checked="setIconVisible('building', $event)">建筑图标</n-checkbox>
+          <n-checkbox :checked="iconVisible.beltInput" size="small" @update:checked="setIconVisible('beltInput', $event)"><span class="display-item"><i class="display-dot is-input" aria-hidden="true" /><span>传送带入口图标</span></span></n-checkbox>
+          <n-checkbox :checked="iconVisible.beltOutput" size="small" @update:checked="setIconVisible('beltOutput', $event)"><span class="display-item"><i class="display-dot is-output" aria-hidden="true" /><span>传送带出口图标</span></span></n-checkbox>
+          <n-checkbox :checked="iconVisible.building" size="small" @update:checked="setIconVisible('building', $event)"><span class="display-item"><i class="display-dot is-building" aria-hidden="true" /><span>建筑图标</span></span></n-checkbox>
         </div>
       </n-popover>
     </div>
@@ -373,6 +358,11 @@ const showSave = computed(() => {
 .tool-button.run { gap: 5px; }
 .tool-button.display { gap: 5px; }
 .display-menu { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.display-item { display: inline-flex; align-items: center; gap: 6px; }
+.display-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 2px; }
+.display-dot.is-input { background: var(--ds-success); }
+.display-dot.is-output { background: var(--ds-warning); }
+.display-dot.is-building { background: var(--ds-save-accent); }
 .tool-button:hover:not(:disabled) { border-color: var(--ds-border-strong); color: var(--ds-text-primary); }
 .tool-button:disabled { cursor: not-allowed; opacity: .45; }
 .tool-button.is-on { border-color: var(--ds-brand); color: var(--ds-brand); }

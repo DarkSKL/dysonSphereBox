@@ -2,12 +2,13 @@
 // 说明：共享 Go 投影，编排页面激活、连接恢复与大厅请求；不在前端重建房间或持有账号 token。
 // 逻辑流：恢复投影 => 仅离线时自动连接 => 在线后同步大厅 => 停用时取消订阅，保留房间连接。
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch} from 'vue'
-import {accountIsAuthenticated} from '../../pages/services/account'
-import * as api from '../../pages/services/multiplayer'
+import {accountIsAuthenticated} from '../../services/system/account'
+import * as api from '../../services/community/multiplayer'
+import {parseModerationFeedback, type ModerationFeedback} from '../../utils/moderation-feedback'
 import {codeText, type GamePortPreset, type LobbyQuery, type MultiplayerActionResult, type MultiplayerState, type RoomCreateForm, type RoomResolveResult} from '../../types/multiplayer'
 
 const state = ref<MultiplayerState | null>(null)
-const lastAction = ref<{ok: boolean; text: string} | null>(null)
+const lastAction = ref<{ok: boolean; text: string; moderation?: ModerationFeedback} | null>(null)
 let listenerCount = 0
 let disposeListener: (() => void) | null = null
 
@@ -23,12 +24,31 @@ async function restore(): Promise<void> {
 // 说明：用户操作反馈使用统一码表，自动恢复不重复弹出错误。
 function report(result: MultiplayerActionResult, successText = ''): boolean {
   const ok = result.code === 0
-  if (!ok) lastAction.value = {ok, text: codeText(result.code, result.msg)}
+  if (!ok) {
+    const moderation = result.code === 20212 ? parseModerationFeedback(result.data, 'MODERATION_KEYWORD_BLOCKED') : null
+    lastAction.value = {ok, text: moderation?.reason || codeText(result.code, result.msg), moderation: moderation ?? undefined}
+  }
   else if (successText) lastAction.value = {ok, text: successText}
   return ok
 }
 
+// =============== 共享房间投影 ===============
+// 主控只旁听房间变化，不触发大厅订阅或主动连接。首读与事件按版本合并。
+export function useRoomProjection() {
+  onMounted(() => {
+    if (listenerCount++ === 0) disposeListener = api.onMultiplayerState(applyState)
+  })
+  onBeforeUnmount(() => {
+    if (--listenerCount === 0 && disposeListener) {
+      disposeListener()
+      disposeListener = null
+    }
+  })
+  return {state, restore}
+}
+
 export function useMultiplayerState() {
+  useRoomProjection()
   const resolved = ref<RoomResolveResult | null>(null)
   const active = ref(false)
   const localPending = ref(new Set<string>())
@@ -37,6 +57,8 @@ export function useMultiplayerState() {
   const lobbyError = ref('')
   const lobbyLoading = ref(false)
   let resolveRevision = 0
+  let resolveInFlight = false
+  const queuedResolve = ref<{target: string; revision: number} | null>(null)
   let syncRevision = 0
   let lobbyQueue: Promise<void> = Promise.resolve()
 
@@ -47,7 +69,11 @@ export function useMultiplayerState() {
   })
   const room = computed(() => state.value?.room ?? null)
   const isHost = computed(() => room.value?.role === 'host')
-  const pending = computed(() => new Set([...state.value?.pending ?? [], ...localPending.value]))
+  const pending = computed(() => {
+    const next = new Set([...state.value?.pending ?? [], ...localPending.value])
+    if (queuedResolve.value) next.add('resolveRoom')
+    return next
+  })
   const roomBusy = computed(() => ['createRoom', 'joinRoom', 'leave', 'close'].some((key) => pending.value.has(key)))
   // 说明：lobby.change 不携带搜索分页上下文，仅默认第一页接收实时增量，避免混入其他房间。
   const liveLobby = computed(() => !query.keyword && query.page === 1 && query.sort === 'createdAt')
@@ -91,6 +117,7 @@ export function useMultiplayerState() {
   function clearResolved(): void {
     resolveRevision++
     resolved.value = null
+    queuedResolve.value = null
   }
 
   async function connect(silent = false): Promise<void> {
@@ -105,15 +132,64 @@ export function useMultiplayerState() {
     return result?.code === 0
   }
 
+  // 说明：快速切换大厅房间时保留最后一次目标，等前序在途查询结束后串行补发，避免新房间查询被直接吞掉。
+  async function drainResolve(initial: {target: string; revision: number}): Promise<void> {
+    resolveInFlight = true
+    let current: {target: string; revision: number} | null = initial
+    try {
+      while (current) {
+        const {target, revision} = current
+        current = null
+        if (revision !== resolveRevision || !online.value || room.value) break
+        const invite = !target.startsWith('r_')
+        localPending.value = new Set(localPending.value).add('resolveRoom')
+        let result: MultiplayerActionResult | null = null
+        try {
+          result = await api.resolveRoom(invite ? '' : target, invite ? target : '')
+        } finally {
+          const nextPending = new Set(localPending.value)
+          nextPending.delete('resolveRoom')
+          localPending.value = nextPending
+        }
+        if (queuedResolve.value) {
+          current = queuedResolve.value
+          queuedResolve.value = null
+          continue
+        }
+        if (revision !== resolveRevision || !online.value || room.value || !result) break
+        if (report(result)) resolved.value = result.data as RoomResolveResult
+      }
+    } finally {
+      resolveInFlight = false
+      const trailing = queuedResolve.value
+      if (trailing && trailing.revision === resolveRevision && online.value && !room.value) {
+        queuedResolve.value = null
+        void drainResolve(trailing)
+      } else {
+        queuedResolve.value = null
+      }
+    }
+  }
+
   async function resolve(target: string): Promise<void> {
-    if (!online.value || room.value || pending.value.has('resolveRoom')) return
+    const normalized = target.trim()
+    if (!online.value || room.value || !normalized) return
     clearResolved()
     const revision = resolveRevision
-    const invite = !target.startsWith('r_')
-    const result = await run('resolveRoom', () => api.resolveRoom(invite ? '' : target, invite ? target : ''), '', true)
-    if (revision !== resolveRevision || !online.value || room.value || !result) return
-    if (report(result)) resolved.value = result.data as RoomResolveResult
+    if (resolveInFlight || pending.value.has('resolveRoom')) {
+      queuedResolve.value = {target: normalized, revision}
+      return
+    }
+    await drainResolve({target: normalized, revision})
   }
+
+  watch(() => state.value?.pending?.includes('resolveRoom') ?? false, (serverResolving) => {
+    if (serverResolving || resolveInFlight) return
+    const next = queuedResolve.value
+    if (!next || next.revision !== resolveRevision || !online.value || room.value) return
+    queuedResolve.value = null
+    void drainResolve(next)
+  })
 
   async function join(target: string, password: string): Promise<boolean> {
     if (!admissionEnabled.value || room.value || roomBusy.value || !resolved.value) return false
@@ -203,7 +279,6 @@ export function useMultiplayerState() {
   })
 
   onMounted(() => {
-    if (listenerCount++ === 0) disposeListener = api.onMultiplayerState(applyState)
     void activate()
   })
   onActivated(() => { void activate() })
@@ -211,10 +286,6 @@ export function useMultiplayerState() {
   onBeforeUnmount(() => {
     active.value = false
     clearResolved()
-    if (--listenerCount === 0 && disposeListener) {
-      disposeListener()
-      disposeListener = null
-    }
   })
 
   return {

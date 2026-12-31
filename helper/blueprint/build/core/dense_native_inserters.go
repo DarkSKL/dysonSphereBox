@@ -36,6 +36,16 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 	}
 	domains := []nativeInserterDomain{}
 	maxX, maxY := encoding.entityBounds()
+	var candidates []blueprint.Building
+	seen := make(map[nativeInserterEndpoints]bool)
+	spans := make(map[int32]int32, 1)
+	memo := nativeDomainMemoFrom(ctx, encoding)
+	domainCalls, domainHits := 0, 0
+	defer func() {
+		if domainCalls > 0 {
+			recordCandidatePlans(ctx, "native-inserter-domain", domainCalls, domainCalls-domainHits, 0)
+		}
+	}()
 	for i, arm := range b.all {
 		if arm.record.ItemID < 2011 || arm.record.ItemID > 2014 {
 			continue
@@ -47,6 +57,24 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 		output, ok2 := indices[r.OutputObjIdx]
 		if !ok1 || !ok2 {
 			return 0, fmt.Errorf("分拣器%d缺少原生连接宿主", r.Index)
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		short := b.usesRadialFlyStorageArm(arm)
+		var memoKey nativeInserterDomainKey
+		cacheable := false
+		memoBounds := nativeInserterDomainBounds{x: maxX, y: maxY}
+		if memo != nil {
+			memoKey, cacheable = makeNativeInserterDomainKey(encoding, r, records[input], records[output], arm.densityCargo.enabled, short)
+			if cacheable {
+				domainCalls++
+				if choices := memo.load(memoKey, maxX, maxY); choices != nil {
+					domainHits++
+					domains = append(domains, nativeInserterDomain{index: i, choices: choices})
+					continue
+				}
+			}
 		}
 		if encoding.rootCoordinates {
 			// 跨子环记录直接使用真实机器槽位，避免游戏再把旧切平面端点的横向误差加到带端。
@@ -76,7 +104,7 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 				*point = blueprint.Point{X: float32(local.x), Y: float32(local.y), Z: float32((math.Sqrt(port.position.Dot(port.position)) - 200.2) / 1.3333333)}
 			}
 		}
-		candidates := []blueprint.Building{r}
+		candidates = append(candidates[:0], r)
 		if encoding.rootCoordinates && surfaceIsBelt(records[input].ItemID) && surfaceIsBelt(records[output].ItemID) {
 			secondRecord := r
 			secondRecord.LocalOffset = r.LocalOffset2
@@ -152,7 +180,12 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 			} else {
 				delta.Y = float32(point.y) - endpoint.Y
 			}
-			for _, fraction := range []float32{0, .1, .25, .5, .75, 1} {
+			fractions := []float32{0, .1, .25, .5, .75, 1}
+			if short {
+				// 配送箱必须抓放到既有带节点，原生姿态只可在该带端的径向上调整。
+				fractions = fractions[:1]
+			}
+			for _, fraction := range fractions {
 				heights := []float32{0, -.01, .01, -.02, .02, -.04, .04, -.08, .08}
 				if encoding.rootCoordinates {
 					heights = append(heights, -.12, .12, -.16, .16, -.24, .24, -.32, .32)
@@ -166,6 +199,9 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 					p.X += delta.X * fraction
 					p.Y += delta.Y * fraction
 					p.Z += dz
+					if cacheable {
+						memoBounds.observe(*p)
+					}
 					if p.X < 0 || p.Y < 0 || p.X > maxX || p.Y > maxY {
 						continue
 					}
@@ -183,13 +219,16 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 		}
 		var last error
 		domain := nativeInserterDomain{index: i}
-		seen := map[nativeInserterEndpoints]bool{}
+		clear(seen)
 		inspect := func(candidate blueprint.Building) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			inside := true
 			for _, point := range []blueprint.Point{candidate.LocalOffset, candidate.LocalOffset2} {
+				if cacheable {
+					memoBounds.observe(point)
+				}
 				inside = inside && point.X >= 0 && point.Y >= 0 && point.X <= maxX && point.Y <= maxY
 			}
 			if !inside {
@@ -201,7 +240,7 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 			if seen[key] {
 				return nil
 			}
-			spans := map[int32]int32{}
+			delete(spans, candidate.Index)
 			boxes, err := encoding.surfaceInserterBoxesMeasured(ctx, []blueprint.Building{candidate, records[input], records[output]}, spans)
 			if err != nil {
 				last = err
@@ -211,12 +250,8 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 				last = fmt.Errorf("分拣器%d缺少跨度参数", candidate.Index)
 				return nil
 			}
-			candidate.Parameters = append([]int32(nil), candidate.Parameters...)
-			candidate.Parameters[0] = spans[candidate.Index]
-			if !seen[key] {
-				domain.choices = append(domain.choices, nativeInserterChoice{record: candidate, boxes: boxes})
-				seen[key] = true
-			}
+			domain.choices = append(domain.choices, nativeInserterChoice{endpoints: key, span: spans[candidate.Index], boxes: boxes})
+			seen[key] = true
 			return nil
 		}
 		inspectVariants := func(candidate blueprint.Building) error {
@@ -263,6 +298,9 @@ func (b *builder) fitNativeInserterEndpoints(ctx context.Context, encoding *surf
 		}
 		if len(domain.choices) == 0 {
 			return 0, fmt.Errorf("原生端口 %d（宿主 %d→%d，端点 %v→%v，格距 %.3f）：%w", r.Index, records[input].ItemID, records[output].ItemID, r.LocalOffset, r.LocalOffset2, arm.nativeUnitScale, last)
+		}
+		if cacheable && ctx.Err() == nil {
+			memo.store(memoKey, domain.choices, memoBounds)
 		}
 		domains = append(domains, domain)
 	}

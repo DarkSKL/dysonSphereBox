@@ -21,25 +21,40 @@ export function modelCompressionPlugin() {
       logger = config.logger;
     },
     buildStart() { pending.clear(); },
-    async load(id) {
-      const [file, query = ''] = id.split('?');
-      if (!file.startsWith(modelRoot + sep) && !file.startsWith(modelRoot.replaceAll('\\', '/') + '/')) return null;
-      if (!file.endsWith('.glb') || !new URLSearchParams(query).has('url')) return null;
-      if (!pending.has(file)) pending.set(file, prepareModel(file, maxSize, root));
-      const model = await pending.get(file);
-      const reference = this.emitFile({type: 'asset', fileName: 'blueprint/models/' + basename(file), source: await readFile(model.output)});
-      return `export default import.meta.ROLLUP_FILE_URL_${reference};`;
+    load: {
+      filter: {id: /\.glb(?:\?|$)/},
+      async handler(id) {
+        const [file, query = ''] = id.split('?');
+        if (!file.startsWith(modelRoot + sep) && !file.startsWith(modelRoot.replaceAll('\\', '/') + '/')) return null;
+        if (!file.endsWith('.glb') || !new URLSearchParams(query).has('url')) return null;
+        if (!pending.has(file)) pending.set(file, prepareModel(file, maxSize, root));
+        const model = await pending.get(file);
+        const reference = this.emitFile({type: 'asset', fileName: 'blueprint/models/' + basename(file), source: await readFile(model.output)});
+        return `export default import.meta.ROLLUP_FILE_URL_${reference};`;
+      },
     },
     async generateBundle() {
       // 立体库还会按名称读取平面视图未导入的模型；两种入口最终指向同一份压缩文件。
       const models = await Promise.all(pending.values());
       const emitted = new Set(models.map(model => model.name));
-      for (const name of await readdir(modelRoot)) {
-        if (!name.endsWith('.glb') || emitted.has(name)) continue;
-        const model = await prepareModel(resolve(modelRoot, name), maxSize, root);
-        this.emitFile({type: 'asset', fileName: 'blueprint/models/' + name, source: await readFile(model.output)});
-        models.push(model);
+      const remainingNames = (await readdir(modelRoot)).filter(name => name.endsWith('.glb') && !emitted.has(name)).sort();
+      const extraModels = new Array(remainingNames.length);
+      let cursor = 0;
+      const workerCount = Math.min(6, remainingNames.length);
+      await Promise.all(Array.from({length: workerCount}, async () => {
+        while (cursor < remainingNames.length) {
+          const index = cursor++;
+          const name = remainingNames[index];
+          const model = await prepareModel(resolve(modelRoot, name), maxSize, root);
+          const source = await readFile(model.output);
+          extraModels[index] = {name, model, source};
+        }
+      }));
+      for (const item of extraModels) {
+        this.emitFile({type: 'asset', fileName: 'blueprint/models/' + item.name, source: item.source});
+        models.push(item.model);
       }
+      models.sort((a, b) => a.name.localeCompare(b.name));
       const report = createReport(models, maxSize);
       this.emitFile({type: 'asset', fileName: 'model-compression-report.json', source: JSON.stringify(report, null, 2)});
       logger.info(`[models] ${models.length} 个发布模型：${(report.beforeBytes / 1048576).toFixed(2)} → ${(report.afterBytes / 1048576).toFixed(2)} MiB，减少 ${report.reductionPercent}%`);

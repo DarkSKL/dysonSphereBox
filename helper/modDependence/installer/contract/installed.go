@@ -1,7 +1,7 @@
 package contract
 
 // 文件职责：定义已安装 Mod 包摘要的跨层契约。
-// 使用：v2/query 读取本地安装记录后构造，InstallerService 透出给资源页展示市场安装的模组。
+// 使用：engine/registry 的 ListInstalledPackageSummaries 汇总本地登记，供资源页展示和模组更新检查使用。
 // 边界：只描述展示字段，不执行文件操作、不暴露安装会话 manifest 或绝对目标路径。
 
 import "time"
@@ -30,6 +30,8 @@ type InstalledComponentSummary struct {
 // 使用：InstallerService.ListInstalledPackages 返回给前端资源页。
 // 边界：只包含已安装状态的包；安装中、失败和冲突中的包由进度快照表达。
 type InstalledPackageSummary struct {
+	// BackedUp 职责：标记市场版本已暂停并备份。使用：已安装列表区分当前来源。边界：仅为真时返回，不改变包名和版本。
+	BackedUp bool `json:"backedUp,omitempty"`
 	// PackageKey 职责：保存统一包 key；使用：前端列表 key 和卸载参数；边界：格式与 RemoteModPackageDTO.Key 一致。
 	PackageKey string `json:"packageKey"`
 	// Source 职责：保存包来源；使用：前端展示来源标签；边界：取值 thunderstore 或 manual。

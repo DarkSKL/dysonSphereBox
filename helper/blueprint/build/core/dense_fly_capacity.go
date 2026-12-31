@@ -4,41 +4,35 @@ package build
 // 使用：模式2独立设施装配；边界：不升级设备、不少生成机器，不以普通端点的欠能力告警作为密铺成功。
 
 import (
+	"math"
+
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
-	"math"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseFlyLineCounts 职责：在机器/传送带拆行基础上加入箱体真实槽位上限；使用：所有密铺配送产线；边界：自产剂按毛流检查并保留独立回料槽，整数余量不丢弃。
-func denseFlyLineCounts(p quant.Production, recipe quant.Recipe, setting Setting, speed float64) ([]int, error) {
-	counts, err := layoutLineCounts(p, recipe, setting, speed, densityDense)
+func denseFlyLineCounts(p productionLine, recipe quant.Recipe, setting Setting) ([]int, error) {
+	counts, err := layoutLineCounts(p, recipe, setting, densityDense)
 	if err != nil {
 		return nil, err
 	}
-	maximum := 0.
-	for _, rates := range [][]quant.ItemRate{p.Inputs, p.Outputs} {
-		for _, rate := range rates {
-			maximum = math.Max(maximum, rate.RatePerMinute)
+	maximum := exact.Zero()
+	for _, rates := range []map[int]materialRate{p.facts.ExpectedGrossInputs, p.facts.ExpectedGrossOutputs} {
+		for _, amount := range rates {
+			maximum = exact.Max(maximum, amount)
 		}
 	}
-	if p.Capacity != nil && p.Capacity.OutputPerMinute > 0 {
-		scale := p.OutputCount / p.Capacity.OutputPerMinute
-		for _, rates := range [][]quant.ItemRate{p.Capacity.GrossInputs, p.Capacity.GrossOutputs} {
-			for _, rate := range rates {
-				maximum = math.Max(maximum, rate.RatePerMinute*scale)
-			}
-		}
-	}
-	if maximum <= 0 || p.MachineCount <= 0 {
+	if exact.Sign(maximum) <= 0 || p.MachineCount <= 0 {
 		return counts, nil
 	}
 	slots := 3
 	item := productionSprayItem(p)
-	if item > 0 && productionItemRate(p.Inputs, item) == 0 && productionItemRate(p.Outputs, item) > 0 {
+	if item > 0 && exact.Sign(p.netInputs[item]) == 0 && exact.IsPositive(p.netOutputs[item]) {
 		slots = 2
 	}
-	capacity := float64(slots) * inserterCapacityPerMinute(setting.InserterLv, 1)
-	limit := int(math.Floor((capacity + 1e-6) * float64(p.MachineCount) / maximum))
+	capacity := exact.Mul(exact.Int(int64(slots)), inserterCapacityPerMinute(setting.InserterLv, 1))
+	limit := rateFloorCount(exact.MustQuo(exact.Mul(capacity, exact.Int(int64(p.MachineCount))), maximum))
 	if limit < 1 {
 		return nil, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "单台机器需要的配送流量超过所选等级箱体可用独立槽位能力"}
 	}

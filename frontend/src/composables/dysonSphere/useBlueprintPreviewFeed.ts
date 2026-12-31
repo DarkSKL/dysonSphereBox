@@ -1,5 +1,5 @@
 import { onBeforeUnmount, reactive, watch } from 'vue'
-import { observeFactoryGenerationEvents } from '../../pages/services/dysonSphere/factory-progress'
+import { observeFactoryGenerationEvents } from '../../services/dysonSphere/factory-progress'
 import type { FactoryGenerationProgress, FactoryPreviewOperation } from '../../types/factory-progress'
 import type { QuantWorkspace } from './useQuantWorkspace'
 
@@ -7,19 +7,20 @@ import type { QuantWorkspace } from './useQuantWorkspace'
 // 职责：在预算内缓存生成期间的候选差量；在 preview-complete 时根据 winnerCandidateId 取出对应数据，
 //       重写对象身份后全量下发（Replay）给 viewer，发送完成后清理缓存。
 // 使用：量化与蓝图页面在 setup 中调用，退订随组件卸载；返回的状态供调试侧栏观测。
-// 边界：v3 不参与；不消费 preview-snapshot 分块；最终画面仍由 commitPreview 提交，但推迟到本层重放动画结束后执行。
+// 边界：仅在立体预览可见时收集和回放 v4 差量，离开时放行正式蓝图结果。
 
-export interface BlueprintPreviewTarget {
+interface BlueprintPreviewTarget {
   applyPreviewDelta(event: FactoryGenerationProgress): boolean
   getPreviewing(): boolean
-  /** 量差动画收尾（播放完毕或被中断）；预览层在此刻才加载动画期间缓存的完整蓝图。 */
-  finishPreviewReplay?(): void
+  beginPreviewReplay(): void
+  finishPreviewReplay(): void
+  finishPreviewClear(): boolean
   getPreviewStats?(): unknown
 }
 
-export type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'replaying'
+type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'replaying'
 
-export interface BlueprintPreviewStats {
+interface BlueprintPreviewStats {
   events?: number
   operations?: number
   droppedEvents?: number
@@ -45,6 +46,7 @@ export interface BlueprintPreviewFeedState {
 export interface BlueprintPreviewFeed {
   state: BlueprintPreviewFeedState
   refreshStats(): void
+  finishTask(): void
 }
 
 /** 重写操作的 objectId 并同步内部引用 */
@@ -77,7 +79,11 @@ const singleSceneDelta = (candidateId: string, event: FactoryGenerationProgress)
   }
 }
 
-export const useBlueprintPreviewFeed = (w: QuantWorkspace, target: () => BlueprintPreviewTarget | null, visible: () => boolean): BlueprintPreviewFeed => {
+export const useBlueprintPreviewFeed = (
+  w: QuantWorkspace,
+  target: () => BlueprintPreviewTarget | null,
+  visible: () => boolean,
+): BlueprintPreviewFeed => {
   const state = reactive<BlueprintPreviewFeedState>({
     phase: 'idle',
     applied: 0,
@@ -89,8 +95,8 @@ export const useBlueprintPreviewFeed = (w: QuantWorkspace, target: () => Bluepri
   const cachePool = new Map<string, FactoryGenerationProgress[]>()
   const operationBudget = 50000
   let bufferedOperations = 0
-  let epoch = 0
   let timer: number | undefined
+  let replayTarget: BlueprintPreviewTarget | null = null
 
   const refreshStats = (): void => {
     state.stats = (target()?.getPreviewStats?.() ?? null) as BlueprintPreviewStats | null
@@ -100,29 +106,30 @@ export const useBlueprintPreviewFeed = (w: QuantWorkspace, target: () => Bluepri
     bufferedOperations = 0
   }
   const stopReplay = (): void => {
-    epoch++
     window.clearTimeout(timer)
     timer = undefined
-    if (state.phase === 'replaying') target()?.finishPreviewReplay?.()
+    replayTarget?.finishPreviewReplay()
+    replayTarget = null
     clearBuffer()
     state.phase = 'idle'
   }
 
-  // 只重放获选候选，其他候选的差量在确认获选时立即释放。
+  // 确认获选后释放缓存。立体标签可见时重放获选方案，切走后放行最终蓝图。
   const replayWinner = (candidateId: string): void => {
-    const panel = target()
+    const panel = replayTarget
     const events = cachePool.get(candidateId)
-    clearBuffer()
-    if (!panel?.getPreviewing() || !events?.length) {
+    if (!visible() || !panel?.getPreviewing() || !events?.length) {
+      stopReplay()
       state.phase = 'wait-result'
       return
     }
-    const version = ++epoch
-    state.phase = 'replaying'
+    clearBuffer()
     let index = 0
     const advance = (): void => {
-      if (version !== epoch) return
-      if (target() !== panel || !panel.getPreviewing()) { stopReplay(); return }
+      if (!visible() || target() !== panel || !panel.getPreviewing()) {
+        stopReplay()
+        return
+      }
       try {
         if (!panel.applyPreviewDelta(singleSceneDelta(candidateId, events[index++]))) {
           state.discarded++
@@ -141,7 +148,17 @@ export const useBlueprintPreviewFeed = (w: QuantWorkspace, target: () => Bluepri
         stopReplay()
       }
     }
-    advance()
+    try {
+      if (target() !== panel || !panel.finishPreviewClear()) {
+        stopReplay()
+        return
+      }
+      state.phase = 'replaying'
+      advance()
+    } catch {
+      state.discarded++
+      stopReplay()
+    }
   }
 
   const onEvent = (event: FactoryGenerationProgress): void => {
@@ -171,10 +188,14 @@ export const useBlueprintPreviewFeed = (w: QuantWorkspace, target: () => Bluepri
     } else if (event.kind === 'preview-delta' && id && event.operations?.length) {
       bufferedOperations += event.operations.length
       if (bufferedOperations > operationBudget) {
-        clearBuffer()
+        stopReplay()
         state.discarded++
         state.phase = 'wait-result'
         return
+      }
+      if (!replayTarget) {
+        replayTarget = target()
+        replayTarget?.beginPreviewReplay()
       }
       let events = cachePool.get(id)
       if (!events) {
@@ -193,7 +214,7 @@ export const useBlueprintPreviewFeed = (w: QuantWorkspace, target: () => Bluepri
     state.applied = state.discarded = 0
     state.stats = null
   }, {flush: 'sync'})
-  watch(visible, shown => { if (!shown) stopReplay() })
+  watch([visible, () => w.generationFailed], ([shown, failed]) => { if (!shown || failed) stopReplay() })
   onBeforeUnmount(() => { stop(); stopReplay() })
-  return {state, refreshStats}
+  return {state, refreshStats, finishTask: stopReplay}
 }

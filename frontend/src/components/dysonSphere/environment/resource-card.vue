@@ -1,32 +1,75 @@
 <script setup lang="ts">
+import {Check} from '@lucide/vue'
+import OrbitalLoader from '../../common/orbital-loader.vue'
 import type {ResourceCardTone} from '../../../types/environment'
+
+export interface ResourceCardBadge {
+  readonly label: string
+  readonly tone?: 'brand' | 'info' | 'warn'
+}
 
 interface ResourceCardProps {
   readonly name: string
   readonly meta?: string
   readonly status?: string
   readonly tone?: ResourceCardTone
+  readonly badges?: readonly ResourceCardBadge[]
   readonly operating?: boolean
+  readonly selectable?: boolean
+  readonly selected?: boolean
 }
 
 withDefaults(defineProps<ResourceCardProps>(), {
   meta: '',
   status: '',
   tone: 'default',
+  badges: () => [],
   operating: false,
+  selectable: false,
+  selected: false,
 })
 </script>
 
 <template>
   <!-- ~ 资源卡片 -->
-  <!-- * 说明：正方形卡片，左上角图标；存档使用蓝色流动描边和分行文件信息 -->
+  <!-- * 说明：正方形卡片，左上角图标；存档使用蓝色流动描边和分行文件信息，多选模式下右上角显示勾选框 -->
   <!-- * 交互：点击、右键与拖拽事件透传到根按钮，由页面决定具体动作 -->
-  <!-- * 依赖：图标通过默认插槽传入；tone 决定边框与状态点颜色 -->
+  <!-- * 依赖：图标通过默认插槽传入；tone 决定边框与状态点颜色；selectable/selected 驱动多选视觉态 -->
   <!-- * 边界：只负责展示，不调用任何后端接口 -->
-  <button type="button" class="resource-card" :class="`is-${tone}`" :aria-busy="operating">
-    <span v-if="tone === 'save'" class="resource-card-format" aria-hidden="true">DSV</span>
+  <button
+    type="button"
+    class="resource-card"
+    :class="[`is-${tone}`, {'is-selectable': selectable, 'is-selected': selectable && selected}]"
+    :aria-busy="operating"
+    :aria-pressed="selectable ? selected : undefined"
+  >
+    <span v-if="selectable" class="resource-card-check" aria-hidden="true">
+      <Check v-if="selected" :size="11" :stroke-width="2.6" />
+    </span>
+    <span v-else-if="tone === 'save'" class="resource-card-format" aria-hidden="true">DSV</span>
+    <span v-else-if="badges.length > 0" class="resource-card-badges" aria-hidden="true">
+      <span class="resource-card-badge-row">
+        <span
+          class="resource-card-badge"
+          :class="badges[0].tone ? `is-${badges[0].tone}` : undefined"
+        >
+          {{ badges[0].label }}
+        </span>
+        <span v-if="badges.length > 2" class="resource-card-badge is-more">
+          +{{ badges.length - 2 }}
+        </span>
+      </span>
+      <span
+        v-if="badges.length > 1"
+        class="resource-card-badge"
+        :class="badges[1].tone ? `is-${badges[1].tone}` : undefined"
+      >
+        {{ badges[1].label }}
+      </span>
+    </span>
     <span class="resource-card-icon">
-      <n-spin :show="operating" size="small">
+      <n-spin :show="operating" :size="18" :rotate="false">
+        <template #icon><OrbitalLoader size="sm" tone="inherit" /></template>
         <slot />
       </n-spin>
     </span>
@@ -295,6 +338,55 @@ withDefaults(defineProps<ResourceCardProps>(), {
   &.is-market {
     border-color: color-mix(in srgb, var(--ds-info) 38%, var(--ds-border-default));
   }
+
+  // 说明：多选选中态统一使用品牌色实线描边与克制纯色底，隐藏流动环以避免与选中框争夺焦点
+  &.is-selected {
+    border-style: solid;
+    border-color: var(--ds-brand);
+    background: color-mix(in srgb, var(--ds-brand) 8%, var(--ds-bg-panel));
+    box-shadow: inset 0 0 0 1px var(--ds-brand);
+
+    &::before {
+      opacity: 0;
+      animation: none;
+    }
+
+    &:hover {
+      border-color: var(--ds-brand);
+      background: color-mix(in srgb, var(--ds-brand) 12%, var(--ds-bg-panel));
+
+      &::before {
+        opacity: 0;
+      }
+    }
+
+    .resource-card-check {
+      border-color: var(--ds-brand);
+      background: var(--ds-brand);
+      color: var(--ds-brand-contrast-text);
+    }
+  }
+}
+
+.resource-card-check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--ds-border-strong);
+  border-radius: 4px;
+  background: var(--ds-bg-panel);
+  color: transparent;
+  pointer-events: none;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .resource-card-format {
@@ -308,6 +400,71 @@ withDefaults(defineProps<ResourceCardProps>(), {
   pointer-events: none;
 }
 
+// 模组多落位 / 合集微标：固定于右上角两行以内，不侵占左上角图标也不改变卡片正方形尺寸。
+.resource-card-badges {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  max-width: calc(100% - 44px);
+  pointer-events: none;
+}
+
+.resource-card-badge-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  max-width: 100%;
+}
+
+.resource-card-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  max-width: 100%;
+  padding: 0 4px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 4px;
+  background: var(--ds-bg-shell);
+  color: var(--ds-text-secondary);
+  font-family: var(--ds-font-mono);
+  font-size: 9.5px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &.is-brand {
+    border-color: color-mix(in srgb, var(--ds-brand) 38%, var(--ds-border-default));
+    background: var(--ds-active-bg);
+    color: var(--ds-brand);
+    font-family: inherit;
+    font-weight: 600;
+  }
+
+  &.is-info {
+    border-color: color-mix(in srgb, var(--ds-info) 40%, var(--ds-border-default));
+    background: color-mix(in srgb, var(--ds-info) 10%, var(--ds-bg-panel));
+    color: var(--ds-info);
+  }
+
+  &.is-warn {
+    border-color: var(--ds-warning-border);
+    background: var(--ds-warning-bg);
+    color: var(--ds-warning);
+  }
+
+  &.is-more {
+    flex-shrink: 0;
+    color: var(--ds-text-muted);
+  }
+}
+
 // 减少动态效果时保持存档蓝色、文件夹金色静态描边，避免边框持续旋转；鼠标悬停反馈不改变流动节奏。
 @media (prefers-reduced-motion: reduce) {
   .resource-card.is-save::before,
@@ -318,6 +475,7 @@ withDefaults(defineProps<ResourceCardProps>(), {
 
 .resource-card-icon {
   display: inline-flex;
+  align-self: flex-start;
   margin-bottom: auto;
 }
 

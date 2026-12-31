@@ -44,6 +44,8 @@ type CargoOptions struct {
 	Boundaries []CargoBoundary
 	// PlanarUp 职责：指定平面候选的固定向上方向；使用：切平面几何预检；边界：nil代表球面径向，非nil必须为有限非零向量。
 	PlanarUp *CargoPoint
+	// PlanarSamples 职责：复用平面曲线的只读样本；使用：同次请求重复试摆；边界：仅固定法向生效。
+	PlanarSamples *CargoPlanarSamples
 }
 
 // CargoBinding 职责：返回足够接近目标的实际采样及可编码引用；使用：重写分拣器带端；边界：位置只属于调用方允许的主链锚点。
@@ -108,6 +110,8 @@ type CargoSampler struct {
 	paths map[int32]cargoPathLinks
 	// up 职责：可选固定平面法向；使用：兼容平面诊断；边界：nil使用径向法向。
 	up *CargoPoint
+	// planarSamples 职责：共享固定法向的基础曲线；使用：通过邻接检查后；边界：不共享侧支校验。
+	planarSamples *CargoPlanarSamples
 	// mu 职责：保护曲线缓存；使用：并行候选查询；边界：不保护外部可写对象。
 	mu sync.Mutex
 	// cache 职责：复用段计算结果；使用：同一位置多臂引用；边界：构造后记录不可变化。
@@ -130,6 +134,7 @@ func NewCargoSampler(records []blueprint.Building, positions []CargoPoint, optio
 			return nil, fmt.Errorf("%w：平面向上方向", ErrCargoGeometry)
 		}
 		s.up = &up
+		s.planarSamples = option.PlanarSamples
 	}
 	byIndex := make(map[int32]blueprint.Building, len(records))
 	for i, record := range records {
@@ -446,6 +451,42 @@ func (s *CargoSampler) makeBaseSegment(index int32) (cargoSegment, error) {
 		next = neighbor.position
 	}
 	up := s.upAt(center)
+	var key cargoPlanarSampleKey
+	if s.planarSamples != nil {
+		key = makeCargoPlanarSampleKey(previous, center, next, up, hasPrevious, hasNext)
+		if samples, ok := s.planarSamples.load(key); ok {
+			return samples, nil
+		}
+	}
+	c, err := measureCargoBase(index, previous, center, next, up, hasPrevious, hasNext)
+	if err != nil {
+		return cargoSegment{}, err
+	}
+	result := cargoSegment{pivot: c.leftCount, samples: make([]CargoPoint, c.leftCount+c.rightCount+1)}
+	for offset := -c.leftCount; offset <= c.rightCount; offset++ {
+		t := .5
+		if offset < 0 {
+			t += float64(offset) * .5 / (float64(c.leftCount) + .5)
+		}
+		if offset > 0 {
+			t += float64(offset) * .5 / (float64(c.rightCount) + .5)
+		}
+		point := cargoBezier(c.left, c.controlA, c.controlB, c.right, t)
+		result.samples[c.leftCount+offset] = cargoAdd(point, cargoScale(s.upAt(point), .15))
+	}
+	if s.planarSamples != nil {
+		s.planarSamples.store(key, result)
+	}
+	return result, nil
+}
+
+type cargoBaseCurve struct {
+	left, controlA, controlB, right CargoPoint
+	leftCount, rightCount           int
+}
+
+// measureCargoBase 复用同一原生枢轴与半段取整公式，可按需只使用样本数。
+func measureCargoBase(index int32, previous, center, next, up CargoPoint, hasPrevious, hasNext bool) (cargoBaseCurve, error) {
 	if !hasPrevious {
 		previous = cargoAdd(center, cargoReject(cargoSub(center, next), up))
 	}
@@ -455,15 +496,14 @@ func (s *CargoSampler) makeBaseSegment(index int32) (cargoSegment, error) {
 	incoming, okA := cargoUnit(cargoSub(previous, center))
 	outgoing, okB := cargoUnit(cargoSub(next, center))
 	if !okA || !okB {
-		return cargoSegment{}, fmt.Errorf("%w：带%d存在零长边", ErrCargoGeometry, index)
+		return cargoBaseCurve{}, fmt.Errorf("%w：带%d存在零长边", ErrCargoGeometry, index)
 	}
 	angle := math.Acos(math.Max(-1, math.Min(1, cargoDot(incoming, outgoing)))) * 180 / math.Pi
 	fraction := math.Max(0, math.Min(1, (angle-90)/90))
 	weight := .55192 + (.66667-.55192)*fraction
 	left, right := cargoLerp(previous, center, .5), cargoLerp(next, center, .5)
 	controlA, controlB := cargoLerp(left, center, weight), cargoLerp(right, center, weight)
-	curve := func(t float64) CargoPoint { return cargoBezier(left, controlA, controlB, right, t) }
-	pivot := curve(.5)
+	pivot := cargoBezier(left, controlA, controlB, right, .5)
 	leftCount, rightCount := 4, 5
 	if hasPrevious {
 		leftCount = int(math.RoundToEven(cargoDistance(left, pivot)/.06 - .3))
@@ -473,21 +513,42 @@ func (s *CargoSampler) makeBaseSegment(index int32) (cargoSegment, error) {
 	}
 	leftCount, rightCount = min(170, leftCount), min(170, rightCount)
 	if leftCount < 0 || rightCount < 0 {
-		return cargoSegment{}, fmt.Errorf("%w：带%d曲线长度不足", ErrCargoGeometry, index)
+		return cargoBaseCurve{}, fmt.Errorf("%w：带%d曲线长度不足", ErrCargoGeometry, index)
 	}
-	result := cargoSegment{pivot: leftCount, samples: make([]CargoPoint, leftCount+rightCount+1)}
-	for offset := -leftCount; offset <= rightCount; offset++ {
-		t := .5
-		if offset < 0 {
-			t += float64(offset) * .5 / (float64(leftCount) + .5)
-		}
-		if offset > 0 {
-			t += float64(offset) * .5 / (float64(rightCount) + .5)
-		}
-		point := curve(t)
-		result.samples[leftCount+offset] = cargoAdd(point, cargoScale(s.upAt(point), .15))
+	return cargoBaseCurve{left, controlA, controlB, right, leftCount, rightCount}, nil
+}
+
+// LinearChainSampleDistance 计算一段无分叉单向球面带链首末枢轴间的整数货物距离。
+// 使用方须在两头保留原机臂、汇流及喷点邻域。输入位置来自最终蓝图的浮点世界坐标。
+func LinearChainSampleDistance(points []CargoPoint) (int, error) {
+	if len(points) < 2 {
+		return 0, ErrCargoBoundary
 	}
-	return result, nil
+	distance := 0
+	for i, center := range points {
+		up, ok := cargoUnit(center)
+		if !ok || !cargoFinite(center) {
+			return 0, ErrCargoGeometry
+		}
+		prev, next := center, center
+		if i > 0 {
+			prev = points[i-1]
+		}
+		if i+1 < len(points) {
+			next = points[i+1]
+		}
+		c, err := measureCargoBase(int32(i), prev, center, next, up, i > 0, i+1 < len(points))
+		if err != nil {
+			return 0, err
+		}
+		if i > 0 {
+			distance += c.leftCount
+		}
+		if i+1 < len(points) {
+			distance += 1 + c.rightCount
+		}
+	}
+	return distance, nil
 }
 
 // upAt 职责：取得指定世界点的向上方向；使用：端部延长和货物中心偏置；边界：构造时已排除行星原点。

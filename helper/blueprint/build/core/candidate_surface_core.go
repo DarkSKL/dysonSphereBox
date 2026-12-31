@@ -41,6 +41,10 @@ type SurfaceCandidateSpec struct {
 
 // SurfaceSearchOptions 职责：接受方案中的球面枚举策略参数；使用：枚举工具显式传参；边界：没有隐藏执行、回退或候选择优。
 type SurfaceSearchOptions struct {
+	// FirstWindowOnly 只发布最先枚举的合法窗口供试装；后继完整搜索仍可使用同一枚举器。
+	FirstWindowOnly bool `json:"firstWindowOnly"`
+	// NativeEdgeFirst 允许赤道环边缘的大型直连厂先在原生窗口内布置机排，以减少平面紧排后重定位造成的碰撞。
+	NativeEdgeFirst bool `json:"nativeEdgeFirst"`
 	// LargestOffsetFirst 职责：先尝试当前许可内最大的偏移窗口；使用：跨带大厂容量策略；边界：默认false，只重排已有窗口，不增加范围或省略单带验证。
 	LargestOffsetFirst bool `json:"largestOffsetFirst"`
 	// AllowOffsetWindows 职责：启用许可内偏移窗口候选；使用：显式YAML参数；边界：默认false，不能扩大原跨带授权。
@@ -158,6 +162,8 @@ func enumerateSurfaceCandidatesAtDepth(ctx context.Context, input *PreparedInput
 	// 仅改变既有窗口顺序，不增加许可区域、不删除原窗口，最终形状与物理规则仍逐项执行。
 	if !options.ExpandAdjacent && denseNativeLargeRequest(ctx, req) || options.ExpandAdjacent && req.Density == densityStandard && req.Plan.MachineCount >= req.search.LargeLayoutThreshold {
 		sort.Sort(sort.Reverse(sort.IntSlice(extents)))
+	} else if !options.ExpandAdjacent {
+		prioritizeFlyPolarEdgeWindow(input, selection, extents)
 	}
 	seenExtents := map[int]bool{}
 	specs := []SurfaceCandidateSpec{}
@@ -210,7 +216,11 @@ func enumerateSurfaceCandidatesAtDepth(ctx context.Context, input *PreparedInput
 	if err != nil {
 		return nil, err
 	}
-	return deduplicateDenseLocalRectangleBounds(req, denseInterleaveOffsetSpecs(specs, extra, denseAdjacentIdealRows(req.Plan.MachineCount) > maxDenseCenteredExtent(selection, bands)))
+	result, err := deduplicateDenseLocalRectangleBounds(req, denseInterleaveOffsetSpecs(specs, extra, denseAdjacentIdealRows(req.Plan.MachineCount) > maxDenseCenteredExtent(selection, bands)))
+	if err == nil && options.ExpandAdjacent {
+		prioritizeBufferedStationEdgeWindow(input, selection, result)
+	}
+	return result, err
 }
 
 // EnumerateSurfaceCandidates 职责：按深度轮转保留每层主窗口，再轮转其余布局变体。
@@ -220,7 +230,22 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 		return nil, err
 	}
 	if !options.ExpandAdjacent || options.Strategy == "strict" {
-		return enumerateSurfaceCandidatesAtDepth(ctx, input, options)
+		specs, err := enumerateSurfaceCandidatesAtDepth(ctx, input, options)
+		if err == nil && options.NativeEdgeFirst && options.Strategy == "strict" && input.preferNativeEdgeWindow() {
+			native := options
+			native.Strategy, native.ExpandAdjacent, native.IncludeBandFallback = "native", false, false
+			windows, err := enumerateSurfaceCandidatesAtDepth(ctx, input, native)
+			if err != nil {
+				return nil, err
+			}
+			if len(windows) > 0 {
+				specs = append(windows[:1:1], specs...)
+			}
+		}
+		if options.FirstWindowOnly && len(specs) > 1 {
+			specs = specs[:1]
+		}
+		return specs, err
 	}
 	depths := options.AdjacentDepths
 	if len(depths) == 0 {
@@ -238,6 +263,10 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 		values, err := enumerateSurfaceCandidatesAtDepth(ctx, input, one)
 		if err != nil {
 			return nil, err
+		}
+		// 轮转的首项来自第一个非空深度，其余窗口留到完整搜索。
+		if options.FirstWindowOnly && len(values) > 0 {
+			return values[:1], nil
 		}
 		groups = append(groups, values)
 	}
@@ -257,7 +286,18 @@ func EnumerateSurfaceCandidates(ctx context.Context, input *PreparedInput, optio
 	return result, nil
 }
 
-// PrepareSurfaceCandidate 职责：把一个合法规格应用为新的不可变领域输入；使用：候选工作区的输入步骤；边界：不共享可变请求，不运行生成，不持有父步骤context。
+// preferNativeEdgeWindow 职责：识别足以占用原生窗口的大型赤道环边缘直连厂。使用：单带首轮在真实球面步距上同时落机与供电。边界：仍保留严格投影及完整备用组，不改变建造纬度。
+func (input *PreparedInput) preferNativeEdgeWindow() bool {
+	req := input.request
+	if req.Mode != 1 || req.Density != densityDense || req.SurfaceLayout == nil || len(req.search.NativeWindowRows) == 0 {
+		return false
+	}
+	selection, ok := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
+	return ok && selection.tier == 1 && selection.position != "center" &&
+		denseAdjacentIdealRows(input.nativeWorkload) >= req.search.NativeWindowRows[0]
+}
+
+// PrepareSurfaceCandidate 为已验证的输入派生地理分支。产线和配置来自封闭只读的父快照，各分支独立持有其改写的选区。
 func PrepareSurfaceCandidate(ctx context.Context, input *PreparedInput, spec SurfaceCandidateSpec) (*PreparedInput, error) {
 	if input == nil {
 		return nil, fmt.Errorf("缺少规范生成输入")
@@ -308,21 +348,20 @@ func PrepareSurfaceCandidate(ctx context.Context, input *PreparedInput, spec Sur
 	if !valid {
 		return nil, fmt.Errorf("球面候选规格不属于请求许可的网格或方向")
 	}
-	request, err := cloneInputRequest(input.request)
-	if err != nil {
-		return nil, err
-	}
-	if request.SurfaceLayout != nil {
-		request.SurfaceLayout.ExpandAdjacent = spec.ExpandAdjacent
-		request.SurfaceLayout.adjacentDepth = spec.AdjacentDepth
-		request.SurfaceLayout.offsetWindow = spec.OffsetWindow
-		request.SurfaceLayout.nativeBand = nil
-		request.SurfaceLayout.polarRoot = spec.Strategy == "native-window"
+	request := input.request
+	if parent := request.SurfaceLayout; parent != nil {
+		layout := *parent
+		layout.ExpandAdjacent = spec.ExpandAdjacent
+		layout.adjacentDepth = spec.AdjacentDepth
+		layout.offsetWindow = spec.OffsetWindow
+		layout.nativeBand = nil
+		layout.polarRoot = spec.Strategy == "native-window"
 		if spec.Strategy == "native-band" {
 			band := surfacePackedBand{low: spec.BandLow, high: spec.BandHigh, segments: spec.BandSegments}
-			request.SurfaceLayout.nativeBand = &band
-			request.SurfaceLayout.LatitudeGridIndex = bandCenter(band)
+			layout.nativeBand = &band
+			layout.LatitudeGridIndex = bandCenter(band)
 		}
+		request.SurfaceLayout = &layout
 	}
 	result := *input
 	result.request, result.geometry = request, spec
@@ -341,6 +380,7 @@ func PrepareSurfaceCandidate(ctx context.Context, input *PreparedInput, spec Sur
 
 // algorithmContext 职责：从显式领域选项恢复一次调用的几何参数；使用：每个枚举和单次求解的入口；边界：仅派生当前ctx，不延长寿命、不调度、不跨步骤保存句柄。
 func (input *PreparedInput) algorithmContext(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, transportRowSourceKey{}, input)
 	ctx = context.WithValue(ctx, denseCollisionKey{}, input.request.Density == densityDense)
 	ctx = context.WithValue(ctx, denseNativeWorkloadKey{}, input.nativeWorkload)
 	if input.request.SurfaceLayout != nil {

@@ -98,7 +98,7 @@ viz.finishCandidate('candidate-1', 'rejected');
 | `rotate(steps)` | 以 90° 为步进旋转视角 |
 | `resetView()` | 恢复自动取景 |
 | `select(id \| null)` / `getProgress()` | 选中建筑 / 读取队列与累计统计 |
-| `setIconsVisible(group, b)` / `getIconsVisible()` | 显示或隐藏世界图标，`group` 为 `'belt'`（传送带入口）或 `'building'`（机器建筑）；只切换可见性，不影响对象与播放 |
+| `setIconsVisible(group, b)` / `getIconsVisible()` | 显示或隐藏世界图标，`group` 为 `'beltInput'`（开放入口传送带）、`'beltOutput'`（开放出口传送带）或 `'building'`（机器建筑）；只切换可见性，不影响对象与播放 |
 | `refreshIcons()` | 重新解析全部对象的图标；精灵图、物品数据迟到后调用 |
 | `dispose()` | 释放全部资源 |
 
@@ -118,7 +118,7 @@ interface AlgoVizOptions {
   describe?: (b: AlgoVizBuilding) => string; // 悬停提示文案
   iconSheet?: { url: string; width: number; height: number; cell: number }; // 图标精灵图；缺省时不绘制图标
   icon?: (b: AlgoVizBuilding) => { x: number; y: number } | null;          // 解析建筑的图标格，null 为没有
-  iconsVisible?: { belt?: boolean; building?: boolean };                    // 初始显示开关，默认都显示
+  iconsVisible?: { beltInput?: boolean; beltOutput?: boolean; building?: boolean }; // 初始显示开关，默认都显示
   onSelect?: (s: AlgoVizSelection | null) => void;
   onSelectionMove?: (screen: AlgoVizScreenAnchor) => void; // 投影位置、轮廓或比例变化，每帧最多一次
   onProgress?: (p: AlgoVizProgress) => void; // 最多每 100ms 一次
@@ -130,16 +130,17 @@ interface AlgoVizOptions {
 
 传送带入口与机器建筑上方可以显示物品图标：圆角底板 + 指向建筑的小尾巴 + 精灵图中的一格，正对屏幕，边长夹在 12 ~ 40 屏幕像素之间，远景里自然边长过小的图标淡出。全部图标共用一个实例池和一次绘制。
 
-- 数据：`AlgoVizBuilding.iconItemId`（带标记物品，用于原料入口与成品出口的带节点）和 `recipeId`（机器配方）只是原始数据，包本身不认识物品名；由使用方的 `icon(building)` 解析为精灵图中的格坐标，返回 `null` 表示没有图标
+- 数据：`AlgoVizBuilding.iconItemId` + `iconRole`（开放原料入口 `'input'` 与开放成品/余量出口 `'output'`）和 `recipeId`（机器配方）只是原始数据，包本身不认识物品名；由使用方的 `icon(building)` 解析为精灵图中的格坐标，返回 `null` 表示没有图标
 - 精灵图：`iconSheet` 给出整图像素尺寸与单格边长，格按行列紧密排布、原点在左上角；缺省或加载失败时图标层保持为空，其余功能不受影响
-- 开关：`setIconsVisible('belt' | 'building', visible)` 只切换可见性，槽位随写入阶段分配或释放，对象、动画与队列都不受影响；外部数据迟到时调用 `refreshIcons()`
+- 开关：`setIconsVisible('beltInput' | 'beltOutput' | 'building', visible)` 只切换可见性，槽位随写入阶段分配或释放，对象、动画与队列都不受影响；外部数据迟到时调用 `refreshIcons()`
 - 随对象：图标跟随入场下落、平移抬升和候选平台的偏移，失败候选一并标红，坠落候选随深度淡出
 
 ## 模型
 
 模型键即 GLB 文件名去掉扩展名（如 `assembler-1`）。`resolveModelKey(itemId, modelIndex)` 按蓝图模型序号解析，缺省按物品 ID 推断（与生成器 `models.json` 一致）。
 
-- 原生配色：底色、自发光、ORM、法线贴图为 KTX2/Basis 格式，经 KTX2Loader 解码；材质颜色（render/native-colors.ts，线性值，由游戏材质数据按材质名生成）只染涂装遮罩（data/models/masks，经 `maskUrls` 传入）标出的区域，其余保持贴图自带的白灰色；ORM 决定遮蔽 / 粗糙 / 金属度，法线贴图补表面凹凸；依赖供电的建筑自发光关闭，未通电时隐藏的特效面片（HIDDEN_PARTS）不绘制；玻璃罩半透明、特效面片加法叠加
+- `dsp2b tools/extract models` 导出的模型已在底色贴图中烘焙涂装，直接使用贴图颜色。灰度模型仍按 `render/native-colors.ts` 里的线性材质颜色和 `maskUrls` 提供的涂装遮罩上色。两类模型沿用相同的供电与发光规则。
+- 手动放大或平移时，大批量机身只绘制落在视野内的实例。默认和低画质下，远处的小模型按材质分组在工作线程中生成简化索引。放大后恢复原模型，高画质和拾取始终使用原模型。线程不可用时回退到原模型。
 - 同一模型的网格按材质分组合并为一个几何体，按模型实例化渲染（多材质模型使用材质数组）；米换算为蓝图格
 - 传送带 GLB 为空节点，由场景程序化绘制：暗色履带上按 Mk.I 琥珀、Mk.II 绿、Mk.III 蓝流动箭头，箭头尖端朝向下游；未提供地址、加载中或失败的模型以几何体占位，加载完成后自动替换
 

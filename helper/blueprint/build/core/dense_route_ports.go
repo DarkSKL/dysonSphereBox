@@ -37,7 +37,7 @@ type denseRoutePortIndex struct {
 	polarFrame *densePolarFrame
 	// worldCache 职责：复用固定球面框架下的纯格点投影；使用：串行候选寻路；边界：有界且不缓存动态占位或规则结论。
 	worldCache *denseRouteWorldCache
-	boxes      []packingShape
+	denseRouteStaticIndex
 	// strictBelts 职责：普通布局寻路时禁止与已提交的独立带段相交；使用：共享塔/配送全场候选；边界：超密度保留原带段规则，最终仍统一验收。
 	strictBelts bool
 	// boundary 职责：为左侧输入输出区启用严格带段规则；使用：三层独立接口；边界：厂内密铺不因本字段变成普通碰撞模式。
@@ -47,55 +47,105 @@ type denseRoutePortIndex struct {
 	beltBounds []denseRouteBeltBounds
 	beltCells  map[[3]int][]int
 	beltEdges  map[[2]*placed]bool
-	// origins 职责：保存每个静态盒所属建筑的切平面原点；使用：临界高架顶部的局部球面投影；边界：不修改模型盒尺寸。
-	origins []placement.Vector
-	owners  []*placed
-	cells   map[[3]int][]int
-	nodes   map[[3]int][]*placed
+	nodes      map[[3]int][]*placed
 	// nodeWorld 职责：为既有节点桶保留世界点；使用：登记时预存，外部直接登记首次查询时补齐；边界：不改变桶类型和实体身份豁免。
 	nodeWorld map[*placed]denseRouteNodeWorld
 	previous  map[*placed][]*placed
 	edges     map[[2]vector]bool
 	// integerEdges 职责：缓存实际边界内无权限整数邻边；使用：避免稀疏缓存饱和后重复实算；边界：动态节点及原生端口权限始终独立判断。
 	integerEdges *denseIntegerEdgeCache
-	registered   map[*placed]bool
+	// beltSpanCache 职责：跨追加复用有向整数边的带段净空；使用：全局路由的严格带段区；边界：带段、框架和整数边槽同属一个索引，重建时不交接。
+	beltSpanCache *denseBeltSpanCache
+	registered    map[*placed]bool
 	// staticQuery/beltQuery 职责：分别去重静态盒与动态带段的宽相位结果；使用：串行路由查询；边界：两阶段独立，不缓存动态碰撞结论。
 	staticQuery, beltQuery collisionQueryMarks
 }
 
 // newDenseRoutePortIndex 职责：沿用全场真实轮廓的静态模型建立接驳索引；使用：密铺寻路开始；边界：不把分拣器粗矩形加回密铺障碍。
 func (b *builder) newDenseRoutePortIndex(ctx context.Context) (*denseRoutePortIndex, error) {
+	return b.buildDenseRoutePortIndex(ctx, false)
+}
+
+// prepareDenseRoutePortIndex 职责：准备边界接驳并交接已构建的固定占位；使用：同一次主路布线前的边界预检；边界：无准备作用域时只构建当前视图。
+func (b *builder) prepareDenseRoutePortIndex(ctx context.Context) (*denseRoutePortIndex, error) {
+	return b.buildDenseRoutePortIndex(ctx, true)
+}
+
+// buildDenseRoutePortIndex 职责：组装固定盒与当前带节点；使用：边界准备和主路由；边界：准备产物只交接一次，动态状态始终独占。
+func (b *builder) buildDenseRoutePortIndex(ctx context.Context, prepare bool) (*denseRoutePortIndex, error) {
 	catalog, err := placement.LoadCatalog()
 	if err != nil {
 		return nil, err
 	}
-	index := &denseRoutePortIndex{strictBelts: b.policy != nil && b.policy.density == densityStandard, cells: map[[3]int][]int{}, nodes: map[[3]int][]*placed{}, previous: map[*placed][]*placed{}, edges: map[[2]vector]bool{}, registered: map[*placed]bool{}, beltCells: map[[3]int][]int{}, beltEdges: map[[2]*placed]bool{}}
+	index := &denseRoutePortIndex{strictBelts: b.policy != nil && (b.policy.density == densityStandard || foundryTrackProfile(ctx) == foundrySharedTaps), nodes: map[[3]int][]*placed{}, previous: map[*placed][]*placed{}, edges: map[[2]vector]bool{}, registered: map[*placed]bool{}, beltCells: map[[3]int][]int{}, beltEdges: map[[2]*placed]bool{}}
 	if len(b.all) > 0 {
 		index.footprintLow, index.footprintHigh = bounds(b.all)
 		index.footprintReady = true
 	}
-	encoding := newPlanarRuleEncoding()
 	if b.polarFrame != nil {
 		frame := *b.polarFrame
 		index.polarFrame = &frame
-		encoding = &surfaceEncoding{}
 	}
-	for _, entity := range b.all {
-		if err := ctx.Err(); err != nil {
+	roof := b.policy != nil && b.policy.density == densityDense
+	preparation, _ := ctx.Value(denseRouteStaticPreparationKey{}).(*denseRouteStaticPreparation)
+	var signatures *[]denseRouteStaticEntity
+	if preparation != nil && preparation.owner == b {
+		if prepare {
+			signatures = new([]denseRouteStaticEntity)
+		} else if prepared := preparation.geometry; prepared != nil {
+			preparation.geometry = nil
+			matches, err := prepared.matches(ctx, b.all, index.polarFrame, roof)
+			if err != nil {
+				return nil, err
+			}
+			if matches {
+				index.denseRouteStaticIndex = prepared.index
+			}
+		}
+	}
+	if index.cells == nil {
+		if err := index.buildStatic(ctx, catalog, b.all, roof, signatures); err != nil {
 			return nil, err
 		}
-		if surfaceIsBelt(entity.record.ItemID) || entity.record.ItemID >= 2011 && entity.record.ItemID <= 2014 {
+	}
+	for _, p := range b.all {
+		index.addNode(p)
+		if surfaceIsBelt(p.record.ItemID) && p.output != nil && surfaceIsBelt(p.output.record.ItemID) {
+			index.previous[p.output] = append(index.previous[p.output], p)
+		}
+	}
+	if signatures != nil && ctx.Err() == nil {
+		preparation.geometry = &denseRouteStaticGeometry{index: index.denseRouteStaticIndex, entities: *signatures, frame: index.polarFrame, roofs: roof}
+	}
+	return index, nil
+}
+
+// buildStatic 职责：建立精确静态盒及对应桶；使用：几何准备或失效后的重建；边界：每个建筑仍按原版模型、姿态及取消顺序核对。
+func (index *denseRoutePortIndex) buildStatic(ctx context.Context, catalog *placement.Catalog, entities []*placed, roofs bool, signatures *[]denseRouteStaticEntity) error {
+	index.cells = map[[3]int][]int{}
+	encoding := newPlanarRuleEncoding()
+	if index.polarFrame != nil {
+		encoding = &surfaceEncoding{}
+	}
+	for _, entity := range entities {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !denseRouteStaticObstacle(entity) {
 			continue
+		}
+		if signatures != nil {
+			*signatures = append(*signatures, denseRouteStaticSignature(entity))
 		}
 		shapes, err := splitterClearanceShapes(catalog, entity.record.ItemID, entity.record.ModelIndex)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		normalShapes := len(shapes)
-		if b.policy != nil && b.policy.density == densityDense && expandableStorage(entity.record.ItemID) {
+		if roofs && expandableStorage(entity.record.ItemID) {
 			roof, roofErr := storageRoofCollider(catalog, entity.record.ItemID, entity.record.ModelIndex)
 			if roofErr != nil {
-				return nil, roofErr
+				return roofErr
 			}
 			shapes = append(append([]placement.Collider{}, shapes...), roof)
 		}
@@ -106,7 +156,7 @@ func (b *builder) newDenseRoutePortIndex(ctx context.Context) (*denseRoutePortIn
 		for shapeIndex, collider := range shapes {
 			box, err := encoding.colliderBox(vector{origin[0], origin[1], origin[2]}, entity.record.Yaw, collider)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			shape := boxPackingShape("static", box)
 			if shapeIndex >= normalShapes {
@@ -122,13 +172,7 @@ func (b *builder) newDenseRoutePortIndex(ctx context.Context) (*denseRoutePortIn
 			})
 		}
 	}
-	for _, p := range b.all {
-		index.addNode(p)
-		if surfaceIsBelt(p.record.ItemID) && p.output != nil && surfaceIsBelt(p.output.record.ItemID) {
-			index.previous[p.output] = append(index.previous[p.output], p)
-		}
-	}
-	return index, nil
+	return nil
 }
 
 // denseRouteWorld 职责：使用最终平面规则的带中心高度换算米制坐标；使用：接驳距离与碰撞；边界：球面终检仍在编码后独立执行。
@@ -144,9 +188,9 @@ func (index *denseRoutePortIndex) world(p vector) placement.Vector {
 	return denseRouteWorld(p)
 }
 
-// denseRouteNodeCell 职责：索引带节点所在的八米空间桶；使用：动态占位；边界：查询会枚举净距球覆盖的所有桶。
+// denseRouteNodeCell 职责：索引带节点所在的两米空间桶；使用：动态占位及路径净距；边界：查询会枚举净距球覆盖的所有桶，实际距离仍逐点核对。
 func denseRouteNodeCell(p placement.Vector) [3]int {
-	return [3]int{int(math.Floor(p[0] / 8)), int(math.Floor(p[1] / 8)), int(math.Floor(p[2] / 8))}
+	return [3]int{int(math.Floor(p[0] / 2)), int(math.Floor(p[1] / 2)), int(math.Floor(p[2] / 2))}
 }
 
 // addNode 职责：登记已提交真实带节点；使用：增量接线；边界：同一实体仅登记一次。
@@ -179,11 +223,12 @@ func (index *denseRoutePortIndex) addBeltSpan(p *placed) {
 	}
 	index.beltEdges[key] = true
 	first, second := index.world(p.a), index.world(p.output.a)
-	span := beltPackingShape(first, second)
-	index.belts = append(index.belts, span.span)
-	index.beltBounds = append(index.beltBounds, denseRouteBeltBounds{low: span.low, high: span.high})
+	low, high := beltPackingBounds(first, second)
+	index.belts = append(index.belts, surfaceBeltSpan{ends: [2]placement.Vector{first, second}})
+	index.beltBounds = append(index.beltBounds, denseRouteBeltBounds{low: low, high: high})
 	number := len(index.belts) - 1
-	packingShapeCells(span, func(cell [3]int) bool {
+	// 每个桶按带段编号追加。跨版本通过项以桶尾号判断是否新增了候选带段。
+	worldSpatialBounds(low, high, packingCellMeters).each(func(cell [3]int) bool {
 		index.beltCells[cell] = append(index.beltCells[cell], number)
 		return true
 	})
@@ -197,60 +242,56 @@ func (index *denseRoutePortIndex) beltSpanClear(first, second vector) bool {
 // projectedBeltSpanClear 职责：复核已铺带与当前候选段的距离。使用：静态盒与动态带检查共用同一对世界点。
 // 边界：未提供投影时仍从当前索引计算；共同端点和边界规则不变，不跨候选复用碰撞结论。
 func (index *denseRoutePortIndex) projectedBeltSpanClear(first, second vector, projected *[2]placement.Vector) bool {
-	if !index.strictBelts && !index.boundarySegment(first, second) {
+	if len(index.belts) == 0 || !index.strictBelts && !index.boundarySegment(first, second) {
 		return true
 	}
 	if projected == nil {
 		projected = &[2]placement.Vector{index.world(first), index.world(second)}
 	}
-	a, c := projected[0], projected[1]
-	candidate := beltPackingShape(a, c)
+	clear, _ := index.indexedWorldBeltSpanClear(projected[0], projected[1], 0)
+	return clear
+}
+
+// indexedBeltSpanClear 职责：精确检查指定编号之后登记的带段并返回查询桶范围；使用：完整检查传入 0，命中的通过项传入已检查数量；边界：保留遍历顺序、端点豁免和浮点比较。
+func (index *denseRoutePortIndex) indexedBeltSpanClear(first, second vector, checkedCount int) (bool, worldSpatialRange) {
+	return index.indexedWorldBeltSpanClear(index.world(first), index.world(second), checkedCount)
+}
+
+// indexedWorldBeltSpanClear 职责：按登记序号检查投影后的带段；使用：接驳与有向边缓存共用；边界：世界点须来自当前固定的球面框架。
+func (index *denseRoutePortIndex) indexedWorldBeltSpanClear(a, c placement.Vector, checkedCount int) (bool, worldSpatialRange) {
+	low, high := beltPackingBounds(a, c)
+	candidate := surfaceBeltSpan{ends: [2]placement.Vector{a, c}}
+	cells := worldSpatialBounds(low, high, packingCellMeters)
 	index.beltQuery.begin(len(index.belts))
-	clear := packingShapeCells(candidate, func(cell [3]int) bool {
-		for _, number := range index.beltCells[cell] {
+	clear := cells.each(func(cell [3]int) bool {
+		numbers := index.beltCells[cell]
+		if checkedCount > 0 {
+			if len(numbers) == 0 || numbers[len(numbers)-1] < checkedCount {
+				return true
+			}
+			numbers = numbers[sort.SearchInts(numbers, checkedCount):]
+		}
+		for _, number := range numbers {
 			if index.beltQuery.seen(number) {
+				continue
+			}
+			bounds := index.beltBounds[number]
+			if high[0] < bounds.low[0] || bounds.high[0] < low[0] ||
+				high[1] < bounds.low[1] || bounds.high[1] < low[1] ||
+				high[2] < bounds.low[2] || bounds.high[2] < low[2] {
 				continue
 			}
 			existing := index.belts[number]
 			if a == existing.ends[0] || a == existing.ends[1] || c == existing.ends[0] || c == existing.ends[1] {
 				continue
 			}
-			bounds := index.beltBounds[number]
-			if candidate.high[0] < bounds.low[0] || bounds.high[0] < candidate.low[0] ||
-				candidate.high[1] < bounds.low[1] || bounds.high[1] < candidate.low[1] ||
-				candidate.high[2] < bounds.low[2] || bounds.high[2] < candidate.low[2] {
-				continue
-			}
-			if surfaceSpanDistanceSquared(candidate.span, existing) < .46*.46-1e-6 {
+			if surfaceSpanDistanceSquared(candidate, existing) < .46*.46-1e-6 {
 				return false
 			}
 		}
 		return true
 	})
-	return clear
-}
-
-// checkedBeltEdge 复用当前已铺带段下的无向整数邻边净空。新增真实带段会使旧结果失效；节点、端口和通行权限仍分别核对。
-func (index *denseRoutePortIndex) checkedBeltEdge(first, second vector, slot int, shift uint, projected *[2]placement.Vector) bool {
-	if len(index.belts) == 0 || !index.strictBelts && !index.boundarySegment(first, second) {
-		return true
-	}
-	if slot < 0 {
-		return index.projectedBeltSpanClear(first, second, projected)
-	}
-	cache := index.integerEdges
-	if cache.beltStates == nil {
-		cache.beltStates = make([]byte, len(cache.states))
-	} else if cache.beltCount != len(index.belts) {
-		clear(cache.beltStates)
-	}
-	cache.beltCount = len(index.belts)
-	if state := cache.beltStates[slot] >> shift & 3; state != 0 {
-		return state == 2
-	}
-	free := index.projectedBeltSpanClear(first, second, projected)
-	storeEdgeState(cache.beltStates, slot, shift, free)
-	return free
+	return clear, cells
 }
 
 // nodeClear 职责：检查新节点不会被现有带自动合并；使用：分数接驳；边界：只豁免明确复用的已有端点自身，不豁免其它同物料节点。
@@ -310,7 +351,7 @@ func (index *denseRoutePortIndex) projectedSpanClear(first, second vector, links
 		slot, shift = index.integerEdges.slot(first, second)
 		if slot >= 0 {
 			if state := index.integerEdges.states[slot] >> shift & 3; state != 0 {
-				return state == 2 && index.checkedBeltEdge(first, second, slot, shift, projected)
+				return state == 2 && index.cachedBeltSpanClear(first, second, slot, shift)
 			}
 		}
 	}
@@ -368,14 +409,14 @@ func (index *denseRoutePortIndex) projectedSpanClear(first, second vector, links
 		})
 	}
 	// 只缓存静态几何，正反方向共用一个键；大场景达到上限后继续实算，不膨胀为整个三维搜索空间的永久副本。
-	if len(links) == 0 {
-		if slot >= 0 {
-			index.integerEdges.store(slot, shift, clear)
-		} else if len(index.edges) < 131072 {
-			index.edges[key] = clear
-		}
+	if slot >= 0 {
+		index.integerEdges.store(slot, shift, clear)
+		return clear && index.cachedBeltSpanClear(first, second, slot, shift)
 	}
-	return clear && index.checkedBeltEdge(first, second, slot, shift, projected)
+	if len(links) == 0 && len(index.edges) < 131072 {
+		index.edges[key] = clear
+	}
+	return clear && index.projectedBeltSpanClear(first, second, projected)
 }
 
 // denseRouteCurvedPoint 职责：把候选点投影到建筑原点的200米局部球面切平面；使用：高架擦顶复核；边界：保留真实径向高度和横向展开，最终选区坐标仍由球面终检决定，低轨不走此附加分支。
@@ -491,18 +532,31 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 		outward = vector{x: 1}
 	}
 	inside := func(p vector) bool {
-		return p.x >= env.minimum.x && p.x <= env.maximum.x && p.y >= env.minimum.y && p.y <= env.maximum.y && p.z >= 0 && p.z <= maximumHeight && p.z <= env.routeHeightLimit(p, source, target)
+		return p.x >= env.minimum.x && p.x <= env.maximum.x && p.y >= env.minimum.y && p.y <= env.maximum.y && p.z+1e-6 >= env.minimum.z && p.z <= maximumHeight && p.z <= env.routeHeightLimit(p, source, target)
+	}
+	// 本轮枚举的端口、边界及占位固定，同一候选点只需检查一次，带段和路径自身净距仍逐条核对。
+	pointClear := make(map[vector]bool)
+	var permissionsByDepth [3]map[*placed][2]bool
+	for depth := range permissionsByDepth {
+		permissionsByDepth[depth] = densePortalLinkPermissions(linked, depth, depth+1)
 	}
 	clearNew := func(path *densePortalPrefix, p vector) (placement.Vector, bool) {
-		if !inside(p) {
+		if path.point == p || !inside(p) {
 			return placement.Vector{}, false
 		}
 		world := index.world(p)
-		if !index.projectedNodeClear(p, nil, world) || env.reservedByOther(p, source, target) ||
-			len(env.reservedSpans) != 0 && !env.reservedWorldSpanClear(path.world, world, source, target) {
+		clear, known := pointClear[p]
+		if !known {
+			clear = index.projectedNodeClear(p, nil, world) && !env.reservedByOther(p, source, target)
+			pointClear[p] = clear
+		}
+		if !clear || len(env.reservedSpans) != 0 && !env.reservedWorldSpanClear(path.world, world, source, target) {
 			return world, false
 		}
-		permissions := densePortalLinkPermissions(linked, path.length-1, path.length)
+		var permissions map[*placed][2]bool
+		if path.length <= len(permissionsByDepth) {
+			permissions = permissionsByDepth[path.length-1]
+		}
 		if !index.projectedSpanClear(path.point, p, permissions, &[2]placement.Vector{path.world, world}) {
 			return world, false
 		}
@@ -516,7 +570,7 @@ func (env *transportEnvironment) densePortals(endpoint, source, target *placed, 
 	}
 	byExit := map[vector]densePortalExit{}
 	appendCandidate := func(path *densePortalPrefix, p vector) {
-		if !denseIntegerNode(p) {
+		if !denseIntegerNode(p) || path.point == p {
 			return
 		}
 		if path.length == 1 && (p.x-endpoint.a.x)*outward.x+(p.y-endpoint.a.y)*outward.y < -1e-6 {
@@ -636,6 +690,9 @@ func (env *transportEnvironment) densePathClear(points []vector, source, target 
 	lastLinks := env.densePorts.linkedPortBuildings(target, false)
 	self := newDenseRouteSelfIndex(len(points))
 	for i, point := range points {
+		if point.z+1e-6 < env.minimum.z {
+			return false
+		}
 		var reused *placed
 		if i == 0 {
 			reused = source
@@ -680,6 +737,12 @@ func (env *transportEnvironment) findDenseTransportPathPrimary(ctx context.Conte
 		targetPortals = env.densePortals(target, source, target, fallback, false, route.to == nil && route.edge.FlowKind == "leftover" && route.boundary == route.end)
 	}
 	tried := map[vector]bool{}
+	bounded, excluded := 0, 0
+	defer func() {
+		if bounded > 0 {
+			recordCandidatePlans(ctx, "transport-prefix-cost-floor", bounded, bounded-excluded, 0)
+		}
+	}()
 	initialHeight := math.Min(transportMaxHeight, math.Max(0, math.Ceil(source.a.z)))
 	for height := initialHeight; height <= env.maximum.z; height++ {
 		var best []vector
@@ -693,8 +756,16 @@ func (env *transportEnvironment) findDenseTransportPathPrimary(ctx context.Conte
 				continue
 			}
 			tried[start] = true
-			if env.transportPathCost(prefix.points) > bestCost {
+			prefixCost := env.transportPathCost(prefix.points)
+			if prefixCost > bestCost {
 				continue
+			}
+			if len(tail) == 0 && !math.IsInf(bestCost, 1) {
+				bounded++
+				if !env.densePrefixCanBeat(prefix.points, prefixCost, bestCost, targetPortals) {
+					excluded++
+					continue
+				}
 			}
 			full, selected, cost, length, steps, peak, calls := env.findDenseTransportPrefixPath(ctx, route, tail, incoming, prefix, targetPortals, bestCost)
 			expanded, maximum, searches = expanded+steps, max(maximum, peak), searches+calls

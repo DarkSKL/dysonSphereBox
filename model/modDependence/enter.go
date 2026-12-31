@@ -1,6 +1,6 @@
 package modDependence
 
-// 文件职责：定义数据库模型或模型注册模块 enter。
+// 文件职责：注册模组安装登记、文件归属、任务和市场缓存模型。
 // 使用：由 core 自动迁移并由 service/helper 通过 GORM 读写。
 // 边界：不包含远端接口 DTO、服务编排或文件系统操作。
 
@@ -13,26 +13,28 @@ import (
 // 使用：根 model.RegisterModels 调用本组 RegisterModels 后交给 core.AutoMigrate。
 // 边界：只组合模型结构，不执行迁移、不读写数据、不包含 API DTO。
 type ModelGroup struct {
-	// ModInstalledPackage 是 V2 已安装包模型。
+	// ModInstalledPackage 是模组安装引擎的已安装主包模型。
 	// 职责：聚合 installed 子包中的安装包表结构。
 	// 使用：RegisterModels 返回其指针给 GORM 自动迁移。
 	// 边界：真实字段定义在 installed 子包，此处不维护表结构。
 	ModInstalledPackage installedModel.ModInstalledPackage
-	// ModInstalledComponent 是 V2 已安装组件模型。
+	// ModInstalledComponent 是模组安装引擎的已安装组件模型。
 	// 职责：聚合 installed 子包中的组件表结构。
 	// 使用：RegisterModels 返回其指针给 GORM 自动迁移。
 	// 边界：真实字段定义在 installed 子包，此处不维护组件关系逻辑。
 	ModInstalledComponent installedModel.ModInstalledComponent
-	// ModInstalledPackageComponent 是 V2 安装包组件关联模型。
+	// ModInstalledPackageComponent 是安装主包与所用组件的关联模型。
 	// 职责：聚合 installed 子包中的关联表结构。
 	// 使用：RegisterModels 返回其指针给 GORM 自动迁移。
 	// 边界：真实字段定义在 installed 子包，此处不判断共享依赖。
 	ModInstalledPackageComponent installedModel.ModInstalledPackageComponent
-	// ModInstalledFile 是 V2 安装文件清单模型。
+	// ModInstalledFile 是模组安装文件归属登记模型。
 	// 职责：聚合 installed 子包中的文件归属表结构。
 	// 使用：RegisterModels 返回其指针给 GORM 自动迁移。
 	// 边界：真实字段定义在 installed 子包，此处不执行文件删除或回滚。
 	ModInstalledFile installedModel.ModInstalledFile
+	// ModInstallTask 职责：注册模组临时任务表；使用：启动自动迁移；边界：与稳定安装记录独立。
+	ModInstallTask installedModel.ModInstallTask
 	// ModRemotePackageCache 是远端包缓存模型。
 	// 职责：聚合 installed 子包中的市场缓存表结构。
 	// 使用：RegisterModels 返回其指针给 GORM 自动迁移。
@@ -50,6 +52,7 @@ func (modelGroup *ModelGroup) RegisterModels() []interface{} {
 		&modelGroup.ModInstalledComponent,
 		&modelGroup.ModInstalledPackageComponent,
 		&modelGroup.ModInstalledFile,
+		&modelGroup.ModInstallTask,
 		&modelGroup.ModRemotePackageCache,
 	}
 }

@@ -5,9 +5,12 @@ package build
 // 边界：不改设备、喷涂、供剂、缓冲、内部直连及矿权，只合并两条完整的同用途纯外供边。
 
 import (
-	"DysonSphereBox/helper/blueprint"
-	"DysonSphereBox/helper/transport"
 	"math"
+
+	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // stationPairKey 传递已选基线第一条规范份额的一基序号。仅在本次塔候选装配阶段读取，终检独立重建实物证据。
@@ -20,32 +23,32 @@ func StationPairOnly(base VerifiedSnapshot) bool {
 }
 
 // stationPairInputs 选择两条规范份额。使用：枚举与装配分别重算；边界：只接受单来源、同一配方相邻行及完整配置毛流。
-func stationPairInputs(routes []*transportRoute, first int, capacity float64) ([]*transportRow, map[denseMaterialInputKey][]*transportRoute, bool) {
-	if first < 0 || first >= len(routes)-1 || !finitePositive(capacity) {
+func stationPairInputs(routes []*transportRoute, first int, capacity materialRate) ([]*transportRow, map[denseMaterialInputKey][]*transportRoute, bool) {
+	if first < 0 || first >= len(routes)-1 || !exact.IsPositive(capacity) {
 		return nil, nil, false
 	}
 	left, right := routes[first], routes[first+1]
-	if left == nil || right == nil || left.to == nil || right.to == nil || left.to == right.to || left.to.owner != right.to.owner || left.to.recipe.ID != right.to.recipe.ID || left.edge.ID == "" || left.edge != right.edge || left.edge.FlowKind != "external-input" {
+	if left == nil || right == nil || left.to == nil || right.to == nil || left.to == right.to || left.to.owner != right.to.owner || left.to.recipe.ID != right.to.recipe.ID || left.edge.ID == "" || !quant.EqualFlowEdge(left.edge, right.edge) || left.edge.FlowKind != "external-input" {
 		return nil, nil, false
 	}
 	item := left.edge.ItemID
 	pair := []*transportRow{left.to, right.to}
 	inputs := make(map[denseMaterialInputKey][]*transportRoute, 2)
-	total := 0.
+	total := exact.Zero()
 	for _, r := range []*transportRoute{left, right} {
 		row := r.to
-		if r.from != nil || r.inputRole != recipeInputRole || r.priorityInput != nil || !finitePositive(r.rate) || recipeHasMachineRecycle(row.recipe) || item == productionSprayItem(row.info) || row.count < 1 || row.count > row.info.MachineCount {
+		if r.from != nil || r.inputRole != recipeInputRole || r.priorityInput != nil || !exact.IsPositive(r.rate) || recipeHasMachineRecycle(row.recipe) || item == productionSprayItem(row.info) || row.count < 1 || row.count > row.info.MachineCount {
 			return nil, nil, false
 		}
 		full, err := configuredRoleInputRate(row.info, row.recipe, item, recipeInputRole)
-		full *= float64(row.count) / float64(row.info.MachineCount)
-		if err != nil || !finitePositive(full) || full+1e-6 < r.rate {
+		full = exact.Mul(full, exact.Frac(int64(row.count), int64(row.info.MachineCount)))
+		if err != nil || !exact.IsPositive(full) || exact.Cmp(full, r.rate) < 0 {
 			return nil, nil, false
 		}
-		total += full
+		total = exact.Add(total, full)
 		inputs[denseMaterialInputKey{row, item}] = []*transportRoute{r}
 	}
-	if total > capacity || left.rate+right.rate > capacity {
+	if exact.Cmp(total, capacity) > 0 || exact.Cmp(exact.Add(left.rate, right.rate), capacity) > 0 {
 		return nil, nil, false
 	}
 	for _, r := range routes {
@@ -66,7 +69,7 @@ func StationPairRefinement(base VerifiedSnapshot, spec StationCandidateSpec) (St
 	if len(e.byproductInputs) > 0 || e.denseMaterialNetworks != nil || len(e.transportRoutes) > 128 {
 		return spec, false
 	}
-	capacity, err := transport.BeltCapacityPerMinute(g.request.Setting.BeltLv)
+	capacity, err := transport.BeltCapacityRat(g.request.Setting.BeltLv)
 	if err != nil {
 		return spec, false
 	}
@@ -102,7 +105,7 @@ func (b *builder) planStationPair(rows []*transportRow, first int) error {
 	if b.policy == nil || b.policy.mode != 4 || b.policy.density != densityStandard || b.directBoundaryUnits == nil || !b.denseSpatial || len(byproductPriorityGroups(b.transportRoutes)) > 0 {
 		return fail()
 	}
-	pair, incoming, ok := stationPairInputs(b.transportRoutes, first, b.logistics.BeltCapacityPerMinute)
+	pair, incoming, ok := stationPairInputs(b.transportRoutes, first, b.logistics.beltCapacity)
 	if !ok {
 		return fail()
 	}
@@ -137,8 +140,8 @@ func (b *builder) planStationPair(rows []*transportRow, first int) error {
 }
 
 // registerPairTowerPrefix 核对共享塔带的真实库存、槽位和物品身份。使用：分流树终检；边界：只将连接塔到外头的短带额外计一次，外头本身仍按原两支毛流累计。
-func (b *builder) registerPairTowerPrefix(source *transportRoute, slice *denseInputSlice, alive, allowed map[*placed]bool, gross map[*placed]float64) bool {
-	if source.boundary == nil || !alive[source.boundary] || source.boundary.record.ItemID != 2104 || source.start == nil || len(slice.branches) != 2 || !finitePositive(slice.configured) {
+func (b *builder) registerPairTowerPrefix(source *transportRoute, slice *denseInputSlice, alive, allowed map[*placed]bool, gross map[*placed]materialRate) bool {
+	if source.boundary == nil || !alive[source.boundary] || source.boundary.record.ItemID != 2104 || source.start == nil || len(slice.branches) != 2 || !exact.IsPositive(slice.configured) {
 		return false
 	}
 	for i := range b.stationLinks {
@@ -146,7 +149,7 @@ func (b *builder) registerPairTowerPrefix(source *transportRoute, slice *denseIn
 		if l.head != source.start {
 			continue
 		}
-		if l.output || l.tower != source.boundary || l.item != source.edge.ItemID || l.belt == nil || l.belt.input != l.tower || int(l.belt.record.InputFromSlot) != l.slot || len(l.path) == 0 || l.path[len(l.path)-1] != l.belt || math.Abs(l.rate-source.rate) > 1e-6 {
+		if l.output || l.tower != source.boundary || l.item != source.edge.ItemID || l.belt == nil || l.belt.input != l.tower || int(l.belt.record.InputFromSlot) != l.slot || len(l.path) == 0 || l.path[len(l.path)-1] != l.belt || !exact.Equal(l.rate, source.rate) {
 			return false
 		}
 		next := l.head
@@ -155,7 +158,7 @@ func (b *builder) registerPairTowerPrefix(source *transportRoute, slice *denseIn
 				return false
 			}
 			allowed[node] = true
-			gross[node] += slice.configured
+			gross[node] = exact.Add(gross[node], slice.configured)
 			next = node
 		}
 		return true

@@ -26,6 +26,7 @@ export type {
   AlgoVizCoordinates,
   AlgoVizIcon,
   AlgoVizIconGroup,
+  AlgoVizIconRole,
   AlgoVizIconSheet,
   AlgoVizIconVisibility,
   AlgoVizOperation,

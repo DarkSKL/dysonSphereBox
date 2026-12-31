@@ -3,16 +3,8 @@ import { NOISE, HASH, PREMULT_OUTPUT } from '../internal/shaders';
 import { applyPremultBlending, mulberry32 } from '../internal/utils';
 import type { Palette } from '../internal/palette';
 
-// 全屏星云：直接输出裁剪空间坐标，不受相机影响
+// 星云的最高频率由五层噪声决定。按云场空间频率在网格顶点采样，逐像素保留抖动，避免工作量随 DPR 平方增长。
 const NEBULA_VERT = /* glsl */ `
-varying vec2 vUv;
-void main() {
-  vUv = uv;
-  gl_Position = vec4(position.xy, 0.9999, 1.0);
-}
-`;
-
-const NEBULA_FRAG = /* glsl */ `
 uniform vec3 uBg;
 uniform vec3 uNebA;
 uniform vec3 uNebB;
@@ -22,11 +14,10 @@ uniform float uTime;
 uniform float uAspect;
 uniform vec2 uOffset;
 uniform vec2 uFocus;
-varying vec2 vUv;
+varying vec3 vColor;
 ${NOISE}
-${HASH}
 void main() {
-  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0) + uOffset;
+  vec2 p = (uv - 0.5) * vec2(uAspect, 1.0) + uOffset;
   vec3 q = vec3(p * 0.9, uTime * 0.012);
   // 域扭曲让云团呈现丝缕状
   float w = snoise(q * 0.7 + 3.1);
@@ -35,12 +26,20 @@ void main() {
   float cloud = smoothstep(-0.2, 0.75, n);
   vec3 neb = mix(uNebA, uNebB, smoothstep(-0.45, 0.55, tint));
   // 恒星附近的星云更亮
-  vec2 fd = (vUv - uFocus) * vec2(uAspect, 1.0);
+  vec2 fd = (uv - uFocus) * vec2(uAspect, 1.0);
   float focus = exp(-dot(fd, fd) * 0.9);
   float amount = cloud * uNebAlpha * uIntensity * (0.3 + 0.7 * focus) * 0.55;
-  vec3 col = mix(uBg, neb, clamp(amount, 0.0, 1.0));
+  vColor = mix(uBg, neb, clamp(amount, 0.0, 1.0));
+  gl_Position = vec4(position.xy, 0.9999, 1.0);
+}
+`;
+
+const NEBULA_FRAG = /* glsl */ `
+varying vec3 vColor;
+${HASH}
+void main() {
   // 抖动，避免渐变色带
-  col += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
+  vec3 col = vColor + (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
@@ -167,6 +166,13 @@ export class BackgroundLayer {
 
   setViewport(width: number, height: number, pixelRatio: number, focusX: number): void {
     this.nebulaUniforms.uAspect.value = width / Math.max(height, 1);
+    const rows = Math.max(8, Math.min(96, Math.ceil(height / 32) * 8));
+    const columns = Math.max(8, Math.min(512, Math.ceil(rows * this.nebulaUniforms.uAspect.value / 16) * 16));
+    const geometry = this.nebula.geometry;
+    if (geometry.parameters.widthSegments !== columns || geometry.parameters.heightSegments !== rows) {
+      this.nebula.geometry = new THREE.PlaneGeometry(2, 2, columns, rows);
+      geometry.dispose();
+    }
     this.nebulaUniforms.uFocus.value.set(focusX, 0.5);
     this.starUniforms.uPixelRatio.value = pixelRatio;
   }

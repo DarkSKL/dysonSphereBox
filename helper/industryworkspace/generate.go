@@ -130,6 +130,11 @@ func Generate(ctx context.Context, req Request, selection Selection, world indus
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	targets, err := quant.ProjectIndustryTargets(req.Planning.Quant.Targets)
+	if err != nil {
+		return nil, err
+	}
+	req.Planning.Quant.Targets = targets
 	tech, changes, err := applySnapshotTechnology(&req, snapshot)
 	if err != nil {
 		return nil, err

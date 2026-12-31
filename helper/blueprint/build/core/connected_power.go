@@ -30,6 +30,11 @@ type connectedPowerObstacle struct {
 	nodeProbe *surfaceBeltNodeProbe
 }
 
+// connectedPowerBounds 限定本次预布电的候选塔中心。实际覆盖和净空仍由原索引判断。
+type connectedPowerBounds struct {
+	minimum, maximum vector
+}
+
 // connectedPowerIndex 职责：索引已固定的全局占位及已登记电塔；使用：避免每个消费者扫描全部实体；边界：新增电塔必须同步登记，线段覆盖其经过的全部平面桶。
 type connectedPowerIndex struct {
 	builder     *builder
@@ -45,6 +50,7 @@ type connectedPowerIndex struct {
 	coverRadius float64
 	clearance   float64
 	rejected    map[vector]bool
+	bounds      *connectedPowerBounds
 	// nodeInputs/nodeMembers 职责：按最终记录顺序解析实际带邻居；使用：精确节点几何；边界：仅引用当前实体。
 	nodeInputs  map[*placed]*placed
 	nodeMembers map[*placed]bool
@@ -62,7 +68,11 @@ type connectedPowerConsumer struct {
 
 // completeConnectedPower 职责：为坐标已固定的直连候选复用和补建全局感应塔；使用：局部装配临时关闭供电的独立候选；边界：false 不生成，nil 沿用公开配置缺省启用；任一失败撤回本轮新增塔。
 // 逻辑流：1. 一次建立全局几何索引 => 2. 解析实体首端和研究站底层接电位置 => 3. 先尝试原有偏移，再搜索覆盖圆内的半格位置 => 4. 登记新塔供后续消费者复用。
-func (b *builder) completeConnectedPower(ctx context.Context) (err error) {
+func (b *builder) completeConnectedPower(ctx context.Context) error {
+	return b.completeConnectedPowerWithin(ctx, nil)
+}
+
+func (b *builder) completeConnectedPowerWithin(ctx context.Context, bounds *connectedPowerBounds) (err error) {
 	if b.setting.NeedPower != nil && !*b.setting.NeedPower {
 		return nil
 	}
@@ -91,6 +101,7 @@ func (b *builder) completeConnectedPower(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	index.bounds = bounds
 	offsets := connectedPowerCandidateOffsets(index.coverRadius)
 	present := make(map[*placed]bool, begin)
 	for _, entity := range b.all[:begin] {
@@ -196,17 +207,19 @@ func connectedPowerCandidateOffsets(radius float64) []vector {
 
 // connectedPowerConsumerCenter 职责：取得与最终供电审计一致的实体接电位置；使用：全局补电；边界：分拣器与游戏一致使用首端，研究站只沿同物品同配方的有效 input 指针落到底层，拒绝循环或悬空链。
 func connectedPowerConsumerCenter(entity *placed, present map[*placed]bool) (vector, error) {
-	if !stackableLab(int(entity.record.ItemID)) || entity.record.RecipeID <= 0 {
+	if !powerResearchLab(entity.record) {
 		return entity.a, nil
 	}
-	current, seen := entity, map[*placed]bool{}
+	current := entity
 	for current.input != nil || current.record.InputObjIdx >= 0 {
 		next := current.input
-		if next == nil || !present[next] || seen[next] || next.record.ItemID != entity.record.ItemID || next.record.RecipeID != entity.record.RecipeID {
+		if next == nil || !present[next] || !validPowerLabSupport(current.record, next.record, current.a, next.a) {
 			return vector{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "堆叠研究站的底层供电连接无效"}
 		}
-		seen[current] = true
 		current = next
+	}
+	if current.a.z != 0 {
+		return vector{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "堆叠研究站缺少接地底层"}
 	}
 	return current.a, nil
 }
@@ -324,8 +337,12 @@ func (index *connectedPowerIndex) covers(world, center placement.Vector) bool {
 	return delta.Dot(delta) <= (index.coverRadius-1e-4)*(index.coverRadius-1e-4)
 }
 
-// insideArea 职责：拒绝会扩张固定球面坐标系的候选塔位；使用：补电域枚举和提交；边界：兼容切平面候选不附加区域限制，实体的非有限数值另由原索引拒绝。
+// insideArea 职责：拒绝超出候选边界或固定球面区域的塔位；使用：补电域枚举和提交。
 func (index *connectedPowerIndex) insideArea(point vector) bool {
+	if limit := index.bounds; limit != nil &&
+		(point.x < limit.minimum.x || point.x > limit.maximum.x || point.y < limit.minimum.y || point.y > limit.maximum.y) {
+		return false
+	}
 	if index.encoding == nil || index.encoding.planar {
 		return true
 	}
@@ -478,12 +495,6 @@ func (index *connectedPowerIndex) add(entity *placed) error {
 	return nil
 }
 
-// covered 职责：仅查询耗电中心覆盖半径内的已登记电塔；使用：全局共享覆盖及末次复核；边界：保留三维距离和 1e-4 米余量，高层设施不能借用平面半径。
-func (index *connectedPowerIndex) covered(center vector) bool {
-	world, err := index.world(center)
-	return err == nil && index.coveredWorld(world)
-}
-
 // coveredWorld 职责：查询真实球面耗电中心附近的已登记感应塔；使用：候选求解和末次覆盖复核；边界：桶只作宽相位，命中必须满足三维米制供电半径。
 func (index *connectedPowerIndex) coveredWorld(world placement.Vector) bool {
 	minimum := connectedPowerCell(world[0]-index.coverRadius, world[2]-index.coverRadius)
@@ -523,24 +534,27 @@ func (index *connectedPowerIndex) poleGeometry(point vector) (placement.Vector, 
 
 // available 职责：按设施间距、静态盒和当前候选的带臂规则检查塔位；使用：局部空间桶窄相位；边界：既有候选保留粗筛，均衡候选使用正式节点形状和同批分拣器互免，不省略静态盒或真实供电终检。
 func (index *connectedPowerIndex) available(point vector) (bool, error) {
-	_, _, ok, err := index.availablePole(point)
-	return ok, err
+	return index.availableWithShape(point, nil)
 }
 
-// availablePole 在净空通过时返回本次已核对的世界坐标及原型盒，供有限域登记原样使用。
-func (index *connectedPowerIndex) availablePole(point vector) (placement.Vector, []placement.Box, bool, error) {
+// availableWithShape 职责：复用刚完成净空判定的塔位姿态；使用：构造联合供电的固定合法域；边界：只有通过当前占位索引才写入塔位，提交仍重查动态占位。
+func (index *connectedPowerIndex) availableWithShape(point vector, accepted *connectedPowerChoice) (bool, error) {
 	if index.rejected[point] || !index.insideArea(point) {
-		return placement.Vector{}, nil, false, nil
+		return false, nil
 	}
 	world, boxes, err := index.poleGeometry(point)
 	if err != nil {
-		return placement.Vector{}, nil, false, err
+		return false, err
 	}
 	low, high := world, world
+	boxLow, boxHigh := placement.Vector{math.Inf(1), math.Inf(1), math.Inf(1)}, placement.Vector{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 	for _, box := range boxes {
-		boxLow, boxHigh := nativeStaticConstructionClearance(2201, box).Bounds()
+		lo, hi := nativeStaticConstructionClearance(2201, box).Bounds()
 		for axis := range low {
-			low[axis], high[axis] = math.Min(low[axis], boxLow[axis]), math.Max(high[axis], boxHigh[axis])
+			low[axis], high[axis] = math.Min(low[axis], lo[axis]), math.Max(high[axis], hi[axis])
+			if accepted != nil {
+				boxLow[axis], boxHigh[axis] = math.Min(boxLow[axis], lo[axis]), math.Max(boxHigh[axis], hi[axis])
+			}
 		}
 	}
 	minimum, maximum := connectedPowerObstacleCell(low[0], low[2]), connectedPowerObstacleCell(high[0], high[2])
@@ -554,7 +568,7 @@ func (index *connectedPowerIndex) availablePole(point vector) (placement.Vector,
 				}
 				seenCount++
 				if seenCount%64 == 0 && index.ctx.Err() != nil {
-					return placement.Vector{}, nil, false, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全局供电候选净空检查已取消或超时"}
+					return false, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全局供电候选净空检查已取消或超时"}
 				}
 				obstacle := &index.obstacles[number]
 				if obstacle.radius > 0 && obstacle.segmentOutside(low, high) {
@@ -566,29 +580,32 @@ func (index *connectedPowerIndex) availablePole(point vector) (placement.Vector,
 					minimum := math.Sqrt(float64(surfacePowerDistanceLimit(2201, obstacle.entity.record.ItemID))) + 1e-4
 					if delta.Dot(delta) < minimum*minimum {
 						index.rejected[point] = true
-						return placement.Vector{}, nil, false, nil
+						return false, nil
 					}
 				}
 				for _, box := range boxes {
 					if obstacle.nodeProbe != nil && obstacle.nodeProbe.overlapsBox(box) {
 						index.rejected[point] = true
-						return placement.Vector{}, nil, false, nil
+						return false, nil
 					}
 					if obstacle.radius > 0 && collisionSegmentWithinRadius(box, obstacle.first, obstacle.second, obstacle.radius*obstacle.radius) {
 						index.rejected[point] = true
-						return placement.Vector{}, nil, false, nil
+						return false, nil
 					}
 					for _, other := range obstacle.boxes {
 						if nativeStaticConstructionClearance(2201, box).Overlaps(other) {
 							index.rejected[point] = true
-							return placement.Vector{}, nil, false, nil
+							return false, nil
 						}
 					}
 				}
 			}
 		}
 	}
-	return world, boxes, true, nil
+	if accepted != nil {
+		*accepted = connectedPowerChoice{point: point, world: world, boxes: boxes, low: boxLow, high: boxHigh}
+	}
+	return true, nil
 }
 
 // segmentOutside 职责：用已算出的电塔包围盒排除远处的带或分拣器；使用：同桶候选；边界：两端须在同侧且超出半径，临界和跨盒线段仍做精确检查。

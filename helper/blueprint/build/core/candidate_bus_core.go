@@ -49,7 +49,7 @@ func AssembleBusCandidate(ctx context.Context, input *PreparedInput, spec BusCan
 		b.rollbackPreview()
 		return AssemblySnapshot{}, err
 	}
-	geometry, err := freezeAssembly(ctx, b, input.request, input.dataset)
+	geometry, err := freezeAssembly(ctx, b, input.request, input)
 	if err != nil {
 		b.rollbackPreview()
 	}

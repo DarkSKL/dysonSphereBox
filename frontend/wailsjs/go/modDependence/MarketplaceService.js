@@ -6,8 +6,16 @@ export function GetRemotePackageList(arg1, arg2, arg3, arg4) {
   return window['go']['modDependence']['MarketplaceService']['GetRemotePackageList'](arg1, arg2, arg3, arg4);
 }
 
+export function GetThunderstoreCatalog(arg1, arg2) {
+  return window['go']['modDependence']['MarketplaceService']['GetThunderstoreCatalog'](arg1, arg2);
+}
+
 export function RefreshRemotePackageList(arg1, arg2, arg3, arg4) {
   return window['go']['modDependence']['MarketplaceService']['RefreshRemotePackageList'](arg1, arg2, arg3, arg4);
+}
+
+export function ResolveThunderstorePackage(arg1, arg2, arg3) {
+  return window['go']['modDependence']['MarketplaceService']['ResolveThunderstorePackage'](arg1, arg2, arg3);
 }
 
 export function TranslateDescriptions(arg1, arg2) {

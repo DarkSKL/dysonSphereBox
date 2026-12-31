@@ -1,3 +1,5 @@
+//go:build !bindings
+
 package main
 
 // 文件职责：维护 Wails 应用启动与服务绑定入口。
@@ -6,13 +8,15 @@ package main
 
 import (
 	"DysonSphereBox/constant/logging"
+	systemConstant "DysonSphereBox/constant/system"
 	"DysonSphereBox/core"
 	"DysonSphereBox/core/diagnostics"
-	"embed"
+	forumHelper "DysonSphereBox/helper/forum"
+	"DysonSphereBox/helper/system/deeplink"
+	"DysonSphereBox/service"
 	"fmt"
 	"log"
-
-	"DysonSphereBox/service"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -20,27 +24,18 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
-// assets 是打包进桌面程序的前端构建产物。
-// 职责：提供 Wails asset server 读取的嵌入式前端静态资源。
-// 使用：main 函数构造 assetserver.Options 时传入。
-// 边界：由 Wails asset server 读取，不在运行时修改。
-//
-//go:embed all:frontend/dist
-var assets embed.FS
-
-// databaseTemplate 是首次启动时复制到运行目录的 SQLite 模板库。
-// 职责：提供应用首次启动时创建本地数据库的嵌入式模板内容。
-// 使用：App.startup 调用 core.InitDatabase 时传入。
-// 边界：只用于初始化数据库文件，后续读写都通过 core.GLOBAL.DB。
-//
-//go:embed app.db
-var databaseTemplate []byte
-
 // main 启动 Wails 桌面应用。
 // 职责：创建 App、聚合业务服务绑定并交给 Wails 运行桌面宿主。
 // 使用：由 Go 程序入口自动调用。
 // 边界：不执行业务初始化；数据库和恢复任务由 App.startup 生命周期处理。
 func main() {
+	singleInstanceID := systemConstant.SingleInstanceID + devSingleInstanceSuffix()
+	// 若主实例已在运行，优先移交前台激活权限并转发 dsbox:// 等启动参数后退出；
+	// 避免开发态（dev 构建标签）在进入 SingleInstanceLock 前因缺少 devserver 环境变量提前失败，
+	// 同时避免二次唤醒过程残留未结束的诊断会话标记。
+	if deeplink.ForwardToRunningInstance(singleInstanceID, os.Args[1:]) {
+		return
+	}
 	if err := diagnostics.Initialize(core.Version); err != nil {
 		fmt.Println("初始化日志失败:", err)
 	}
@@ -49,7 +44,10 @@ func main() {
 	diagnostics.Default.BeginSession()
 	log.SetOutput(diagnostics.StandardWriter{})
 	app := NewApp()
-	services := append([]interface{}{app}, service.RegisterServices()...)
+	service.ServiceGroupApp.SystemServiceGroup.ConfigurationService.DatabaseReady = app.databaseReady
+	service.ServiceGroupApp.SystemServiceGroup.DisplayService.DatabaseReady = app.databaseReady
+	service.ServiceGroupApp.SystemServiceGroup.AccountService.DatabaseReady = app.databaseReady
+	service.ServiceGroupApp.SystemServiceGroup.TutorialService.DatabaseReady = app.databaseReady
 
 	err := wails.Run(&options.App{
 		Logger:    diagnostics.RuntimeLogger{},
@@ -60,21 +58,28 @@ func main() {
 		MinHeight: 768,
 		Frameless: true,
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets:     assets,
+			Middleware: forumHelper.MediaProxyMiddleware,
 		},
 		Windows: &windows.Options{
+			WebviewUserDataPath:  devWebviewUserDataPath(),
 			IsZoomControlEnabled: false,
 			ZoomFactor:           1,
 			DisablePinchZoom:     true,
 		},
-		// Wails 2.12 在创建控制器前处理 DisableWebViewDrop，会触发空指针；
-		// 保留文件拖入桥接，拖入文件或链接的默认导航由前端入口阻止。
+		// 桌面宿主启用文件拖入桥接，供页面接收本地文件。
+		// 前端入口通过 installWebviewDropGuard 阻止拖入文件或链接引发的默认导航。
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop: true,
 		},
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
-		Bind:       services,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               singleInstanceID,
+			OnSecondInstanceLaunch: app.onSecondInstanceLaunch,
+		},
+		OnStartup:     app.startup,
+		OnShutdown:    app.shutdown,
+		OnBeforeClose: app.beforeClose,
+		Bind:          app.bindings(),
 	})
 
 	if err != nil {

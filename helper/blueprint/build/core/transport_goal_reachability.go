@@ -6,11 +6,20 @@ package build
 import (
 	"context"
 	"math"
-	"slices"
 )
 
 // transportGoalProbeNodes 职责：限制必要条件预检的状态数；使用：固定栈队列；边界：超过即未知，不增加或替代主路预算。
 const transportGoalProbeNodes = 64
+
+// transportGoalProofs 只在一次多终点搜索中共享，起点、端口、临时屏蔽和高度窗口固定。
+// true 表示可达或至少有 65 个前驱可达节点，false 表示已穷尽未连到起点的小分量。
+type transportGoalProofs map[vector]bool
+
+func (proofs transportGoalProofs) remember(point vector, open bool) {
+	if proofs != nil && len(proofs) < 8*transportGoalProbeNodes {
+		proofs[point] = open
+	}
+}
 
 // transportGoalExactGrid 职责：只在加减相邻整数可逆的坐标中作封闭证明；使用：反向遍历前。
 // 边界：分数坐标或精度边缘只保留原搜索机会，不能用逆向浮点舍入误删前向可达路径。
@@ -20,7 +29,7 @@ func transportGoalExactGrid(point vector) bool {
 
 // transportGoalHasApproach 职责：沿合法有向入边检查目标的小分量是否封闭；使用：过滤密集设施附近的无效整数接驳点。
 // 边界：反向查询仍核验previous→current原方向；源节点允许原有占位例外，其他已有带不能充当穿行点，未证明无解就保留目标。
-func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, start, goal vector, source, target *placed, inside func(vector) bool, proven []vector) bool {
+func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, start, goal vector, source, target *placed, inside func(vector) bool, proofs transportGoalProofs) bool {
 	if ctx.Err() != nil {
 		return false
 	}
@@ -30,51 +39,100 @@ func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, s
 	if !transportGoalExactGrid(start) || !transportGoalExactGrid(goal) {
 		return true
 	}
-	// 反向可达分量只需证明超过 64 格。深度优先避免反复展开同一开放空间的内圈。
-	// 从目标最多走 64 次，三个有符号坐标差各占一字节；半满的开地址表只登记录入分量的点。
-	var visited [2 * transportGoalProbeNodes]uint32
-	slot := func(v vector) (*uint32, uint32) {
-		key := uint32(int(v.x-goal.x)+65)<<16 | uint32(int(v.y-goal.y)+65)<<8 | uint32(int(v.z-goal.z)+65)
-		i := (key * 2654435761) >> 25
-		for visited[i] != 0 && visited[i] != key {
-			i = (i + 1) & 127
-		}
-		return &visited[i], key
+	if open, known := proofs[goal]; known {
+		return open
 	}
-	stamp, key := slot(goal)
-	*stamp = key
-	var pending [transportGoalProbeNodes]vector
-	pending[0] = goal
+	memo := env.goalProofMemo
+	var memoKey transportGoalProofKey
+	if memo != nil {
+		memoKey = env.goalProofKey(goal, source, target)
+		memo.calls++
+		if proof, ok := memo.entries[memoKey]; ok && proof.applies(start, env.blocked) {
+			memo.hits++
+			proofs.remember(goal, proof.open)
+			return proof.open
+		}
+	}
+	var visited [transportGoalProbeNodes]vector
+	var discovered [2 * transportGoalProbeNodes]uint32
+	var blocked [transportGoalProbeNodes]vector
+	blockedCount := 0
+	visited[0] = goal
+	key := transportGoalProbeKey(goal, goal)
+	discovered[transportGoalProbeSlot(key, &discovered)] = key
 	count := 1
+	// 以栈下标反查开放空间，原始发现顺序保留给跨前缀证明，不重写见证节点。
+	var pending [transportGoalProbeNodes]uint8
 	for size := 1; size > 0; {
 		if ctx.Err() != nil {
 			return false
 		}
 		size--
-		current := pending[size]
+		current := visited[pending[size]]
 		for _, delta := range transportNeighborOffsets {
 			previous := vector{current.x + delta.x, current.y + delta.y, current.z + delta.z}
-			stamp, key := slot(previous)
-			if *stamp != 0 {
+			key := transportGoalProbeKey(goal, previous)
+			slot := transportGoalProbeSlot(key, &discovered)
+			if discovered[slot] != 0 {
 				continue
 			}
-			if !inside(previous) || env.blocked[beltCell(previous)] && previous != start || !env.denseTransportStepClear(previous, current) || !env.reservedSpanClear(previous, current, source, target) {
+			if !inside(previous) {
 				continue
 			}
-			// 同一次寻路中，若经合法有向入边到达先前目标，其原点可达或足够大的反向分量同样适用。
-			// 已占带仍须通过前面的穿行检查，不能把只允许作目标的接驳点当成普通途经节点。
-			if previous == start || slices.Contains(proven, previous) && transportGoalExactGrid(previous) {
+			if env.blocked[previous] && previous != start {
+				if memo != nil && blockedCount <= len(blocked) {
+					if blockedCount < len(blocked) {
+						blocked[blockedCount] = previous
+					}
+					blockedCount++
+				}
+				continue
+			}
+			if !env.denseTransportStepClear(previous, current) || !env.reservedSpanClear(previous, current, source, target) {
+				continue
+			}
+			// 先核验占位与有向边，避免把仅能作为终点的旧带当作通行点。
+			if previous == start || proofs[previous] {
+				proofs.remember(goal, true)
 				return true
 			}
-			if count == transportGoalProbeNodes {
+			if count == len(visited) {
 				// 还有未核对节点时只能判为未知，保留原主路搜索。
+				if memo != nil && ctx.Err() == nil {
+					memo.store(memoKey, true, visited[1:count], previous, nil)
+				}
+				proofs.remember(goal, true)
 				return true
 			}
-			*stamp = key
-			pending[size] = previous
+			pending[size] = uint8(count)
 			size++
+			visited[count] = previous
+			discovered[slot] = key
 			count++
 		}
 	}
+	// 完整搜尽后，各成员的反向可达集合都是该闭分量的子集。搜索中途不能把已知闭分量跳过，否则会改变 64 点阈值。
+	for _, point := range visited[:count] {
+		proofs.remember(point, false)
+	}
+	if memo != nil && blockedCount <= len(blocked) && ctx.Err() == nil {
+		memo.store(memoKey, false, visited[:count], vector{}, blocked[:blockedCount])
+	}
 	return false
+}
+
+// transportGoalProbeKey 职责：编码反向探测的相对格点；使用：不超过64节点的有界队列；边界：各轴最多偏移64格，零保留为空槽。
+func transportGoalProbeKey(origin, point vector) uint32 {
+	const offset = transportGoalProbeNodes
+	x, y, z := uint32(point.x-origin.x+offset), uint32(point.y-origin.y+offset), uint32(point.z-origin.z+offset)
+	return 1<<24 | x<<16 | y<<8 | z
+}
+
+// transportGoalProbeSlot 职责：查询无碰撞的已发现格点键；使用：候选入边检查前后；边界：最多一半槽位占用，哈希冲突逐槽比较。
+func transportGoalProbeSlot(key uint32, table *[2 * transportGoalProbeNodes]uint32) int {
+	slot := int(key * 0x9e3779b1 >> 25)
+	for table[slot] != 0 && table[slot] != key {
+		slot = (slot + 1) & (len(table) - 1)
+	}
+	return slot
 }

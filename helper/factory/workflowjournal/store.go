@@ -44,8 +44,6 @@ type Store struct {
 	tombs   []tombstone
 	bytes   int
 	closed  bool
-	// now 职责：隔离测试时钟；使用：包内 TTL 测试；边界：生产使用 UTC 当前时间。
-	now func() time.Time
 }
 
 // Writer 职责：签发单个任务不可冒用的写入能力；使用：生成生命周期；边界：任务移除或终态后拒绝，不按相同 TaskID 找回新记录。
@@ -54,7 +52,7 @@ type Writer struct {
 	entry *record
 }
 
-// New 职责：创建受限日志；使用：测试或服务定制预算；边界：只能收紧默认预算，零值 Store 同样可用。
+// New 职责：创建受限日志；使用：业务服务定制预算；边界：只能收紧默认预算，零值 Store 同样可用。
 func New(limits Limits) (*Store, error) {
 	l, err := normalized(limits)
 	if err != nil {
@@ -71,42 +69,34 @@ func (s *Store) initialize() {
 			s.limits, _ = normalized(Limits{})
 		}
 	}
-	if s.now == nil {
-		s.now = func() time.Time { return time.Now().UTC() }
-	}
 }
 
 // Start 职责：冻结图并登记唯一任务；使用：实际计划装载后；边界：同 ID 冲突和活动容量不足返回错误，不覆盖已有任务。
 func (s *Store) Start(taskID string, graph workflow.PlanDescription) (*Writer, error) {
-	return s.start(taskID, graph, "", "", "")
+	return s.start(taskID, graph, true, "", "")
 }
 
-// FailBeforeStart 职责：记录尚未成功装载计划的真实启动失败；使用：服务校验或配置装载失败；边界：无冻结图、不伪造引擎事件，同 ID 仍拒绝。
-func (s *Store) FailBeforeStart(taskID, code, message string) error {
-	_, err := s.start(taskID, workflow.PlanDescription{}, "failed-before-start", code, message)
-	return err
-}
-
-// StartUnavailable 职责：在旁路资源不足时保留可查询业务状态；使用：服务对 Start 的容量失败降级；边界：无图无事件，仍拒绝身份冲突和活动任务满员，不阻止调用方继续生成。
+// StartUnavailable 职责：在旁路资源不足时保留可查询业务状态；使用：直接登记时处理 Start 的容量失败；边界：无图无事件，仍拒绝身份冲突和活动任务满员，不阻止调用方继续生成。
 func (s *Store) StartUnavailable(taskID, fingerprint, code, message string) (*Writer, error) {
 	if fingerprint == "" {
 		return nil, fault("invalid_argument", "冻结图指纹为空")
 	}
-	return s.start(taskID, workflow.PlanDescription{Fingerprint: fingerprint}, "running", code, message)
+	return s.start(taskID, workflow.PlanDescription{Fingerprint: fingerprint}, false, code, message)
 }
 
-// start 职责：统一准入并冻结任务元数据；使用：Start/FailBeforeStart；边界：提前失败没有图，不接受成功图缺少指纹。
-func (s *Store) start(taskID string, graph workflow.PlanDescription, state, code, message string) (*Writer, error) {
-	if !validID(taskID) || (state == "" && graph.Fingerprint == "") || len(graph.Fingerprint) > 256 {
+// start 职责：统一准入并冻结任务元数据；使用：预留任务、直接绑定计划或登记跟踪降级；边界：预留及降级任务不保存图，直接绑定的计划必须带指纹。
+func (s *Store) start(taskID string, graph workflow.PlanDescription, bindGraph bool, code, message string) (*Writer, error) {
+	if !validID(taskID) || (bindGraph && graph.Fingerprint == "") || len(graph.Fingerprint) > 256 {
 		return nil, fault("invalid_argument", "任务身份或冻结图指纹无效")
 	}
 	taskID = strings.Clone(taskID)
-	raw, err := json.Marshal(graph)
-	if err != nil {
-		return nil, fault("invalid_argument", "冻结图无法序列化")
-	}
-	if state != "" {
-		raw = nil
+	var raw []byte
+	if bindGraph {
+		var err error
+		raw, err = json.Marshal(graph)
+		if err != nil {
+			return nil, fault("invalid_argument", "冻结图无法序列化")
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,17 +136,10 @@ func (s *Store) start(taskID string, graph workflow.PlanDescription, state, code
 			return nil, fault("capacity", "日志总容量已达上限")
 		}
 	}
-	entry := &record{id: taskID, fingerprint: bounded(graph.Fingerprint, 256), state: "running", graph: raw, bytes: len(raw), started: s.now()}
-	if state != "" {
-		entry.state = state
-		if state == "running" {
-			entry.trackingCode = bounded(code, 128)
-			entry.trackingMessage = bounded(message, 2048)
-		} else {
-			entry.finished = entry.started
-			entry.code = bounded(code, 128)
-			entry.message = bounded(message, 2048)
-		}
+	entry := &record{id: taskID, fingerprint: bounded(graph.Fingerprint, 256), state: "running", graph: raw, bytes: len(raw), started: time.Now().UTC()}
+	if !bindGraph {
+		entry.trackingCode = bounded(code, 128)
+		entry.trackingMessage = bounded(message, 2048)
 	}
 	s.entries[taskID] = entry
 	s.order = append(s.order, taskID)
@@ -190,7 +173,7 @@ func (w *Writer) Append(event workflow.ExecutionEvent) error {
 	event = sanitize(event)
 	event.Fingerprint = entry.fingerprint
 	if event.Timestamp.IsZero() {
-		event.Timestamp = s.now()
+		event.Timestamp = time.Now().UTC()
 	}
 	if entry.last == ^uint64(0) {
 		entry.lost++
@@ -223,11 +206,6 @@ func (w *Writer) Append(event workflow.ExecutionEvent) error {
 	return nil
 }
 
-// Finish 职责：将任务不可逆地标记终态；使用：Generate 成功、失败或取消收尾；边界：不把候选成功当主任务成功，重复完成返回 finished。
-func (w *Writer) Finish(state, code, message string) error {
-	return w.FinishWithLost(state, code, message, 0)
-}
-
 // FinishWithLost 职责：保存终态及引擎最终丢失兜底；使用：真实 Generate 返回后；边界：重复完成拒绝，引擎丢失和归档失败可能重叠。
 func (w *Writer) FinishWithLost(state, code, message string, engineLost uint64) error {
 	if w == nil || w.store == nil {
@@ -246,7 +224,7 @@ func (w *Writer) FinishWithLost(state, code, message string, engineLost uint64) 
 	}
 	w.entry.state = state
 	w.entry.engineLost = max(w.entry.engineLost, engineLost)
-	w.entry.finished = s.now()
+	w.entry.finished = time.Now().UTC()
 	w.entry.code = bounded(code, 128)
 	w.entry.message = bounded(message, 2048)
 	return nil
@@ -318,7 +296,7 @@ func (s *Store) remove(id string) {
 			break
 		}
 	}
-	s.tombs = append(s.tombs, tombstone{id: id, until: s.now().Add(s.limits.TTL)})
+	s.tombs = append(s.tombs, tombstone{id: id, until: time.Now().UTC().Add(s.limits.TTL)})
 	if len(s.tombs) > 2*s.limits.MaxTasks {
 		copy(s.tombs, s.tombs[1:])
 		s.tombs[len(s.tombs)-1] = tombstone{}
@@ -328,7 +306,7 @@ func (s *Store) remove(id string) {
 
 // prune 职责：惰性清理完成任务与过期标记；使用：每个公开入口；边界：读取不会延长 TTL，活动任务由数量和字节预算约束。
 func (s *Store) prune() {
-	now := s.now()
+	now := time.Now().UTC()
 	kept := s.tombs[:0]
 	for _, item := range s.tombs {
 		if now.Before(item.until) {

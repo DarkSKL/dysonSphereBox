@@ -6,6 +6,10 @@ export function CaptureSession() {
   return window['go']['system']['AnnouncementService']['CaptureSession']();
 }
 
+export function GetDetail(arg1, arg2) {
+  return window['go']['system']['AnnouncementService']['GetDetail'](arg1, arg2);
+}
+
 export function GetHistory(arg1, arg2, arg3) {
   return window['go']['system']['AnnouncementService']['GetHistory'](arg1, arg2, arg3);
 }
@@ -16,6 +20,10 @@ export function GetHistoryItem(arg1, arg2, arg3) {
 
 export function GetLatest(arg1) {
   return window['go']['system']['AnnouncementService']['GetLatest'](arg1);
+}
+
+export function MarkDetailRead(arg1, arg2, arg3) {
+  return window['go']['system']['AnnouncementService']['MarkDetailRead'](arg1, arg2, arg3);
 }
 
 export function MarkHistoryRead(arg1, arg2, arg3) {

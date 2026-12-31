@@ -341,90 +341,41 @@ func planFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, records
 	return result, nil
 }
 
-// finalPowerCenters 供电塔去冗余和成品审计共用。仅同列、同配方、逐层正确连接的研究站可沿链使用底层接电点。
-func finalPowerCenters(poll *finalPowerPrunePoll, records []blueprint.Building, byIndex map[int32]int, positions []vector) ([]vector, error) {
-	centers := positions
-	var base []int
-	var occupied []bool
-	for i, record := range records {
-		if err := poll.check(); err != nil {
-			return nil, err
-		}
-		if !stackableLab(int(record.ItemID)) || record.RecipeID <= 0 || record.InputObjIdx < 0 {
-			continue
-		}
-		if base == nil {
-			centers = append([]vector(nil), positions...)
-			base, occupied = make([]int, len(records)), make([]bool, len(records))
-			for j := range base {
-				base[j] = -1
-			}
-		}
-		current, path := i, make([]int, 0)
-		for base[current] < 0 {
-			if err := poll.check(); err != nil {
-				return nil, err
-			}
-			path = append(path, current)
-			upper := records[current]
-			if upper.InputObjIdx < 0 {
-				base[current] = current
-				break
-			}
-			j, exists := byIndex[upper.InputObjIdx]
-			if !exists || occupied[j] || records[j].ItemID != record.ItemID || records[j].RecipeID != record.RecipeID ||
-				upper.InputFromSlot != 15 || upper.InputToSlot != 14 || upper.AreaIndex != records[j].AreaIndex ||
-				upper.LocalOffset.X != records[j].LocalOffset.X || upper.LocalOffset.Y != records[j].LocalOffset.Y ||
-				upper.LocalOffset.Z-records[j].LocalOffset.Z != 3 {
-				return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠供电链无效", record.Index)}
-			}
-			occupied[j] = true
-			current = j
-		}
-		for _, j := range path {
-			base[j] = base[current]
-		}
-		centers[i] = positions[base[current]]
-	}
-	return centers, nil
-}
-
-// pruneFinalPower 职责：原子应用最终电塔去冗余并重映射块区间；使用：finish 完成锚点重试后、重建 records 前；边界：不移动实体或缩小 Area，不替代重建后的最终审计。
-func (b *builder) pruneFinalPower(ctx context.Context, encoding *surfaceEncoding, records []blueprint.Building) (int, error) {
+// geometryPowerPrunePlan 职责：在固定实体序列上核对覆盖并规划可删除的塔；使用：几何阶段先对冻结值查询；边界：计划仅含原索引，变更由下一步的私有工作图执行。
+func geometryPowerPrunePlan(ctx context.Context, setting Setting, entities []*placed, encoding *surfaceEncoding, records []blueprint.Building) (finalPowerPrune, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := finalPowerPruneCancelled(ctx); err != nil {
-		return 0, err
+		return finalPowerPrune{}, err
 	}
-	if b.setting.NeedPower != nil && !*b.setting.NeedPower {
-		return 0, nil
+	if setting.NeedPower != nil && !*setting.NeedPower {
+		return finalPowerPrune{}, nil
 	}
-	if len(b.all) != len(records) {
-		return 0, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余的建筑记录与装配器数量不一致"}
+	if len(entities) != len(records) {
+		return finalPowerPrune{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余的建筑记录与装配器数量不一致"}
 	}
 	poll := finalPowerPrunePoll{ctx: ctx}
 	hasPole := false
-	for i, entity := range b.all {
+	for i, entity := range entities {
 		if err := poll.check(); err != nil {
-			return 0, err
+			return finalPowerPrune{}, err
 		}
 		if entity == nil || records[i].Index != int32(i) || records[i].ItemID != entity.record.ItemID {
-			return 0, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余要求与装配器同序的最新记录"}
+			return finalPowerPrune{}, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: "最终电塔去冗余要求与装配器同序的最新记录"}
 		}
 		hasPole = hasPole || records[i].ItemID == 2201
 	}
 	if !hasPole {
 		// 关闭自动供电的蓝图无需进入覆盖裁剪；是否要求覆盖仍由最终请求规则决定。
-		return 0, finalPowerPruneCancelled(ctx)
+		return finalPowerPrune{}, finalPowerPruneCancelled(ctx)
 	}
-	plan, err := planFinalPowerPrune(ctx, encoding, records)
-	if err != nil {
-		return 0, err
-	}
-	if len(plan.RemovedPoleIndices) == 0 {
-		return 0, nil
-	}
+	return planFinalPowerPrune(ctx, encoding, records)
+}
+
+// applyFinalPowerPrune 职责：原子应用已核对序号的删塔计划；使用：有实际删塔时恢复私有图；边界：重映射区间、设备引用和区域权威记录后仍要完成最终规则。
+func (b *builder) applyFinalPowerPrune(ctx context.Context, encoding *surfaceEncoding, plan finalPowerPrune) (int, error) {
+	poll := finalPowerPrunePoll{ctx: ctx}
 	removed := make(map[*placed]bool, len(plan.RemovedPoleIndices))
 	for _, index := range plan.RemovedPoleIndices {
 		removed[b.all[int(index)]] = true

@@ -7,9 +7,9 @@ import type {AlgoVizProgress} from '../../packages/algorithm-viz/src'
 // 边界：模块级共享状态（舞台与预览栏是兄弟组件）；只在有动作或队列时才产生新列，空闲时保留上一轮的形状；
 //       累计计数回落（舞台重置、重新回放）视为新一轮，自动清空。
 
-export type ActivityKey = 'objects' | 'added' | 'replaced' | 'removed' | 'pending'
+type ActivityKey = 'objects' | 'added' | 'replaced' | 'removed' | 'pending'
 export type ActivityColumn = Record<ActivityKey, number>
-export interface ActivityRow {key: ActivityKey; label: string; tone: string; /** 累计量取每片增量，水平量取片内峰值 */ cumulative: boolean}
+interface ActivityRow {key: ActivityKey; label: string; tone: string; /** 累计量取每片增量，水平量取片内峰值 */ cumulative: boolean}
 
 export const ACTIVITY_ROWS: readonly ActivityRow[] = [
   {key: 'objects', label: '建筑', tone: 'var(--ds-brand)', cumulative: false},

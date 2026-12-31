@@ -1,0 +1,180 @@
+/* 同一张卡片与小球共享定位原点，镜像轮廓不影响正文阅读方向。 */
+.tool-shell {
+  --pivot: 0px 0px;
+  /* 球窝固定在锚点，缩放同时作用于 SVG、正文和抓手，不改主窗或视口坐标。 */
+  transform-origin: var(--pivot);
+  transform: scale(var(--pet-scale));
+  position: absolute;
+  z-index: 0;
+  color: #e4e9f1;
+  isolation: isolate;
+  touch-action: none;
+  pointer-events: none;
+  clip-path: circle(0px at var(--pivot));
+  visibility: hidden;
+  opacity: 0;
+  transition: clip-path 200ms cubic-bezier(.3, 0, .35, 1), opacity 150ms ease,
+    visibility 0s linear 200ms;
+}
+
+.tool-shell.is-visible {
+  visibility: visible;
+  opacity: 1;
+  clip-path: circle(var(--reach) at var(--pivot));
+  transition: clip-path 340ms cubic-bezier(.22, .81, .23, 1), opacity 170ms ease;
+}
+
+.shell-frame {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  filter: drop-shadow(0 10px 20px #03060975);
+}
+
+.shell-face { pointer-events: visiblePainted; }
+.shell-collar { filter: drop-shadow(0 0 3px #ffb83077); }
+
+.shell-bar {
+  position: absolute;
+  top: var(--bar-top);
+  left: var(--bar-left);
+  right: var(--bar-right);
+  display: flex;
+  align-items: center;
+  height: 52px;
+  gap: 9px;
+  padding: 0 12px 0 18px;
+  user-select: none;
+}
+
+.shell-icon {
+  width: 19px;
+  height: 19px;
+  color: #ffca61;
+  filter: drop-shadow(0 0 3px #e67e003d);
+  flex-shrink: 0;
+}
+
+.shell-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 550;
+  white-space: nowrap;
+  color: #f2f4f7;
+}
+
+.shell-close {
+  margin-left: auto;
+  padding: 0;
+  width: max(30px, calc(24px / var(--pet-scale)));
+  height: max(30px, calc(24px / var(--pet-scale)));
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: #a3adbb;
+  border-radius: 6px;
+  pointer-events: auto;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.shell-close:hover, .shell-close:focus-visible {
+  color: #fff4c2;
+  background: #ffb8301a;
+}
+
+.shell-close:focus-visible { outline: 1px solid #ffb830; }
+
+.tool-shell[data-narrow] .shell-bar {
+  gap: 6px;
+  padding-inline: 8px;
+}
+
+.tool-shell[data-narrow] .shell-title { font-size: max(14px, calc(11px / var(--pet-scale))); }
+.tool-shell[data-tight] .shell-icon { display: none; }
+.tool-shell[data-short] .shell-bar { height: 34px; }
+.pet-anchor[data-state="open"] [data-covered] .shell-bar { visibility: hidden; }
+
+/* 与球窝共用圆心。正文仅在球边绕排，下一行即可用满卡片宽度。 */
+.shell-content {
+  position: absolute;
+  inset: 0;
+  display: flow-root;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.shell-content::before {
+  content: "";
+  float: var(--text-side);
+  width: 100%;
+  height: 100%;
+  shape-outside: circle(var(--text-clearance) at var(--pivot));
+}
+
+.shell-tip {
+  margin: 0;
+  padding: calc(54px + var(--bar-top)) 18px 16px;
+  color: #c1cbd7;
+  font-size: max(14px, calc(11px / var(--pet-scale)));
+  line-height: 1.8;
+  line-break: strict;
+  text-wrap: pretty;
+  transition: opacity 145ms ease 120ms;
+}
+
+.tool-shell[data-short] .shell-tip {
+  padding: calc(36px + var(--bar-top)) 12px 4px;
+  line-height: 1.45;
+}
+
+.tool-shell[data-title-only] .shell-tip,
+.tool-shell[data-brief] .shell-tip span { display: none; }
+.pet-anchor[data-state="open"] [data-tip-covered] .shell-tip {
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.pet-anchor[data-dragging] .tool-shell { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .tool-shell, .tool-shell.is-visible, .pet-anchor .tool-shell .shell-tip { transition: none; }
+}
+
+/* 边线抓取区域向卡片内部展开，圆角外部与球窝里的透明像素继续穿透。 */
+.tool-shell[data-preparing], .tool-shell[data-resizing] { transition: none; }
+
+.shell-size-mark {
+  fill: none;
+  stroke: #85909d;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.shell-grip {
+  fill: none;
+  stroke: transparent;
+  clip-path: url(#panel-grip-clip);
+  stroke-width: max(16px, calc(13px / var(--pet-scale)));
+  touch-action: none;
+  pointer-events: stroke;
+}
+
+@media (pointer: coarse) {
+  .shell-grip { stroke-width: max(24px, calc(20px / var(--pet-scale))); }
+}
+
+.shell-frame:has(.is-grabbed) .shell-face,
+.shell-frame:has(.shell-grip:hover) .shell-face {
+  stroke: #a68042;
+}
+
+.shell-frame:has(.is-grabbed) .shell-size-mark,
+.shell-frame:has(.shell-grip:hover) .shell-size-mark {
+  stroke: #ffcb64;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .shell-size-mark { transition: stroke 160ms ease-out; }
+}

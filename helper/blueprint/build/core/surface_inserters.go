@@ -87,10 +87,19 @@ func (encoding *surfaceEncoding) surfaceInserterBoxes(ctx context.Context, recor
 
 // surfaceInserterBoxesMeasured 职责：在同一端口修正流程中记录游戏实际跨格参数；使用：球面重定位后的能力一致性复核；边界：任一规则失败时调用方不得使用部分结果。
 func (encoding *surfaceEncoding) surfaceInserterBoxesMeasured(ctx context.Context, records []blueprint.Building, spans map[int32]int32) ([]placement.OwnedBox, error) {
+	return encoding.measureSurfaceInserterBoxes(ctx, records, spans, spans == nil)
+}
+
+// measureSurfaceInserterBoxes 职责：投影并核对同一组实际分拣器；使用：终检或所选锚点的同时测距校验；边界：写跨度可选，写值不隐式关闭直递设备的原配置检查。
+func (encoding *surfaceEncoding) measureSurfaceInserterBoxes(ctx context.Context, records []blueprint.Building, spans map[int32]int32, requireExactMachineDirect bool) ([]placement.OwnedBox, error) {
 	cache := nativeInserterCacheFromContext(ctx, encoding)
+	var firstStorage, secondStorage [3]vector
 	var first []vector
 	var err error
-	if cache != nil {
+	if cache != nil && len(records) <= len(firstStorage) {
+		first = firstStorage[:len(records)]
+		err = cache.positionsInto(first, records, false)
+	} else if cache != nil {
 		first, err = cache.positions(records, false)
 	} else {
 		first, err = encoding.surfaceWorldPositions(records)
@@ -99,7 +108,10 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesMeasured(ctx context.Contex
 		return nil, err
 	}
 	var second []vector
-	if cache != nil {
+	if cache != nil && len(records) <= len(secondStorage) {
+		second = secondStorage[:len(records)]
+		err = cache.positionsInto(second, records, true)
+	} else if cache != nil {
 		second, err = cache.positions(records, true)
 	} else {
 		second, err = encoding.surfaceSecondPositions(records)
@@ -107,11 +119,16 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesMeasured(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	return encoding.surfaceInserterBoxesAtWorld(ctx, records, first, second, spans)
+	return encoding.measureSurfaceInserterBoxesAtWorld(ctx, records, first, second, spans, requireExactMachineDirect)
 }
 
 // surfaceInserterBoxesAtWorld 职责：用明确世界端点执行正式分拣器槽位、方向、跨度及动态盒计算；使用：最终编码记录与原生单元落位共用；边界：端点须与记录一一对应，不修改实体姿态、碰撞原型或规则阈值。
 func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context, records []blueprint.Building, first, second []vector, spans map[int32]int32) ([]placement.OwnedBox, error) {
+	return encoding.measureSurfaceInserterBoxesAtWorld(ctx, records, first, second, spans, spans == nil)
+}
+
+// measureSurfaceInserterBoxesAtWorld 职责：执行已映射端点的槽位修正、跨度和运动盒计算；使用：只读坐标阶段；边界：跨度写入与直递参数硬检查分别由调用方指定。
+func (encoding *surfaceEncoding) measureSurfaceInserterBoxesAtWorld(ctx context.Context, records []blueprint.Building, first, second []vector, spans map[int32]int32, requireExactMachineDirect bool) ([]placement.OwnedBox, error) {
 	if len(first) != len(records) || len(second) != len(records) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "分拣器世界端点与建筑记录数量不一致"}
 	}
@@ -119,9 +136,12 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	byIndex := make(map[int32]int, len(records))
-	for i, record := range records {
-		byIndex[record.Index] = i
+	var byIndex map[int32]int
+	if len(records) > 3 {
+		byIndex = make(map[int32]int, len(records))
+		for i, record := range records {
+			byIndex[record.Index] = i
+		}
 	}
 	cache := nativeInserterCacheFromContext(ctx, encoding)
 	boxes := []placement.OwnedBox{}
@@ -143,22 +163,24 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 		}
 		connections := [2]int32{record.InputObjIdx, record.OutputObjIdx}
 		slots := [2]int8{record.InputFromSlot, record.OutputToSlot}
+		var hosts [2]int
 		belt := [2]bool{}
 		for end, index := range connections {
 			if index < 0 {
 				return nil, &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: fmt.Sprintf("分拣器 %d 缺少已知连接端点", record.Index)}
 			}
-			j, exists := byIndex[index]
-			if !exists {
+			j := inserterHostIndex(records, byIndex, index)
+			if j < 0 {
 				return nil, &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: "分拣器连接指向蓝图外部"}
 			}
+			hosts[end] = j
 			belt[end] = surfaceIsBelt(records[j].ItemID)
 		}
 		for end, index := range connections {
 			if belt[end] {
 				continue
 			}
-			j := byIndex[index]
+			j := hosts[end]
 			key := nativeInserterPortKey{point: first[j], yaw: records[j].Yaw, item: records[j].ItemID, model: records[j].ModelIndex, slot: slots[end], output: end == 1}
 			var cached *nativeInserterPortValue
 			if cache != nil {
@@ -190,8 +212,9 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 			other := 1 - end
 			if belt[other] {
 				// 带端沿原分拣器 forward 投影，保持带方向垂直的端点校正分量。
-				beltRecord := records[byIndex[connections[other]]]
-				beltPose, err := cache.pose(encoding, first[byIndex[connections[other]]], beltRecord.Yaw, 0, 0)
+				beltHost := hosts[other]
+				beltRecord := records[beltHost]
+				beltPose, err := cache.pose(encoding, first[beltHost], beltRecord.Yaw, 0, 0)
 				if err != nil {
 					return nil, err
 				}
@@ -239,8 +262,8 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 			return nil, &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: fmt.Sprintf("分拣器 %d 修正后长度 %.3f 超出游戏范围", record.Index, length)}
 		}
 		centers := [2]placement.Vector{}
-		for end, index := range connections {
-			p := first[byIndex[index]]
+		for end, host := range hosts {
+			p := first[host]
 			centers[end] = placement.Vector{p.x, p.y, p.z}
 		}
 		reference := centers[0].Add(centers[1]).Scale(.5)
@@ -274,17 +297,24 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 		if encoding.inserterBuried(poses) {
 			return nil, &blueprint.Error{Code: "GEN_E_SURFACE_ROUTING", Message: fmt.Sprintf("分拣器 %d 修正后的两端埋入行星基准球面", record.Index)}
 		}
-		if spans != nil {
+		machineDirect := !belt[0] && !belt[1] && records[hosts[0]].RecipeID > 0 && records[hosts[1]].RecipeID > 0
+		if spans != nil || machineDirect {
 			// 游戏在最终姿态上取跨格值，双建筑端先减0.3，再用Mathf的偶数舍入写参数。
 			reach := float32(across)
 			if !belt[0] && !belt[1] {
 				reach -= .3
 			}
-			spans[record.Index] = int32(math.RoundToEven(float64(max(float32(1), min(float32(3), reach)))))
+			actual := int32(math.RoundToEven(float64(max(float32(1), min(float32(3), reach)))))
+			if requireExactMachineDirect && machineDirect && (len(record.Parameters) != 1 || record.Parameters[0] != actual) {
+				return nil, &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("机对机分拣器 %d 最终跨格 %d 与配置不一致", record.Index, actual)}
+			}
+			if spans != nil {
+				spans[record.Index] = actual
+			}
 		}
 		right := surfaceUnit(poses[0].axes[1].Add(poses[1].axes[1]).Cross(forward))
 		frame := surfacePose{position: poses[0].position.Add(poses[1].position).Scale(.5), axes: [3]placement.Vector{right, forward.Cross(right), forward}}
-		shapes, err := catalog.Shapes(record.ItemID, record.ModelIndex)
+		shapes, err := cache.colliderShapes(catalog, record.ItemID, record.ModelIndex)
 		if err != nil {
 			return nil, err
 		}
@@ -305,6 +335,22 @@ func (encoding *surfaceEncoding) surfaceInserterBoxesAtWorld(ctx context.Context
 		}
 	}
 	return boxes, nil
+}
+
+// inserterHostIndex 职责：定位指定记录号的连接宿主；使用：单臂枚举直接查三条记录，完整终检使用映射；边界：重复记录号与原映射一致，均取最后一条。
+func inserterHostIndex(records []blueprint.Building, byIndex map[int32]int, index int32) int {
+	if byIndex != nil {
+		if position, exists := byIndex[index]; exists {
+			return position
+		}
+		return -1
+	}
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Index == index {
+			return i
+		}
+	}
+	return -1
 }
 
 // surfaceInserterAngleLimitExceeded 职责：对齐原生24度端点偏角及30度姿态差上限；使用：完整分拣器校验；边界：不在余弦阈值上减容差，以免把实际超过角度上限的记录放行。

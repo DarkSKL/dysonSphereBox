@@ -7,6 +7,10 @@ package dependency
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
+
+	"DysonSphereBox/helper/modDependence/engine/paths"
+	"DysonSphereBox/helper/modDependence/fileops"
 )
 
 // manifest 表示依赖 Mod 的 manifest.json 片段。
@@ -16,14 +20,12 @@ import (
 type manifest struct {
 	// Name 职责：记录 manifest 名称；使用：覆盖依赖显示名；边界：为空时保留内置名称。
 	Name string `json:"name"`
+	// Author 职责：保存可选的发布者标识；使用：校验手动副本；边界：历史 manifest 可以没有该字段。
+	Author string `json:"author"`
 	// VersionNumber 职责：记录 manifest 版本号；使用：前端显示本地依赖版本；边界：不做语义版本比较。
 	VersionNumber string `json:"version_number"`
 	// Description 职责：记录 manifest 描述；使用：覆盖依赖说明；边界：为空时保留内置描述。
 	Description string `json:"description"`
-	// WebsiteURL 职责：记录 manifest 来源链接；使用：覆盖依赖来源；边界：后端不会自动访问该链接。
-	WebsiteURL string `json:"website_url"`
-	// Dependencies 职责：记录 manifest 依赖声明；使用：保留解析字段供未来扩展；边界：当前开服检测不递归检查该列表。
-	Dependencies []string `json:"dependencies"`
 }
 
 // readManifest 读取依赖目录中的 manifest.json。
@@ -31,6 +33,12 @@ type manifest struct {
 // 使用：Inspect 在依赖目录存在时调用。
 // 边界：读取或解析失败返回错误，调用方保留默认展示信息。
 func readManifest(path string) (manifest, error) {
+	if _, err := fileops.FileIdentity(path); err != nil {
+		return manifest{}, err
+	}
+	if real, err := filepath.EvalSymlinks(path); err != nil || !paths.Equal(path, real) {
+		return manifest{}, os.ErrPermission
+	}
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return manifest{}, err

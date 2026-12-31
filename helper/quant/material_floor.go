@@ -1,108 +1,131 @@
 package quant
 
-// 文件职责：给固定配方和外供设置的原料需求提供物料守恒下界。
-// 使用：施工求解器排除矿源不可能满足的具体工艺。边界：不推测采速、运输、电力与其它工艺的可行性。
+// 文件职责：为固定工艺的地面原矿需求计算可证明的守恒下界。使用：施工试排排除矿源不足的工艺。边界：不推测采速、运输、电力或其它工艺的可行性。
 
 import (
 	"context"
+	"maps"
 	"math"
 	"math/big"
+	"slices"
 )
 
-// RawInputFloor 计算当前工艺交付所有目标至少需要的指定地面原料。调用方在改配方或外供后须重新计算。
-// 已有独立产线及不认识的采集来源返回零。数值求解只提议对偶解，只有通过精确有理数核对的价格才可出证。
+// RawInputFloor 计算至少需要新采的指定地面原料。使用：改动配方、直采或外供后需要重算。
+// 边界：已有独立产线或扩展来源不在该下界模型内，返回零。只有精确逐行复核过的非负影子价格才可用于排除候选。
+// 逻辑流：1. 读取所有可用工艺的净系数 => 2. 从目标逆推可能有价的物料 => 3. 精确求解并回代每种联产约束 => 4. 向零保守投影。
 func RawInputFloor(ctx context.Context, req Request, rawID int) (float64, error) {
 	d, err := LoadDataset(req.Dataset)
 	if err != nil {
 		return 0, err
 	}
-	raw := d.ByID[rawID].Name
-	if !d.HasGroundSource(rawID) || req.Settings.MineralizeList[raw] || len(req.Settings.NaturalProductionLine) != 0 {
+	if !d.HasGroundSource(rawID) || req.Settings.MineralizeList[d.ByID[rawID].Name] || len(req.Settings.NaturalProductionLine) > 0 ||
+		len(req.FixedSupplies) > 0 || len(req.PinnedRecipes) > 0 || len(req.Extensions) > 0 {
 		return 0, nil
 	}
 	if req.recipeUnlocked != nil {
 		req.Scheme.ItemRecipeChoices = req.unlockedChoices(d)
 	}
-	g, err := makeGraph(d, req.Scheme, req.Settings)
+	s, err := normalizeSettings(req.Settings)
 	if err != nil {
 		return 0, err
 	}
-	if source := g.nodes[raw]; source == nil || !source.raw || source.unsupportedFactory {
+	direct, err := req.directResources(d)
+	if err != nil {
+		return 0, err
+	}
+	if !direct[rawID] && !d.ExternalOnly[d.ByID[rawID].Name] {
 		return 0, nil
 	}
-	// 每个物料有非负影子价格。新采原料的单价至多为1，其余进口免费；
-	// 每次配方执行的全部净输出价值不得超过输入，允许任意弃置副产品或生产额外燃料。
-	names := g.order
-	index := make(map[string]int, len(names))
-	exact := make([]map[string]*big.Rat, len(names))
-	for i, name := range names {
-		index[name] = i
-		exact[i] = make(map[string]*big.Rat)
-	}
-	matrix := make([][]float64, len(names))
-	limits, objective := make([]float64, len(names)), make([]float64, len(names))
-	bounds := newRates()
-	for i, name := range names {
+
+	// 未知、不可用或免费进口的物品价格固定为零。按配方去重，但必须保留所有联产列，包括给其它工序补燃料的配方。
+	priceable := map[int]bool{rawID: true}
+	recipes := map[int]*recipeFact{}
+	producers := map[int][]*recipeFact{}
+	for _, name := range d.Order {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		n := g.nodes[name]
-		column := map[string]*big.Rat{name: big.NewRat(1, 1)}
-		if !n.raw && n.invalid == "" && n.runNet > 0 {
-			column = g.exactMaterialColumn(name)
+		id := d.ByName[name].ID
+		fact, err := req.selectedMaterialFact(d, s, direct, id)
+		if err != nil || fact == nil || fact.unsupportedFactory {
+			continue
 		}
-		if name == raw {
-			limits[i] = -1
-			bounds.set(name, -1)
+		priceable[id] = true
+		if recipes[fact.recipeIndex] != nil {
+			continue
 		}
-		matrix[i] = make([]float64, len(names))
-		for product, net := range column {
-			j, ok := index[product]
-			if !ok {
-				return 0, nil
+		recipes[fact.recipeIndex] = fact
+		for item, net := range fact.net {
+			if net.Sign() > 0 {
+				producers[item] = append(producers[item], fact)
 			}
-			exact[j][name] = new(big.Rat).Neg(net)
-			matrix[i][j], _ = exact[j][name].Float64()
+		}
+	}
+
+	// 目标之外的价格可置零。对所有能产出有价物品的配方递归引入净投入，使每列约束仍在原问题上成立。
+	values := map[int]*big.Rat{}
+	queue := []int{}
+	enqueue := func(id int) {
+		if priceable[id] && values[id] == nil {
+			values[id] = ratZero()
+			queue = append(queue, id)
 		}
 	}
 	for _, target := range req.Targets {
-		j, ok := index[d.ByID[target.ItemID].Name]
-		if !ok || target.RatePerMinute <= 0 || math.IsNaN(target.RatePerMinute) || math.IsInf(target.RatePerMinute, 0) {
+		quantity, err := parseTargetExactRate(target, false)
+		if err != nil || quantity.Sign() <= 0 {
 			return 0, nil
 		}
-		objective[j] -= target.RatePerMinute
+		enqueue(target.ItemID)
+		if values[target.ItemID] != nil {
+			values[target.ItemID] = ratSub(values[target.ItemID], quantity)
+		}
 	}
-	var basis []int
-	if _, _, err = minimize(ctx, matrix, limits, objective, &basis); err != nil {
-		return 0, err
+	for i := 0; i < len(queue); i++ {
+		for _, fact := range producers[queue[i]] {
+			for item, net := range fact.net {
+				if net.Sign() < 0 {
+					enqueue(item)
+				}
+			}
+		}
 	}
-	prices, err := exactMaterialSolution(ctx, exact, names, func(name string) *big.Rat { return materialNumber(bounds.values[name]) }, basis)
+	if values[rawID] == nil {
+		return 0, nil
+	}
+
+	ids := slices.Sorted(maps.Keys(values))
+	objective, limit := make([]*big.Rat, len(ids)), make([]*big.Rat, len(ids))
+	for i, id := range ids {
+		objective[i], limit[i] = values[id], ratZero()
+		if id == rawID {
+			limit[i] = ratOne()
+		}
+	}
+	// 新采原料的价格至多为 1。每次执行的正净输出总价值不能超过全部净投入价值。
+	rows := []exactLPConstraint{{name: "原矿单价上限", coeffs: limit, sense: senseLE, rhs: ratOne()}}
+	for _, idx := range slices.Sorted(maps.Keys(recipes)) {
+		fact := recipes[idx]
+		active := false
+		for item, net := range fact.net {
+			if values[item] != nil && net.Sign() > 0 {
+				active = true
+				break
+			}
+		}
+		if !active {
+			continue
+		}
+		coeffs := make([]*big.Rat, len(ids))
+		for j, id := range ids {
+			coeffs[j] = ratClone(fact.net[id])
+		}
+		rows = append(rows, exactLPConstraint{name: fact.recipe.Name, coeffs: coeffs, sense: senseLE, rhs: ratZero()})
+	}
+	result, err := solveExactLP(ctx, exactLPSpec{varCount: len(ids), constraints: rows, primaryCost: objective})
 	if err != nil {
 		return 0, err
 	}
-	// 回代所有列（包括松弛约束），防止浮点择基或约束容差把可选联产漏掉。
-	slack := make(map[string]*big.Rat, len(names))
-	for i, name := range names {
-		slack[name] = new(big.Rat).Neg(materialNumber(limits[i]))
-	}
-	for j, price := range prices {
-		if price.Sign() < 0 {
-			return 0, nil
-		}
-		for name, coefficient := range exact[j] {
-			slack[name].Add(slack[name], new(big.Rat).Mul(coefficient, price))
-		}
-	}
-	for _, margin := range slack {
-		if margin.Sign() < 0 {
-			return 0, nil
-		}
-	}
-	required := new(big.Rat)
-	for _, target := range req.Targets {
-		price := prices[index[d.ByID[target.ItemID].Name]]
-		required.Add(required, new(big.Rat).Mul(materialNumber(target.RatePerMinute), price))
-	}
-	floor, _ := required.Float64()
-	return math.Nextafter(floor, 0), nil
+	// solveExactLP 已独立回代原约束和目标，向零再移一位避免上取的浮点投影高估必要矿量。
+	return math.Nextafter(ratFloat64(ratNeg(result.primaryObj)), 0), nil
 }

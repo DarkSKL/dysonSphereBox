@@ -1,13 +1,15 @@
 package artifactlayout
 
 // 文件职责：为 artifact 选择稳定的安装目录名（对齐 r2modman 的 Owner-Name 命名）。
-// 使用：ResolveTargetRelativePath、安装会话清理和历史路径迁移共享这些命名规则。
+// 使用：ResolveTarget、安装会话清理和历史路径迁移共享这些命名规则。
 // 边界：只处理目录名候选和片段比较，不拼接完整目标路径、不访问文件系统。
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"DysonSphereBox/helper/modDependence/installer/shared"
+	"DysonSphereBox/helper/modDependence/packagecheck"
 )
 
 // InstallDirName 选择 artifact 的最终安装目录名。
@@ -16,7 +18,12 @@ import (
 // 边界：所有候选无效时返回 artifact。
 func InstallDirName(artifact ArtifactDescriptor) string {
 	for _, candidate := range []string{ModName(artifact), artifact.DisplayName, artifact.Name, SourceDependencyID(artifact.ComponentKey), artifact.ComponentKey} {
-		if sanitized := shared.SanitizePathSegment(candidate, "artifact"); sanitized != "artifact" {
+		if !utf8.ValidString(candidate) {
+			continue
+		}
+		// 旧清洗按字节截断，截断点可能落入多字节字符或留下 Windows 会折叠的结尾。
+		sanitized := strings.TrimRight(strings.ToValidUTF8(shared.SanitizePathSegment(candidate, "artifact"), ""), ". ")
+		if sanitized != "artifact" && packagecheck.CheckRelativePath(sanitized) == nil {
 			return sanitized
 		}
 	}

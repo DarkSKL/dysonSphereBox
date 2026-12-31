@@ -11,8 +11,15 @@ import {formatGamePower} from '../../../../utils/format'
 defineProps<{panel: BriefBuildingPanel; scale: number}>()
 const emit = defineEmits<{(event: 'close'): void}>()
 
-const roleLabels: Record<BuildingPanelItem['role'], string> = {product: '产物', input: '原料', marker: '传送带标记'}
+const roleLabels: Record<BuildingPanelItem['role'], string> = {
+  product: '产物',
+  input: '原料',
+  beltInput: '传送带入口',
+  beltOutput: '传送带出口',
+  marker: '传送带标记',
+}
 const itemTitle = (item: BuildingPanelItem): string => `${roleLabels[item.role]} · ${item.name}${item.count ? ` × ${item.count} / 次` : ''}`
+const portTag = (role: BuildingPanelItem['role']): string => (role === 'beltInput' ? '入' : role === 'beltOutput' ? '出' : '')
 </script>
 
 <template>
@@ -33,6 +40,7 @@ const itemTitle = (item: BuildingPanelItem): string => `${roleLabels[item.role]}
         <li v-for="(item, index) in panel.items" :key="`${item.role}-${item.itemId}-${index}`" :title="itemTitle(item)">
           <ItemIcon :name="item.name" :size="48" />
           <span v-if="item.count" class="brief-count">{{ item.count }}</span>
+          <span v-else-if="portTag(item.role)" class="brief-port" :class="item.role === 'beltInput' ? 'is-input' : 'is-output'">{{ portTag(item.role) }}</span>
           <span class="sr-only">{{ itemTitle(item) }}</span>
         </li>
       </ul>
@@ -63,6 +71,9 @@ const itemTitle = (item: BuildingPanelItem): string => `${roleLabels[item.role]}
 .brief-items { display: flex; flex: 1 1 auto; align-items: center; gap: 13px; margin: 0; padding: 0 18px 0 15px; list-style: none; background: linear-gradient(90deg, rgba(20, 28, 50, .84), rgba(17, 22, 43, .84)); backdrop-filter: blur(10px) saturate(1.2); }
 .brief-items li { position: relative; display: flex; width: 48px; height: 48px; align-items: center; justify-content: center; }
 .brief-count { position: absolute; right: -6px; bottom: -7px; color: #88ffff; font-family: var(--ds-font-display); font-size: 15px; font-variant-numeric: tabular-nums; font-weight: 600; line-height: 1; text-shadow: 0 0 5px rgba(60, 190, 255, .55), 0 1px 2px rgba(0, 0, 0, .9); }
+.brief-port { position: absolute; right: -4px; bottom: -4px; padding: 1px 4px; border-radius: 2px; font-size: 11px; font-weight: 700; line-height: 1.1; }
+.brief-port.is-input { background: rgba(14, 48, 38, .92); color: #3ee0b0; border: 1px solid rgba(62, 224, 176, .75); }
+.brief-port.is-output { background: rgba(54, 38, 12, .92); color: #ffc15a; border: 1px solid rgba(255, 193, 90, .75); }
 .brief-power { display: flex; flex: 0 0 auto; align-items: center; gap: 18px; padding: 0 9px 0 12px; background: rgba(12, 17, 34, .88); backdrop-filter: blur(10px) saturate(1.2); }
 .brief-items + .brief-power { box-shadow: inset 1px 0 0 rgba(0, 0, 0, .25); }
 .brief-ring { position: relative; display: inline-flex; width: 42px; height: 42px; flex: 0 0 auto; align-items: center; justify-content: center; }

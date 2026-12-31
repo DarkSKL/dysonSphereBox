@@ -12,7 +12,7 @@ import DecisionTimeline from '../../components/dysonSphere/industry/decision-tim
 import EnergyChoice from '../../components/dysonSphere/industry/energy-choice.vue'
 import ViewerPanel from '../../components/dysonSphere/blueprint/viewer-panel.vue'
 import ItemIcon from '../../components/dysonSphere/factory/item-icon.vue'
-import {ensureFactoryIcons} from '../services/dysonSphere/factory-icons'
+import {ensureFactoryIcons} from '../../services/dysonSphere/factory-icons'
 
 definePage({meta:{layout:'main',title:'特殊蓝图',keepAlive:true}})
 const w=reactive(useIndustryPlanner())

@@ -14,12 +14,20 @@ export function Install() {
   return window['go']['modDependence']['BepInExService']['Install']();
 }
 
+export function InstallForGame(arg1) {
+  return window['go']['modDependence']['BepInExService']['InstallForGame'](arg1);
+}
+
 export function SearchAndLoadBepInEx(arg1) {
   return window['go']['modDependence']['BepInExService']['SearchAndLoadBepInEx'](arg1);
 }
 
 export function Uninstall() {
   return window['go']['modDependence']['BepInExService']['Uninstall']();
+}
+
+export function UninstallForGame(arg1, arg2) {
+  return window['go']['modDependence']['BepInExService']['UninstallForGame'](arg1, arg2);
 }
 
 export function Update() {

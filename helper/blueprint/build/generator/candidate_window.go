@@ -25,6 +25,8 @@ type candidateWindowConfig struct {
 // candidatePassArgs 职责：给出第一轮每表面要比较的主布局数；使用：YAML调节探索宽度；边界：0明确关闭分轮，不放宽任何计算预算。
 type candidatePassArgs struct {
 	Primary int `json:"primary"`
+	// FirstOnly 只试首轮主布局，未命中时由外层保留的完整搜索接手。
+	FirstOnly bool `json:"firstOnly"`
 }
 
 // validateCandidatePass 职责：在配置编译时拒绝非法主布局数；使用：反射目录和运行入口共用；边界：不运行任何候选。
@@ -36,6 +38,7 @@ func validateCandidatePass(args candidatePassArgs) error {
 type candidatePassPlanner struct {
 	input  workflow.ArtifactKey[*core.PreparedInput]
 	output workflow.ArtifactKey[[]candidateWindowArgs]
+	probe  workflow.ArtifactKey[bool]
 }
 
 // Plan 职责：仅构造轮次数据，实际调度仍由YAML和引擎拥有；使用：表面枚举后；边界：两个窗口不相交且并集为原列表。
@@ -53,6 +56,12 @@ func (tool *candidatePassPlanner) Plan(ctx context.Context, step *workflow.StepC
 	passes := []candidateWindowArgs{{}}
 	if args.Primary > 0 && input.Mode() != 2 && input.Mode() != 5 {
 		passes = []candidateWindowArgs{{Limit: args.Primary}, {Start: args.Primary}}
+		if args.FirstOnly {
+			passes = passes[:1]
+		}
+	}
+	if err := workflow.Stage(step, tool.probe, args.FirstOnly); err != nil {
+		return err
 	}
 	return workflow.Stage(step, tool.output, passes)
 }
@@ -123,8 +132,8 @@ func candidateWindowSpec[T any](id string, key workflow.ArtifactKey[[]T], window
 // candidateWindowSpecs 职责：注册窗口配置及共享泛型工具；使用：newRegistry；边界：配送组不裁掉失败依赖，默认窗口保持原候选集合。
 func candidateWindowSpecs(a artifacts, implementation string) []workflow.ToolSpec {
 	return []workflow.ToolSpec{
-		{ID: "search.plan-passes@1", Receiver: &candidatePassPlanner{a.transport, a.searchPasses}, Method: "Plan", Implementation: implementation, Role: workflow.Transform,
-			Reads: []workflow.Artifact{a.transport.Ref()}, Requires: []workflow.Artifact{a.transport.Ref()}, Writes: []workflow.Artifact{a.searchPasses.Ref()}, Provides: []workflow.Artifact{a.searchPasses.Ref()}, Defaults: defaults(candidatePassArgs{Primary: 1}), Validate: workflow.ArgumentValidator(validateCandidatePass)},
+		{ID: "search.plan-passes@1", Receiver: &candidatePassPlanner{a.transport, a.searchPasses, a.searchPassProbe}, Method: "Plan", Implementation: implementation, Role: workflow.Transform,
+			Reads: []workflow.Artifact{a.transport.Ref()}, Requires: []workflow.Artifact{a.transport.Ref()}, Writes: []workflow.Artifact{a.searchPasses.Ref(), a.searchPassProbe.Ref()}, Provides: []workflow.Artifact{a.searchPasses.Ref(), a.searchPassProbe.Ref()}, Defaults: defaults(candidatePassArgs{Primary: 1}), Validate: workflow.ArgumentValidator(validateCandidatePass)},
 		{ID: "search.window@1", Receiver: &candidateWindowConfig{a.searchWindow}, Method: "Configure", Implementation: implementation, Role: workflow.Transform,
 			Writes: []workflow.Artifact{a.searchWindow.Ref()}, Provides: []workflow.Artifact{a.searchWindow.Ref()}, Defaults: defaults(candidateWindowArgs{}), Validate: workflow.ArgumentValidator(validateCandidateWindow)},
 		candidateWindowSpec("connected.window@1", a.connected, a.searchWindow, implementation),

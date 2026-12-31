@@ -5,7 +5,6 @@ package industryplan
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/quant"
 )
@@ -38,6 +37,11 @@ func splitProductions(ctx context.Context, plan quant.Result, maxMachines int, r
 	if err := ctx.Err(); err != nil {
 		return quant.Result{}, err
 	}
+	// 外部传入的精确方案先按原数据校验，再用独立副本拆行，避免分块沿用整单的精确值。
+	plan, err := quant.ProjectIndustryPlan(ctx, plan)
+	if err != nil {
+		return quant.Result{}, err
+	}
 	if maxMachines <= 0 {
 		maxMachines = 32
 	}
@@ -65,10 +69,12 @@ func splitProductions(ctx context.Context, plan quant.Result, maxMachines int, r
 			result.Productions = append(result.Productions, production)
 			continue
 		}
-		capacity, err := quant.ValidatedProductionCapacity(dataset, production)
+		facts, err := quant.ValidatedProductionFacts(dataset, production)
 		if err != nil {
 			return quant.Result{}, fmt.Errorf("产线 %d 无法切分：%w", index, err)
 		}
+		capacity := facts.Capacity
+		ratedOutput := roundedRatedOutput(facts, maxMachines)
 		var exact, output, power float64
 		inputRates, outputRates := make([]float64, len(production.Inputs)), make([]float64, len(production.Outputs))
 		start := len(result.Productions)
@@ -92,10 +98,10 @@ func splitProductions(ctx context.Context, plan quant.Result, maxMachines int, r
 			part.MachineCount = count
 			part.ExactMachineCount = take(production.ExactMachineCount, &exact)
 			part.OutputCount = take(production.OutputCount, &output)
-			// 满载浮点乘除可能多出一个舍入位；不得让等比例切片超过原型整数能力。
-			fullOutput := capacity.OutputPerMachinePerMinute * float64(count)
-			if fullOutput/capacity.OutputPerMachinePerMinute > float64(count) {
-				fullOutput = math.Nextafter(fullOutput, 0)
+			// 完整分块复用相同的原型上限，只有末块台数变化时单独计算。
+			fullOutput := ratedOutput
+			if count != maxMachines {
+				fullOutput = roundedRatedOutput(facts, count)
 			}
 			if part.OutputCount > fullOutput {
 				output -= part.OutputCount - fullOutput

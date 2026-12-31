@@ -118,13 +118,13 @@ func expansionOrganicRequest(ctx context.Context, req Request, fixed World, best
 	}
 	ordinary := planningDefaults(normalized, planets, fixed.ResolveResources != nil)
 	ordinary.Quant = ordinary.Quant.WithUnlockedRecipes(fixed.RecipeUnlocked)
-	base, err := quant.Solve(ctx, ordinary.Quant)
+	base, err := quant.SolveForIndustry(ctx, ordinary.Quant)
 	if err != nil || !slices.ContainsFunc(base.Productions, func(row quant.Production) bool { return row.RecipeID == organicCrystalRecipeID }) {
 		return req, false, ctx.Err()
 	}
 	trial.Quant.Settings.DirectResourceItemIDs = append(slices.Clone(req.Quant.Settings.DirectResourceItemIDs), organicCrystalID)
 	ordinary.Quant.Settings.DirectResourceItemIDs = append(slices.Clone(ordinary.Quant.Settings.DirectResourceItemIDs), organicCrystalID)
-	next, err := quant.Solve(ctx, ordinary.Quant)
+	next, err := quant.SolveForIndustry(ctx, ordinary.Quant)
 	if err != nil || !slices.Equal(next.ExternalInputItemIDs, base.ExternalInputItemIDs) ||
 		!significant(recipeItemRate(base.RawInputs, coalItemID)-recipeItemRate(next.RawInputs, coalItemID)) ||
 		next.MachineCount > base.MachineCount || next.PowerMW > base.PowerMW {

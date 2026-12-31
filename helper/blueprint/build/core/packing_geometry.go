@@ -12,6 +12,8 @@ import (
 type packingShape struct {
 	// gridPort 职责：把连续位姿下的路由出口柱对齐到真正整数接驳点；使用：密铺微调；边界：不移动实际端口或偷改机器坐标。
 	gridPort bool
+	// denseClass 职责：缓存登记形状分类；使用：密铺空间桶过滤；边界：普通索引不依赖此位。
+	denseClass denseShapeClass
 	// kind 职责：区分静态、分拣器、带、供电间距和端口净空；使用：应用不同碰撞规则；边界：未知类别不被当作安全。
 	kind string
 	// box 职责：保存静态/动态盒或端口预留柱；使用：窄相位；边界：带段使用 span。
@@ -110,7 +112,32 @@ func packingShapesConflict(a, c *packingShape) bool {
 	return a.box.Overlaps(c.box)
 }
 
+// packingShapeCellRange 职责：统一计算轮廓覆盖的闭合四米桶范围；使用：登记、查询和复用已检查范围；边界：外扩半径由传入轮廓确定。
+const packingCellMeters = 4
+
+func packingShapeCellRange(shape packingShape) worldSpatialRange {
+	return worldSpatialBounds(shape.low, shape.high, packingCellMeters)
+}
+
 // packingShapeCells 职责：遍历米制四米哈希桶；使用：候选轮廓宽相位；边界：所有登记与查询共用此尺度，不改变实际碰撞阈值。
 func packingShapeCells(shape packingShape, visit func([3]int) bool) bool {
-	return worldSpatialBounds(shape.low, shape.high, 4).each(visit)
+	return packingShapeCellRange(shape).each(visit)
+}
+
+// splitterSelectionPackingConflict 职责：让完整选择包络参与实体盒和实际带段净空；使用：分类索引及共同排布窄相位；边界：power/节点间距探针不是实体，物理电塔另有原生静态盒。
+func splitterSelectionPackingConflict(a, c *packingShape) bool {
+	selection, other := a, c
+	if selection.kind != "splitter-selection" {
+		selection, other = c, a
+	}
+	switch other.kind {
+	case "power", "dense-node", "dense-monitor", "dense-monitor-arm":
+		return false
+	case "belt":
+		return selection.box.SegmentDistanceSquared(other.span.ends[0], other.span.ends[1]) < surfaceBeltNodeRadius*surfaceBeltNodeRadius-1e-6
+	case "static", "splitter-selection", "inserter", "port":
+		return selection.box.Overlaps(other.box)
+	default:
+		return true
+	}
 }

@@ -4,22 +4,23 @@ package build
 // 使用：具名候选核心读取有限计划；边界：不装配、不派发、不择优，不保留旧生成桥。
 
 import (
+	"context"
+
 	"DysonSphereBox/helper/blueprint/build/contract"
 	"DysonSphereBox/helper/quant"
-	"context"
 )
 
 // enumerateDenseStationPlans 职责：按既有顺序扩展实际布局与拓扑策略；使用：具名候选核心；边界：不编解码编号、不装配、不择优。
 func (b *builder) enumerateDenseStationPlans(ctx context.Context, req Request, dataset *quant.Dataset, input contract.StationLayoutInput) ([]stationCandidatePlan, int, error) {
 	budget := 4
 	for index, prepared := range input.Productions {
-		if b.denseStationStreetEligible(input.Plan.Productions[index], prepared.Recipe) {
+		if b.denseStationStreetEligible(req.productions[index], prepared.Recipe) {
 			budget = 6
 			break
 		}
 	}
 	fieldBudget := budget
-	needsLocalRecycle, err := denseBlackboxHasMachineRecycle(req.Plan, dataset)
+	needsLocalRecycle, err := denseBlackboxHasMachineRecycle(req.productions, dataset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -46,7 +47,7 @@ func (b *builder) enumerateDenseStationPlans(ctx context.Context, req Request, d
 	special := material
 	if !b.setting.EnableFlowMonitor {
 		for index, production := range input.Productions {
-			p, r := input.Plan.Productions[index], production.Recipe
+			p, r := req.productions[index], production.Recipe
 			if p.MachineType == 4 && denseReferenceSource(p.MachineID) == 2317 && p.IncreasePoints == 0 && len(r.Items) == 3 && len(r.Results) == 1 && !recipeHasMachineRecycle(r) && referenceSingleArmsSufficient(p, r, b.setting.InserterLv) {
 				special = stationMaterialPlans()
 				for i := range special {
@@ -58,7 +59,7 @@ func (b *builder) enumerateDenseStationPlans(ctx context.Context, req Request, d
 		}
 	}
 	for index, production := range input.Productions {
-		if b.denseRefineryEligible(input.Plan.Productions[index], production.Recipe) {
+		if b.denseRefineryEligible(req.productions[index], production.Recipe) {
 			special = stationMaterialPlans()
 			for i := range special {
 				// 炼油方案同时启用四端化工能力，保留混合工厂的既有策略。

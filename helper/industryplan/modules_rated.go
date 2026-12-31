@@ -8,19 +8,21 @@ import (
 	"slices"
 
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // fillRatedFactoryBlocks 用同一原型额定向量覆盖完整块，把父行的精确差额留给末块。
 func fillRatedFactoryBlocks(data *quant.Dataset, source quant.Production, blocks []quant.Production) {
-	first, err := quant.ValidatedProductionCapacity(data, blocks[0])
+	firstFacts, err := quant.ValidatedProductionFacts(data, blocks[0])
 	if err != nil {
 		return
 	}
+	first := firstFacts.Capacity
 	last := len(blocks) - 1
 	full := blocks[0]
 	fullCap := *first
 	full.Capacity = &fullCap
-	full.OutputCount = roundedRatedOutput(first, full.MachineCount)
+	full.OutputCount = roundedRatedOutput(firstFacts, full.MachineCount)
 	full.ExactMachineCount = full.OutputCount / first.OutputPerMachinePerMinute
 	full.RoundingMargin = float64(full.MachineCount) - full.ExactMachineCount
 	fullCap.Utilization = full.ExactMachineCount / float64(full.MachineCount)
@@ -30,14 +32,15 @@ func fillRatedFactoryBlocks(data *quant.Dataset, source quant.Production, blocks
 	full.Outputs = scaledFactoryRates(first.Outputs, load)
 
 	tail := blocks[last]
-	tailRated, err := quant.ValidatedProductionCapacity(data, tail)
+	tailFacts, err := quant.ValidatedProductionFacts(data, tail)
 	if err != nil {
 		return
 	}
+	tailRated := tailFacts.Capacity
 	copies := float64(last)
 	tail.OutputCount = source.OutputCount - copies*full.OutputCount
 	if tail.OutputCount <= quant.FlowTolerance(tail.OutputCount, 0) ||
-		tail.OutputCount > roundedRatedOutput(tailRated, tail.MachineCount) {
+		tail.OutputCount > roundedRatedOutput(tailFacts, tail.MachineCount) {
 		return
 	}
 	tail.ExactMachineCount = tail.OutputCount / tailRated.OutputPerMachinePerMinute
@@ -72,10 +75,13 @@ func fillRatedFactoryBlocks(data *quant.Dataset, source quant.Production, blocks
 	blocks[last] = tail
 }
 
-// roundedRatedOutput 避免浮点乘除把满载整数机器误报为超载。
-func roundedRatedOutput(capacity *quant.ProductionCapacity, machines int) float64 {
-	output := capacity.OutputPerMachinePerMinute * float64(machines)
-	if output/capacity.OutputPerMachinePerMinute > float64(machines) {
+// roundedRatedOutput 按原型精确单机产能计算整块上限。使用：等比例与额定分块。
+// 边界：仅在旧接口的十进制投影高于真实上限时回退一个浮点间隔，避免先舍入单机产量再相乘。
+func roundedRatedOutput(facts *quant.ProductionFacts, machines int) float64 {
+	limit := exact.Mul(facts.SingleMachineOutput, exact.Int(int64(machines)))
+	output := exact.Float64(limit)
+	projected, err := exact.FromFloat(output)
+	if err != nil || projected.Cmp(limit) > 0 {
 		return math.Nextafter(output, 0)
 	}
 	return output

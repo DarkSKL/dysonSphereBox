@@ -36,8 +36,8 @@ func transportUpgradeNeeds(err error) (belt, inserter bool) {
 }
 
 // upgradeProductionTransport 职责：先满足每种机器的单机/堆叠端口及单带毛流下界；使用：可信计划验证之后；边界：只在容量失败时逐档提升，保留并联臂与拆行策略，最高等级无解返回原错误。
-func upgradeProductionTransport(ctx context.Context, plan quant.Result, dataset *quant.Dataset, setting Setting) (Setting, error) {
-	for _, production := range plan.Productions {
+func upgradeProductionTransport(ctx context.Context, lines []productionLine, dataset *quant.Dataset, setting Setting, allowParallelPorts bool) (Setting, error) {
+	for _, production := range lines {
 		if err := ctx.Err(); err != nil {
 			return setting, err
 		}
@@ -51,13 +51,16 @@ func upgradeProductionTransport(ctx context.Context, plan quant.Result, dataset 
 			if err == nil {
 				break
 			}
+			if needsInserter && allowParallelPorts && setting.InserterLv == 1 && mallStarterSlotBound(production, recipe, setting.InserterLv) {
+				break
+			}
 			if !needsInserter || setting.InserterLv >= 4 {
 				return setting, err
 			}
 			setting.InserterLv++
 		}
 		for {
-			_, err = lineCounts(production, recipe, setting, dataset.ByID[production.MachineID].Speed)
+			_, err = productionBeltRowLimit(production, recipe, setting, setting.productionRowLimit(production.MachineType))
 			needsBelt, _ := transportUpgradeNeeds(err)
 			if err == nil {
 				break

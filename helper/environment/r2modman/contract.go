@@ -15,6 +15,18 @@ type Profile struct {
 	ModCount int `json:"modCount"`
 	// EnabledCount 职责：展示清单已启用包数量；使用：摘要；边界：不代表已启动游戏加载。
 	EnabledCount int `json:"enabledCount"`
+	// stamp 职责：绑定实盘目录和清单版本。使用：盒子快照与写入前核对。边界：仅在数据库内部保存，不发送给前端。
+	stamp profileStamp
+}
+
+// profileStamp 职责：标识一次实盘读取。使用：区分同路径换入的目录和外部清单变更。边界：旧快照没有印记，可以显示，写入前须同步。
+type profileStamp struct {
+	// RootID 职责：绑定外部目录对象。使用：识别同路径的替换目录。边界：只在本机比较。
+	RootID string
+	// ManifestID 职责：绑定同步时的清单对象。使用：识别外部重建。边界：与清单摘要一起比较。
+	ManifestID string
+	// Manifest 职责：存储同步时的清单摘要。使用：识别原位编辑。边界：不包含用户的清单原文。
+	Manifest string
 }
 
 // Mod 描述 Profile 中的一条模组清单记录。

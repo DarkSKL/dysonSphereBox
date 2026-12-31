@@ -141,6 +141,8 @@ type Candidates struct {
 	Selection string `json:"selection,omitempty"`
 	// Comparator 职责：指定双方只读比较器；使用：无法拆成向量的领域规则；边界：与 scorer 互斥。
 	Comparator string `json:"comparator,omitempty"`
+	// StopWhen 职责：在已选工厂达到基线改进目标后停止派发下一波；使用：includeCurrent 精修；边界：当前波完整验证并按原序归约。
+	StopWhen string `json:"stopWhen,omitempty"`
 	// TimeoutMs 职责：限定本组优化时间；使用：局部截止；边界：父任务取消永远优先失败。
 	TimeoutMs int `json:"timeoutMs,omitempty"`
 	// ReserveMs 职责：在父截止前预留后续汇合验证与编码时间；使用：完整候选优化节点；边界：非负，缺少父截止时忽略，不创建或延长任务总时限。

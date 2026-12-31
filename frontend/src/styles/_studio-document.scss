@@ -1,0 +1,314 @@
+// 文件职责：沉淀社区创作台（论坛帖子 / 5 类资源）共用的文档画布几何尺寸、纸面页宽、标题与正文排版、元信息行与底部状态条样式。
+// 使用：由 doc-studio-shell.vue、studio-resource-tab.vue 与 forum-post-editor-view.vue 引入对应 mixin，消除跨编辑器尺寸漂移。
+// 边界：只复用 --ds-* 语义 Token 与标准布局属性；各编辑器特有控件（如板块下拉、类型标签、@提及节点）仍在各自组件内补充。
+
+@use "./forum-editor-columns" as columns;
+@use "./forum-editor-table" as tables;
+
+$ds-doc-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+$ds-studio-sidebar-width: 336px;
+
+// =============== 文档画布滚动区与页宽容器 ===============
+@mixin studio-document-canvas-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  padding: 28px clamp(24px, 4vw, 64px) 0;
+  margin-left: 0;
+  transition: margin-left 220ms $ds-doc-ease-out;
+
+  &.is-outline-pushed {
+    margin-left: $ds-studio-sidebar-width;
+  }
+}
+
+@mixin studio-document-paper {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  transition: max-width 220ms $ds-doc-ease-out;
+
+  &.is-wide {
+    max-width: 1120px;
+  }
+}
+
+// =============== 底部静默文档状态条 ===============
+@mixin studio-document-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 28px;
+  padding: 0 16px;
+  border-top: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-panel);
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+}
+
+// =============== 无框大标题、元信息行与 TipTap 正文排版 ===============
+@mixin studio-document-editor-content {
+  .doc-title-block {
+    padding-top: 4px;
+  }
+
+  .doc-title-input {
+    display: block;
+    width: 100%;
+    min-height: 42px;
+    padding: 0;
+    border: none;
+    outline: none;
+    resize: none;
+    overflow: hidden;
+    background: transparent;
+    color: var(--ds-text-primary);
+    font: inherit;
+    font-size: 30px;
+    font-weight: 700;
+    line-height: 1.32;
+    letter-spacing: 0;
+
+    &::placeholder {
+      color: var(--ds-text-disabled);
+      font-weight: 700;
+    }
+  }
+
+  .doc-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--ds-border-subtle);
+    font-size: 12.5px;
+    color: var(--ds-text-muted);
+  }
+
+  .meta-left,
+  .meta-right {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 24px;
+  }
+
+  .meta-avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--ds-bg-panel);
+    flex-shrink: 0;
+  }
+
+  .meta-author {
+    color: var(--ds-text-primary);
+    font-weight: 600;
+  }
+
+  .meta-verb {
+    color: var(--ds-text-muted);
+  }
+
+  .meta-divider,
+  .meta-dot {
+    color: var(--ds-border-default);
+  }
+
+  .meta-stat {
+    font-size: 12px;
+    color: var(--ds-text-muted);
+  }
+
+  .meta-title-count {
+    font-size: 11.5px;
+    color: var(--ds-text-muted);
+
+    &.is-near {
+      color: var(--ds-warning);
+    }
+
+    &.is-over {
+      color: var(--ds-error);
+      font-weight: 600;
+    }
+  }
+
+  .doc-body-wysiwyg {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 460px;
+  }
+
+  .doc-prosemirror {
+    :deep(.ProseMirror) {
+      outline: none;
+      min-height: 360px;
+      padding-top: 4px;
+      font-size: 15px;
+      line-height: 1.85;
+      color: var(--ds-text-primary);
+      word-break: break-word;
+
+      p.is-editor-empty:first-child::before {
+        content: attr(data-placeholder);
+        float: left;
+        color: var(--ds-text-muted);
+        pointer-events: none;
+        height: 0;
+      }
+
+      h1, h2, h3, h4 {
+        scroll-margin-top: 24px;
+        font-weight: 700;
+        line-height: 1.4;
+        color: var(--ds-text-primary);
+        border-radius: 4px;
+        transition: background-color 280ms ease;
+      }
+
+      h1 { font-size: 23px; margin: 28px 0 12px; }
+      h2 { font-size: 19px; margin: 24px 0 10px; }
+      h3 { font-size: 16.5px; margin: 20px 0 8px; }
+      h4 { font-size: 15px; margin: 16px 0 6px; }
+
+      > :first-child {
+        margin-top: 0;
+      }
+
+      .is-outline-flash {
+        background: var(--ds-active-bg);
+      }
+
+      p {
+        margin: 0 0 12px;
+      }
+
+      ul, ol {
+        margin: 8px 0 14px;
+        padding-left: 24px;
+      }
+
+      ul { list-style: disc; }
+      ol { list-style: decimal; }
+
+      li {
+        margin: 4px 0;
+
+        > p {
+          margin-bottom: 4px;
+        }
+      }
+
+      blockquote {
+        margin: 14px 0;
+        padding: 12px 16px;
+        border-radius: 4px;
+        border: 1px solid var(--ds-border-default);
+        background: var(--ds-bg-panel);
+        color: var(--ds-text-secondary);
+
+        > :last-child {
+          margin-bottom: 0;
+        }
+      }
+
+      code {
+        padding: 2px 6px;
+        border-radius: 3px;
+        background: var(--ds-active-bg);
+        font-family: var(--ds-font-mono);
+        font-size: 13px;
+        font-variant-ligatures: none;
+      }
+
+      pre {
+        margin: 14px 0;
+        padding: 14px 16px;
+        border-radius: 4px;
+        border: 1px solid var(--ds-border-subtle);
+        background: var(--ds-bg-panel);
+        font-family: var(--ds-font-mono);
+        font-size: 13px;
+        line-height: 1.65;
+        overflow-x: auto;
+
+        code {
+          padding: 0;
+          background: transparent;
+          font-size: inherit;
+        }
+      }
+
+      a {
+        color: var(--ds-brand);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+
+      .forum-editor-emoji {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin: 0 2px;
+        vertical-align: -6px;
+        border-radius: 4px;
+        user-select: none;
+
+        &.is-unknown {
+          padding: 0 4px;
+          vertical-align: baseline;
+          background: var(--ds-hover-bg);
+          color: var(--ds-text-muted);
+          font-size: 12.5px;
+          line-height: 1.45;
+        }
+
+        &.ProseMirror-selectednode {
+          box-shadow: 0 0 0 1.5px var(--ds-brand);
+          background: var(--ds-active-bg);
+        }
+      }
+
+      .forum-editor-emoji-img {
+        width: 24px;
+        height: 24px;
+        object-fit: contain;
+        display: block;
+      }
+
+      hr {
+        margin: 22px 0;
+        border: none;
+        border-top: 1px solid var(--ds-border-default);
+      }
+
+      @include tables.forum-editor-table;
+      @include columns.forum-editor-columns;
+    }
+  }
+
+  .doc-canvas-tail {
+    min-height: 180px;
+    flex: 1;
+    cursor: text;
+  }
+
+  @media (max-width: 900px) {
+    .doc-title-input {
+      font-size: 24px;
+    }
+  }
+}

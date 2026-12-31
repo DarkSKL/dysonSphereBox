@@ -1,4 +1,4 @@
-import { QUALITY_PRESETS } from '../defaults';
+import { DEFAULT_INTERACTION, QUALITY_PRESETS } from '../defaults';
 import type { DysonInteraction, DysonQuality, DysonSphereParams } from '../types';
 
 type NumericKey = { [K in keyof DysonSphereParams]: DysonSphereParams[K] extends number ? K : never }[keyof DysonSphereParams];
@@ -58,9 +58,10 @@ export function mergeParams(prev: Readonly<DysonSphereParams>, patch: Partial<Dy
 
 /** 合并交互开关补丁，只接受布尔值 */
 export function mergeInteraction(prev: Readonly<DysonInteraction>, patch: Partial<DysonInteraction>): DysonInteraction {
-  const next: DysonInteraction = { ...prev };
+  // 从默认字段表合并，旧调用方即使未传入可选项也可以在运行时启用。
+  const next: DysonInteraction = { ...DEFAULT_INTERACTION, ...prev };
   if (!patch) return next;
-  for (const key of Object.keys(prev) as (keyof DysonInteraction)[]) {
+  for (const key of Object.keys(DEFAULT_INTERACTION) as (keyof DysonInteraction)[]) {
     const v = patch[key];
     if (typeof v === 'boolean') next[key] = v;
   }

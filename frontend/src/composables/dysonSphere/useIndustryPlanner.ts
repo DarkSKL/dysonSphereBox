@@ -1,7 +1,7 @@
 import {computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch} from 'vue'
 import {industryworkspace, type environment, type factorycontract, type quant, type industryplan} from '../../../wailsjs/go/models'
-import {describeFactoryDataset} from '../../pages/services/dysonSphere/factory'
-import {gameDirectory, loadGameDirectory} from '../../pages/services/dysonSphere/game'
+import {describeFactoryDataset} from '../../services/dysonSphere/factory'
+import {gameDirectory, loadGameDirectory} from '../../services/dysonSphere/game'
 import {industryService as api, readIndustryBlueprint, type IndustryReport} from '../../services/industry-planner'
 
 type Target = {key: number; item: number | null; rate: number | null; delivery: number | null}

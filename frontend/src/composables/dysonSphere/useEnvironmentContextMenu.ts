@@ -1,11 +1,12 @@
 import type {DropdownOption} from 'naive-ui'
 import {computed, nextTick, ref} from 'vue'
 import {contract, environment} from '../../../wailsjs/go/models'
+import {isBackedUpPackage} from '../../services/dysonSphere/mod/installed-mod-repository'
 import type {useEnvironmentDialogs} from './useEnvironmentDialogs'
 import type {useEnvironmentState} from './useEnvironmentState'
 import type {useInstalledModState} from './useInstalledModState'
 
-export type EnvContextMenuKind =
+type EnvContextMenuKind =
   | 'mod-space'
   | 'mod'
   | 'market'
@@ -15,7 +16,7 @@ export type EnvContextMenuKind =
   | 'save-space'
   | 'save'
 
-export interface EnvContextMenuTarget {
+interface EnvContextMenuTarget {
   kind: EnvContextMenuKind
   mod?: environment.EnvironmentModItem
   pack?: contract.InstalledPackageSummary
@@ -23,9 +24,23 @@ export interface EnvContextMenuTarget {
   save?: environment.EnvironmentSaveItem
 }
 
+export interface EnvSelectionHooks {
+  /** 进入当前标签的多选模式，传入 initialId 时同时勾选该项 */
+  enterSelection: (initialId?: string) => void
+  /** 判断对应标签当前是否存在可多选的资源项 */
+  canEnterSelection: (tab: 'mods' | 'blueprints' | 'saves') => boolean
+}
+
 type EnvironmentState = ReturnType<typeof useEnvironmentState>
 type EnvironmentDialogs = ReturnType<typeof useEnvironmentDialogs>
 type InstalledModState = ReturnType<typeof useInstalledModState>
+
+// 缺少可用的库副本时，卡片直接提供从游戏侧恢复的入口。
+export function canRecoverMissingModMirror(mod: environment.EnvironmentModItem): boolean {
+  return mod.state === 'missing' && !mod.supported && !isBackedUpPackage(mod)
+}
+
+export const missingModMirrorHint = '如果游戏侧也缺文件，可右键选择“禁用模组”。如还有需要保留的文件，请先另存。'
 
 // =============== 资源页右键菜单 ===============
 // 说明：按右键目标生成菜单项，并把选择分发到资源库、蓝图、存档和市场模组动作。
@@ -35,6 +50,7 @@ export const useEnvironmentContextMenu = (
   dialogs: EnvironmentDialogs,
   installed: InstalledModState,
   syncMods?: () => Promise<void>,
+  selectionHooks?: EnvSelectionHooks,
 ) => {
   const menu = ref<{visible: boolean, x: number, y: number, target: EnvContextMenuTarget | null}>({
     visible: false,
@@ -84,13 +100,37 @@ export const useEnvironmentContextMenu = (
         return [
           {label: '导入 zip 压缩包', key: 'mod-import-zip'},
           {label: '导入模组目录', key: 'mod-import-dir'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection', disabled: !selectionHooks.canEnterSelection('mods')}] : []),
           ...modMaintenanceOptions(),
         ]
       case 'mod': {
-        const managed = Boolean(target.mod?.installerManaged)
+        const mod = env.mods.value.find(item => item.id === target.mod?.id)
+        if (!mod) return []
+        // 备份中的库项只保留查看入口。普通市场占用项仍允许删除库副本和加入多选。
+        if (isBackedUpPackage(mod)) {
+          return [
+            {label: '查看详情', key: 'mod-detail'},
+            ...modMaintenanceOptions(),
+            {type: 'divider', key: 'mod-danger-divider'},
+            {label: '已备份，请先卸载接替它的安装包', key: 'mod-delete', disabled: true},
+          ]
+        }
+        if (canRecoverMissingModMirror(mod)) {
+          return [
+            {label: '查看详情', key: 'mod-detail'},
+            {label: '从游戏侧恢复客户端镜像', key: 'mod-update-client'},
+            {label: '禁用模组', key: 'mod-disable'},
+            {label: '解除同步记录', key: 'mod-unlink-sync'},
+            ...modMaintenanceOptions(),
+          ]
+        }
+        const managed = Boolean(mod.installerManaged)
         return [
           {label: '查看详情', key: 'mod-detail'},
-          ...(!managed && needsSyncRepair(target.mod?.state) ? syncRepairOptions('mod') : []),
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
+          // 同名来源可能被标记为市场管理，实际同步记录和目标归属由后端按库项 ID 核对。
+          ...(needsSyncRepair(mod.state) ? syncRepairOptions('mod') : []),
+          ...(needsSyncRepair(mod.state) && mod.supported ? [{label: '禁用模组', key: 'mod-disable'}] : []),
           ...modMaintenanceOptions(),
           {type: 'divider', key: 'mod-danger-divider'},
           {label: managed ? '删除资源库副本' : '删除模组', key: 'mod-delete'},
@@ -101,19 +141,22 @@ export const useEnvironmentContextMenu = (
           {label: '查看详情', key: 'market-detail'},
           {label: '打开游戏插件目录', key: 'mod-open-real-dir'},
           {type: 'divider', key: 'market-danger-divider'},
-          {label: '卸载模组', key: 'market-uninstall', disabled: installed.hasActiveOperation.value},
+          {label: isBackedUpPackage(target.pack) ? '已备份，请先禁用本机版本' : '卸载模组', key: 'market-uninstall',
+            disabled: installed.hasActiveOperation.value || isBackedUpPackage(target.pack)},
         ]
       case 'blueprint-space':
         return [
           {label: '新建文件夹', key: 'blueprint-new-folder'},
           {label: '导入文件', key: 'blueprint-import'},
           {label: '快速导入', key: 'blueprint-quick-import'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection', disabled: !selectionHooks.canEnterSelection('blueprints')}] : []),
           ...blueprintMaintenanceOptions(),
         ]
       case 'blueprint-folder':
         return [
           {label: '进入文件夹', key: 'blueprint-enter-folder'},
           {label: '重命名', key: 'blueprint-rename'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
           ...blueprintMaintenanceOptions(),
           {type: 'divider', key: 'blueprint-folder-danger-divider'},
           {label: '删除文件夹', key: 'blueprint-delete'},
@@ -123,6 +166,7 @@ export const useEnvironmentContextMenu = (
           {label: '查看详情', key: 'blueprint-detail'},
           {label: '重命名', key: 'blueprint-rename'},
           {label: '导出蓝图', key: 'blueprint-export'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
           ...(needsSyncRepair(target.blueprint?.state) ? syncRepairOptions('blueprint') : []),
           ...blueprintMaintenanceOptions(),
           {type: 'divider', key: 'blueprint-file-danger-divider'},
@@ -131,12 +175,14 @@ export const useEnvironmentContextMenu = (
       case 'save-space':
         return [
           {label: '导入存档', key: 'save-import'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection', disabled: !selectionHooks.canEnterSelection('saves')}] : []),
           ...saveMaintenanceOptions(),
         ]
       default:
         return [
           {label: '重命名', key: 'save-rename'},
           {label: '导出存档', key: 'save-export'},
+          ...(selectionHooks ? [{label: '批量多选', key: 'enter-selection'}] : []),
           ...saveMaintenanceOptions(),
           {type: 'divider', key: 'save-danger-divider'},
           {label: '删除存档', key: 'save-delete'},
@@ -148,8 +194,10 @@ export const useEnvironmentContextMenu = (
     event.preventDefault()
     event.stopPropagation()
     menu.value.visible = false
-    menu.value.x = event.clientX
-    menu.value.y = event.clientY
+    const anchor = target.kind === 'mod' && event.type === 'click' && event.detail === 0
+      ? (event.currentTarget as HTMLElement | null)?.getBoundingClientRect() : undefined
+    menu.value.x = anchor?.left ?? event.clientX
+    menu.value.y = anchor?.bottom ?? event.clientY
     menu.value.target = target
     void nextTick(() => {
       menu.value.visible = true
@@ -180,13 +228,10 @@ export const useEnvironmentContextMenu = (
   const openMarketUninstall = (pack: contract.InstalledPackageSummary): void => {
     dialogs.openConfirmDialog({
       title: '卸载模组',
-      content: `卸载“${pack.displayName || pack.name}”？将移除不再被其它模组引用的文件，并删除本地安装记录。`,
+      content: `卸载“${pack.displayName || pack.name}”？将移除独占的插件文件与安装记录。如有切换前的备份，会恢复原版本。已有配置始终保留。`,
       positiveText: '卸载',
       isDanger: true,
-      submit: async () => {
-        await installed.uninstallInstalledPackage(pack.packageKey)
-        await env.loadMods()
-      },
+      submit: () => installed.uninstallInstalledPackage(pack.packageKey),
     })
   }
 
@@ -224,9 +269,11 @@ export const useEnvironmentContextMenu = (
     name: string,
   ): void => {
     if (action === 'update-client') {
+      const mod = kind === 'mod' ? env.mods.value.find(item => item.id === itemId) : undefined
+      const hint = mod && canRecoverMissingModMirror(mod) ? ` ${missingModMirrorHint}` : ''
       dialogs.openConfirmDialog({
         title: '更新客户端镜像',
-        content: `使用游戏侧文件更新“${name}”的客户端镜像？`,
+        content: `使用游戏侧文件更新“${name}”的客户端镜像？${hint}`,
         positiveText: '更新镜像',
         isDanger: false,
         submit: async () => env.updateClientMirrorFromGame(itemId, kind),
@@ -252,18 +299,32 @@ export const useEnvironmentContextMenu = (
     })
   }
 
+  // 点击缺失卡片与右键菜单使用同一个确认，提交仍由后端核对原始路径。
+  const openMissingModRepair = (mod: environment.EnvironmentModItem): boolean => {
+    if (!canRecoverMissingModMirror(mod)) return false
+    const current = env.mods.value.find(item => item.id === mod.id)
+    if (!current || !canRecoverMissingModMirror(current)) return false
+    openSyncRepairConfirm('update-client', current.id, 'mod', current.name)
+    return true
+  }
+
   // =============== 菜单分发 ===============
   // 说明：危险或覆盖类操作统一先进入确认弹窗；目录、导入和详情类操作直接执行。
   const handleSelect = async (key: string | number): Promise<void> => {
     const action = String(key)
     const target = menu.value.target
+    const staleModAction = target?.kind === 'mod' && !options.value.some(option => option.key === key && !option.disabled)
     close()
-    if (!target) {
+    if (!target || staleModAction) {
       return
     }
-    const {mod, pack, blueprint, save} = target
+    const mod = target.mod && env.mods.value.find(item => item.id === target.mod?.id)
+    const {pack, blueprint, save} = target
 
     switch (action) {
+      case 'enter-selection':
+        selectionHooks?.enterSelection(mod?.id ?? blueprint?.id ?? save?.id)
+        return
       case 'mod-import-zip':
         return env.selectAndImportModFiles()
       case 'mod-import-dir':
@@ -302,8 +363,22 @@ export const useEnvironmentContextMenu = (
       if (action === 'mod-detail') {
         return env.loadModDetail(mod.id)
       }
+      if (isBackedUpPackage(mod)) return
       if (action === 'mod-delete') {
         return openModDelete(mod)
+      }
+      if (action === 'mod-disable') {
+        if (canRecoverMissingModMirror(mod)) {
+          return dialogs.openConfirmDialog({
+            title: '禁用模组',
+            content: `禁用“${mod.name}”？请先另存仍需保留的文件。如果此模组接替了已备份的安装包，禁用时会尝试恢复该安装包。`,
+            positiveText: '禁用模组',
+            isDanger: true,
+            submit: () => env.toggleMod(mod, true),
+          })
+        }
+        await env.toggleMod(mod, true).catch(() => undefined)
+        return
       }
       if (action.startsWith('mod-')) {
         return openSyncRepairConfirm(action.slice(4) as 'update-client' | 'restore-game' | 'unlink-sync', mod.id, 'mod', mod.name)
@@ -320,7 +395,7 @@ export const useEnvironmentContextMenu = (
     if (blueprint) {
       switch (action) {
         case 'blueprint-detail':
-          return env.loadBlueprintDetail(blueprint.id)
+          return env.loadBlueprintDetail(blueprint.id, blueprint)
         case 'blueprint-enter-folder':
           return env.enterBlueprintFolder(blueprint.id)
         case 'blueprint-export':
@@ -376,6 +451,7 @@ export const useEnvironmentContextMenu = (
     open,
     close,
     handleSelect,
+    openMissingModRepair,
     openSaveRename,
     openMarketUninstall,
     openNewBlueprintFolder,

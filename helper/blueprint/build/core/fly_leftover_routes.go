@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // flyLocalInputAnchorForItem 职责：优先取得与副产物同物品的真实原料配送箱；使用：副产物导回原料侧；边界：找不到同物品入口时只能退回本闭合块的原料侧空间锚点，不把回收带伪装成物料循环。
@@ -53,7 +54,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 	b.owner = original.owner
 	endpoint := original
 	boxTemplate, deliveryTemplate := original.box.record, original.delivery.record
-	if math.Abs(original.rate-move.rate) <= math.Max(1e-6, original.rate*1e-8) {
+	if exact.Equal(original.rate, move.rate) {
 		removed := map[*placed]bool{original.box: true, original.delivery: true}
 		for _, entity := range append(append([]*placed(nil), original.belts...), original.arms...) {
 			removed[entity] = true
@@ -71,7 +72,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 		original.link.output = nil
 		original.link.record.OutputToSlot = -1
 	} else {
-		if move.rate <= 0 || move.rate >= original.rate {
+		if exact.Sign(move.rate) <= 0 || exact.Cmp(move.rate, original.rate) >= 0 {
 			return transportAllocationError(move.edge, move.rate, "副产物拆分份额不在真实端点流量范围内")
 		}
 		source := original.link
@@ -96,7 +97,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 			return err
 		}
 		endpoint = &flyTransportEndpoint{owner: original.owner, item: original.item, link: branch, filters: []*placed{filter}, rate: move.rate}
-		original.rate -= move.rate
+		original.rate = exact.Sub(original.rate, move.rate)
 		b.flyEndpoints = append(b.flyEndpoints, endpoint)
 	}
 	endpoint.flowEdgeID, endpoint.leftoverAnchor, endpoint.leftoverAnchorMatched, endpoint.rate = move.edge.ID, anchor, matched, move.rate
@@ -122,7 +123,7 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 	}
 	endpoint.belts = b.byPath(points[1:])
 	connect(endpoint.link, endpoint.belts[0])
-	endpoint.belts[len(endpoint.belts)-1].record.Parameters = []int32{int32(endpoint.item), int32(math.Ceil(move.rate))}
+	endpoint.belts[len(endpoint.belts)-1].record.Parameters = []int32{int32(endpoint.item), beltRateLabel(move.rate)}
 	for index, slot := range storage.slots {
 		arm := b.make(2010+b.setting.InserterLv, 0, 0, 0)
 		belt := endpoint.belts[len(endpoint.belts)-len(storage.slots)+index]
@@ -143,27 +144,13 @@ func (b *builder) moveFlyLeftover(ctx context.Context, move flyLeftoverMove) err
 
 // flyLeftoverPath 职责：复用有界三维寻路为独立回收箱建立完整真带；使用：箱体已落位、箱臂未装配时；边界：尾带槽位预留，最终严格碰撞仍为准入条件。
 func (b *builder) flyLeftoverPath(ctx context.Context, link *placed, tail []vector) ([]vector, error) {
-	minimum, maximum := bounds(b.all)
-	blocked, err := stationBuildingObstacles(ctx, b.all)
+	env, err := newLocalTransportEnvironment(ctx, b.all, nil)
 	if err != nil {
 		return nil, err
 	}
-	for _, entity := range b.all {
-		if surfaceIsBelt(entity.record.ItemID) {
-			blocked[beltCell(entity.a)] = true
-		}
-		if entity.record.ItemID >= 2011 && entity.record.ItemID <= 2014 {
-			for x := math.Floor(math.Min(entity.a.x, entity.b.x)); x <= math.Ceil(math.Max(entity.a.x, entity.b.x)); x++ {
-				for y := math.Floor(math.Min(entity.a.y, entity.b.y)); y <= math.Ceil(math.Max(entity.a.y, entity.b.y)); y++ {
-					blocked[vector{x, y, math.Round(entity.a.z)}] = true
-				}
-			}
-		}
-	}
 	for _, point := range tail[1:] {
-		blocked[beltCell(point)] = true
+		env.blocked[beltCell(point)] = true
 	}
-	env := &transportEnvironment{blocked: blocked, reserved: map[vector]map[*placed]bool{}, cache: map[transportPathCacheKey][]vector{}, minimum: vector{math.Floor(minimum.x) - 8, math.Floor(minimum.y) - 8, 0}, maximum: vector{math.Ceil(maximum.x) + 8, math.Ceil(maximum.y) + 8, transportMaxHeight}}
 	points, _ := env.findTransportPath(ctx, link.a, tail[0], link, nil, false)
 	if ctx.Err() != nil {
 		return nil, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "配送副产物实体路由已取消或超时"}

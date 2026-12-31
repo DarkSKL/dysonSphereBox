@@ -11,12 +11,13 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/shared/stationlayout"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // stationLeftoverReturn 职责：保存规范剩余边的一份真实塔出带；使用：最终独立校验和摘要绑定；边界：sourceBelt仍是唯一生产账，path是塔库存离开后的物理链。
 type stationLeftoverReturn struct {
 	edge           quant.FlowEdge
-	rate           float64
+	rate           materialRate
 	tower          *placed
 	sourceBelt     *placed
 	rawHead        *placed
@@ -36,7 +37,7 @@ func (b *builder) stationLeftoverKinds(owner int) map[int]bool {
 type stationLeftoverUse struct {
 	linkIndex int
 	edge      quant.FlowEdge
-	rate      float64
+	rate      materialRate
 }
 
 // planStationLeftovers 职责：重放规范边和真实生产路线的稳定份额分配；使用：每组生成前；边界：只返回本组交集，不消耗或改写任何原始生产份额。
@@ -47,7 +48,7 @@ func (b *builder) planStationLeftovers(ctx context.Context, linkBegin int) ([]st
 			byOwner[node.ProductionIndex] = node.ID
 		}
 	}
-	position := map[string]float64{}
+	position := map[string]materialRate{}
 	uses := []stationLeftoverUse{}
 	for index, link := range b.stationLinks {
 		if ctx.Err() != nil {
@@ -57,19 +58,19 @@ func (b *builder) planStationLeftovers(ctx context.Context, linkBegin int) ([]st
 			continue
 		}
 		key := stationFlowKey(link.owner, link.item, true)
-		start, end := position[key], position[key]+link.rate
+		start, end := position[key], exact.Add(position[key], link.rate)
 		position[key] = end
 		if index < linkBegin {
 			continue
 		}
-		cursor := 0.
+		cursor := exact.Zero()
 		for _, edge := range b.flowGraph.Edges {
 			if edge.SourceNodeID != byOwner[link.owner] || edge.ItemID != link.item {
 				continue
 			}
-			next := cursor + edge.RatePerMinute
-			part := math.Min(end, next) - math.Max(start, cursor)
-			if edge.FlowKind == "leftover" && part > math.Max(1e-8, edge.RatePerMinute*1e-10) {
+			next := exact.Add(cursor, edgeAmount(edge))
+			part := exact.Sub(exact.Min(end, next), exact.Max(start, cursor))
+			if edge.FlowKind == "leftover" && exact.IsPositive(part) {
 				uses = append(uses, stationLeftoverUse{linkIndex: index, edge: edge, rate: part})
 			}
 			cursor = next
@@ -133,7 +134,7 @@ func (b *builder) prepareStationLeftovers(ctx context.Context, enabled bool, blo
 				outer = denseStationOuter(towers[towerIndex].a, slot)
 				inner = denseStationInner(towers[towerIndex].a, slot)
 			}
-			direction := stationApproach(slot)
+			direction := b.stationLeftoverApproach(slot)
 			for _, point := range append(inner, outer, vector{outer.x + direction.x, outer.y + direction.y, 0}) {
 				future[beltCell(point)] = true
 			}
@@ -172,12 +173,12 @@ func (b *builder) prepareStationLeftovers(ctx context.Context, enabled bool, blo
 		}
 		slot := reserved[towerIndex][used[towerIndex]]
 		used[towerIndex]++
-		target := vector{math.Floor(minimum.x) - 5, math.Ceil(selectedRawHead.a.y) + 2 + 3*float64(index), 0}
+		targets := []vector{{math.Floor(minimum.x) - 5, math.Ceil(selectedRawHead.a.y) + 2 + 3*float64(index), 0}}
 		if b.denseSpatial {
-			target = b.denseStationLeftoverTarget(selectedRawHead, minimum, maximum)
+			targets = b.denseStationLeftoverTargets(selectedRawHead, minimum, maximum)
 		}
 		b.owner = link.owner
-		if err = b.addStationLeftover(ctx, use, selectedRawHead, matched, slot, target, blockBegin, future); err != nil {
+		if err = b.addStationLeftover(ctx, use, selectedRawHead, matched, slot, targets, blockBegin, future); err != nil {
 			return err
 		}
 	}
@@ -210,5 +211,5 @@ func (b *builder) stationLeftoverInputHead(linkBegin int, use stationLeftoverUse
 
 // stationLeftoverFailure 职责：补齐真实回收链的规范边上下文；使用：实体和最终解码检查；边界：不发布缺链回收边界。
 func stationLeftoverFailure(route stationLeftoverReturn, reason string) error {
-	return stationEdgeError(route.edge, fmt.Sprintf("副产物真实塔出带 %.6f/min：%s", route.rate, reason))
+	return stationEdgeError(route.edge, fmt.Sprintf("副产物真实塔出带 %.6f/min：%s", exact.Float64(route.rate), reason))
 }

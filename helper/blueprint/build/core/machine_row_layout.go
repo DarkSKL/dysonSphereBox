@@ -4,14 +4,36 @@ package build
 // 使用：直连、塔和配送共同调用；边界：普通模板不会读取密铺排数，实际物理与运输终检保持独立。
 
 import (
-	"DysonSphereBox/helper/quant"
 	"math"
+
+	"DysonSphereBox/helper/quant"
 )
 
 // layoutSpatialRows 职责：使用实际获选局部模板的重复节距细分容量组；使用：直连、配送和塔候选；边界：各原单带组独立守恒，不改变产线总数或带速。
-func (b *builder) layoutSpatialRows(p quant.Production, r quant.Recipe, counts []int, maxSpan float64) ([]int, error) {
-	if b.policy != nil && b.policy.density == densityStandard {
-		return singleRowCounts(p, r, b.setting, counts, maxSpan)
+func (b *builder) layoutSpatialRows(p productionLine, r quant.Recipe, counts []int, maxSpan float64) ([]int, error) {
+	if pair, ok := b.planStandardCompactPair(p, r); ok {
+		columns := max(1, int(math.Floor(maxSpan/pair.pitch))+1)
+		if limit := b.setting.productionRowLimit(p.MachineType); limit > 0 {
+			columns = min(columns, limit)
+		}
+		return splitCapacityGroups(counts, func(int) (int, error) { return 2 * columns, nil }, false)
+	}
+	if b.usesCapacityPairedTracks(p, r) {
+		pitch, err := capacityPairedTrackPitch(p.MachineType, b.setting.extraSpace(p.MachineType))
+		if err != nil {
+			return nil, err
+		}
+		columns := max(1, int(math.Floor(maxSpan/pitch))+1)
+		if limit := b.setting.productionRowLimit(p.MachineType); limit > 0 {
+			columns = min(columns, limit)
+		}
+		return splitCapacityGroups(counts, func(int) (int, error) { return 2 * columns, nil }, false)
+	}
+	if rows, ok, err := b.compactProcessRowCounts(p, r, counts, maxSpan); ok || err != nil {
+		return rows, err
+	}
+	if b.policy.usesGroundRows() {
+		return standardRowCounts(p, r, b.setting, counts, maxSpan, b.policy)
 	}
 	if b.generationCtx != nil && !referenceLowRecipe(p, r) {
 		if shortSpan, _ := b.generationCtx.Value(denseSpatialHolesKey{}).(float64); shortSpan > 0 {

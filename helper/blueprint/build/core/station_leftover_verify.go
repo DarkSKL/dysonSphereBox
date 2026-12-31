@@ -10,6 +10,7 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // validateStationLeftovers 职责：核对全部实体回收路径、塔出货槽与真实原料锚点；使用：普通塔规范边提交前；边界：失效、重复、假锚点或跨闭合块均硬失败。
@@ -31,13 +32,13 @@ func (b *builder) validateStationLeftovers(ctx context.Context, indices map[*pla
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "副产物塔回收实体校验已取消"}
 		}
 		key := sourceKey{route.edge.ID, route.sourceBelt}
-		if seen[key] || route.edge.FlowKind != "leftover" || !finitePositive(route.rate) || route.rate > b.logistics.BeltCapacityPerMinute+1e-6 || len(route.path) < 2 {
+		if seen[key] || route.edge.FlowKind != "leftover" || !exact.IsPositive(route.rate) || exact.Cmp(route.rate, b.logistics.beltCapacity) > 0 || len(route.path) < 2 {
 			return stationLeftoverFailure(route, "回收份额、路径或源路线重复/无效")
 		}
 		seen[key] = true
 		expectedEdge := false
 		for _, edge := range b.flowGraph.Edges {
-			expectedEdge = expectedEdge || edge == route.edge
+			expectedEdge = expectedEdge || quant.EqualFlowEdge(edge, route.edge)
 		}
 		if !expectedEdge {
 			return stationLeftoverFailure(route, "回收对象不属于未更改的规范剩余边")
@@ -50,7 +51,7 @@ func (b *builder) validateStationLeftovers(ctx context.Context, indices map[*pla
 		sourceFound, rawFound, rawItemFound, rawItemAvailable := false, false, false, false
 		sourceOwner := -1
 		for _, link := range b.stationLinks {
-			if link.output && link.tower == route.tower && link.belt == route.sourceBelt && link.item == route.edge.ItemID && link.rate+1e-6 >= route.rate {
+			if link.output && link.tower == route.tower && link.belt == route.sourceBelt && link.item == route.edge.ItemID && exact.Cmp(link.rate, route.rate) >= 0 {
 				sourceFound, sourceOwner = true, link.owner
 			}
 		}
@@ -83,7 +84,7 @@ func (b *builder) validateStationLeftovers(ctx context.Context, indices map[*pla
 			}
 			pathSeen[belt] = true
 			if index == 0 {
-				if belt.input != route.tower || record.InputObjIdx != int32(indices[route.tower]) || int(record.InputFromSlot) != route.slot || len(record.Parameters) < 2 || record.Parameters[0] != int32(route.edge.ItemID) || record.Parameters[1] != int32(math.Ceil(route.rate)) {
+				if belt.input != route.tower || record.InputObjIdx != int32(indices[route.tower]) || int(record.InputFromSlot) != route.slot || len(record.Parameters) < 2 || record.Parameters[0] != int32(route.edge.ItemID) || record.Parameters[1] != beltRateLabel(route.rate) {
 					return stationLeftoverFailure(route, "真实出带没有从所声明塔端口取出正确库存物品")
 				}
 			} else {
@@ -96,7 +97,7 @@ func (b *builder) validateStationLeftovers(ctx context.Context, indices map[*pla
 		}
 		last := route.path[len(route.path)-1]
 		end, _ := membership(last)
-		if last.output != nil || end.OutputObjIdx != -1 || len(end.Parameters) < 2 || end.Parameters[0] != int32(route.edge.ItemID) || end.Parameters[1] != int32(math.Ceil(route.rate)) {
+		if last.output != nil || end.OutputObjIdx != -1 || len(end.Parameters) < 2 || end.Parameters[0] != int32(route.edge.ItemID) || end.Parameters[1] != beltRateLabel(route.rate) {
 			return stationLeftoverFailure(route, "开放回收终点未保留真实剩余物品与份额标记")
 		}
 		offset := vector{last.a.x - route.rawHead.a.x, last.a.y - route.rawHead.a.y, last.a.z - route.rawHead.a.z}
@@ -150,7 +151,7 @@ func (b *builder) applyStationLeftoverLanes(edge quant.FlowEdge, uses []stationL
 				found = route
 			}
 		}
-		if found == nil || math.Abs(found.rate-use.rate) > math.Max(1e-6, use.rate*1e-8) {
+		if found == nil || !exact.Equal(found.rate, use.rate) {
 			return stationEdgeError(edge, "剩余边没有与生产源份额完全一致的真实塔出带")
 		}
 		lane := &b.logistics.Lanes[laneBegin+index]

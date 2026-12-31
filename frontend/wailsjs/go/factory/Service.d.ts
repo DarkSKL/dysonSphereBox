@@ -3,10 +3,20 @@
 import {factorycontract} from '../models';
 import {workflowjournal} from '../models';
 import {build} from '../models';
+import {context} from '../models';
+import {sphereblueprint} from '../models';
 import {progressjournal} from '../models';
 import {quant} from '../models';
 
+export function AbortReportStitch(arg1:string):Promise<void>;
+
+export function AppendReportTile(arg1:string,arg2:number,arg3:number,arg4:string):Promise<void>;
+
+export function BeginReportStitch(arg1:string,arg2:number,arg3:number):Promise<factorycontract.ReportStitchSession>;
+
 export function Decode(arg1:factorycontract.DecodeRequest):Promise<factorycontract.DecodeResponse>;
+
+export function DecodeWorkspaceCode(arg1:factorycontract.WorkspaceCodeDecodeRequest):Promise<factorycontract.WorkspaceCodeDecodeResponse>;
 
 export function DescribeDataset(arg1:string):Promise<factorycontract.DatasetDetailResponse>;
 
@@ -14,11 +24,19 @@ export function DescribeWorkflow():Promise<workflowjournal.Description>;
 
 export function Encode(arg1:factorycontract.EncodeRequest):Promise<factorycontract.EncodeResponse>;
 
+export function EncodeWorkspaceCode(arg1:factorycontract.WorkspaceCodeEncodeRequest):Promise<factorycontract.WorkspaceCodeEncodeResponse>;
+
 export function ExportBlueprint(arg1:string,arg2:string):Promise<string>;
+
+export function ExportReportPNG(arg1:string,arg2:string):Promise<string>;
 
 export function ExportWorkspace(arg1:factorycontract.WorkspaceRequest):Promise<string>;
 
+export function FinishReportStitch(arg1:string):Promise<string>;
+
 export function Generate(arg1:build.Request):Promise<factorycontract.GenerateResponse>;
+
+export function GenerateObserved(arg1:context.Context,arg2:build.Request,arg3:string,arg4:any):Promise<factorycontract.GenerateResponse>;
 
 export function GetWorkflowTask(arg1:string):Promise<workflowjournal.Snapshot>;
 
@@ -27,6 +45,8 @@ export function Inspect(arg1:factorycontract.InspectRequest):Promise<factorycont
 export function ListDatasets():Promise<factorycontract.DatasetResponse>;
 
 export function PrepareBlueprintPreview(arg1:string):Promise<factorycontract.EncodeResponse>;
+
+export function PreviewSphereBlueprint(arg1:string):Promise<sphereblueprint.Blueprint>;
 
 export function ReadBlueprintChunk(arg1:factorycontract.ChunkRequest):Promise<factorycontract.ChunkResponse>;
 

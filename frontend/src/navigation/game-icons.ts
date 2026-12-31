@@ -9,6 +9,18 @@ import radarDish from '@iconify-icons/game-icons/radar-dish'
 import ringedPlanet from '@iconify-icons/game-icons/ringed-planet'
 import {defineComponent, h, type Component} from 'vue'
 
+// 主控小球保留球壳高光和双眼，使用镂空让小尺寸图标随导航底色变化。
+const controlOrb: IconifyIcon = {
+  width: 24,
+  height: 24,
+  body: `<path fill="currentColor" fill-rule="evenodd" d="
+    M12 1a11 11 0 1 0 0 22 11 11 0 1 0 0-22Z
+    M4.5 7.4Q6.6 3.9 11 3.3Q7.5 4.7 5.8 8.2a.77.77 0 0 1-1.3-.8Z
+    M8 9a1.6 1.6 0 0 1 1.6 1.6v4a1.6 1.6 0 0 1-3.2 0v-4A1.6 1.6 0 0 1 8 9Z
+    M16 9a1.6 1.6 0 0 1 1.6 1.6v4a1.6 1.6 0 0 1-3.2 0v-4A1.6 1.6 0 0 1 16 9Z
+  "/>`,
+}
+
 // =============== 科幻导航图标 ===============
 // 说明：将按需导入的 Game Icons 数据适配为导航组件，尺寸和颜色沿用侧栏样式。
 // 边界：直接传入本地图标数据，不使用图标名称触发在线加载；不为实心图标添加描边。
@@ -29,6 +41,7 @@ function createNavigationIcon(name: string, icon: IconifyIcon): Component {
 export const gameNavigationIcons = {
   planet: createNavigationIcon('GamePlanetIcon', ringedPlanet),
   home: createNavigationIcon('GameHomeIcon', habitatDome),
+  control: createNavigationIcon('GameControlIcon', controlOrb),
   headless: createNavigationIcon('GameHeadlessIcon', radarDish),
   mods: createNavigationIcon('GameModsIcon', processor),
   resources: createNavigationIcon('GameResourcesIcon', cargoCrate),

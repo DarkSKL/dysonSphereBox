@@ -102,7 +102,7 @@ func installedCoalOpeningFactor(ctx context.Context, trial Request, fixed World,
 	for _, item := range fuel {
 		quote.Targets = append(quote.Targets, quant.Target{ItemID: item.ItemID, RatePerMinute: item.RatePerMinute})
 	}
-	cost, err := quant.Solve(ctx, quote)
+	cost, err := quant.SolveForIndustry(ctx, quote)
 	if err != nil {
 		return 0, ctx.Err()
 	}

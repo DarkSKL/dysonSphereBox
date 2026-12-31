@@ -6,9 +6,9 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // finalizeDenseFlyBlackbox 职责：核验所有边界箱体、配送器、并联臂及所分配的净流；使用：候选适配器收尾；边界：不重新生成实体或放宽普通配送完整性。
@@ -77,7 +77,7 @@ func finalizeDenseFlyBlackbox(ctx context.Context, b *builder, _ []blueprint.Bui
 		if err := b.validateFlyFacilityLink(endpoint, 2, belts); err != nil {
 			return err
 		}
-		capacity := 0.
+		capacity := exact.Zero()
 		for _, arm := range endpoint.arms {
 			if !alive[arm] || claimed[arm] || int(arm.record.ItemID) != 2010+b.setting.InserterLv {
 				return fail("真实箱臂缺失、重复或擅自升级")
@@ -95,15 +95,15 @@ func finalizeDenseFlyBlackbox(ctx context.Context, b *builder, _ []blueprint.Bui
 			if err != nil {
 				return err
 			}
-			capacity += part
+			capacity = exact.Add(capacity, part)
 		}
-		total := 0.
+		total := exact.Zero()
 		for _, route := range facility.routes {
-			if route == nil || assigned[route] || route.boundary != delivery || route.edge.ItemID != endpoint.item || !finitePositive(route.rate) || len(route.path) < 2 || route.path[len(route.path)-1] != route.end {
+			if route == nil || assigned[route] || route.boundary != delivery || route.edge.ItemID != endpoint.item || !exact.IsPositive(route.rate) || len(route.path) < 2 || route.path[len(route.path)-1] != route.end {
 				return fail("规范边界份额重复、物品不符或路线没有抵达真实终点")
 			}
 			assigned[route] = true
-			total += route.rate
+			total = exact.Add(total, route.rate)
 			pathSeen := map[*placed]bool{}
 			for i, node := range route.path {
 				if !alive[node] || !surfaceIsBelt(node.record.ItemID) || pathSeen[node] {
@@ -123,7 +123,7 @@ func finalizeDenseFlyBlackbox(ctx context.Context, b *builder, _ []blueprint.Bui
 						return fail("单去向输入没有使用实际箱体出料头")
 					}
 				} else {
-					branchCapacity := 0.
+					branchCapacity := exact.Zero()
 					for _, arm := range route.filters {
 						if !alive[arm] || claimed[arm] || arm.input == nil || arm.output == nil || int(arm.record.ItemID) != 2010+b.setting.InserterLv || int(arm.record.FilterID) != endpoint.item || arm.record.InputFromSlot != -1 || arm.record.OutputToSlot != -1 || !flyBeltReaches(endpoint.link, arm.input) || !flyBeltReaches(arm.output, route.start) {
 							return fail("输入分流缺少对应物料、方向和唯一真实过滤臂")
@@ -136,9 +136,9 @@ func finalizeDenseFlyBlackbox(ctx context.Context, b *builder, _ []blueprint.Bui
 						if err != nil {
 							return err
 						}
-						branchCapacity += part
+						branchCapacity = exact.Add(branchCapacity, part)
 					}
-					if branchCapacity+1e-6 < route.rate {
+					if exact.Cmp(branchCapacity, route.rate) < 0 {
 						return fail("输入分流的所选等级真实过滤臂能力不足")
 					}
 				}
@@ -146,8 +146,8 @@ func finalizeDenseFlyBlackbox(ctx context.Context, b *builder, _ []blueprint.Bui
 				return fail("目标或副产物没有实际进入所登记出货箱")
 			}
 		}
-		if math.Abs(total-endpoint.rate) > 1e-6 || total > capacity+1e-6 || total > b.logistics.BeltCapacityPerMinute+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配送边界物品%d合计%.6f/min，实际箱臂%.6f/min、所选单带%.6f/min；不能只检验每条小份额", endpoint.item, total, capacity, b.logistics.BeltCapacityPerMinute)}
+		if !exact.Equal(total, endpoint.rate) || exact.Cmp(total, capacity) > 0 || exact.Cmp(total, b.logistics.beltCapacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("配送边界物品%d合计%.6f/min，实际箱臂%.6f/min、所选单带%.6f/min；不能只检验每条小份额", endpoint.item, exact.Float64(total), exact.Float64(capacity), exact.Float64(b.logistics.beltCapacity))}
 		}
 	}
 	for _, store := range b.denseFlyBlackbox.stores {

@@ -30,6 +30,14 @@ func GenerationContext(parent context.Context, taskID string, observers ...func(
 	})
 }
 
+// ObservedGenerationContext 职责：仅向调用方观察者转发本次生成的阶段事件；使用：agent 异步蓝图任务观察；边界：不触发全局 Wails 生成事件，不携带预览数据。
+func ObservedGenerationContext(parent context.Context, taskID string, observer func(build.Progress)) context.Context {
+	if taskID == "" || observer == nil {
+		return parent
+	}
+	return generationProgressContext(parent, taskID, observer)
+}
+
 // generationProgressContext 职责：为引擎事件附加本次请求身份；使用：桌面桥接及离线契约测试；边界：不保存全局订阅，空ID或无发送器时不启用建筑预览。
 func generationProgressContext(parent context.Context, taskID string, emit func(generationProgress)) context.Context {
 	if taskID == "" || emit == nil {

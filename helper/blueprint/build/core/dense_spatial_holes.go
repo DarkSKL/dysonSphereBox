@@ -14,7 +14,7 @@ type denseSpatialHolesKey struct{}
 
 // denseStationHoleEligible 职责：在建立额外候选前确认独立机器行的分组确有变化；使用：塔候选登记；边界：纯低轨街道及等价小厂不增加完整生成成本，不修改既有候选集合。
 func (b *builder) denseStationHoleEligible(req Request, dataset *quant.Dataset, span float64) (bool, error) {
-	for _, p := range req.Plan.Productions {
+	for _, p := range req.productions {
 		r, err := datasetRecipeForProduction(dataset, p)
 		if err != nil {
 			return false, err
@@ -22,7 +22,7 @@ func (b *builder) denseStationHoleEligible(req Request, dataset *quant.Dataset, 
 		if p.MachineCount < 2 || referenceLowRecipe(p, r) {
 			continue
 		}
-		counts, err := layoutLineCounts(p, r, b.setting, dataset.ByID[p.MachineID].Speed, req.Density)
+		counts, err := layoutLineCounts(p, r, b.setting, req.Density)
 		if err != nil {
 			return false, err
 		}

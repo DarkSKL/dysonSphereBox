@@ -1,27 +1,23 @@
 package environment
 
-// 文件职责：维护环境管理操作记录、Wails 事件和托管状态复核。
-// 使用：EnvironmentManagerService 的写入流程调用记录助手，环境页通过 GetOperation 与 RefreshManagedState 查询证据。
-// 边界：不执行具体 Mod、蓝图、存档复制删除；具体文件操作仍在 manager.go 与 helper/environment 中完成。
+// 文件职责：维护环境操作的状态、详情、执行记录与事件。
+// 使用：各资源工作流登记操作后按实际结果收尾并通知主窗。
+// 边界：区分业务失败和已生效操作的收尾失败，不自行撤销资源。
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"DysonSphereBox/constant/logging"
 	"DysonSphereBox/core"
 	"DysonSphereBox/core/diagnostics"
-	environmentHelper "DysonSphereBox/helper/environment"
-	"DysonSphereBox/helper/modDependence/fileops"
 	environmentModel "DysonSphereBox/model/environment"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"gorm.io/datatypes"
-	"gorm.io/gorm"
 )
 
 // 环境操作状态常量集中描述 operation 生命周期。
@@ -98,6 +94,18 @@ type environmentOperationEventPayload struct {
 // 职责：按 ID 返回 operation 表中的状态、消息和 detail_json。
 // 使用：前端在收到 operationId 或事件后查询完整证据。
 // 边界：数据库未初始化或记录不存在时返回错误，不扫描文件系统。
+// @MCP:tool
+// @MCP:name get_environment_operation
+// @MCP:group system
+// @MCP:description 按操作 ID 查询环境管理操作的状态、消息与结果摘要；detail 过长时截断
+// @MCP:displayName 查询环境操作
+// @MCP:prompt 适用场景：当用户需要「查询环境操作」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetEnvironmentOperation
+// @MCP:param id {"minimum":1,"type":"integer"}
+// @MCP:required id
 func (service *EnvironmentManagerService) GetOperation(id uint) (EnvironmentOperation, error) {
 	if id == 0 {
 		return EnvironmentOperation{}, fmt.Errorf("操作 ID 不能为空")
@@ -110,134 +118,45 @@ func (service *EnvironmentManagerService) GetOperation(id uint) (EnvironmentOper
 	if err := core.GLOBAL.DB.First(&record, "id = ?", id).Error; err != nil {
 		return EnvironmentOperation{}, err
 	}
-	return operationRecordToDTO(record), nil
-}
-
-// RecoverInterruptedOperations 恢复未完成的环境管理操作。
-// 职责：扫描 pending/running/committed/rollback 操作，清理临时文件，复核同步状态并收束 operation。
-// 使用：应用启动后和环境页进入时调用，保证 UI 不停留在不确定状态。
-// 边界：只删除明确的 .dsbox 临时痕迹，不覆盖用户资源；冲突通过 RefreshManagedState 变为 conflict/missing。
-// 逻辑流：1. 查询未完成 operation => 2. 清理 import-tmp 与 .dsbox 临时文件 => 3. 复核托管状态 => 4. 按清理结果标记 recovered 或 failed。
-func (service *EnvironmentManagerService) RecoverInterruptedOperations() (EnvironmentRecoverySummary, error) {
-	if core.GLOBAL.DB == nil {
-		return EnvironmentRecoverySummary{}, fmt.Errorf("database is not initialized")
+	// 保留原始 JSON，空详情仍按 null 返回。
+	detail := json.RawMessage("null")
+	if len(record.DetailJSON) > 0 {
+		detail = json.RawMessage(record.DetailJSON)
 	}
-
-	pendingOperations, err := service.listRecoverableEnvironmentOperations()
-	if err != nil {
-		return EnvironmentRecoverySummary{}, err
-	}
-	summary := EnvironmentRecoverySummary{
-		PendingOperations: len(pendingOperations),
-		RemovedPaths:      []string{},
-		FailedPaths:       []string{},
-	}
-	if len(pendingOperations) == 0 {
-		return summary, nil
-	}
-
-	cleanupSummary := environmentHelper.CleanupInterruptedTemporaryFiles(service.buildTemporaryCleanupTarget())
-	summary.RemovedPaths = cleanupSummary.RemovedPaths
-	summary.FailedPaths = cleanupSummary.FailedPaths
-
-	managedState, stateErr := service.refreshManagedStateWithoutOperation("all")
-	if stateErr == nil {
-		summary.ManagedState = &managedState
-	} else {
-		summary.FailedPaths = append(summary.FailedPaths, fmt.Sprintf("托管状态复核失败: %v", stateErr))
-	}
-
-	if len(summary.FailedPaths) > 0 || stateErr != nil {
-		summary.FailedOperations = len(pendingOperations)
-		for _, operation := range pendingOperations {
-			_ = service.finishEnvironmentOperation(operation.ID, envOperationStatusFailed, "环境操作恢复失败", operationDetailPayload{
-				Plan: map[string]interface{}{
-					"recoveredFrom": operation.Status,
-				},
-				Failure: map[string]interface{}{
-					"failedPaths": summary.FailedPaths,
-				},
-				Issues: managedState.Issues,
-			})
-		}
-		return summary, fmt.Errorf("环境操作恢复失败")
-	}
-
-	for _, operation := range pendingOperations {
-		if err := service.finishEnvironmentOperation(operation.ID, envOperationStatusRecovered, "环境操作已恢复", operationDetailPayload{
-			Plan: map[string]interface{}{
-				"recoveredFrom": operation.Status,
-			},
-			Result: map[string]interface{}{
-				"removedPathCount": len(summary.RemovedPaths),
-				"checkedRecords":   managedState.CheckedRecords,
-				"changedItems":     managedState.ChangedItems,
-				"conflictItems":    managedState.ConflictItems,
-				"missingItems":     managedState.MissingItems,
-			},
-			Issues: managedState.Issues,
-		}); err != nil {
-			summary.FailedOperations++
-			return summary, err
-		}
-		summary.RecoveredOperations++
-	}
-	return summary, nil
-}
-
-// RefreshManagedState 复核已托管资源与真实目标文件的一致性。
-// 职责：比较当前目标根、同步记录根、目标文件存在性和 hash，必要时标记资源为 missing 或 conflict。
-// 使用：环境页进入、用户点击刷新或操作失败后调用。
-// 边界：不会删除或覆盖任何真实文件；根目录变化时只标记冲突并保留旧绝对路径。
-// 逻辑流：1. 创建复核 operation => 2. 解析当前目标根 => 3. 遍历同步记录核对 root/hash/存在性 => 4. 更新资源状态 => 5. 写入复核摘要。
-func (service *EnvironmentManagerService) RefreshManagedState(kind string) (EnvironmentManagedStateSummary, error) {
-	normalizedKind := normalizeManagedStateKind(kind)
-	operationID, err := service.recordEnvironmentOperationStart("refresh_state", normalizedKind, "", map[string]interface{}{
-		"kind": normalizedKind,
-	})
-	if err != nil {
-		return EnvironmentManagedStateSummary{}, err
-	}
-
-	summary, runErr := service.refreshManagedStateWithoutOperation(normalizedKind)
-	summary.OperationID = operationID
-	if runErr != nil {
-		_ = service.finishEnvironmentOperation(operationID, envOperationStatusFailed, runErr.Error(), operationDetailPayload{
-			Plan:    map[string]interface{}{"kind": normalizedKind},
-			Failure: map[string]interface{}{"message": runErr.Error()},
-		})
-		return EnvironmentManagedStateSummary{}, runErr
-	}
-
-	if err := service.finishEnvironmentOperation(operationID, envOperationStatusSuccess, "托管状态已复核", operationDetailPayload{
-		Plan: map[string]interface{}{"kind": normalizedKind},
-		Result: map[string]interface{}{
-			"checkedRecords": summary.CheckedRecords,
-			"checkedItems":   summary.CheckedItems,
-			"changedItems":   summary.ChangedItems,
-			"conflictItems":  summary.ConflictItems,
-			"missingItems":   summary.MissingItems,
-		},
-		Issues: summary.Issues,
-	}); err != nil {
-		return EnvironmentManagedStateSummary{}, err
-	}
-	return summary, nil
+	return EnvironmentOperation{
+		ID:        record.ID,
+		Operation: record.Operation,
+		Kind:      record.Kind,
+		ItemID:    record.ItemID,
+		Status:    record.Status,
+		Message:   record.Message,
+		Detail:    detail,
+		CreatedAt: record.CreatedAt,
+	}, nil
 }
 
 // recordEnvironmentOperationStart 创建并启动环境操作记录。
-// 职责：把操作计划写入 environment_operations，并发出 started/progress 事件。
+// 职责：向进程级协调器登记在途操作槽位，把操作计划写入 environment_operations，并发出 started/progress 事件。
 // 使用：写入类 Wails 方法进入真实文件操作前调用。
-// 边界：数据库不可用时返回错误；不包裹具体业务事务。
+// 边界：数据库不可用时返回错误；创建失败自动释放槽位，成功后由 finishEnvironmentOperation 或外层 defer 幂等释放。
 func (service *EnvironmentManagerService) recordEnvironmentOperationStart(operation string, kind string, itemID string, plan map[string]interface{}) (uint, error) {
 	if core.GLOBAL.DB == nil {
 		return 0, fmt.Errorf("database is not initialized")
 	}
 
-	detailJSON, err := marshalOperationDetail(operationDetailPayload{Plan: plan})
+	detailJSON, err := operationDetailPayload{Plan: plan}.marshal()
 	if err != nil {
 		return 0, err
 	}
+
+	activeEnvironmentOperations.acquireOperationSlot()
+	bound := false
+	defer func() {
+		if !bound {
+			activeEnvironmentOperations.releaseOperationSlot()
+		}
+	}()
+
 	record := environmentModel.EnvOperation{
 		Operation:  operation,
 		Kind:       kind,
@@ -256,32 +175,67 @@ func (service *EnvironmentManagerService) recordEnvironmentOperationStart(operat
 	}).Error; err != nil {
 		return 0, err
 	}
+	activeEnvironmentOperations.bindOperation(record.ID)
+	bound = true
 
 	service.emitEnvironmentOperationEvent(environmentOperationStartedEvent, record.ID, operation, kind, itemID, envOperationStatusRunning, "操作执行中")
 	service.emitEnvironmentOperationEvent(environmentOperationProgressEvent, record.ID, operation, kind, itemID, envOperationStatusRunning, "正在处理文件与状态")
 	return record.ID, nil
 }
 
+// operationFinishError 职责：区分业务已经完成但成功状态落库失败；使用：通知外层事务补偿已生效的操作；边界：开始或业务回调失败不包装为此类型。
+type operationFinishError struct {
+	// operationID 职责：标识收尾失败的操作；使用：外层按操作编号分类提示；边界：不透传给 Wails。
+	operationID uint
+	// cause 职责：保留收尾错误；使用：呈现给调用方及错误链检查；边界：不保存业务对象。
+	cause error
+}
+
+// Error 职责：呈现原收尾错误；使用：环境操作结果；边界：保留既有用户错误文案。
+func (err *operationFinishError) Error() string { return err.cause.Error() }
+
+// Unwrap 职责：保留原错误链；使用：诊断与错误判断；边界：只返回状态落库的错误。
+func (err *operationFinishError) Unwrap() error { return err.cause }
+
+// OperationApplied 职责：确认环境业务回调已完成；使用：市场更新跟踪实际启停；边界：开始失败或回调失败均返回 false。
+func OperationApplied(err error) bool {
+	var finish *operationFinishError
+	return err == nil || errors.As(err, &finish)
+}
+
+// FailedOperationFinishID 职责：识别收尾失败对应的操作编号；使用：市场仅为本次导入的记录写入失败生成专用提示；边界：其它错误返回零。
+func FailedOperationFinishID(err error) uint {
+	var finish *operationFinishError
+	if errors.As(err, &finish) {
+		return finish.operationID
+	}
+	return 0
+}
+
 // runRecordedEnvironmentOperation 包装带统一结果 DTO 的环境写操作。
 // 职责：为启用、禁用、导入、删除、重命名等流程统一创建和收尾 operation 记录。
 // 使用：EnvironmentManagerService 的公开写入方法以闭包传入真实业务逻辑。
-// 边界：不改变业务闭包的文件和数据库行为；收尾记录失败会作为方法错误返回。
+// 边界：不改变业务闭包的文件和数据库行为；异常退出也会通过 defer 释放活跃操作登记；收尾记录失败会作为方法错误返回。
 func (service *EnvironmentManagerService) runRecordedEnvironmentOperation(operation string, kind string, itemID string, plan map[string]interface{}, action func() (EnvironmentOperationResult, error)) (EnvironmentOperationResult, error) {
 	operationID, err := service.recordEnvironmentOperationStart(operation, kind, itemID, plan)
 	if err != nil {
 		return EnvironmentOperationResult{}, err
 	}
+	defer activeEnvironmentOperations.releaseOperation(operationID)
 
 	result, actionErr := action()
 	if actionErr != nil {
-		_ = service.finishEnvironmentOperation(operationID, envOperationStatusFailed, actionErr.Error(), operationDetailPayload{
+		finishErr := service.finishEnvironmentOperation(operationID, envOperationStatusFailed, actionErr.Error(), operationDetailPayload{
 			Plan:    plan,
 			Failure: map[string]interface{}{"message": actionErr.Error()},
 		})
+		if finishErr != nil {
+			actionErr = errors.Join(actionErr, fmt.Errorf("环境操作 %d 收尾失败：%w", operationID, finishErr))
+		}
 		return EnvironmentOperationResult{}, actionErr
 	}
 
-	result = service.attachOperationIDToResult(result, operationID)
+	result.OperationID = operationID
 	message := result.Message
 	if strings.TrimSpace(message) == "" {
 		message = "操作已完成"
@@ -292,33 +246,67 @@ func (service *EnvironmentManagerService) runRecordedEnvironmentOperation(operat
 			"message": message,
 		},
 	}); err != nil {
-		return EnvironmentOperationResult{}, err
+		return result, &operationFinishError{operationID: operationID, cause: err}
 	}
 	return result, nil
 }
 
+// runRecordedLocalResourceOperation 职责：本机模组已经生效时把实际结果交还资源页；使用：本机写入入口及模组与蓝图共用的修复入口；边界：只处理本次模组操作的成功收尾失败。
+func (service *EnvironmentManagerService) runRecordedLocalResourceOperation(operation, kind, itemID string, plan map[string]interface{}, action func() (EnvironmentOperationResult, error)) (EnvironmentOperationResult, error) {
+	result, err := service.runRecordedEnvironmentOperation(operation, kind, itemID, plan, action)
+	if kind == "mod" && result.OperationID != 0 && FailedOperationFinishID(err) == result.OperationID {
+		result.Message = service.reportAppliedModFinishFailure(result.OperationID, operation, itemID, result.Message, err)
+		return result, nil
+	}
+	return result, err
+}
+
+// reportAppliedModFinishFailure 职责：保留已生效操作的收尾故障诊断并生成提示；使用：成功提交后的资源页返回值；边界：不重新执行业务或改写待恢复记录。
+func (service *EnvironmentManagerService) reportAppliedModFinishFailure(operationID uint, operation, itemID, message string, err error) string {
+	diagnostics.Default.RecordEvidence(logging.Entry{
+		Action: "模组变更已生效，操作记录收尾失败", Level: logging.Warn, Source: "backend.environment",
+		Reason:    "本机模组操作已有提交结果，操作记录由环境恢复流程复核",
+		Namespace: "environment.resource." + operation, Handler: logging.System, OperationID: fmt.Sprintf("environment-%d", operationID),
+		Data: map[string]interface{}{"kind": "mod", "itemId": itemID, "businessResult": message, "error": diagnostics.ErrorData(err)},
+	})
+	notice := "模组变更已生效，记录收尾待恢复，请重新进入资源页核对"
+	if strings.TrimSpace(message) == "" {
+		return notice
+	}
+	return message + "。" + notice
+}
+
 // finishEnvironmentOperation 完成环境操作记录。
-// 职责：把操作状态、消息和结构化结果写回 operation 表并发出完成或失败事件。
+// 职责：把操作状态、消息和结构化结果写回 operation 表，发出完成或失败事件，并在落库后释放进程内活跃操作守卫。
 // 使用：写入类方法 defer 或显式分支调用。
-// 边界：operationID 为 0 时直接跳过，避免测试或旧流程崩溃。
+// 边界：operationID 为 0 时直接跳过；对非本进程登记的旧操作 ID（如启动恢复收尾历史记录）释放守卫为安全空操作。
 func (service *EnvironmentManagerService) finishEnvironmentOperation(operationID uint, status string, message string, detail operationDetailPayload) error {
-	if operationID == 0 || core.GLOBAL.DB == nil {
+	defer activeEnvironmentOperations.releaseOperation(operationID)
+	if operationID == 0 {
 		return nil
 	}
-	detailJSON, err := marshalOperationDetail(detail)
+	db := core.GLOBAL.DB
+	if db == nil {
+		return errors.New("环境管理数据库未初始化")
+	}
+	detailJSON, err := detail.marshal()
 	if err != nil {
 		return err
 	}
-	if err := core.GLOBAL.DB.Model(&environmentModel.EnvOperation{}).Where("id = ?", operationID).Updates(map[string]interface{}{
+	updated := db.Model(&environmentModel.EnvOperation{}).Where("id = ?", operationID).Updates(map[string]interface{}{
 		"status":      status,
 		"message":     message,
 		"detail_json": detailJSON,
-	}).Error; err != nil {
-		return err
+	})
+	if updated.Error != nil {
+		return updated.Error
+	}
+	if updated.RowsAffected != 1 {
+		return fmt.Errorf("环境操作 %d 的记录已不存在", operationID)
 	}
 
 	record := environmentModel.EnvOperation{}
-	if err := core.GLOBAL.DB.First(&record, "id = ?", operationID).Error; err == nil {
+	if err := db.First(&record, "id = ?", operationID).Error; err == nil {
 		level, handler := logging.Info, logging.Unknown
 		if status == envOperationStatusFailed {
 			level = logging.Error
@@ -334,15 +322,6 @@ func (service *EnvironmentManagerService) finishEnvironmentOperation(operationID
 		service.emitEnvironmentOperationEvent(eventName, record.ID, record.Operation, record.Kind, record.ItemID, status, message)
 	}
 	return nil
-}
-
-// attachOperationIDToResult 把操作 ID 写入统一结果 DTO。
-// 职责：避免各业务方法重复设置 OperationID。
-// 使用：withEnvironmentOperation 包装返回值时调用。
-// 边界：result 按值传递，不修改其它状态。
-func (service *EnvironmentManagerService) attachOperationIDToResult(result EnvironmentOperationResult, operationID uint) EnvironmentOperationResult {
-	result.OperationID = operationID
-	return result
 }
 
 // emitEnvironmentOperationEvent 发送环境操作 Wails 事件。
@@ -363,276 +342,14 @@ func (service *EnvironmentManagerService) emitEnvironmentOperationEvent(eventNam
 	})
 }
 
-// refreshManagedStateWithoutOperation 执行不包含 operation 生命周期的状态复核。
-// 职责：复用给 RefreshManagedState 和测试，专注同步记录复核与状态写入。
-// 使用：RefreshManagedState 创建 operation 后调用。
-// 边界：不发事件、不写 operation；发现问题只更新 EnvItem 状态。
-func (service *EnvironmentManagerService) refreshManagedStateWithoutOperation(kind string) (EnvironmentManagedStateSummary, error) {
-	if core.GLOBAL.DB == nil {
-		return EnvironmentManagedStateSummary{}, fmt.Errorf("database is not initialized")
-	}
-
-	records := []environmentModel.EnvSyncedFile{}
-	query := core.GLOBAL.DB.Model(&environmentModel.EnvSyncedFile{})
-	if kind != "all" {
-		query = query.Where("kind = ?", kind)
-	}
-	if err := query.Find(&records).Error; err != nil {
-		return EnvironmentManagedStateSummary{}, err
-	}
-
-	summary := EnvironmentManagedStateSummary{Kind: kind, CheckedRecords: len(records), Issues: []EnvironmentManagedStateIssue{}}
-	checkedItems := map[string]struct{}{}
-	itemStateByID := map[string]string{}
-	resolver := environmentHelper.Resolver{}
-	currentRoots := map[string]string{
-		"mod":       resolver.ResolveModRoot().Path,
-		"blueprint": resolver.ResolveBlueprintRoot().Path,
-	}
-
-	for _, record := range records {
-		checkedItems[record.ItemID] = struct{}{}
-		issue, hasIssue := service.inspectSyncedRecord(record, currentRoots[record.Kind])
-		if !hasIssue {
-			continue
-		}
-		summary.Issues = append(summary.Issues, issue)
-		if previousState := itemStateByID[record.ItemID]; previousState == environmentHelper.EnvironmentStateConflict {
-			continue
-		}
-		itemStateByID[record.ItemID] = issue.State
-	}
-
-	summary.CheckedItems = len(checkedItems)
-	if len(itemStateByID) == 0 {
-		return summary, nil
-	}
-
-	now := time.Now()
-	if err := core.GLOBAL.DB.Transaction(func(tx *gorm.DB) error {
-		for itemID, state := range itemStateByID {
-			if err := tx.Model(&environmentModel.EnvItem{}).Where("id = ?", itemID).Updates(map[string]interface{}{
-				"state":      state,
-				"updated_at": now,
-			}).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return EnvironmentManagedStateSummary{}, err
-	}
-
-	summary.ChangedItems = len(itemStateByID)
-	for _, state := range itemStateByID {
-		if state == environmentHelper.EnvironmentStateConflict {
-			summary.ConflictItems++
-		}
-		if state == environmentHelper.EnvironmentStateMissing {
-			summary.MissingItems++
-		}
-	}
-	return summary, nil
-}
-
-// listRecoverableEnvironmentOperations 查询需要启动恢复的环境操作。
-// 职责：筛选 pending、running、committed、rollback 状态的 operation。
-// 使用：RecoverInterruptedOperations 调用。
-// 边界：只读取环境管理 operation 表，不处理系统日志。
-func (service *EnvironmentManagerService) listRecoverableEnvironmentOperations() ([]environmentModel.EnvOperation, error) {
-	records := []environmentModel.EnvOperation{}
-	statuses := []string{
-		envOperationStatusPending,
-		envOperationStatusRunning,
-		envOperationStatusCommitted,
-		envOperationStatusRollback,
-	}
-	if err := core.GLOBAL.DB.Where("status IN ?", statuses).Order("id").Find(&records).Error; err != nil {
-		return nil, err
-	}
-	return records, nil
-}
-
-// buildTemporaryCleanupTarget 构造环境恢复临时文件清理范围。
-// 职责：统一解析 AppData、Mod、蓝图和存档根目录，供 helper 在明确根目录内清理。
-// 使用：RecoverInterruptedOperations 调用。
-// 边界：解析失败的路径留空，helper 会跳过；不创建目录。
-func (service *EnvironmentManagerService) buildTemporaryCleanupTarget() environmentHelper.TemporaryCleanupTarget {
-	resolver := environmentHelper.Resolver{}
-	appDataRoot, _ := resolver.AppDataRoot()
-	modRoot := resolver.ResolveModRoot()
-	blueprintRoot := resolver.ResolveBlueprintRoot()
-	saveRoot := resolver.ResolveSaveRoot()
-	return environmentHelper.TemporaryCleanupTarget{
-		AppDataRoot:   appDataRoot,
-		ModRoot:       modRoot.Path,
-		BlueprintRoot: blueprintRoot.Path,
-		SaveRoot:      saveRoot.Path,
-	}
-}
-
-// inspectSyncedRecord 复核单条同步记录。
-// 职责：检查当前目标根、登记目标根、目标路径和 hash 是否仍一致。
-// 使用：refreshManagedStateWithoutOperation 遍历同步文件时调用。
-// 边界：只返回问题描述，不更新数据库，不删除任何文件。
-func (service *EnvironmentManagerService) inspectSyncedRecord(record environmentModel.EnvSyncedFile, currentRoot string) (EnvironmentManagedStateIssue, bool) {
-	issue := EnvironmentManagedStateIssue{
-		ItemID:       record.ItemID,
-		Kind:         record.Kind,
-		RelativePath: record.RelativePath,
-		TargetPath:   record.TargetPath,
-		ExpectedRoot: currentRoot,
-		RecordedRoot: record.TargetRootPath,
-	}
-	if currentRoot == "" {
-		issue.State = environmentHelper.EnvironmentStateConflict
-		issue.Reason = "missing_current_root"
-		issue.Message = "当前目标根目录不可用，已标记冲突"
-		return issue, true
-	}
-	if !sameCleanPath(record.TargetRootPath, currentRoot) {
-		issue.State = environmentHelper.EnvironmentStateConflict
-		issue.Reason = "root_changed"
-		issue.Message = "目标根目录已变化，旧同步记录需要人工确认"
-		return issue, true
-	}
-	if !service.syncedRecordTargetMatchesCurrentRoot(record, currentRoot) {
-		issue.State = environmentHelper.EnvironmentStateConflict
-		issue.Reason = "target_path_mismatch"
-		issue.Message = "同步目标路径与当前根目录不一致，已标记冲突"
-		return issue, true
-	}
-	if _, err := os.Stat(record.TargetPath); err != nil {
-		if os.IsNotExist(err) {
-			issue.State = environmentHelper.EnvironmentStateMissing
-			issue.Reason = "missing_target"
-			issue.Message = "目标文件缺失，已标记不可用"
-			return issue, true
-		}
-		issue.State = environmentHelper.EnvironmentStateConflict
-		issue.Reason = "target_stat_failed"
-		issue.Message = fmt.Sprintf("无法读取目标文件状态: %v", err)
-		return issue, true
-	}
-	if strings.TrimSpace(record.SHA256) == "" {
-		issue.State = environmentHelper.EnvironmentStateConflict
-		issue.Reason = "missing_hash"
-		issue.Message = "同步记录缺少 hash，已标记冲突"
-		return issue, true
-	}
-	currentSHA256, _, err := environmentHelper.HashFile(record.TargetPath)
-	if err != nil {
-		issue.State = environmentHelper.EnvironmentStateConflict
-		issue.Reason = "hash_failed"
-		issue.Message = fmt.Sprintf("计算目标文件 hash 失败: %v", err)
-		return issue, true
-	}
-	if currentSHA256 != record.SHA256 {
-		issue.State = environmentHelper.EnvironmentStateConflict
-		issue.Reason = "hash_mismatch"
-		issue.Message = "目标文件已被外部修改，已标记冲突"
-		return issue, true
-	}
-	return EnvironmentManagedStateIssue{}, false
-}
-
-// syncedRecordTargetMatchesCurrentRoot 判断同步记录的目标路径是否仍位于当前目标根。
-// 职责：兼容 Mod 目录型资源和蓝图单文件资源的相对路径规则差异。
-// 使用：inspectSyncedRecord 在 hash 复核前确认记录路径仍属于当前根目录。
-// 边界：Mod 旧记录可能只保存相对 Mod 目录的 RelativePath，因此以 TargetPath 根目录边界为准；蓝图继续按 RelativePath 严格复核。
-func (service *EnvironmentManagerService) syncedRecordTargetMatchesCurrentRoot(record environmentModel.EnvSyncedFile, currentRoot string) bool {
-	if !fileops.IsSubPath(currentRoot, record.TargetPath) {
-		return false
-	}
-	if record.Kind == "mod" {
-		return true
-	}
-	expectedTarget := filepath.Join(currentRoot, filepath.FromSlash(record.RelativePath))
-	return sameCleanPath(record.TargetPath, expectedTarget)
-}
-
-// markEnvItemState 更新单个资源状态。
-// 职责：在安全禁用或状态复核发现异常时写入 EnvItem.State。
-// 使用：disableSyncedItem 与 refreshManagedStateWithoutOperation 调用。
-// 边界：数据库不可用时返回错误；不清理同步记录。
-func (service *EnvironmentManagerService) markEnvItemState(itemID string, kind string, state string) error {
-	if core.GLOBAL.DB == nil {
-		return fmt.Errorf("database is not initialized")
-	}
-	return core.GLOBAL.DB.Model(&environmentModel.EnvItem{}).Where("id = ? AND kind = ?", itemID, kind).Updates(map[string]interface{}{
-		"state":      state,
-		"updated_at": time.Now(),
-	}).Error
-}
-
-// currentTargetRootForKind 返回指定资源类型当前解析目标根。
-// 职责：为禁用和复核提供同一套当前根目录判断。
-// 使用：disableSyncedItem 和 inspectSyncedRecord 相关流程调用。
-// 边界：只支持 mod、blueprint；其它类型返回空字符串。
-func (service *EnvironmentManagerService) currentTargetRootForKind(kind string) string {
-	resolver := environmentHelper.Resolver{}
-	switch kind {
-	case "mod":
-		return resolver.ResolveModRoot().Path
-	case "blueprint":
-		return resolver.ResolveBlueprintRoot().Path
-	default:
-		return ""
-	}
-}
-
-// operationRecordToDTO 将持久化 operation 转为前端 DTO。
-// 职责：隔离 GORM 模型和 Wails DTO，保留 detail_json 原始结构。
-// 使用：GetOperation 调用。
-// 边界：空 detail 返回 null，避免前端解析空字符串。
-func operationRecordToDTO(record environmentModel.EnvOperation) EnvironmentOperation {
-	detail := json.RawMessage("null")
-	if len(record.DetailJSON) > 0 {
-		detail = json.RawMessage(record.DetailJSON)
-	}
-	return EnvironmentOperation{
-		ID:        record.ID,
-		Operation: record.Operation,
-		Kind:      record.Kind,
-		ItemID:    record.ItemID,
-		Status:    record.Status,
-		Message:   record.Message,
-		Detail:    detail,
-		CreatedAt: record.CreatedAt,
-	}
-}
-
-// marshalOperationDetail 序列化操作详情。
+// marshal 序列化操作详情。
 // 职责：把结构化计划、结果和失败摘要转为 datatypes.JSON。
 // 使用：创建和完成 operation 时调用。
 // 边界：序列化失败返回错误；空结构会写入合法 JSON 对象。
-func marshalOperationDetail(detail operationDetailPayload) (datatypes.JSON, error) {
+func (detail operationDetailPayload) marshal() (datatypes.JSON, error) {
 	content, err := json.Marshal(detail)
 	if err != nil {
 		return nil, fmt.Errorf("序列化操作详情失败: %w", err)
 	}
 	return datatypes.JSON(content), nil
-}
-
-// normalizeManagedStateKind 归一化托管状态复核范围。
-// 职责：只允许 all、mod、blueprint 三种复核范围。
-// 使用：RefreshManagedState 调用。
-// 边界：未知值回退 all，避免误过滤。
-func normalizeManagedStateKind(kind string) string {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "mod", "blueprint", "all":
-		return strings.ToLower(strings.TrimSpace(kind))
-	default:
-		return "all"
-	}
-}
-
-// sameCleanPath 判断两个路径清理后是否相同。
-// 职责：兼容 Windows 大小写路径比较，避免根目录变化误判。
-// 使用：复核同步记录和禁用目标根时调用。
-// 边界：空路径只有同时为空才相等。
-func sameCleanPath(left string, right string) bool {
-	left = filepath.Clean(left)
-	right = filepath.Clean(right)
-	return strings.EqualFold(left, right)
 }

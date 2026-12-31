@@ -10,13 +10,14 @@ import (
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // flyLeftoverMove 职责：保存一份已经过规范守恒分配的回收迁移；使用：事务式装配；边界：部分份额必须新建独立过滤支路，不能搬走仍服务其它边的箱体。
 type flyLeftoverMove struct {
 	endpoint *flyTransportEndpoint
 	edge     quant.FlowEdge
-	rate     float64
+	rate     materialRate
 }
 
 // flyEndpointsForEdge 职责：隔离已指定规范边的真实回收端点；使用：普通配送边分配；边界：空标识兼容普通端点，不能把回收箱分给内部消费。
@@ -179,13 +180,13 @@ func (b *builder) planFlyLeftovers(ctx context.Context) ([]flyLeftoverMove, erro
 			owners[node.ID] = node.ProductionIndex
 		}
 	}
-	outputs, remaining := map[int]map[int][]*flyTransportEndpoint{}, map[*flyTransportEndpoint]float64{}
+	outputs, remaining := map[int]map[int][]*flyTransportEndpoint{}, map[*flyTransportEndpoint]materialRate{}
 	for _, endpoint := range b.flyEndpoints {
 		if endpoint == nil {
 			return nil, &blueprint.Error{Code: "GEN_E_FLOW", Message: "配送回收规划遇到空端点、已分配端点或无效速率"}
 		}
-		if endpoint.flowEdgeID != "" || !finitePositive(endpoint.rate) {
-			return nil, &blueprint.Error{Code: "GEN_E_FLOW", Message: fmt.Sprintf("配送回收规划遇到已分配端点或无效速率：产线%d、物品%d、输入%t、速率%.9g/min", endpoint.owner, endpoint.item, endpoint.input, endpoint.rate)}
+		if endpoint.flowEdgeID != "" || !exact.IsPositive(endpoint.rate) {
+			return nil, &blueprint.Error{Code: "GEN_E_FLOW", Message: fmt.Sprintf("配送回收规划遇到已分配端点或无效速率：产线%d、物品%d、输入%t、速率%.9g/min", endpoint.owner, endpoint.item, endpoint.input, exact.Float64(endpoint.rate))}
 		}
 		if endpoint.input {
 			continue
@@ -205,9 +206,9 @@ func (b *builder) planFlyLeftovers(ctx context.Context) ([]flyLeftoverMove, erro
 		if !ok {
 			continue
 		}
-		uses, err := allocateFlyEndpoints(outputs[owner][edge.ItemID], remaining, edge.RatePerMinute)
+		uses, err := allocateFlyEndpoints(outputs[owner][edge.ItemID], remaining, edgeAmount(edge))
 		if err != nil {
-			return nil, transportAllocationError(edge, edge.RatePerMinute, "配送回收无法分配实际生产输出")
+			return nil, transportAllocationError(edge, edgeAmount(edge), "配送回收无法分配实际生产输出")
 		}
 		if edge.FlowKind == "leftover" {
 			for _, use := range uses {
@@ -227,7 +228,7 @@ func (b *builder) flyLeftoverBoundaryCheck(mode int, routes []*transportRoute) (
 	for _, endpoint := range b.flyEndpoints {
 		byDelivery[endpoint.delivery] = endpoint
 	}
-	count, matchedCount, rate := 0, 0, 0.
+	count, matchedCount, rate := 0, 0, exact.Zero()
 	for _, route := range routes {
 		if route.edge.FlowKind != "leftover" {
 			continue
@@ -268,11 +269,11 @@ func (b *builder) flyLeftoverBoundaryCheck(mode int, routes []*transportRoute) (
 		if anchorMatched {
 			matchedCount++
 		}
-		rate += route.rate
+		rate = exact.Add(rate, route.rate)
 	}
 	if count == 0 {
 		return nil, "", nil
 	}
-	message := fmt.Sprintf("%d 条剩余副产物 lane（合计 %.3f/min，其中 %d 条靠近同物品真实原料箱，%d 条仅归集到本组原料区）已沿独立实体带导至开放回收箱；回收箱不连接原料供给箱，闭合配送块保持完整，规范剩余边及外供账不变。请单独接入回收/储存或其它消费设施；配送机队和箱体库存的运行时吞吐仍未验证", count, rate, matchedCount, count-matchedCount)
+	message := fmt.Sprintf("%d 条剩余副产物 lane（合计 %.3f/min，其中 %d 条靠近同物品真实原料箱，%d 条仅归集到本组原料区）已沿独立实体带导至开放回收箱；回收箱不连接原料供给箱，闭合配送块保持完整，规范剩余边及外供账不变。请单独接入回收/储存或其它消费设施；配送机队和箱体库存的运行时吞吐仍未验证", count, exact.Float64(rate), matchedCount, count-matchedCount)
 	return &LogisticsCheck{RuleID: "leftover-input-boundary", Status: "passed", Message: message}, message, nil
 }

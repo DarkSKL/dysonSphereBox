@@ -11,6 +11,10 @@ import (
 // 使用：由prepareStationTransportEntries在全场布局固定后、共同路由前明确调用；依次准备交付端、生产源及配方入口的真实带链。
 // 边界：不改变输入分配、制造实体、配方、产量、容量及高度规则；共享或已连接源保持原样，未找到合法portal时不提交升层链，后续仍须完整终检。
 func (b *builder) raiseStationProductionEntries(ctx context.Context) error {
+	// 连续轨端口已留真实接驳地面，沿用通用路由逐段校验。
+	if _, active := ribbonPlan(ctx); active {
+		return nil
+	}
 	machines, _ := ctx.Value(generationWorkloadKey{}).(int)
 	if b.policy == nil || b.policy.density != densityStandard || b.policy.station == nil || b.directBoundaryUnits == nil || b.polarFrame == nil || machines < b.policy.search.LargeLayoutThreshold {
 		return nil
@@ -31,6 +35,10 @@ func (b *builder) raiseStationProductionEntries(ctx context.Context) error {
 	if err := b.raiseStationDeliveryEntries(ctx, env, routes); err != nil {
 		return err
 	}
+	terminalDepth := map[int]int(nil)
+	if terminalSeamsEnabled(ctx) {
+		terminalDepth = terminalSeamsDepth(b.flowGraph)
+	}
 	uses := map[*placed]int{}
 	for _, r := range routes {
 		if r.start != nil {
@@ -43,6 +51,12 @@ func (b *builder) raiseStationProductionEntries(ctx context.Context) error {
 	for _, r := range routes {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); street != nil && street.local[r] {
+			continue
+		}
+		if b.terminalShortFeed(ctx, r, terminalDepth) {
+			continue
 		}
 		producer := r.from != nil && r.to != nil && r.from.line != nil
 		supply := r.from == nil && r.to != nil && r.boundary != nil && surfaceIsStation(r.boundary.record.ItemID)

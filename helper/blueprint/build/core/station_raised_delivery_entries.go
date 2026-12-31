@@ -21,6 +21,10 @@ func (b *builder) raiseStationDeliveryEntries(ctx context.Context, env *transpor
 			links[link.head] = link
 		}
 	}
+	terminalDepth := map[int]int(nil)
+	if terminalSeamsEnabled(ctx) {
+		terminalDepth = terminalSeamsDepth(b.flowGraph)
+	}
 	owner := b.owner
 	defer func() { b.owner = owner }()
 	b.owner = -1
@@ -29,6 +33,9 @@ func (b *builder) raiseStationDeliveryEntries(ctx context.Context, env *transpor
 			return err
 		}
 		if r == nil || r.from == nil || r.to != nil || r.start == nil || r.end == nil || r.boundary == nil || !surfaceIsStation(r.boundary.record.ItemID) {
+			continue
+		}
+		if b.terminalShortFeed(ctx, r, terminalDepth) {
 			continue
 		}
 		old := r.end

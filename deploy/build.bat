@@ -62,6 +62,10 @@ if errorlevel 1 (
 
 echo.
 echo Version: %VERSION%   Model mode: %MODEL_COMPRESSION_MODE%
+echo [0/3] Generating box tool registry ...
+go generate ./agent/tools
+if errorlevel 1 goto generate_failed
+
 echo [1/3] Building Windows amd64 and compressed frontend ...
 rem 使用独立输出文件，保留正在运行的默认 EXE、数据库和资源库。
 call wails build -m -nosyncgomod -platform windows/amd64 -o DysonSphereBox-release-amd64.exe -ldflags "-X DysonSphereBox/core.Version=%VERSION%"
@@ -82,12 +86,17 @@ popd
 echo.
 echo Model mode: %MODEL_COMPRESSION_MODE%
 echo Release files: %OUTPUT_DIR%
-echo Upload the two ZIP files and checksums.txt to the matching Gitee Release.
+echo Upload the same two ZIP files and checksums.txt to the matching Gitee and GitHub Releases.
 exit /b 0
 
 :usage
 echo Usage: %~nx0 [vX.Y.Z] [1^|2^|3^|quality^|balanced^|compact]
 exit /b 2
+
+:generate_failed
+echo [ERROR] box tool registry generation failed.
+popd
+exit /b 1
 
 :build_failed
 echo [ERROR] Wails build failed. Existing release files were preserved.

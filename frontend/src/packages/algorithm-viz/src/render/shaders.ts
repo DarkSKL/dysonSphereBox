@@ -103,7 +103,6 @@ export const BUILDING_VERTEX = /* glsl */ `
 attribute float aStage;
 uniform vec4 uStages[10];
 attribute vec4 aState;
-attribute float aFail;
 varying vec3 vWorld;
 varying vec2 vUv;
 varying vec4 vState;
@@ -119,7 +118,7 @@ void main() {
   vWorld = world.xyz;
   vUv = uv;
   vState = aState;
-  vFail = max(aFail, stage.w);
+  vFail = stage.w;
   gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
@@ -303,7 +302,6 @@ attribute vec3 aStartSide;
 attribute vec3 aStartUp;
 attribute vec3 aEndSide;
 attribute vec3 aEndUp;
-attribute float aFail;
 uniform vec3 uTiers[3];
 varying vec3 vWorld;
 varying vec3 vLocal;
@@ -342,7 +340,7 @@ void main() {
   vTier = uTiers[int(clamp(aColor, 0.0, 2.0) + 0.5)];
   vState = aState;
   vFlow = aFlow.x + along * aFlow.y;
-  vFail = max(aFail, stage.w);
+  vFail = stage.w;
   gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
@@ -485,7 +483,8 @@ export const ICON_VERTEX = /* glsl */ `
 attribute float aStage;
 uniform vec4 uStages[10];
 attribute vec4 aRect;
-attribute vec2 aIcon;
+// x 透明度、y 失败红度、z 样式（0 建筑、1 传送带入口、2 传送带出口）
+attribute vec3 aIcon;
 uniform float uWorldPerPixel;
 // x 屏幕最小边长、y 最大边长（CSS 像素）
 uniform vec2 uIconPx;
@@ -493,7 +492,7 @@ uniform vec2 uIconPx;
 uniform vec2 uIconFade;
 varying vec2 vLocal;
 varying vec4 vRect;
-varying vec2 vIcon;
+varying vec3 vIcon;
 varying float vWorldY;
 varying float vFade;
 void main() {
@@ -514,7 +513,7 @@ void main() {
   vec3 world = base + right * (position.x * size) + up * ((position.y + 0.5) * size);
   vLocal = position.xy;
   vRect = aRect;
-  vIcon = vec2(aIcon.x, max(aIcon.y, stage.w));
+  vIcon = vec3(aIcon.x, max(aIcon.y, stage.w), aIcon.z);
   vWorldY = world.y;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }
@@ -524,9 +523,11 @@ export const ICON_FRAGMENT = /* glsl */ `
 ${COMMON}
 uniform sampler2D uIconMap;
 uniform vec3 uRim;
+uniform vec3 uIconInput;
+uniform vec3 uIconOutput;
 varying vec2 vLocal;
 varying vec4 vRect;
-varying vec2 vIcon;
+varying vec3 vIcon;
 varying float vWorldY;
 varying float vFade;
 void main() {
@@ -539,12 +540,16 @@ void main() {
   float d = length(max(abs(p - c) - vec2(0.3), 0.0)) - 0.1;
   float aa = max(fwidth(d), 1e-4);
   float plate = 1.0 - smoothstep(-aa, aa, d);
-  float rim = plate * smoothstep(-0.05 - aa, -0.05 + aa, d);
+  // 传送带出入口图标按角色着色（入口青绿、出口琥珀），建筑图标沿用主题冷蓝，略微加粗边界端口边框以提升远景可读性
+  float isBeltPort = step(0.5, vIcon.z);
+  vec3 accent = vIcon.z > 1.5 ? uIconOutput : (vIcon.z > 0.5 ? uIconInput : uRim);
+  float rimWidth = mix(0.05, 0.062, isBeltPort);
+  float rim = plate * smoothstep(-rimWidth - aa, -rimWidth + aa, d);
   float tailWidth = 0.13 * clamp((p.y + 0.5) / 0.22, 0.0, 1.0);
   float tail = smoothstep(-aa, aa, tailWidth - abs(p.x)) * step(p.y, -0.28) * step(-0.5, p.y);
-  vec3 plateCol = mix(uShadow, uHaze, 0.18);
-  vec3 col = mix(plateCol, uRim, rim * 0.9);
-  col = mix(col, uRim, tail * (1.0 - plate));
+  vec3 plateCol = mix(mix(uShadow, uHaze, 0.18), accent, isBeltPort * 0.10);
+  vec3 col = mix(plateCol, accent, rim * 0.92);
+  col = mix(col, accent, tail * (1.0 - plate));
   float a = max(plate * 0.88, tail * 0.95);
   // 图标占底板中央 0.6×0.6；贴图已按 flipY 上传，uv 由 iconRect 换算
   vec2 uv = clamp((p - c) / 0.6 + 0.5, 0.0, 1.0);
@@ -602,28 +607,24 @@ export const SKY_VERTEX = /* glsl */ `
 varying vec2 vUv;
 void main() {
   vUv = position.xy * 0.5 + 0.5;
-  gl_Position = vec4(position.xy, 0.9999, 1.0);
+  gl_Position = vec4(position.xy, 1.0, 1.0);
 }
 `;
 
-export const SKY_FRAGMENT = /* glsl */ `
-uniform vec3 uSkyTop;
-uniform vec3 uSkyBottom;
-uniform vec3 uNebulaA;
-uniform vec3 uNebulaB;
-uniform vec3 uStar;
-uniform vec3 uPlanet;
-uniform vec3 uAtmosphere;
-uniform float uAspect;
-uniform float uTime;
-uniform vec4 uParams;
-varying vec2 vUv;
-
+const SKY_HASH = /* glsl */ `
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
   return fract(p.x * p.y);
 }
+`;
+
+/** 两组低频星云噪声与主题无关，按视口高度归一化后预烘焙到纹理的红、绿通道。 */
+export const NEBULA_FRAGMENT = /* glsl */ `
+${SKY_HASH}
+uniform float uSpan;
+uniform float uOrigin;
+varying vec2 vUv;
 float noise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
@@ -640,6 +641,31 @@ float fbm(vec2 p) {
   }
   return v;
 }
+void main() {
+  vec2 p = vec2(vUv.x * uSpan, vUv.y);
+  float n1 = fbm((p + vec2(uOrigin, 0.0)) * 2.1);
+  float n2 = fbm(p * 3.4 + vec2(7.3, 2.1));
+  gl_FragColor = vec4(smoothstep(0.42, 0.85, n1), smoothstep(0.5, 0.9, n2), 0.0, 1.0);
+}
+`;
+
+export const SKY_FRAGMENT = /* glsl */ `
+${SKY_HASH}
+uniform vec3 uSkyTop;
+uniform vec3 uSkyBottom;
+uniform vec3 uNebulaA;
+uniform vec3 uNebulaB;
+uniform vec3 uStar;
+uniform vec3 uPlanet;
+uniform vec3 uAtmosphere;
+uniform float uAspect;
+uniform float uTime;
+uniform vec4 uParams;
+uniform sampler2D uNebula;
+uniform float uSpan;
+uniform float uDrift;
+varying vec2 vUv;
+
 float stars(vec2 p, float threshold) {
   vec2 cell = floor(p);
   float h = hash21(cell);
@@ -653,11 +679,11 @@ float stars(vec2 p, float threshold) {
 void main() {
   vec2 p = vec2(vUv.x * uAspect, vUv.y);
   vec3 col = mix(uSkyBottom, uSkyTop, smoothstep(0.0, 1.0, vUv.y));
-  float n1 = fbm(p * 2.1 + vec2(uTime * 0.004, 0.0));
-  float n2 = fbm(p * 3.4 + vec2(7.3, 2.1));
+  float n1 = texture2D(uNebula, vec2((p.x + uDrift) / uSpan, p.y)).r;
+  float n2 = texture2D(uNebula, vec2(p.x / uSpan, p.y)).g;
   float lane = 1.0 - smoothstep(0.0, 0.55, abs(vUv.y - 0.25 - vUv.x * 0.45));
-  col += uNebulaA * smoothstep(0.42, 0.85, n1) * (0.35 + 0.45 * lane);
-  col += uNebulaB * smoothstep(0.5, 0.9, n2) * (0.25 + 0.4 * lane);
+  col += uNebulaA * n1 * (0.35 + 0.45 * lane);
+  col += uNebulaB * n2 * (0.25 + 0.4 * lane);
   float field = stars(p * 95.0, 0.984) + stars(p * 48.0 + 3.1, 0.99) * 1.6;
   col += vec3(0.85, 0.92, 1.0) * field * uParams.y;
 

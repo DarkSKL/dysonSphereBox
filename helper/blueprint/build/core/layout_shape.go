@@ -34,7 +34,7 @@ func (b *builder) layoutHeightCandidates(ctx context.Context, req Request, datas
 	}
 	// 同一产线的多行在试装中上下相邻；按产线而不是整个长列求面积，
 	// 避免最长机器行把所有较短产线的空白都计成必要占地。
-	blocks := make([][]*placed, len(req.Plan.Productions))
+	blocks := make([][]*placed, len(req.productions))
 	for _, p := range probe.all {
 		if p.owner >= 0 && p.owner < len(blocks) {
 			blocks[p.owner] = append(blocks[p.owner], p)
@@ -129,6 +129,9 @@ func updatePhysicalLayoutShapeMetrics(ctx context.Context, encoding *surfaceEnco
 	}
 	first, err := encoding.surfaceWorldPositions(records)
 	if err != nil {
+		return err
+	}
+	if err := checkRecordOutline(encoding, records, first); err != nil {
 		return err
 	}
 	second, err := encoding.surfaceSecondPositions(records)

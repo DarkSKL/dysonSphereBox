@@ -16,7 +16,28 @@ import (
 // LogService 职责：提供统一诊断日志 API；使用：前端日志模块；边界：服务只编排 helper 和运行时对话框。
 type LogService struct{}
 
-// ListLogs 职责：筛选分页日志；使用：日志页与时间线；边界：数据库不可用时明确返回文件降级告警。
+// ListLogs 职责：筛选分页日志；使用：日志页、时间线与 MCP 工具；边界：数据库不可用时明确返回文件降级告警。
+// @MCP:tool
+// @MCP:name query_system_logs
+// @MCP:group system
+// @MCP:description 查询系统诊断日志，支持关键词、模块、级别、触发者、来源、会话、操作关联号与时间范围筛选并分页返回；只读，不删除日志或导出诊断包
+// @MCP:displayName 查询系统日志
+// @MCP:prompt 适用场景：当用户需要「查询系统日志」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolQuerySystemLogs
+// @MCP:param keyword {"default":"","maxLength":200,"type":"string"}
+// @MCP:param namespaces {"default":[],"items":{"maxLength":180,"type":"string"},"maxItems":64,"type":"array"}
+// @MCP:param levels {"default":[],"items":{"enum":["Debug","Info","Warn","Error","Fatal"],"type":"string"},"maxItems":5,"type":"array"}
+// @MCP:param handlers {"default":[],"items":{"enum":["User","System","Unknown"],"type":"string"},"maxItems":3,"type":"array"}
+// @MCP:param source {"default":"","maxLength":200,"type":"string"}
+// @MCP:param sessionId {"default":"","maxLength":120,"type":"string"}
+// @MCP:param operationId {"default":"","maxLength":120,"type":"string"}
+// @MCP:param from {"default":"","maxLength":40,"type":"string"}
+// @MCP:param to {"default":"","maxLength":40,"type":"string"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer"}
+// @MCP:param pageSize {"default":20,"maximum":50,"minimum":1,"type":"integer"}
 func (service *LogService) ListLogs(query systemHelper.LogQuery) (systemHelper.LogListResult, error) {
 	return logStore.List(core.GLOBAL.DB, query)
 }
@@ -44,7 +65,17 @@ func (service *LogService) CreateLog(entry logging.Entry) error {
 	return diagnostics.Default.Write(entry)
 }
 
-// GetLogHealth 职责：查询采集健康和实际路径；使用：日志页及诊断导出；边界：索引未初始化明确显示。
+// GetLogHealth 职责：查询采集健康和实际路径；使用：日志页、诊断导出与 MCP 工具；边界：索引未初始化明确显示。
+// @MCP:tool
+// @MCP:name get_system_log_health
+// @MCP:group system
+// @MCP:description 查询系统日志采集与索引健康状态（文件错误、后备目录、内存缓存、丢弃数与待索引数），不返回日志目录路径
+// @MCP:displayName 查询日志健康状态
+// @MCP:prompt 适用场景：当用户需要「查询日志健康状态」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetSystemLogHealth
 func (service *LogService) GetLogHealth() systemHelper.LogHealth {
 	err, pending := logStore.Health()
 	return systemHelper.LogHealth{File: diagnostics.Default.Health(), IndexError: err, Pending: pending}

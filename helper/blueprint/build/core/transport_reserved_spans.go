@@ -51,12 +51,24 @@ func (env *transportEnvironment) reservedSpanClear(first, second vector, source,
 	if len(env.reservedSpans) == 0 || env.densePorts == nil {
 		return true
 	}
+	if slot, shift := env.densePorts.integerEdges.slot(first, second); slot >= 0 && uint64(len(env.reservedSpans)) < uint64(manyReservedOwners) {
+		return env.integerReservedSpanClear(first, second, uint32(slot), integerEdgeDirection(first, second, shift), source, target)
+	}
 	return env.reservedWorldSpanClear(env.densePorts.world(first), env.densePorts.world(second), source, target)
 }
 
 // reservedWorldSpanClear 职责：以当前环境的带中心核验连续预留。使用：接驳试探复用同一次投影，普通寻路由 reservedSpanClear 转入。
 // 边界：仍按原 .23 米半径逐轴构造包围盒，只有严格分离才提前返回；相切时保留完整段距和所有权检查。
 func (env *transportEnvironment) reservedWorldSpanClear(a, b placement.Vector, source, target *placed) bool {
+	return env.visitReservedIntersections(a, b, func(number int) bool {
+		owner := env.reservedSpans[number].owner
+		return owner == source || owner == target
+	})
+}
+
+// visitReservedIntersections 用投影后的实际带段查询预留索引，供整数边缓存和接驳复核共用。
+// 边界：只报告精确相交的预留段，所有权由本次查询判断，回调返回 false 时提前停止。
+func (env *transportEnvironment) visitReservedIntersections(a, b placement.Vector, visit func(int) bool) bool {
 	var bounds transportReservedBounds
 	for axis := range a {
 		bounds.low[axis] = min(a[axis], b[axis]) - .23
@@ -68,9 +80,9 @@ func (env *transportEnvironment) reservedWorldSpanClear(a, b placement.Vector, s
 	span := surfaceBeltSpan{ends: [2]placement.Vector{a, b}}
 	return !env.reservedSpanIndex.any(worldSpatialBounds(bounds.low, bounds.high, 4), func(number int) bool {
 		reserved := &env.reservedSpans[number]
-		if reserved.owner == source || reserved.owner == target || bounds.disjoint(reserved.bounds) {
+		if bounds.disjoint(reserved.bounds) {
 			return false
 		}
-		return surfaceSpanDistanceSquared(span, reserved.span) < .46*.46-1e-6
+		return surfaceSpanDistanceSquared(span, reserved.span) < .46*.46-1e-6 && !visit(number)
 	})
 }

@@ -193,14 +193,11 @@ func (t *inputTools) ApplyTransport(ctx context.Context, s *workflow.StepContext
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.transportSpecs)
+	spec, err := workflow.ReadItem(s, t.keys.transportSpecs, args.Index)
 	if err != nil {
 		return err
 	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("transport candidate index out of range")
-	}
-	value, err := core.ApplyTransportCandidate(ctx, input, specs[args.Index])
+	value, err := core.ApplyTransportCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}

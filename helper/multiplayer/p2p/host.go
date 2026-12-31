@@ -34,7 +34,7 @@ type Host struct {
 	host.Host
 	// Gater 职责：入站白名单；使用：房主按成员事件维护，成员只放行房主；边界：出站一律放行。
 	Gater *Gater
-	// Port 职责：本次监听端口号；使用：日志与持久化；边界：测试监听 0 端口时为 0。
+	// Port 职责：本次监听端口号；使用：日志与持久化；边界：由系统分配端口时为 0。
 	Port int
 	// dials 职责：逐地址拨号错误收集；使用：ConnectReport；边界：只做诊断。
 	dials *dialRecorder

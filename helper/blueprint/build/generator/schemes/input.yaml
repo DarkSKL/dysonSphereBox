@@ -4,6 +4,8 @@ id: input
 parameters:
   # 全厂验收上限（长边 ÷ 短边，有限数且 ≥1）。例如 2.050 在 2.5 内可通过形状检查，超过上限会触发 GEN_E_SHAPE。
   maxAspect: 2.5
+  # 全长由实际制造设备支撑的均匀产线可沿纬圈展开；零值沿用 maxAspect。外伸细尾的硬检查始终执行。
+  uniformStripAspect: 8
   # 全厂软目标（有限数且 ≥1）。候选形状代价 = 占地面积 × max(1, 实际比例 / 此值)。调大后，细长布局受到的评分惩罚减轻。
   preferredAspect: 1.4
   # 密铺粗排、位置微调和塔场装箱的局部软目标（有限数且 ≥1）。调小会让这些步骤更偏好方形。
@@ -22,6 +24,7 @@ subflows:
         tool: input.normalize@1
         with:
           maxAspect: {$param: maxAspect}
+          uniformStripAspect: {$param: uniformStripAspect}
           preferredAspect: {$param: preferredAspect}
           packingPreferredAspect: {$param: packingPreferredAspect}
           packingWireWeight: {$param: packingWireWeight}

@@ -6,10 +6,10 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // byproductPriorityInput 职责：登记单个消费口的优先门和真实出入链；使用：合流装配及终检；边界：同门只接同一物品。
@@ -28,9 +28,10 @@ type byproductPriorityInput struct {
 	feed *transportRoute
 }
 
-// coupledProductionSource 职责：识别受其他产物牵制的联产源；使用：优先入口分配；边界：所有多产物来源同等优先，不按配方名称猜测。
+// coupledProductionSource 职责：识别进入消费优先侧的厂内来源；使用：优先入口分配。
+// 边界：有级联时同物品的厂内净出货已汇成同一股，其余路线保留原有联产判定。
 func coupledProductionSource(route *transportRoute) bool {
-	return route.from != nil && len(route.from.recipe.Results) > 1
+	return route.from != nil && (route.edge.ConsumptionTier > 0 || len(route.from.recipe.Results) > 1)
 }
 
 // needsByproductPriority 职责：识别规范图中同消费者的联产与补充来源；使用：排除无法证明输入优先的旧塔场候选；边界：读取重建图而非请求自带边。
@@ -128,14 +129,14 @@ func (b *builder) prepareByproductPriorityInputs(ctx context.Context, units []de
 		if err != nil {
 			return nil, err
 		}
-		total := 0.
+		total := exact.Zero()
 		for _, route := range group.routes {
 			route.priorityInput = group.fresh[0]
 			if coupledProductionSource(route) {
 				route.priorityInput = group.local[0]
 			}
 			route.end = route.priorityInput
-			total += route.rate
+			total = exact.Add(total, route.rate)
 		}
 		end := group.row.inputEndpoint(group.item, recipeInputRole)
 		start := group.outlet[len(group.outlet)-1]
@@ -155,7 +156,9 @@ func (b *builder) prepareByproductPriorityInputs(ctx context.Context, units []de
 func (b *builder) byproductPriorityRoutes() []*transportRoute {
 	out := make([]*transportRoute, 0, len(b.byproductInputs))
 	for _, group := range b.byproductInputs {
-		out = append(out, group.feed)
+		if !group.feed.placedJoin {
+			out = append(out, group.feed)
+		}
 	}
 	return out
 }
@@ -222,7 +225,7 @@ func (b *builder) validateByproductPriorityInputs() error {
 		if group.feed.path[0] != group.outlet[len(group.outlet)-1] || group.feed.path[len(group.feed.path)-1] != group.row.inputEndpoint(group.item, recipeInputRole) {
 			return fail("合流门未实际接入消费者")
 		}
-		total := 0.
+		total := exact.Zero()
 		for _, route := range group.routes {
 			want := group.fresh[0]
 			if coupledProductionSource(route) {
@@ -231,9 +234,9 @@ func (b *builder) validateByproductPriorityInputs() error {
 			if route.to != group.row || route.end != want || route.priorityInput != want || len(route.path) == 0 || route.path[len(route.path)-1] != want {
 				return fail("联产或补料绕过其指定入口")
 			}
-			total += route.rate
+			total = exact.Add(total, route.rate)
 		}
-		if math.Abs(total-group.feed.rate) > 1e-6 || total > b.logistics.BeltCapacityPerMinute+1e-6 {
+		if !exact.Equal(total, group.feed.rate) || exact.Cmp(total, b.logistics.beltCapacity) > 0 {
 			return fail("合流后的真实总负载不守恒或超带宽")
 		}
 	}

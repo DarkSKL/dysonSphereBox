@@ -1,6 +1,6 @@
 package installed
 
-// 文件职责：定义 V2 安装组件或依赖的持久化模型。
+// 文件职责：定义已安装组件及依赖的持久化模型。
 // 使用：安装器写入组件记录，卸载流程通过 ModInstalledComponent 判断组件共享和展示明细。
 // 边界：只保存组件元数据，不保存主包状态、不保存具体文件清单、不执行业务判断。
 
@@ -10,7 +10,7 @@ import (
 	"gorm.io/datatypes"
 )
 
-// ModInstalledComponent 记录 V2 安装包内的组件或依赖。
+// ModInstalledComponent 记录已安装包中的组件或依赖。
 // 职责：保存统一来源安装组件或依赖的元数据。
 // 使用：安装器写入依赖组件记录，卸载时据此判断同一组件是否被多个包共享。
 // 边界：不保存具体文件清单，文件归属由 ModInstalledFile 记录。
@@ -47,7 +47,7 @@ type ModInstalledComponent struct {
 	UpdatedAt time.Time `json:"updatedAt" gorm:"comment:更新时间;column:updated_at;"`
 }
 
-// TableName 指定 V2 安装组件表名。
+// TableName 指定已安装组件表名。
 // 职责：覆盖 GORM 默认表名。
 // 使用：GORM AutoMigrate 和 CRUD 时自动调用。
 // 边界：只返回静态表名，不执行数据库操作。

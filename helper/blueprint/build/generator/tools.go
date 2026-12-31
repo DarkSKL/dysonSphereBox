@@ -17,6 +17,21 @@ type toolset struct{ keys artifacts }
 // emptyArgs 职责：表达无参数工具；使用：统一反射签名；边界：未知with字段拒绝。
 type emptyArgs struct{}
 
+type lineLayoutArgs struct {
+	Nearby   bool `json:"nearby"`
+	Separate bool `json:"separate"`
+	Supply   bool `json:"supply"`
+}
+
+// ConfigureProductionBelts 在当前候选中选择普通共带或独立行，保留任务原有的设备、产能和表面许可。
+func (t *toolset) ConfigureProductionBelts(_ context.Context, s *workflow.StepContext, args lineLayoutArgs) error {
+	input, err := workflow.Read(s, t.keys.input)
+	if err != nil {
+		return err
+	}
+	return workflow.Stage(s, t.keys.input, input.WithProductionBelts(args.Separate, args.Supply, args.Nearby))
+}
+
 // indexArgs 职责：引用当前只读规格列表的一项；使用：引擎传递稳定候选下标；边界：下标不允许访问其他工作区。
 type indexArgs struct {
 	Index int `json:"index" required:"true" min:"0"`
@@ -57,6 +72,7 @@ var solutionFailures = []string{
 	"GEN_E_SPRAY_ORDER", "GEN_E_POWER_NETWORK", "GEN_E_POWER_COVERAGE", "GEN_E_MONITOR", "GEN_E_MACHINE_INTEGRITY", "GEN_I_DENSITY_DOMINATED", "GEN_I_DENSITY_EQUIVALENT",
 	"GEN_E_SURFACE", "GEN_E_CONNECTIVITY", "GEN_E_ROUTE", "GEN_E_STORAGE_CLEARANCE", "GEN_E_FLOW_MONITOR", "GEN_E_DENSITY_FACILITIES",
 	"GEN_E_DENSITY_MERGE", "GEN_E_DENSITY_PORT", "GEN_E_DENSITY_STREET_CARGO", "GEN_E_DENSITY_STREET_PARITY", "GEN_E_DENSITY_STREET_PHASE", "GEN_E_DENSITY_STREET_SCOPE",
+	"GEN_E_REGION_COORDINATES", "GEN_E_REGION_FACTS", "GEN_E_REGION_RANGE", "GEN_E_REGION_REFERENCE",
 }
 
 // PlanTransport 职责：产生有限档位规格；使用：外层升档候选前；边界：不执行规格。
@@ -91,17 +107,14 @@ func (t *toolset) ApplySurface(ctx context.Context, s *workflow.StepContext, arg
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.surfaceSpecs)
+	spec, err := workflow.ReadItem(s, t.keys.surfaceSpecs, args.Index)
 	if err != nil {
 		return err
 	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("surface candidate index out of range")
-	}
-	if err = recordSpecification(s, "surface", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "surface", spec); err != nil {
 		return err
 	}
-	prepared, err := core.PrepareSurfaceCandidate(ctx, input, specs[args.Index])
+	prepared, err := core.PrepareSurfaceCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
@@ -118,7 +131,39 @@ func (t *toolset) PlanConnected(ctx context.Context, s *workflow.StepContext, ar
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
+	if fallback, err := workflow.Read(s, t.keys.packingFallback); err != nil {
+		return err
+	} else if fallback {
+		specs, err = packingFallbackSpecs(core.ConnectedProductionPackingVariants(input, nil, specs))
+		if err != nil {
+			return domainFailure(ctx, s, err)
+		}
+	}
 	return workflow.Stage(s, t.keys.connected, specs)
+}
+
+// ConcentrateInputs 从本轮已选的就近入口规格派生集中入口。分行、列高、排序及窗口相同，布线与验收仍由下游逐候选执行。
+func (t *toolset) ConcentrateInputs(ctx context.Context, s *workflow.StepContext, _ emptyArgs) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	specs, err := workflow.Read(s, t.keys.connected)
+	if err != nil {
+		return err
+	}
+	concentrated := specs[:0]
+	for _, spec := range specs {
+		if spec.MachineDirect != nil || spec.MallCells.MachinesPerCell > 0 {
+			// 局部原料头及方向已由单机规格给出，集中入口不会生成新的物理候选。
+			continue
+		}
+		if spec.InputGroup() != core.ConnectedNearbyInputs {
+			return fmt.Errorf("集中入口派生需要同一窗口的就近入口规格")
+		}
+		spec.LegacyInputs = true
+		concentrated = append(concentrated, spec)
+	}
+	return workflow.Stage(s, t.keys.connected, concentrated)
 }
 
 // AssembleConnected 职责：执行一个直连规格；使用：引擎布局候选内部；边界：不验证编码、不择优。
@@ -127,25 +172,28 @@ func (t *toolset) AssembleConnected(ctx context.Context, s *workflow.StepContext
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.connected)
+	spec, err := workflow.ReadItem(s, t.keys.connected, args.Index)
 	if err != nil {
 		return err
-	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("connected candidate index out of range")
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = recordSpecification(s, "connected", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "connected", spec); err != nil {
 		return err
 	}
-	geometry, err := core.AssembleConnectedCandidate(ctx, input, specs[args.Index])
+	ctx = core.WithSmallConnectedComparisonScope(ctx, connectedPhysicalComparisonGroup(s.Node()))
+	geometry, err := core.AssembleConnectedCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "connected", Connected: specs[args.Index]}); err != nil {
+	if width, height, count, ok := geometry.ConnectedAssemblyDimensions(); ok {
+		if err := s.Diagnostic(fmt.Sprintf("assembly-dimensions:%d,%d,%d", width, height, count)); err != nil {
+			return err
+		}
+	}
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "connected", Connected: spec}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)
@@ -161,6 +209,14 @@ func (t *toolset) PlanStation(ctx context.Context, s *workflow.StepContext, args
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
+	if fallback, err := workflow.Read(s, t.keys.packingFallback); err != nil {
+		return err
+	} else if fallback {
+		specs, err = packingFallbackSpecs(core.StationProductionPackingVariants(input, nil, specs))
+		if err != nil {
+			return domainFailure(ctx, s, err)
+		}
+	}
 	return workflow.Stage(s, t.keys.station, specs)
 }
 
@@ -170,25 +226,22 @@ func (t *toolset) AssembleStation(ctx context.Context, s *workflow.StepContext, 
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.station)
+	spec, err := workflow.ReadItem(s, t.keys.station, args.Index)
 	if err != nil {
 		return err
-	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("station candidate index out of range")
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = recordSpecification(s, "station", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "station", spec); err != nil {
 		return err
 	}
-	geometry, err := core.AssembleStationCandidate(ctx, input, specs[args.Index])
+	geometry, err := core.AssembleStationCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "station", Station: specs[args.Index]}); err != nil {
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "station", Station: spec}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)
@@ -204,6 +257,18 @@ func (t *toolset) PlanDistributor(ctx context.Context, s *workflow.StepContext, 
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
+	if fallback, err := workflow.Read(s, t.keys.packingFallback); err != nil {
+		return err
+	} else if fallback && !args.RecoveryOnly {
+		specs, err = packingFallbackSpecs(core.DistributorProductionPackingVariants(input, nil, specs))
+		if err != nil {
+			return domainFailure(ctx, s, err)
+		}
+		for i := range specs {
+			// 原有备用因果已在主搜索中结束；每项紧排均为新的物理解。
+			specs[i].Fallback = core.DistributorFallback{}
+		}
+	}
 	return workflow.Stage(s, t.keys.distributor, specs)
 }
 
@@ -213,25 +278,22 @@ func (t *toolset) AssembleDistributor(ctx context.Context, s *workflow.StepConte
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.distributor)
+	spec, err := workflow.ReadItem(s, t.keys.distributor, args.Index)
 	if err != nil {
 		return err
-	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("distributor candidate index out of range")
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = recordSpecification(s, "distributor", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "distributor", spec); err != nil {
 		return err
 	}
-	geometry, err := core.AssembleDistributorCandidate(ctx, input, specs[args.Index])
+	geometry, err := core.AssembleDistributorCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "distributor", Distributor: specs[args.Index]}); err != nil {
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "distributor", Distributor: spec}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)
@@ -256,25 +318,22 @@ func (t *toolset) AssembleBus(ctx context.Context, s *workflow.StepContext, args
 	if err != nil {
 		return err
 	}
-	specs, err := workflow.Read(s, t.keys.bus)
+	spec, err := workflow.ReadItem(s, t.keys.bus, args.Index)
 	if err != nil {
 		return err
-	}
-	if args.Index < 0 || args.Index >= len(specs) {
-		return fmt.Errorf("bus candidate index out of range")
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = recordSpecification(s, "bus", specs[args.Index]); err != nil {
+	if err = recordSpecification(s, "bus", spec); err != nil {
 		return err
 	}
-	geometry, err := core.AssembleBusCandidate(ctx, input, specs[args.Index])
+	geometry, err := core.AssembleBusCandidate(ctx, input, spec)
 	if err != nil {
 		return domainFailure(ctx, s, err)
 	}
-	if err = workflow.Stage(s, t.keys.choice, selection{Family: "bus", Bus: specs[args.Index]}); err != nil {
+	if err = workflow.Stage(s, t.keys.choice, selection{Family: "bus", Bus: spec}); err != nil {
 		return err
 	}
 	return workflow.Stage(s, t.keys.geometryStages.assembly, geometry)

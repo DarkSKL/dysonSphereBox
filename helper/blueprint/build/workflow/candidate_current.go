@@ -15,10 +15,7 @@ func (e *executor) currentCandidate(ctx context.Context, parent *workspace, scor
 	}
 	parent.instance.mu.Lock()
 	valid := parent.instance.validationValid("")
-	size, sizeErr := stateSize(parent.instance.slots)
-	if parent.counted {
-		size, sizeErr = stateCloneSize(parent.instance.slots)
-	}
+	size, sizeErr := stateCloneSize(parent.instance.slots)
 	parent.instance.mu.Unlock()
 	if !valid {
 		return nil, fmt.Errorf("includeCurrent parent is not fully validated")

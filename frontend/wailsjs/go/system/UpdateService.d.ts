@@ -6,4 +6,6 @@ export function CheckAppUpdate():Promise<updater.CheckResult>;
 
 export function GetAppVersion():Promise<string>;
 
-export function UpdateAppSelf():Promise<updater.UpdateResult>;
+export function PrepareAppExitUpdate():Promise<void>;
+
+export function UpdateAppSelf(arg1:string,arg2:string,arg3:string):Promise<updater.UpdateResult>;

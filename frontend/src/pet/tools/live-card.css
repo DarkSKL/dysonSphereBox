@@ -1,0 +1,45 @@
+/* =============== 原生卡片的正文与输入 =============== */
+/* 正文在球窝上下翻转时保留安全边距。只有卡片可交互，透明区域沿用宿主轮廓穿透。 */
+.pet-live {
+  position: absolute;
+  inset: calc(51px + var(--bar-top)) 16px 14px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #667c90 transparent;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  pointer-events: auto;
+  overflow-wrap: anywhere;
+  color: #e0e8f1;
+  font-size: max(14px, calc(11.5px / var(--pet-scale)));
+  line-height: 1.52;
+}
+.tool-shell[data-direction^="down"] .pet-live { top: max(calc(51px + var(--bar-top)), var(--text-clearance)); }
+.tool-shell[data-direction^="up"] .pet-live { bottom: var(--text-clearance); }
+.tool-shell[data-short] .pet-live { top: calc(36px + var(--bar-top)); }
+.tool-shell[data-title-only] .pet-live { visibility: hidden; }
+.pet-anchor[data-state="open"] .pet-live { pointer-events: none; opacity: .25; }
+.pet-live strong { color: #f5f8fc; font-weight: 600; }
+.pet-live p { margin: 0; }
+.pet-live small, .pet-live .muted { color: #afbed0; font-size: .91em; }
+.pet-live .warning { color: #ffb08f; }
+.pet-live .surface-row, .pet-live .choices { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.pet-live .choices { justify-content: flex-end; flex-wrap: wrap; }
+.pet-live .truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pet-live button {
+  color: #d4e1ec; background: #223345; border: 1px solid #65809666;
+  border-radius: 5px; padding: 3px 8px; min-height: 28px; cursor: pointer;
+  font: inherit; font-size: .94em; white-space: nowrap; flex-shrink: 0;
+}
+.pet-live button:hover:enabled { border-color: #94b9d5; color: #fff; }
+.pet-live button:disabled { opacity: .5; cursor: default; }
+.pet-live button.primary { background: #ffca61; color: #272019; border-color: #ffca61; font-weight: 600; }
+.pet-live button.primary:hover:enabled { background: #ffd789; color: #181e23; }
+.pet-live button.danger { background: #e064681a; border-color: #ec84885c; color: #ff9697; }
+.pet-live textarea {
+  display: block; padding: 8px 10px; width: 100%; min-height: 48px; color: #f1f6fb;
+  border-radius: 5px; border: 1px solid #65809691; background: #0a121e;
+  font: inherit; user-select: text; resize: none; scrollbar-width: thin;
+}
+.pet-live textarea::placeholder { color: #92a6b8; }
+.pet-live :focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }

@@ -19,11 +19,11 @@ import (
 
 // BuildUnconfiguredHeadlessEnvironmentStatus 构造未配置游戏路径时的只读开服状态。
 // 职责：在游戏目录不可用时返回可展示的缺省状态。
-// 使用：HeadlessService.GetEnvironmentStatus 捕获配置缺失或路径错误后调用。
+// 使用：HeadlessService 确认没有有效的已配置目录后调用。
 // 边界：不把未配置路径当成接口异常；不访问游戏目录，只返回引导用户设置路径的问题列表。
-func BuildUnconfiguredHeadlessEnvironmentStatus(reason string) contract.HeadlessEnvironmentStatus {
+func BuildUnconfiguredHeadlessEnvironmentStatus() contract.HeadlessEnvironmentStatus {
 	dependencies, _ := headlessDependency.Inspect("")
-	status := contract.HeadlessEnvironmentStatus{Dependencies: dependencies, HostPort: defaultNebulaHostPort, ServerArchive: readHeadlessServerArchive(), Network: headlessNetwork.InspectStatus(), Issues: unconfiguredHeadlessIssues(reason), Ready: false}
+	status := contract.HeadlessEnvironmentStatus{Dependencies: dependencies, HostPort: defaultNebulaHostPort, ServerArchive: readHeadlessServerArchive(), Network: headlessNetwork.InspectStatus(), Issues: unconfiguredHeadlessIssues(), Ready: false}
 	status.NebulaReady = headlessDependency.Ready(status.Dependencies)
 	return status
 }

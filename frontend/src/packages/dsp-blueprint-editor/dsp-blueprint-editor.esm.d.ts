@@ -195,9 +195,18 @@ export interface ViewerOptions {
     autoResize?: boolean;
     /** 像素比。default min(devicePixelRatio, 2) */
     pixelRatio?: number;
-    /** 键盘事件目标（相机平移/缩放快捷键）。default container */
+    /**
+     * 键盘平移 / 转向（WASD、Q/E）的事件目标。default container
+     *
+     * 传 `null` 关闭全部键盘控制；键盘未关闭时 `N`（重置视角）是全局快捷键。
+     */
     keyboardTarget?: HTMLElement | null;
-    /** 加载成功后是否保留当前相机。default true */
+    /**
+     * 加载成功后是否保留当前相机。default false
+     *
+     * 默认每次加载后自动对准整份蓝图的建筑群（带过渡动画，与编辑器一致），
+     * 空蓝图 / 分布过散时回退默认全局视角；显式传 `true` 才保留当前相机。
+     */
     keepCamera?: boolean;
     /** 显式渲染宽度（给出后容器 resize 不再覆盖，直到 `resetSize()`） */
     width?: number;
@@ -447,8 +456,13 @@ export class BlueprintViewer {
     /** 最近一次**成功**加载的数据 */
     getBlueprintData(): BlueprintData | null;
 
-    /** 重置相机到默认全局视角 */
+    /** 重置相机到默认全局视角（带过渡动画） */
     resetCamera(): void;
+    /**
+     * 把镜头对准整份蓝图的建筑群（带过渡动画）。
+     * 返回是否已聚焦；空蓝图 / 分布过于分散时返回 false，可自行回退 `resetCamera()`。
+     */
+    focusBlueprint(): boolean;
 
     /** 选中建筑（只点亮高亮盒，不动相机）；`null` 取消选中 */
     selectBuilding(index: number | null): BuildingLocateResult;
@@ -564,6 +578,37 @@ export function serializeBlueprint(data: BlueprintData): string;
  * `configureAssetBaseUrl('https://cdn.example.com/dsp/')`。
  */
 export function configureAssetBaseUrl(baseUrl: string | null | undefined): void;
+
+/**
+ * 资产地址映射钩子：产物内相对路径（`models/smelter.glb`）→ 宿主已知的最终地址。
+ *
+ * 非空字符串即作为最终 URL 使用（跳过资产根拼接）；
+ * 返回 `null` / `undefined` / 空串或抛错 → 回退默认拼接。
+ */
+export type AssetUrlMapper = (
+    relativePath: string
+) => string | null | undefined;
+
+/**
+ * 配置资产地址映射钩子（**仅库构建生效**）。
+ *
+ * 模型已经由宿主的打包器带内容哈希管理时用它：把「相对路径 → 实际地址」的映射
+ * 交给库，模型 GLB、通道贴图、图标与 basis 目录的请求一次对齐，不必再往库产物里
+ * 放一份 `models/`、`img/`。库内部只有 `resolveAssetUrl()` 会经过钩子；
+ * 宿主自己的 `fetch` 不受影响。
+ *
+ * ```ts
+ * const bundled: Record<string, string> = {
+ *     'models/smelter.glb': new URL('./smelter-3f2a1b.glb', import.meta.url).href,
+ * };
+ * configureAssetUrlMapper((path) => bundled[path] ?? null);
+ * ```
+ *
+ * @param mapper 映射函数；传 `null` / `undefined` 清除，回到默认拼接
+ */
+export function configureAssetUrlMapper(
+    mapper: AssetUrlMapper | null | undefined
+): void;
 
 /**
  * 模型本地持久化缓存（Cache Storage）的运行时开关。

@@ -1,39 +1,75 @@
 <script setup lang="ts">
-import {onMounted, ref, shallowRef, type Component} from 'vue'
+import {onBeforeUnmount, onMounted, ref, shallowRef, type Component} from 'vue'
+import {formatModuleImportError, isTransientModuleImportError, retryDynamicImport} from '../../../utils/async-component'
+import OrbitalLoader from '../../common/orbital-loader.vue'
 
+// =============== 异步面板懒加载容器 ===============
+// 说明：按需挂载重型分析 / 预览面板，加载期间展示统一的戴森球轨道建造环动画；
+//       遇到开发态依赖重优化或代理瞬断时自动退避重试，避免偶发闪现加载失败。
+// 使用：由 blueprint-generator.vue 与 analysis-stage.vue 传入面板标题和动态 import 函数。
+// 边界：重试仍失败时停留在原位展示可读错误摘要并提供重试入口，不切换当前标签；组件卸载后中止在途写入。
 defineOptions({inheritAttrs: false})
 const props = defineProps<{label: string; load: () => Promise<{default: Component}>}>()
 const panel = shallowRef<Component>()
 const failed = ref(false)
+const transientFailure = ref(false)
+const errorDetail = ref('')
+let unmounted = false
+let loadSeq = 0
 
-// 首次挂载才请求模块；失败时保留当前标签，允许在原位重试。
+// 首次挂载才请求模块；瞬态模块拉取失败时自动退避重试，最终失败则保留当前标签并输出原因。
 const loadPanel = async (): Promise<void> => {
+  const seq = ++loadSeq
   failed.value = false
+  transientFailure.value = false
+  errorDetail.value = ''
   try {
-    panel.value = (await props.load()).default
+    const mod = await retryDynamicImport(props.load, {
+      shouldContinue: () => !unmounted && seq === loadSeq,
+    })
+    if (unmounted || seq !== loadSeq) return
+    panel.value = mod.default
   } catch (error) {
+    if (unmounted || seq !== loadSeq) return
     console.error(`[${props.label}] 面板加载失败`, error)
+    transientFailure.value = isTransientModuleImportError(error)
+    errorDetail.value = formatModuleImportError(error)
     failed.value = true
   }
 }
-onMounted(loadPanel)
+
+// 说明：当开发态 Vite 依赖版本刷新且页面未收到整页重载时，允许手动刷新恢复最新模块图。
+const reloadPage = (): void => {
+  window.location.reload()
+}
+
+onMounted(() => {
+  void loadPanel()
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
+  loadSeq++
+})
 </script>
 
 <template>
   <component :is="panel" v-if="panel" v-bind="$attrs" />
-  <!-- 面板资源未就绪时在同一显示区域提供反馈，避免露出空白背景。 -->
-  <div v-else class="panel-status" role="status">
+  <!-- ~ 异步面板加载与失败状态 -->
+  <!-- * 说明：面板资源未就绪时在同区域展示轨道建造环，失败时附带精简诊断说明与重试按钮，避免盲猜原因 -->
+  <!-- * 交互：失败时点击「重新加载」原地重新请求模块 -->
+  <!-- * 依赖：OrbitalLoader 轨道建造环与 props.load -->
+  <!-- * 边界：仅在 panel 尚未解析时挂载，成功加载后完全让出区域 -->
+  <div v-else class="panel-status" :role="failed ? 'alert' : undefined">
     <template v-if="failed">
-      <span>{{ label }}加载失败</span>
-      <n-button size="tiny" @click="loadPanel">重新加载</n-button>
+      <span class="panel-status-title">{{ label }}加载失败</span>
+      <span v-if="errorDetail" class="panel-status-detail type-mono">{{ errorDetail }}</span>
+      <div class="panel-status-actions">
+        <n-button size="tiny" @click="loadPanel">重新加载</n-button>
+        <n-button v-if="transientFailure" size="tiny" quaternary @click="reloadPage">刷新页面</n-button>
+      </div>
     </template>
-    <template v-else>
-      <!-- 六条等长路径自下向上绘入，再按同一顺序擦除；状态文字负责读屏提示。 -->
-      <svg class="panel-bars" viewBox="0 0 49 26" aria-hidden="true" focusable="false">
-        <path v-for="i in 6" :key="i" :d="`M${4 + (i - 1) * 8} 25v-24`" pathLength="1" :style="{animationDelay: `${(i - 1) * 60}ms`}" />
-      </svg>
-      <span>正在加载{{ label }}…</span>
-    </template>
+    <OrbitalLoader v-else size="lg" :label="`正在加载${label}…`" />
   </div>
 </template>
 
@@ -45,26 +81,30 @@ onMounted(loadPanel)
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
+  padding: 16px;
   color: var(--ds-text-secondary);
   background: var(--ds-bg-panel);
   font-size: 13px;
+  text-align: center;
 }
-.panel-bars { width: 49px; height: 26px; color: var(--ds-brand); }
-.panel-bars path {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 5;
-  stroke-dasharray: 1 1;
-  stroke-dashoffset: 1;
-  animation: panel-bar-trace 1200ms linear infinite;
+
+.panel-status-title {
+  color: var(--ds-text-primary);
+  font-weight: 500;
 }
-@keyframes panel-bar-trace {
-  0% { stroke-dashoffset: 1; }
-  15%, 50% { stroke-dashoffset: 0; }
-  65%, 100% { stroke-dashoffset: -1; }
+
+.panel-status-detail {
+  max-width: min(460px, 90%);
+  color: var(--ds-text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
-@media (prefers-reduced-motion: reduce) {
-  .panel-bars path { animation: none; stroke-dashoffset: 0; }
+
+.panel-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

@@ -19,8 +19,6 @@ const (
 	denseLocalPortalFrontier = 64
 	// denseLocalPortalPending 职责：限制待排序状态；使用：构造下一层前沿；边界：不按出口合并身份。
 	denseLocalPortalPending = 512
-	// denseLocalPortalCandidates 职责：限制每端输出候选；使用：主路交接；边界：不同前缀分别占用候选名额。
-	denseLocalPortalCandidates = 64
 	// denseLocalPortalPerHeight 职责：给四个相对高度组保留机会；使用：候选调度；边界：排序不是可达证明。
 	denseLocalPortalPerHeight = 16
 	// denseLocalPortalTrials 职责：限制完整前缀试探数；使用：共用备用出口；边界：每次仍走原A*预算。
@@ -168,12 +166,45 @@ func (env *transportEnvironment) denseLocalPortals(ctx context.Context, endpoint
 		stats.CandidatePruned++
 		stats.BudgetHit = true
 	}
+	// 一个端口的局部搜索期间占位保持固定。相同节点及有向边可跨前缀复用，但自距始终按完整前缀核对。
+	pointClear := make(map[vector]bool)
+	var edgeClear [4]map[[2]vector]bool
+	var permissions [4]map[*placed][2]bool
+	for depth := 0; depth < len(permissions)-1; depth++ {
+		permissions[depth] = densePortalLinkPermissions(linked, depth, depth+1)
+	}
 	clear := func(s denseLocalPortalState, p vector) bool {
 		stats.Checked++
 		if s.key.count == base.key.count && !fixedGroundStem && (p.x-origin.x)*outward.x+(p.y-origin.y)*outward.y < -1e-6 {
 			return false
 		}
-		return env.densePortalPointClear(s.key.points[:s.key.count], p, source, target, linked)
+		path := s.key.points[:s.key.count]
+		last := path[len(path)-1]
+		if last == p {
+			return false
+		}
+		ok, known := pointClear[p]
+		if !known {
+			ok = env.densePortalNodeClear(p, source, target)
+			pointClear[p] = ok
+		}
+		if !ok {
+			return false
+		}
+		depth := min(len(path)-1, len(permissions)-1)
+		if permissions[depth] == nil {
+			depth = len(permissions) - 1
+		}
+		edge := [2]vector{last, p}
+		ok, known = edgeClear[depth][edge]
+		if !known {
+			ok = env.densePortalEdgeClear(last, p, source, target, permissions[depth])
+			if edgeClear[depth] == nil {
+				edgeClear[depth] = make(map[[2]vector]bool)
+			}
+			edgeClear[depth][edge] = ok
+		}
+		return ok && idx.densePortalSelfClear(path, p)
 	}
 	extend := func(s denseLocalPortalState, p vector) denseLocalPortalState {
 		d := idx.world(p).Sub(idx.world(s.key.points[s.key.count-1]))

@@ -1,13 +1,13 @@
-import {onBeforeUnmount, reactive, ref, watch} from 'vue'
+import {onBeforeUnmount, ref, watch} from 'vue'
 import type {blueprint} from '../../../wailsjs/go/models'
-import type {AlgorithmVizController, AlgoVizArea, AlgoVizBatch, AlgoVizBuilding, AlgoVizCoordinates, AlgoVizOperation} from '../../packages/algorithm-viz/src'
-import {decodeFactoryBlueprint} from '../../pages/services/dysonSphere/factory'
-import {observeFactoryGenerationEvents} from '../../pages/services/dysonSphere/factory-progress'
+import type {AlgorithmVizController, AlgoVizArea, AlgoVizBatch, AlgoVizCoordinates, AlgoVizOperation} from '../../packages/algorithm-viz/src'
+import {decodeFactoryBlueprint} from '../../services/dysonSphere/factory'
+import {observeFactoryGenerationEvents} from '../../services/dysonSphere/factory-progress'
 import type {FactoryPreviewArea, FactoryPreviewOperation} from '../../types/factory-progress'
-import {isFactoryGenerationProgressEvent} from '../../utils/factory-preview-protocol'
+import {isFactoryGenerationProgressEvent} from '../../utils/dysonSphere/factory-preview-protocol'
 import {createFrameCoalescer} from '../../utils/frame-coalescer'
-import {SnapshotContents, sameSnapshotAreas} from '../../utils/algorithm-snapshot'
-import {ALGORITHM_REPLAY_CHUNK as CHUNK, prepareAlgorithmReplay, yieldAlgorithmReplay, type AlgorithmMirrorEntry} from '../../utils/algorithm-replay'
+import {SnapshotContents, sameSnapshotAreas} from '../../utils/dysonSphere/algorithm-snapshot'
+import {ALGORITHM_REPLAY_CHUNK as CHUNK, prepareAlgorithmReplay, yieldAlgorithmReplay, type AlgorithmMirrorEntry} from '../../utils/dysonSphere/algorithm-replay'
 import type {QuantWorkspace} from './useQuantWorkspace'
 
 // =============== 算法可视化数据源 ===============
@@ -20,25 +20,15 @@ import type {QuantWorkspace} from './useQuantWorkspace'
 //      撤销 / 替换 / 新增，首次显示按记录顺序（即算法装配顺序）逐个落位。
 // 边界：只读旁路，不改变生成成败、任务过滤或工作区状态；解码失败只提示，不影响蓝图预览与导出。
 
-// =============== 实时跟随开关 ===============
-// 说明：模块级共享。算法可视化可见时 active 为 true，useQuantWorkspace 据此在生成请求中开启 emitPreviewDeltas；
-//       不进入生成签名，切换不会触发重新生成。
-// 边界：某个「模式 | 密度」组合以 GEN_E_PROGRESS_PREVIEW 失败时记入 unsupported，工作区改为普通生成重试一次，
-//       之后该组合不再请求过程差量，避免可视化影响生成结果。
-export const algorithmFollow = reactive({active: false, unsupported: new Set<string>()})
-
-/** 实时跟随不可用组合的键 */
-export const algorithmFollowKey = (mode: number, density: string): string => `${mode}|${density}`
-
 /** 算法当前阶段：来自生成过程的阶段事件，实时显示，与播放进度无关 */
-export interface AlgorithmPhase {
+interface AlgorithmPhase {
   readonly message: string
   readonly current: number
   readonly total: number
   readonly detail?: string
 }
 
-export type AlgorithmFeedSource = 'idle' | 'live' | 'replay'
+type AlgorithmFeedSource = 'idle' | 'live' | 'replay'
 
 const LIVE_STAGE_LABELS: Record<string, string> = {
   layout: '布局装配', assembly: '装配机器行', routing: '连接物料路线',
@@ -116,13 +106,16 @@ export const useAlgorithmFeed = (w: QuantWorkspace, getViz: () => AlgorithmVizCo
   const liveOperation = (taskId: string, op: FactoryPreviewOperation): AlgoVizOperation => {
     if (op.type === 'remove') return {type: 'remove', id: liveKey(taskId, op.objectId)}
     const b = op.building
+    const hasBoundaryIcon = Boolean(b.iconItemId && b.iconItemId > 0 && (b.iconRole === 'input' || b.iconRole === 'output'))
     return {type: op.type, id: liveKey(taskId, op.objectId), building: {
       itemId: b.itemId, modelIndex: b.modelIndex, x: b.localOffset.x, y: b.localOffset.y, z: b.localOffset.z,
       x2: b.localOffset2.x, y2: b.localOffset2.y, z2: b.localOffset2.z, yaw: b.yaw, areaIndex: b.areaIndex,
       group: b.productionIndex, temporary: b.isTemporary,
       outputId: b.outputObjectId ? liveKey(taskId, b.outputObjectId) : undefined,
       index: b.index >= 0 ? b.index : undefined,
-      recipeId: b.recipeId || undefined, iconItemId: b.iconItemId || undefined,
+      recipeId: b.recipeId || undefined,
+      iconItemId: hasBoundaryIcon ? b.iconItemId : undefined,
+      iconRole: hasBoundaryIcon ? b.iconRole : undefined,
     }}
   }
   const liveStage = (stage: string, coordinates: AlgoVizCoordinates, operations: AlgoVizOperation[]): string => {

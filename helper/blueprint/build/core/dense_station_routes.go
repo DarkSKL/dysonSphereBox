@@ -14,7 +14,7 @@ import (
 
 // connectDenseStationField 职责：按距离分配实际塔口并连接全部需求、供货和自产供剂；使用：密铺塔路由阶段；边界：仍由现有站点逐边审计核验角色、毛流和端口。
 func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseStationRow, routes []denseStationRoute, towers []denseStationTower, config contract.StationConfig) error {
-	continuous := false
+	continuous := b.policy.density == densityStandard
 	for _, row := range rows {
 		continuous = continuous || row.unit != nil || row.line.info.MachineType == 4 && !row.line.referenceLowTracks
 	}
@@ -26,7 +26,15 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 			a, c := routes[indices[i]].head.a, routes[indices[j]].head.a
 			return math.Abs(a.x-tower.tower.a.x)+math.Abs(a.y-tower.tower.a.y) > math.Abs(c.x-tower.tower.a.x)+math.Abs(c.y-tower.tower.a.y)
 		})
+		if stackFieldsEnabled(ctx) || colliderBankReassign(ctx) {
+			if err := assignStackFieldSidePorts(tower, routes, indices, used); err != nil {
+				return err
+			}
+		}
 		for _, index := range indices {
+			if stackFieldsEnabled(ctx) || colliderBankReassign(ctx) {
+				continue
+			}
 			best, score := -1, math.Inf(1)
 			for slot := 0; slot < 12; slot++ {
 				if used[slot] {
@@ -155,17 +163,26 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 				}
 			}
 		}
-		b.stationLinks = append(b.stationLinks, stationTransportLink{item: route.item, output: route.output, tower: tower, belt: last, slot: route.slot, head: route.head, path: belts, owner: route.head.owner, rate: route.rate, sprayRecycle: route.sprayRecycle})
+		link := stationTransportLink{item: route.item, output: route.output, tower: tower, belt: last, slot: route.slot, head: route.head, path: belts, owner: route.head.owner, rate: route.rate, sprayRecycle: route.sprayRecycle}
+		if stackFieldsEnabled(ctx) {
+			if err := b.bindStackFieldInput(route.row.line, &link); err != nil {
+				return err
+			}
+		}
+		b.stationLinks = append(b.stationLinks, link)
 		for _, point := range append(path, points...) {
 			blockDenseBeltNode(env.blocked, point)
 			env.beltCorridors[beltColumn(point)] = true
 		}
 		if env.densePorts != nil {
+			if route.output {
+				env.densePorts.addBeltSpan(route.head)
+			}
 			for _, belt := range belts {
 				env.densePorts.addNode(belt)
 			}
 		}
-		env.version++
+		env.advanceRouteOccupancy()
 	}
 	actualTowers, reserved := make([]*placed, len(towers)), make([][]int, len(towers))
 	for i, tower := range towers {
@@ -175,26 +192,44 @@ func (b *builder) connectDenseStationField(ctx context.Context, rows []*denseSta
 	return b.prepareStationLeftovers(ctx, config.EnableLeftovers, 0, 0, actualTowers, reserved)
 }
 
-// denseStationLeftoverTarget 职责：把副产物放到最靠近对应原料的矩形边界，而非统一延长西侧长尾；使用：真实塔副产物出带；边界：保持独立地面出口，不接入原料链。
-func (b *builder) denseStationLeftoverTarget(raw *placed, low, high vector) vector {
-	best := vector{math.Floor(low.x) - 2, math.Round(raw.a.y), 0}
-	score := math.Inf(1)
-	for _, delta := range []float64{0, 2, -2, 4, -4, 6, -6} {
-		x, y := math.Max(math.Ceil(low.x), math.Min(math.Floor(high.x), math.Round(raw.a.x)+delta)), math.Max(math.Ceil(low.y), math.Min(math.Floor(high.y), math.Round(raw.a.y)+delta))
-		for _, point := range []vector{{math.Floor(low.x) - 2, y, 0}, {math.Ceil(high.x) + 2, y, 0}, {x, math.Floor(low.y) - 2, 0}, {x, math.Ceil(high.y) + 2, 0}} {
-			clear := true
-			for _, route := range b.stationLeftovers {
-				end := route.path[len(route.path)-1].a
-				if math.Hypot(end.x-point.x, end.y-point.y) < 2 {
-					clear = false
-					break
+// denseStationLeftoverTargets 职责：按与本组原料锚点的距离列举若干独立地面交付点；使用：共享塔回收带；边界：最终接通与避碰交由实体寻路及完整核验。
+func (b *builder) denseStationLeftoverTargets(raw *placed, low, high vector) []vector {
+	targets := make([]vector, 0, 28)
+	seen := make(map[vector]bool)
+	maxDistance := 6.
+	standard := b.policy != nil && b.policy.density == densityStandard
+	if standard {
+		maxDistance += 2 * float64(len(b.stationLeftovers))
+	}
+	for distance := 0.; distance <= maxDistance; distance += 2 {
+		for _, delta := range [2]float64{distance, -distance} {
+			x := math.Max(math.Ceil(low.x), math.Min(math.Floor(high.x), math.Round(raw.a.x)+delta))
+			y := math.Max(math.Ceil(low.y), math.Min(math.Floor(high.y), math.Round(raw.a.y)+delta))
+			for _, point := range [4]vector{{math.Floor(low.x) - 2, y, 0}, {math.Ceil(high.x) + 2, y, 0}, {x, math.Floor(low.y) - 2, 0}, {x, math.Ceil(high.y) + 2, 0}} {
+				if seen[point] {
+					continue
 				}
-			}
-			value := math.Abs(point.x-raw.a.x) + math.Abs(point.y-raw.a.y)
-			if clear && value < score {
-				best, score = point, value
+				seen[point] = true
+				clear := true
+				for _, route := range b.stationLeftovers {
+					end := route.path[len(route.path)-1].a
+					if math.Hypot(end.x-point.x, end.y-point.y) < 2 {
+						clear = false
+						break
+					}
+				}
+				if clear {
+					targets = append(targets, point)
+				}
 			}
 		}
 	}
-	return best
+	sort.SliceStable(targets, func(i, j int) bool {
+		a, c := targets[i], targets[j]
+		return math.Abs(a.x-raw.a.x)+math.Abs(a.y-raw.a.y) < math.Abs(c.x-raw.a.x)+math.Abs(c.y-raw.a.y)
+	})
+	if !standard && len(targets) > 1 {
+		return targets[:1]
+	}
+	return targets
 }

@@ -63,7 +63,7 @@ type RemoteModDependencyDTO struct {
 
 // RemoteModPackageDTO 表示 Thunderstore 等来源适配后的可安装 Mod 包。
 // 职责：描述统一来源市场中可安装的主包及其依赖信息。
-// 使用：前端市场卡片展示和 V2 安装器安装入参均使用该结构。
+// 使用：前端市场卡片展示、安装服务和任务意图均使用该结构。
 // 边界：Key 是唯一身份；SourcePackageID 只用于回溯来源数据。
 type RemoteModPackageDTO struct {
 	// Key 职责：保存跨来源稳定包身份；使用：前端安装状态映射、安装器主键和冲突恢复；边界：格式为 `<source>:...`，不同来源的 key 不会冲突。

@@ -93,10 +93,10 @@ func PublishResult(ctx context.Context, _ Request, input *PreparedInput, result 
 	return publishFinalBlueprintProgress(ctx, input.request, input.dataset, result, nil)
 }
 
-// BetterBusCandidate 职责：比较完整验证的总线几何；使用：引擎只读比较器；边界：总建筑数不能因优化增加，不用估计路线替代真实指标。
+// BetterBusCandidate 职责：比较完整验证的总线几何；使用：引擎只读比较器；边界：走线和建筑总数只在同占地时裁决，不用估计路线替代真实指标。
 func BetterBusCandidate(a, b VerifiedSnapshot) bool {
 	if a.geometry.data == nil || b.geometry.data == nil {
 		return false
 	}
-	return len(a.geometry.data.document.Buildings) <= len(b.geometry.data.document.Buildings) && betterTransportCandidate(a.Metrics(), b.Metrics())
+	return betterTransportCandidate(a.Metrics(), b.Metrics())
 }

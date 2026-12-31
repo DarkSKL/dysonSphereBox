@@ -10,6 +10,10 @@ export function GetAppVersion() {
   return window['go']['system']['UpdateService']['GetAppVersion']();
 }
 
-export function UpdateAppSelf() {
-  return window['go']['system']['UpdateService']['UpdateAppSelf']();
+export function PrepareAppExitUpdate() {
+  return window['go']['system']['UpdateService']['PrepareAppExitUpdate']();
+}
+
+export function UpdateAppSelf(arg1, arg2, arg3) {
+  return window['go']['system']['UpdateService']['UpdateAppSelf'](arg1, arg2, arg3);
 }

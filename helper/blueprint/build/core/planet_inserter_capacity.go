@@ -11,6 +11,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
+	"DysonSphereBox/utils/exact"
 )
 
 // planetArmMachine 职责：把一类实物机器和配方定位到工序。使用：相同配置跨模块复用单机毛流。边界：不合并不同机型。
@@ -20,7 +21,7 @@ type planetArmMachine struct {
 
 // planetArmRates 职责：保存每台设备单层原料和产物的满载毛流。使用：同机型同配方取各货最大值。边界：出入量分别保留，不按净流抵扣。
 type planetArmRates struct {
-	inputs, outputs map[int]float64
+	inputs, outputs map[int]materialRate
 }
 
 // machineArmRates 职责：恢复受影响配方的逐机流量。使用：仅实际跨格增加时计算。边界：不从取整台数均分或从净交付量猜测回流。
@@ -29,24 +30,24 @@ func machineArmRates(rows []quant.Production, key planetArmMachine) (planetArmRa
 	if err != nil {
 		return planetArmRates{}, err
 	}
-	rates := planetArmRates{inputs: map[int]float64{}, outputs: map[int]float64{}}
+	rates := planetArmRates{inputs: map[int]materialRate{}, outputs: map[int]materialRate{}}
 	for _, p := range rows {
 		if p.MachineID != int(key.machine) || p.RecipeID != int(key.recipe) {
 			continue
 		}
-		recipe, err := datasetRecipeForProduction(data, p)
+		line, recipe, err := validatedProductionRecipe(data, p)
 		if err != nil {
 			return planetArmRates{}, err
 		}
-		inputs, outputs, err := machineInserterRates(p, recipe)
+		inputs, outputs, err := machineInserterRates(line, recipe)
 		if err != nil {
 			return planetArmRates{}, err
 		}
 		for j, item := range recipe.Items {
-			rates.inputs[item] = max(rates.inputs[item], inputs[j])
+			rates.inputs[item] = exact.Max(rates.inputs[item], inputs[j])
 		}
 		for j, item := range recipe.Results {
-			rates.outputs[item] = max(rates.outputs[item], outputs[j])
+			rates.outputs[item] = exact.Max(rates.outputs[item], outputs[j])
 		}
 	}
 	return rates, nil
@@ -141,13 +142,13 @@ func checkPlanetInserterSpans(ctx context.Context, records []blueprint.Building,
 			current = next
 		}
 		// 未过滤的多原料入口不能按配方顺序猜测货物。按本方向最大的单货毛流复核，只合并能证明同货的并联臂。
-		var required, capacity float64
+		var required, capacity materialRate
 		for item, rate := range demand {
 			if arm.FilterID == 0 || int(arm.FilterID) == item {
-				required = max(required, rate*float64(layers))
+				required = exact.Max(required, exact.Mul(rate, exact.Int(int64(layers))))
 			}
 		}
-		if !finitePositive(required) {
+		if !exact.IsPositive(required) {
 			return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("分拣器 %d 无法对应配方 %d 的单机毛流", i, host.RecipeID)}
 		}
 		for _, j := range arms[host.Index] {
@@ -160,14 +161,14 @@ func checkPlanetInserterSpans(ctx context.Context, records []blueprint.Building,
 				arm.FilterID == 0 && len(demand) > 1 && end != belt.Index {
 				continue
 			}
-			rate, err := transport.InserterCapacityPerMinute(int(peer.ItemID)-2010, int(spans[peer.Index]))
+			rate, err := transport.InserterCapacityRat(int(peer.ItemID)-2010, int(spans[peer.Index]))
 			if err != nil {
 				return err
 			}
-			capacity += rate
+			capacity = exact.Add(capacity, rate)
 		}
-		if capacity+1e-6 < required {
-			return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("分拣器 %d 实测 %d 格，配方 %d 的 %d 层机器需 %.6g 件/分钟，同向同货臂仅能输送 %.6g 件/分钟", i, spans[arm.Index], host.RecipeID, layers, required, capacity)}
+		if exact.Cmp(capacity, required) < 0 {
+			return &blueprint.Error{Code: "GEN_E_INSERTER_CAPACITY", Message: fmt.Sprintf("分拣器 %d 实测 %d 格，配方 %d 的 %d 层机器需 %.6g 件/分钟，同向同货臂仅能输送 %.6g 件/分钟", i, spans[arm.Index], host.RecipeID, layers, exact.Float64(required), exact.Float64(capacity))}
 		}
 	}
 	if write {

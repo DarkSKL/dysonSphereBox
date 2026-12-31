@@ -133,7 +133,11 @@ func (p *Plan) Describe() PlanDescription {
 		for _, n := range nodes {
 			node := NodeDescription{Path: n.definitionID, ParentPath: parent, ID: n.ast.ID, Type: nodeType(n), Relation: relation, Tool: n.ast.Tool, Call: n.ast.Call, Source: definitionSource(n.path)}
 			if c := n.ast.Candidates; c != nil {
-				node.Control, _ = json.Marshal(map[string]any{"selection": c.Selection, "includeCurrent": c.IncludeCurrent, "parallel": c.Parallel, "scorer": c.Scorer, "comparator": c.Comparator, "timeoutMs": c.TimeoutMs, "settleMs": c.SettleMs, "reserveMs": c.ReserveMs, "groups": c.Groups != nil})
+				control := map[string]any{"selection": c.Selection, "includeCurrent": c.IncludeCurrent, "parallel": c.Parallel, "scorer": c.Scorer, "comparator": c.Comparator, "timeoutMs": c.TimeoutMs, "settleMs": c.SettleMs, "reserveMs": c.ReserveMs, "groups": c.Groups != nil}
+				if c.StopWhen != "" {
+					control["stopWhen"] = c.StopWhen
+				}
+				node.Control, _ = json.Marshal(control)
 			}
 			if c := n.ast.Regions; c != nil {
 				node.Control, _ = json.Marshal(map[string]any{"reset": c.Reset})

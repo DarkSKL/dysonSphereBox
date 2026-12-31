@@ -1,21 +1,16 @@
 package multiplayer
 
-// 文件职责：应用服务端管理策略与玩家通知；使用：控制器接收动态事件；边界：不提供管理接口，不读取客户端配置。
+// 文件职责：应用会话管理策略和中继准入事件。
+// 使用：会话事件分派与成员链路重试时调用。
+// 边界：应用策略时在锁外等待中继切换，容量诊断与链路状态独立维护。
 
 import (
-	mpAPI "DysonSphereBox/apiDefinition/multiplayer"
-	mpConstant "DysonSphereBox/constant/multiplayer"
 	"encoding/json"
 	"slices"
-)
 
-// NoticeView 职责：保存离房和管理原因；使用：Wails 投影和缓存页面恢复；边界：纯文本显示，不触发自动加入。
-type NoticeView struct {
-	// Code 职责：管理原因码；使用：中文码表；边界：0 时只展示 Message。
-	Code int `json:"code"`
-	// Message 职责：安全原因说明；使用：补充默认文案；边界：不渲染 HTML。
-	Message string `json:"message"`
-}
+	mpAPI "DysonSphereBox/apiDefinition/multiplayer"
+	mpConstant "DysonSphereBox/constant/multiplayer"
+)
 
 // applyPolicy 职责：串行替换已提交策略和原生预约；使用：socket 事件循环；边界：不持控制器锁等待网络，过期或已结束会话不应用。
 func (c *controller) applyPolicy(sess *session, frame *mpAPI.ActiveFrame) (int, string) {
@@ -79,4 +74,51 @@ func (c *controller) applyPolicy(sess *session, frame *mpAPI.ActiveFrame) (int, 
 		return mpConstant.CodeApplyFailed, err.Error()
 	}
 	return 0, ""
+}
+
+// 职责：按协商结果处理服务端中继容量事件；使用：持锁处理准入预通知和提交。
+// 边界：预通知只校验数据，提交必须属于当前会话及房间，且为服务端明确给出的容量拒绝。
+func (c *controller) applyRelayAdmission(sess *session, frame *mpAPI.ActiveFrame) (int, string, bool) {
+	if !sess.relayAdmissionEnabled {
+		return mpConstant.CodeUnknownOpcode, "unknown opcode", false
+	}
+	var data mpAPI.RelayAdmissionEvent
+	err := json.Unmarshal(frame.Data, &data)
+	if frame.Opcode == mpConstant.EvSessionRelayAdmissionBefore {
+		if err != nil {
+			return mpConstant.CodePrepareFailed, "bad data", false
+		}
+		return 0, "", false
+	}
+	if err != nil {
+		return mpConstant.CodeApplyFailed, "bad data", false
+	}
+	if data.SessionID != sess.info.SessionID || c.sess != sess || c.room == nil || data.RoomID == "" || data.RoomID != c.room.view.Snapshot.RoomID {
+		return 0, "", false
+	}
+	if data.Stage != "connect" || data.Status != "member_limit" || data.ErrorCode != mpConstant.RelayAdmissionServerFull {
+		return 0, "", false
+	}
+	c.relayAdmission = &RelayAdmissionView{SessionID: data.SessionID, RoomID: data.RoomID, Stage: data.Stage,
+		Status: data.Status, ErrorCode: data.ErrorCode, RelayPeerID: data.RelayPeerID, AtMs: data.AtMs}
+	return 0, "", true
+}
+
+// 职责：清理准入诊断；使用：成员连接成功时；边界：只清除同一会话和房间的记录。
+func (c *controller) clearRelayAdmission(sess *session, roomID string) {
+	c.mu.Lock()
+	if c.relayAdmission != nil && c.sess == sess && c.relayAdmission.SessionID == sess.info.SessionID && c.relayAdmission.RoomID == roomID {
+		c.relayAdmission = nil
+	}
+	c.mu.Unlock()
+}
+
+// 职责：结束本轮重试；使用：成员链路失败时；边界：只更新当前房间的重试标记，保留服务端原因。
+func (c *controller) finishRelayAdmissionRetry(sess *session, roomID string) {
+	c.mu.Lock()
+	if c.sess == sess && c.relayAdmission != nil && c.relayAdmission.SessionID == sess.info.SessionID &&
+		c.relayAdmission.RoomID == roomID && c.relayAdmission.Retrying {
+		c.relayAdmission.Retrying = false
+	}
+	c.mu.Unlock()
 }

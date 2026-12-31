@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // validateBusFabric 职责：把每条规范边绑定到真实共享环路和过滤端口；使用：统一 finish 及编码前复核；边界：任何缺边、过载、断链或未注册实体都返回硬错误。
@@ -36,10 +37,10 @@ func (b *builder) validateBusFabric() error {
 		}
 		ringSets[layer] = set
 	}
-	edgeTotals := map[string]float64{}
-	layerLoads := map[int]float64{}
-	beltLoads := map[*placed]float64{}
-	armLoads := map[*placed]float64{}
+	edgeTotals := map[string]materialRate{}
+	layerLoads := map[int]materialRate{}
+	beltLoads := map[*placed]materialRate{}
+	armLoads := map[*placed]materialRate{}
 	summary := b.logistics
 	summary.Lanes = []TransportLane{}
 	summary.ExternalPorts = []BoundaryPort{}
@@ -50,10 +51,10 @@ func (b *builder) validateBusFabric() error {
 			return &blueprint.Error{Code: "GEN_E_FLOW", Message: "混带规范lane为空"}
 		}
 		route := entry.route
-		if !finitePositive(route.rate) || route.rate > summary.BeltCapacityPerMinute+1e-6 {
+		if !exact.IsPositive(route.rate) || exact.Cmp(route.rate, summary.beltCapacity) > 0 {
 			return transportAllocationError(route.edge, route.rate, "混带lane超过所选等级容量")
 		}
-		edgeTotals[route.edge.ID] += route.rate
+		edgeTotals[route.edge.ID] = exact.Add(edgeTotals[route.edge.ID], route.rate)
 		parts := append([]*placed{}, route.filters...)
 		parts = append(parts, route.sharedPath...)
 		parts = append(parts, route.path...)
@@ -64,7 +65,7 @@ func (b *builder) validateBusFabric() error {
 			if len(route.filters) == 0 {
 				return transportAllocationError(route.edge, route.rate, "混带生产者缺少逐物品过滤端口")
 			}
-			capacity := 0.
+			capacity := exact.Zero()
 			for _, arm := range route.filters {
 				if err := validateBusInserterShape(arm, route.edge.ItemID); err != nil {
 					return err
@@ -73,10 +74,10 @@ func (b *builder) validateBusFabric() error {
 				if err != nil {
 					return err
 				}
-				capacity += value
-				armLoads[arm] += route.rate / float64(len(route.filters))
+				capacity = exact.Add(capacity, value)
+				armLoads[arm] = exact.Add(armLoads[arm], exact.MustQuo(route.rate, exact.Int(int64(len(route.filters)))))
 			}
-			if capacity+1e-6 < route.rate {
+			if exact.Cmp(capacity, route.rate) < 0 {
 				return transportAllocationError(route.edge, route.rate, "混带生产者过滤端口能力不足")
 			}
 		}
@@ -88,7 +89,7 @@ func (b *builder) validateBusFabric() error {
 			if len(ring) == 0 {
 				return transportAllocationError(route.edge, route.rate, "混带lane未分配真实共享环路")
 			}
-			layerLoads[entry.layer] += route.rate
+			layerLoads[entry.layer] = exact.Add(layerLoads[entry.layer], route.rate)
 			feedChain := append([]*placed{}, entry.source.path...)
 			if len(entry.source.sharedPath) == 0 || len(feedChain) == 0 || feedChain[len(feedChain)-1] != entry.source.sharedPath[0] {
 				return transportAllocationError(route.edge, route.rate, "混带源接驳没有抵达环路供料带")
@@ -145,19 +146,19 @@ func (b *builder) validateBusFabric() error {
 				if !feedMembers[arm.input] {
 					return transportAllocationError(route.edge, route.rate, "环路供料臂未连接当前供料带链")
 				}
-				armLoads[arm] += route.rate / float64(len(entry.feed))
+				armLoads[arm] = exact.Add(armLoads[arm], exact.MustQuo(route.rate, exact.Int(int64(len(entry.feed)))))
 			}
 			for _, arm := range entry.take {
 				if !takeMembers[arm.output] {
 					return transportAllocationError(route.edge, route.rate, "环路取料臂未连接当前消费带链")
 				}
-				armLoads[arm] += route.rate / float64(len(entry.take))
+				armLoads[arm] = exact.Add(armLoads[arm], exact.MustQuo(route.rate, exact.Int(int64(len(entry.take)))))
 			}
 			for _, arm := range entry.recycle {
 				if !feedMembers[arm.output] {
 					return transportAllocationError(route.edge, route.rate, "原料回收臂没有接回当前原料供料循环")
 				}
-				armLoads[arm] += route.rate / float64(len(entry.recycle))
+				armLoads[arm] = exact.Add(armLoads[arm], exact.MustQuo(route.rate, exact.Int(int64(len(entry.recycle)))))
 			}
 			parts = append(parts, feedChain...)
 			parts = append(parts, entry.target.path...)
@@ -192,14 +193,14 @@ func (b *builder) validateBusFabric() error {
 			seen[part] = true
 			buildingIndices = append(buildingIndices, index)
 			if surfaceIsBelt(part.record.ItemID) {
-				beltLoads[part] += route.rate
+				beltLoads[part] = exact.Add(beltLoads[part], route.rate)
 			}
 			if route.edge.FlowKind == "internal" && surfaceIsBelt(part.record.ItemID) && part.output != nil {
 				a, c := part.a, part.output.a
 				summary.Metrics.InternalBeltLength += math.Sqrt((a.x-c.x)*(a.x-c.x) + (a.y-c.y)*(a.y-c.y) + (a.z-c.z)*(a.z-c.z))
 			}
 		}
-		summary.Lanes = append(summary.Lanes, TransportLane{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, SourceNodeID: route.edge.SourceNodeID, TargetNodeID: route.edge.TargetNodeID, FlowKind: route.edge.FlowKind, RatePerMinute: route.rate, CapacityPerMinute: summary.BeltCapacityPerMinute, Utilization: route.rate / summary.BeltCapacityPerMinute, BuildingIndices: buildingIndices, InternalConnected: route.edge.FlowKind == "internal"})
+		summary.Lanes = append(summary.Lanes, TransportLane{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, SourceNodeID: route.edge.SourceNodeID, TargetNodeID: route.edge.TargetNodeID, FlowKind: route.edge.FlowKind, rate: route.rate, capacity: summary.beltCapacity, utilization: exact.MustQuo(route.rate, summary.beltCapacity), BuildingIndices: buildingIndices, InternalConnected: route.edge.FlowKind == "internal"})
 		if route.edge.FlowKind != "internal" {
 			if route.boundary == nil {
 				return transportAllocationError(route.edge, route.rate, "混带边界端口为空")
@@ -209,28 +210,28 @@ func (b *builder) validateBusFabric() error {
 				return transportAllocationError(route.edge, route.rate, "混带边界端口不属于蓝图")
 			}
 			point := route.boundary.a
-			summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, Kind: route.edge.FlowKind, RatePerMinute: route.rate, BuildingIndex: index, X: point.x, Y: point.y, Z: point.z})
+			summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, Kind: route.edge.FlowKind, rate: route.rate, BuildingIndex: index, X: point.x, Y: point.y, Z: point.z})
 			if route.edge.FlowKind == "external-input" {
 				summary.Metrics.ExternalInputCount++
 			}
 		}
 	}
 	for _, edge := range b.flowGraph.Edges {
-		if math.Abs(edgeTotals[edge.ID]-edge.RatePerMinute) > math.Max(1e-6, edge.RatePerMinute*1e-8) {
-			return transportAllocationError(edge, edge.RatePerMinute-edgeTotals[edge.ID], "混带规范边未被完整守恒覆盖")
+		if !exact.Equal(edgeTotals[edge.ID], edgeAmount(edge)) {
+			return transportAllocationError(edge, exact.Sub(edgeAmount(edge), edgeTotals[edge.ID]), "混带规范边未被完整守恒覆盖")
 		}
 	}
 	if err := b.validateMachineRecycles(indices, beltLoads); err != nil {
 		return err
 	}
 	for layer, load := range layerLoads {
-		if load > summary.BeltCapacityPerMinute+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("混带第%d圈实际负载%.3f/min超过所选单带%.3f/min", layer+1, load, summary.BeltCapacityPerMinute)}
+		if exact.Cmp(load, summary.beltCapacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("混带第%d圈实际负载%.3f/min超过所选单带%.3f/min", layer+1, exact.Float64(load), exact.Float64(summary.beltCapacity))}
 		}
 	}
 	for part, load := range beltLoads {
-		if load > summary.BeltCapacityPerMinute+1e-6 {
-			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("混带实体带%d实际共享负载%.3f/min超过所选单带%.3f/min", indices[part], load, summary.BeltCapacityPerMinute)}
+		if exact.Cmp(load, summary.beltCapacity) > 0 {
+			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("混带实体带%d实际共享负载%.3f/min超过所选单带%.3f/min", indices[part], exact.Float64(load), exact.Float64(summary.beltCapacity))}
 		}
 	}
 	for arm, load := range armLoads {
@@ -356,7 +357,7 @@ func validateBusFabricChain(path []*placed, indices map[*placed]int) error {
 }
 
 // validateBusFabricArms 职责：核验并联臂的过滤、圈归属、方向及真实容量；使用：环路注入与取料；边界：不能把一个过载臂的能力重复计算成多臂。
-func validateBusFabricArms(arms []*placed, rate float64, item int, ring map[*placed]bool, feed bool) error {
+func validateBusFabricArms(arms []*placed, rate materialRate, item int, ring map[*placed]bool, feed bool) error {
 	if len(arms) == 0 {
 		return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "混带并联端口为空"}
 	}
@@ -372,7 +373,7 @@ func validateBusFabricArms(arms []*placed, rate float64, item int, ring map[*pla
 		if feed && (!ring[arm.output] || ring[arm.input]) || !feed && (!ring[arm.input] || ring[arm.output]) {
 			return &blueprint.Error{Code: "GEN_E_CONNECTIVITY", Message: "混带过滤端口方向或共享环路不匹配"}
 		}
-		if err := validateBusInserter(arm, rate/float64(len(arms))); err != nil {
+		if err := validateBusInserter(arm, exact.MustQuo(rate, exact.Int(int64(len(arms))))); err != nil {
 			return err
 		}
 	}

@@ -584,7 +584,7 @@ func (c *candidate) estimateFuel(item int, estimates *energyEstimates) fuelEstim
 func estimateUnitFuel(ctx context.Context, q quant.Request, item int) fuelEstimate {
 	q = q.WithByproductProducts(nil, false)
 	q.Targets = []quant.Target{{ItemID: item, RatePerMinute: 1}}
-	plan, err := quant.Solve(ctx, q)
+	plan, err := quant.SolveForIndustry(ctx, q)
 	estimate := fuelEstimate{plan: plan, powerMW: plan.PowerMW, err: err}
 	for _, line := range plan.Productions {
 		estimate.machines += line.ExactMachineCount

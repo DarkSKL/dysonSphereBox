@@ -209,16 +209,20 @@ func (e *executor) adoptCandidate(ctx context.Context, n *compiledNode, parent *
 	if best.baseline {
 		return nil
 	}
+	best.work.instance.mu.Lock()
+	retained, err := stateSize(best.work.instance.slots, parent.inherited)
+	best.work.instance.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	if err := parent.instance.adopt(ctx, best.work.instance); err != nil {
 		return err
 	}
-	if parent.counted {
-		// adopt转移同一完整状态的所有权；父旧图释放，胜者额度随图转交，不制造第三份领域图预算。
-		_ = e.budget.resize(-parent.retained)
-		parent.retained = best.work.retained
-		best.work.retained = 0
-		best.work.counted = false
-	}
+	// 父私有槽和子新增槽在交接前已计费，归还被替换的数据及子容器的额度。
+	best.work.inherited = nil
+	_ = e.budget.resize(retained - parent.retained - best.work.retained)
+	parent.retained = retained
+	best.work.retained = 0
 	parent.instance.mu.Lock()
 	parent.instance.origin = resultOrigin{best.path, best.index}
 	parent.instance.mu.Unlock()

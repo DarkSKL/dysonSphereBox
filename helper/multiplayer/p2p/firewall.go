@@ -40,14 +40,6 @@ $on=$false
 foreach($t in 1,2,4){if($cur -band $t){$e=[bool]$p.FirewallEnabled($t);if($e){$on=$true};'P {0} {1} {2}' -f $t,[int]$e,[int][bool]$p.BlockAllInboundTraffic($t)}}
 if($on){foreach($r in $p.Rules){$app=$r.ApplicationName;if($app -and [Environment]::ExpandEnvironmentVariables($app) -ieq $exe){'R {0} {1} {2} {3}' -f [int][bool]$r.Enabled,[int]$r.Direction,[int]$r.Action,[int]$r.Profiles}}}`
 
-// firewallRun 职责：执行检测脚本并返回输出；使用：FirewallInboundAllowed；边界：测试替换为输出替身，不依赖本机真实防火墙。
-var firewallRun = func(ctx context.Context, script string) ([]byte, error) {
-	return wincommand.OutputContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
-}
-
-// firewallExecutable 职责：返回当前 exe 的绝对路径；使用：FirewallInboundAllowed；边界：测试可替换。
-var firewallExecutable = os.Executable
-
 // firewallProfile 是一个当前生效的防火墙配置文件。
 type firewallProfile struct {
 	kind     int
@@ -70,12 +62,7 @@ func FirewallInboundAllowed() bool {
 	if runtime.GOOS != "windows" {
 		return true
 	}
-	return detectFirewall()
-}
-
-// detectFirewall 执行检测脚本并判断；与平台无关，便于用输出替身测试。
-func detectFirewall() bool {
-	exe, err := firewallExecutable()
+	exe, err := os.Executable()
 	if err != nil {
 		return true
 	}
@@ -85,7 +72,7 @@ func detectFirewall() bool {
 	script := strings.Replace(firewallScript, "{{EXE}}", base64.StdEncoding.EncodeToString([]byte(exe)), 1)
 	ctx, cancel := context.WithTimeout(context.Background(), firewallTimeout)
 	defer cancel()
-	output, err := firewallRun(ctx, script)
+	output, err := wincommand.OutputContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
 	if err != nil {
 		return true
 	}

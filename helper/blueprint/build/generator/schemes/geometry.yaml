@@ -6,6 +6,8 @@ flow:
     call: finalize
 subflows:
   finalize:
+    inputs:
+      maximumEnvelopeArea: {type: number, default: 0}
     flow:
       # 先把候选定位到目标坐标，再按实际覆盖补电和移除冗余供电设施。
       - id: position
@@ -24,6 +26,7 @@ subflows:
       # 测量几何范围，再绑定运输记录、提交优先级并标注生产速率。
       - id: measure-range
         tool: geometry.measure-range@1
+        with: {maximumEnvelopeArea: {$input: maximumEnvelopeArea}}
       - id: bind-transport-records
         tool: transport.bind-records@1
       - id: commit-priorities

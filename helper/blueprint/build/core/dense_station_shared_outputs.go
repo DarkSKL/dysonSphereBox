@@ -6,10 +6,10 @@ package build
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // denseStationSharedOutputsKey 职责：隔离当前候选的出口合流策略；使用：内部上下文；边界：原有候选保持原出口。
@@ -20,7 +20,7 @@ type denseStationOutputGroup struct {
 	item             int
 	members          []*transportRoute
 	representative   *transportRoute
-	maximum, planned float64
+	maximum, planned materialRate
 	sources          map[*transportRow]bool
 	head, tower      *placed
 }
@@ -33,17 +33,17 @@ type denseStationOutputPlan struct {
 }
 
 // stationOutputMaximum 职责：计算来源生产行的真实满负荷输出上界；使用：合流分组和最终重新核算；边界：缺少可信能力、无效份额或超过单带能力均失败。
-func (b *builder) stationOutputMaximum(route *transportRoute) (float64, error) {
-	if route == nil || route.from == nil || route.to != nil || !finitePositive(route.rate) || route.edge.ItemID <= 0 || (route.edge.FlowKind != "target-output" && route.edge.FlowKind != "leftover") {
-		return 0, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "共享出口缺少真实生产者或有效对外用途"}
+func (b *builder) stationOutputMaximum(route *transportRoute) (materialRate, error) {
+	if route == nil || route.from == nil || route.to != nil || !exact.IsPositive(route.rate) || route.edge.ItemID <= 0 || (route.edge.FlowKind != "target-output" && route.edge.FlowKind != "leftover") {
+		return exact.Zero(), &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "共享出口缺少真实生产者或有效对外用途"}
 	}
 	row, production := route.from, route.from.info
 	if production.Capacity == nil || production.Capacity.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || production.MachineCount <= 0 || row.count <= 0 || row.count > production.MachineCount {
-		return 0, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "共享出口缺少可信配置满负荷能力"}
+		return exact.Zero(), &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "共享出口缺少可信配置满负荷能力"}
 	}
-	maximum := productionItemRate(production.Capacity.GrossOutputs, route.edge.ItemID) * float64(row.count) / float64(production.MachineCount)
-	if !finitePositive(maximum) || maximum+1e-6 < route.rate || maximum > b.logistics.BeltCapacityPerMinute+1e-6 {
-		return 0, &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "共享出口的生产行份额或配置满负荷输出超过所选单带能力"}
+	maximum := exact.MustQuo(exact.Mul(production.facts.ConfiguredGrossOutputs[route.edge.ItemID], exact.Int(int64(row.count))), exact.Int(int64(production.MachineCount)))
+	if !exact.IsPositive(maximum) || exact.Cmp(maximum, route.rate) < 0 || exact.Cmp(maximum, b.logistics.beltCapacity) > 0 {
+		return exact.Zero(), &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: "共享出口的生产行份额或配置满负荷输出超过所选单带能力"}
 	}
 	return maximum, nil
 }
@@ -52,11 +52,16 @@ func (b *builder) stationOutputMaximum(route *transportRoute) (float64, error) {
 // 逻辑流：1. 保留内部路线及原料入口 => 2. 对外输出按不同来源累计满负荷 => 3. 以独立代表登记塔口，保留每个真实生产者供后续寻路。
 func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transportRoute, error) {
 	enabled, _ := ctx.Value(denseStationSharedOutputsKey{}).(bool)
-	if !enabled {
+	// 普通试验只复用联产余料的独立同物品出口，保留成品与既有显式共享候选。
+	byproductOnly := !enabled && b.policy != nil && b.policy.density == densityStandard && b.policy.sharedSupply
+	if !enabled && !byproductOnly {
 		return b.transportRoutes, nil
 	}
 	plan := &denseStationOutputPlan{byRoute: map[*transportRoute]*denseStationOutputGroup{}, byRepresentative: map[*transportRoute]*denseStationOutputGroup{}}
 	result := make([]*transportRoute, 0, len(b.transportRoutes))
+	cells, _ := ctx.Value(quadrantOutputPairsKey{}).(map[*transportRow]int)
+	regions, _ := ctx.Value(casimirRowRegionsKey{}).(map[*transportRow]int)
+	_, bulk := stationBulkProcessPlanFrom(ctx)
 	merged := false
 	for _, route := range b.transportRoutes {
 		if err := ctx.Err(); err != nil {
@@ -66,27 +71,44 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 			result = append(result, route)
 			continue
 		}
+		if byproductOnly && (route.edge.FlowKind != "leftover" || !coupledProductionSource(route)) {
+			result = append(result, route)
+			continue
+		}
 		if plan.byRoute[route] != nil {
 			return nil, &blueprint.Error{Code: "GEN_E_FLOW", Message: "共享出口重复登记同一规范份额"}
 		}
 		maximum, err := b.stationOutputMaximum(route)
 		if err != nil {
+			if byproductOnly {
+				result = append(result, route)
+				continue
+			}
 			return nil, err
 		}
 		var selected *denseStationOutputGroup
 		for _, group := range plan.groups {
+			if !bulk && route.from.processCell != group.representative.from.processCell {
+				continue
+			}
+			if regions != nil && regions[route.from] != regions[group.representative.from] {
+				continue
+			}
+			if cells != nil && cells[route.from]/2 != cells[group.representative.from]/2 {
+				continue
+			}
 			extra := maximum
 			if group.sources[route.from] {
-				extra = 0
+				extra = exact.Zero()
 			}
-			if group.item == route.edge.ItemID && group.maximum+extra <= b.logistics.BeltCapacityPerMinute+1e-6 && group.planned+route.rate <= b.logistics.BeltCapacityPerMinute+1e-6 {
+			if group.item == route.edge.ItemID && exact.Cmp(exact.Add(group.maximum, extra), b.logistics.beltCapacity) <= 0 && exact.Cmp(exact.Add(group.planned, route.rate), b.logistics.beltCapacity) <= 0 {
 				selected = group
 				break
 			}
 		}
 		if selected == nil {
 			copy := *route
-			copy.rate = 0
+			copy.rate = exact.Zero()
 			selected = &denseStationOutputGroup{item: route.edge.ItemID, representative: &copy, sources: map[*transportRow]bool{}}
 			plan.groups = append(plan.groups, selected)
 			plan.byRepresentative[&copy] = selected
@@ -95,15 +117,18 @@ func (b *builder) planDenseStationSharedOutputs(ctx context.Context) ([]*transpo
 			merged = true
 		}
 		if !selected.sources[route.from] {
-			selected.maximum += maximum
+			selected.maximum = exact.Add(selected.maximum, maximum)
 			selected.sources[route.from] = true
 		}
-		selected.planned += route.rate
-		selected.representative.rate += route.rate
+		selected.planned = exact.Add(selected.planned, route.rate)
+		selected.representative.rate = exact.Add(selected.representative.rate, route.rate)
 		selected.members = append(selected.members, route)
 		plan.byRoute[route] = selected
 	}
 	if !merged {
+		if byproductOnly || regions != nil || usesStationProcessCells(ctx) {
+			return b.transportRoutes, nil
+		}
 		return nil, &blueprint.Error{Code: "GEN_I_DENSITY_EQUIVALENT", Message: "当前出口没有可合并的同物品带，保留既有候选"}
 	}
 	b.denseStationOutputs = plan
@@ -145,12 +170,12 @@ func (b *builder) validateDenseStationOutputGroup(ctx context.Context, group *de
 	fail := func(reason string) error {
 		return &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "共享出口验证失败：" + reason}
 	}
-	if group == nil || b.denseStationOutputs == nil || !link.output || group.head != link.head || group.tower != link.tower || group.item != link.item || len(group.members) == 0 || !finitePositive(group.maximum) || !finitePositive(group.planned) {
+	if group == nil || b.denseStationOutputs == nil || !link.output || group.head != link.head || group.tower != link.tower || group.item != link.item || len(group.members) == 0 || !exact.IsPositive(group.maximum) || !exact.IsPositive(group.planned) {
 		return fail("缺少一致的真实塔口、物品或来源")
 	}
 	seen := map[*transportRoute]bool{}
 	sources := map[*transportRow]bool{}
-	planned, maximum := 0., 0.
+	planned, maximum := exact.Zero(), exact.Zero()
 	for _, member := range group.members {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -164,10 +189,10 @@ func (b *builder) validateDenseStationOutputGroup(ctx context.Context, group *de
 			return err
 		}
 		if !sources[member.from] {
-			maximum += full
+			maximum = exact.Add(maximum, full)
 			sources[member.from] = true
 		}
-		planned += member.rate
+		planned = exact.Add(planned, member.rate)
 		if len(member.path) == 0 || member.path[len(member.path)-1] != group.head {
 			return fail("来源未由实际带链接到公共塔口")
 		}
@@ -185,7 +210,7 @@ func (b *builder) validateDenseStationOutputGroup(ctx context.Context, group *de
 			return fail("路径不包含实际生产者出口")
 		}
 	}
-	if len(sources) != len(group.sources) || maximum > b.logistics.BeltCapacityPerMinute+1e-6 || planned > maximum+1e-6 || math.Abs(maximum-group.maximum) > 1e-6 || math.Abs(planned-group.planned) > 1e-6 || math.Abs(planned-link.rate) > 1e-6 {
+	if len(sources) != len(group.sources) || exact.Cmp(maximum, b.logistics.beltCapacity) > 0 || exact.Cmp(planned, maximum) > 0 || !exact.Equal(maximum, group.maximum) || !exact.Equal(planned, group.planned) || !exact.Equal(planned, link.rate) {
 		return fail("实际来源、配置满负荷上界或规范总额不守恒")
 	}
 	for source := range sources {

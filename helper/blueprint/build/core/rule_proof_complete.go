@@ -41,7 +41,7 @@ func verifyCompleteRuleSet(g GeometrySnapshot, proofs []RuleProof) (map[RuleKind
 
 // CompleteValidation 职责：只检查全部必需同内容证明并组合已存在输出；使用：唯一最终工作流批准工具；边界：未提供的规则绝不在此补跑，报告发布不修改GeometrySnapshot。
 func CompleteValidation(ctx context.Context, g GeometrySnapshot, proofs ...RuleProof) (VerifiedSnapshot, error) {
-	if err := checkFinalGeometry(ctx, g); err != nil {
+	if err := checkGeometryInputs(ctx, g); err != nil {
 		return VerifiedSnapshot{}, err
 	}
 	byKind, err := verifyCompleteRuleSet(g, proofs)
@@ -55,6 +55,9 @@ func CompleteValidation(ctx context.Context, g GeometrySnapshot, proofs ...RuleP
 	}
 	c := newFinalizationCloner()
 	logistics := copyFinalizationPointer(c, metrics.summary, c.buildLogisticsSummary)
+	if err := transferLogistics(logistics, false); err != nil {
+		return VerifiedSnapshot{}, ruleProofError(err.Error())
+	}
 	// 只读取既有检查报告；机器独立证明不在物流谱系内，在此保序合并。
 	for _, check := range byKind[RuleMachines].data.checks {
 		found := false
@@ -70,6 +73,14 @@ func CompleteValidation(ctx context.Context, g GeometrySnapshot, proofs ...RuleP
 	var plan *SurfacePlan
 	if g.data.surface != nil {
 		plan = copyFinalizationPointer(c, g.data.surface.plan, c.buildSurfacePlan)
+		if layout := g.data.request.SurfaceLayout; layout != nil && layout.LatitudeZone != "" && plan.LatitudeZone == "" {
+			// 选区规则在独立几何视图上取得证明，普通模式同样需要把已核实的选区身份带回工作台。
+			_, label, err := densityLayoutBand(layout)
+			if err != nil {
+				return VerifiedSnapshot{}, err
+			}
+			annotateSurfaceLatitude(layout, plan, label)
+		}
 		plan.BeltConnectionsChecked = true
 		plan.StaticCollidersChecked = true
 		plan.ColliderGameVersion = audit.Profile.GameVersion
@@ -81,8 +92,9 @@ func CompleteValidation(ctx context.Context, g GeometrySnapshot, proofs ...RuleP
 		proofBytes += proof.EstimatedBytes()
 	}
 	validation := FinalValidation{data: &finalValidationData{geometry: g.data, fingerprint: g.Fingerprint(), version: finalizationVersion, logistics: logistics, audit: copyFinalizationPointer(c, audit, c.buildRuleAudit), surfacePlan: plan, density: copyFinalizationPointer(c, density, c.buildDensityReport), warnings: copyFinalizationSlice(c, metrics.warnings, c.copyString), proofs: append([]RuleProof(nil), proofs...), bytes: c.retainedBytes(4096) + proofBytes}}
+	// 本次已逐项核对证明及谱系，只需再核验一次批准所绑定的实体内容。
 	if err := checkFinalGeometry(ctx, g); err != nil {
 		return VerifiedSnapshot{}, err
 	}
-	return FreezeValidatedGeometry(ctx, g, validation)
+	return VerifiedSnapshot{geometry: g, validation: validation}, nil
 }

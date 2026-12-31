@@ -4,7 +4,7 @@ import { UploadRanges } from './upload-ranges';
 /**
  * 实例池：一个几何体 + 一个材质对应一个 InstancedMesh，按槽位分配给场景对象。
  *
- * - 活动槽位连续存放；释放时用末端实例补位，调用方同步迁移后的对象引用，绘制数量等于活动数量
+ * - 活动槽位连续存放，裁剪时可见实例排在前面；释放时用末端实例补位，调用方同步迁移后的对象引用
  * - 容量不足时翻倍重建 InstancedMesh，并拷贝全部实例数据
  * - 自定义的逐实例属性（状态、颜色索引、长度等）挂在池自有的几何体上，基础网格属性共享
  */
@@ -25,14 +25,17 @@ export class InstancePool {
   private generationPeak = 0;
   private readonly minimumCapacity: number;
   private readonly arrays = new Map<string, Float32Array>();
-  private matrixLow = Infinity;
-  private matrixHigh = -1;
+  private matrixDirty = false;
   /** 矩阵按128实例分块；属性按256个标量分块，不把分散动画中间的静止实例全上传。 */
   private readonly matrixUploads = new UploadRanges(128 * 16);
   private readonly attributeUploads = new Map<string, UploadRanges>();
   private readonly dirtyAttributes = new Map<string, UploadRanges>();
-  /** 只在拾取时保存平移列，避免平台动画持有逐对象Matrix4副本。 */
-  private pickTranslations = new Float32Array(0);
+  /** 局部包围球只在首次拾取或裁剪时建立，平台移动只需给球心加偏移。 */
+  private bounds?: Float32Array;
+  private readonly sphere = new THREE.Sphere();
+  private readonly matrix = new THREE.Matrix4();
+  private readonly localRay = new THREE.Ray();
+  private readonly pickMesh: THREE.Mesh;
 
   constructor(
     readonly key: string,
@@ -50,10 +53,11 @@ export class InstancePool {
       this.attributeUploads.set(spec.name, new UploadRanges(256));
     }
     this.mesh = this.createMesh();
+    this.pickMesh = new THREE.Mesh(base, material);
     parent.add(this.mesh);
   }
 
-  /** 活动槽位数，与GPU绘制数量一致。 */
+  /** 活动槽位数，包含本帧位于视野外的实例。 */
   get size(): number {
     return this.used;
   }
@@ -62,8 +66,7 @@ export class InstancePool {
   clear(): void {
     this.used = 0;
     this.mesh.count = 0;
-    this.matrixLow = Infinity;
-    this.matrixHigh = -1;
+    this.matrixDirty = false;
     this.matrixUploads.clear();
     for (const range of this.dirtyAttributes.values()) range.clear();
     this.dirtyAttributes.clear();
@@ -127,44 +130,91 @@ export class InstancePool {
     this.markAttribute(name, offset, size);
   }
 
-  /** 着色器平台平移对CPU射线不可见；拾取期间临时投影平移列，复用Three原生网格求交，结束后逐位恢复且不上传GPU。 */
+  /** 先在池的局部坐标系筛掉未命中的包围球，再用原始网格求交。平台偏移只写入临时矩阵。 */
   raycast(raycaster: THREE.Raycaster, stages: readonly THREE.Vector4[], hits: THREE.Intersection[]): void {
     if (!this.used || !this.mesh.visible || !this.mesh.layers.test(raycaster.layers)) return;
     const assignments = this.arrays.get('aStage');
-    if (!assignments) { this.mesh.raycast(raycaster, hits); return; }
-    if (this.pickTranslations.length < this.used * 3) this.pickTranslations = new Float32Array(this.capacity * 3);
-    const matrix = this.mesh.instanceMatrix.array;
-    const bounds = this.mesh.boundingSphere;
+    this.localRay.copy(raycaster.ray).applyMatrix4(this.matrix.copy(this.mesh.matrixWorld).invert());
+    this.ensureBounds();
     for (let slot = 0; slot < this.used; slot++) {
-      const offset = slot * 16 + 12, saved = slot * 3;
-      const stage = stages[Math.max(0, Math.min(stages.length - 1, Math.trunc(assignments[slot])))];
-      this.pickTranslations[saved] = matrix[offset];
-      this.pickTranslations[saved + 1] = matrix[offset + 1];
-      this.pickTranslations[saved + 2] = matrix[offset + 2];
-      matrix[offset] += stage.x; matrix[offset + 1] += stage.y; matrix[offset + 2] += stage.z;
-    }
-    // 平台每帧移动，原局部包围球不能用于世界坐标排除；每个实体仍由Three原生包围体和三角形求交。
-    this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
-    try { this.mesh.raycast(raycaster, hits); }
-    finally {
-      for (let slot = 0; slot < this.used; slot++) {
-        const offset = slot * 16 + 12, saved = slot * 3;
-        matrix[offset] = this.pickTranslations[saved];
-        matrix[offset + 1] = this.pickTranslations[saved + 1];
-        matrix[offset + 2] = this.pickTranslations[saved + 2];
+      const stage = stages[assignments?.[slot] ?? 0];
+      if (!this.localRay.intersectsSphere(this.slotSphere(slot, stage))) continue;
+      this.mesh.getMatrixAt(slot, this.matrix);
+      const m = this.matrix.elements;
+      m[12] += stage.x; m[13] += stage.y; m[14] += stage.z;
+      this.pickMesh.matrixWorld.multiplyMatrices(this.mesh.matrixWorld, this.matrix);
+      const start = hits.length;
+      this.pickMesh.raycast(raycaster, hits);
+      for (let i = start; i < hits.length; i++) {
+        hits[i].object = this.mesh;
+        hits[i].instanceId = slot;
       }
-      this.mesh.boundingSphere = bounds;
     }
   }
 
-  /** 把本帧的修改提交到 GPU；包围球失效后由拾取或剔除按需重算 */
+  private ensureBounds(): void {
+    if (this.bounds) return;
+    this.bounds = new Float32Array(this.capacity * 4);
+    for (let slot = 0; slot < this.used; slot++) this.updateBounds(slot);
+  }
+
+  private updateBounds(slot: number): void {
+    this.mesh.getMatrixAt(slot, this.matrix);
+    const sphere = this.sphere.copy(this.base.boundingSphere!).applyMatrix4(this.matrix);
+    sphere.center.toArray(this.bounds!, slot * 4);
+    this.bounds![slot * 4 + 3] = sphere.radius;
+  }
+
+  private slotSphere(slot: number, stage: THREE.Vector4): THREE.Sphere {
+    const offset = slot * 4;
+    const bounds = this.bounds!;
+    this.sphere.center.set(bounds[offset] + stage.x, bounds[offset + 1] + stage.y, bounds[offset + 2] + stage.z);
+    this.sphere.radius = bounds[offset + 3] + 0.001;
+    return this.sphere;
+  }
+
+  /** 只裁剪真实模型。双向扫描仅交换跨越可见边界的实例，保持槽位、属性与建筑身份一致。 */
+  cull(frustum: THREE.Frustum | null, stages: readonly THREE.Vector4[], owners: ({slot: number} | undefined)[]): void {
+    const assignments = this.arrays.get('aStage');
+    if (!frustum || !assignments || this.used < 32) {
+      this.mesh.count = this.used;
+      return;
+    }
+    this.ensureBounds();
+    let end = this.used;
+    for (let slot = 0; slot < end; slot++) {
+      if (frustum.intersectsSphere(this.slotSphere(slot, stages[assignments[slot]]))) continue;
+      do { end--; } while (end > slot && !frustum.intersectsSphere(this.slotSphere(end, stages[assignments[end]])));
+      if (slot === end) break;
+      const left = owners[slot]!, right = owners[end]!;
+      owners[slot] = right; right.slot = slot;
+      owners[end] = left; left.slot = end;
+      this.mesh.getMatrixAt(slot, this.matrix);
+      const matrices = this.mesh.instanceMatrix.array;
+      matrices.copyWithin(slot * 16, end * 16, end * 16 + 16);
+      this.mesh.setMatrixAt(end, this.matrix);
+      this.markMatrix(slot);
+      this.markMatrix(end);
+      for (const spec of this.specs) {
+        const data = this.arrays.get(spec.name)!;
+        const a = slot * spec.itemSize, b = end * spec.itemSize;
+        for (let i = 0; i < spec.itemSize; i++) {
+          const value = data[a + i];
+          data[a + i] = data[b + i];
+          data[b + i] = value;
+        }
+        this.markAttribute(spec.name, a, spec.itemSize);
+        this.markAttribute(spec.name, b, spec.itemSize);
+      }
+    }
+    this.mesh.count = end;
+  }
+
+  /** 把本帧的修改提交到 GPU，保留暂时不可见的槽位以供下次移动视角使用。 */
   commit(): void {
-    if (this.matrixHigh >= 0) {
+    if (this.matrixDirty) {
       if (this.matrixUploads.flush(this.mesh.instanceMatrix, this.used * 16)) this.mesh.instanceMatrix.needsUpdate = true;
-      this.mesh.boundingSphere = null;
-      this.mesh.boundingBox = null;
-      this.matrixLow = Infinity;
-      this.matrixHigh = -1;
+      this.matrixDirty = false;
     }
     for (const [name, range] of this.dirtyAttributes) {
       const attribute = this.mesh.geometry.getAttribute(name) as THREE.InstancedBufferAttribute | undefined;
@@ -177,8 +227,8 @@ export class InstancePool {
 
   /** 合并本帧改动范围；只上传变更槽位，未渲染的范围由 three.js 在真正上传后清理。 */
   private markMatrix(slot: number): void {
-    this.matrixLow = Math.min(this.matrixLow, slot);
-    this.matrixHigh = Math.max(this.matrixHigh, slot);
+    if (this.bounds) this.updateBounds(slot);
+    this.matrixDirty = true;
     this.matrixUploads.mark(slot * 16, 16);
   }
 
@@ -224,8 +274,9 @@ export class InstancePool {
     const mesh = new THREE.InstancedMesh(geometry, this.material, this.capacity);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.count = this.used;
-    // 动画期间实例位置频繁变化，包围球很快过期，关闭视锥剔除更稳妥
+    // 池内逐实例拾取与裁剪。整池球心仅用于绘制排序，避免动画每帧触发全池包围球重算。
     mesh.frustumCulled = false;
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
     mesh.renderOrder = this.renderOrder;
     mesh.userData.poolKey = this.key;
     return mesh;
@@ -234,7 +285,7 @@ export class InstancePool {
   private resize(capacity: number): void {
     const oldMesh = this.mesh;
     this.capacity = capacity;
-    this.pickTranslations = new Float32Array(0);
+    this.bounds = undefined;
     for (const spec of this.specs) {
       const next = new Float32Array(capacity * spec.itemSize);
       next.set((this.arrays.get(spec.name) as Float32Array).subarray(0, next.length));
@@ -242,8 +293,7 @@ export class InstancePool {
     }
     this.mesh = this.createMesh();
     this.mesh.instanceMatrix.array.set(oldMesh.instanceMatrix.array.subarray(0, this.mesh.instanceMatrix.array.length));
-    this.matrixLow = Infinity;
-    this.matrixHigh = -1;
+    this.matrixDirty = false;
     this.matrixUploads.clear();
     for (const range of this.dirtyAttributes.values()) range.clear();
     this.dirtyAttributes.clear();
@@ -253,8 +303,7 @@ export class InstancePool {
     this.parent.add(this.mesh);
     // 新GPU缓冲继承了整个活动前缀，必须全量标记，不能只用首尾两个稀疏块代表中间数据。
     if (this.used) {
-      this.matrixLow = 0;
-      this.matrixHigh = this.used - 1;
+      this.matrixDirty = true;
       this.matrixUploads.mark(0, this.used * 16);
     }
     for (const spec of this.specs) this.markAttribute(spec.name, 0, this.used * spec.itemSize);

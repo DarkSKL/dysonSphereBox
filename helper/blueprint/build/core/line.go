@@ -4,11 +4,12 @@ package build
 // 依据 ProductLineBuildInfo 与 data/config 的算法和数值事实独立实现。
 
 import (
+	"math"
+
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
-	"math"
 )
 
 // geometry 职责：定义机器槽位几何；使用：每行装配；边界：对应模型固定方向。
@@ -37,6 +38,19 @@ type geometry struct {
 
 // line 职责：保留一条产线的入口/机器引用；使用：配送和总线装配；边界：归属由 builder 登记。
 type line struct {
+	// packedInput 专指本行入口处由实体集装机与合流器认证的物料。
+	packedInput      int
+	colliderCorridor bool
+	// sprayStreetShared 记录两个实际取料方向共用一个同料喷涂宿主，冻结后仍须复查支配关系。
+	sprayStreetShared bool
+	// shortAxisRack 的供电按实际短轴产线统一补齐，避免套用不同朝向的固定杆位。
+	shortAxisRack bool
+	// recycleRack 职责：标记端面与侧槽轨的实际几何；使用：选择并复核回收优先门的物理方向；边界：不改变毛流。
+	recycleRack bool
+	// standardCompactPaired 职责：标识中央共轨的普通相向机器排；使用：整厂叠排和最终真实跨度核验；边界：不改变任何密铺标记或规则。
+	standardCompactPaired bool
+	// machineDirect 表示该行由机器端口路线证明覆盖，空普通带位由显式实体臂替代。
+	machineDirect bool
 	// referenceLowTracks 职责：标识来源型紧凑轨道单元；使用：局部容量与供电；边界：包括低层轨道及同侧地面三轨，不跳过最终规则。
 	referenceLowTracks bool
 	// densePaired 职责：标识不可拆分的相向双排单元；使用：设施周边放置；边界：不能按独立机器行再次拆开。
@@ -58,7 +72,7 @@ type line struct {
 	// recipe 职责：原始配方；使用：配送槽位；边界：只读副本。
 	recipe quant.Recipe
 	// info 职责：来源产线；使用：量化对应；边界：不改机器数。
-	info quant.Production
+	info productionLine
 }
 
 // extraSpace 职责：读取分类附加间距；使用：机器行；边界：固定格整数。
@@ -100,7 +114,7 @@ func (s Setting) maxCount(typ int) int {
 }
 
 // buildLine 职责：装配基础机器行与逐产物独立输出；使用：所有生成策略；边界：通用两侧六槽，七物料研究站使用独立西侧槽，容量无解不伪造拓扑。
-func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, error) {
+func (b *builder) buildLine(p productionLine, r quant.Recipe, count, mode, lineIndex int, last bool) (*line, error) {
 	if err := b.checkGeneration("机器行装配"); err != nil {
 		return nil, err
 	}
@@ -113,10 +127,13 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	if _, err := productionMaterialFlows(p, r); err != nil {
 		return nil, err
 	}
+	if line, ok, err := b.buildCompactProcessLine(p, r, count, mode, lineIndex, last); ok || err != nil {
+		return line, err
+	}
 	if b.denseRefineryEligible(p, r) {
 		return b.buildDenseRefineryLine(p, r, count, mode, lineIndex, last)
 	}
-	if b.referenceChemicalFourEligible(p, r) || b.referenceLowTrackEligible(p, r) {
+	if b.referenceChemicalFourEligible(p, r) || b.referenceLowTrackEligible(p, r) || (count > 1 && b.usesCapacityPairedTracks(p, r)) {
 		return b.buildReferenceLowLine(p, r, count, mode, lineIndex, last)
 	}
 	start := len(b.all)
@@ -128,8 +145,104 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	if !ok {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "配方机器或输入数量不支持当前布局"}
 	}
+	if l, err := b.buildRecycleRack(p, r, count, conf); l != nil || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+	}
+	if count > 1 {
+		if plan, ok := b.planStandardCompactPair(p, r); ok {
+			l, err := b.buildStandardCompactPair(p, r, count, plan)
+			if err != nil {
+				return nil, err
+			}
+			return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+		}
+	}
+	if b.generationCtx != nil {
+		if layout, ok := b.generationCtx.Value(casimirLayoutKey{}).(casimirLayout); ok && layout.kind == casimirPaired && layout.consumer == b.owner {
+			if count < 4 {
+				return nil, refineryPairError("成对共轨至少需要两侧各两台实际设备")
+			}
+			tracks, valid := b.casimirPairedAssembler(p, r)
+			if !valid {
+				return nil, refineryPairError("成对分行的实际槽位或分拣器能力不足")
+			}
+			if _, active := ribbonPlan(b.generationCtx); active {
+				tracks, err = b.ribbonRackPitch(tracks, p)
+				if err != nil {
+					return nil, err
+				}
+			}
+			l, err := b.buildShortMachineRack(p, r, count, tracks)
+			if err != nil {
+				return nil, err
+			}
+			return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+		}
+	}
+	if ribbon, active := ribbonPlan(b.generationCtx); active && count >= 4 {
+		compact := b.ribbonChemicalRack
+		if b.owner == ribbon.producer {
+			compact = b.ribbonCrystalRack
+		}
+		tracks, ok, err := compact(p, r)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			l, err := b.buildShortMachineRack(p, r, count, tracks)
+			if err != nil {
+				return nil, err
+			}
+			return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+		}
+	}
+	if count > 1 && (b.policy == nil || !b.policy.lineAssembly.branchSingleRow) {
+		if plan, ok := planShortMachineRack(p, r, b.setting, b.policy); ok {
+			l, err := b.buildShortMachineRack(p, r, count, plan)
+			if err != nil {
+				return nil, err
+			}
+			return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+		}
+	}
+	foundationPorts, useFoundationPorts := b.foundationTapAssemblerPorts(p, r)
+	if usesFoundryCore(b.generationCtx) {
+		if corePorts, ok := b.compactFoundryCorePorts(p, r); ok {
+			foundationPorts, useFoundationPorts = corePorts, true
+		}
+	}
+	if !useFoundationPorts && !b.foundrySingleFurnaceRow(p, r, count) && b.policy.usesGroundRows() && !b.policy.separateBelts && !b.policy.lineAssembly.branchSingleRow && count >= 4 {
+		casimir := false
+		if b.generationCtx != nil {
+			_, casimir = b.generationCtx.Value(casimirTracksKey{}).(casimirTracksPlan)
+		}
+		permitSpray := b.policy.sprayStreets
+		permitTwoCoaters := casimir
+		if b.generationCtx != nil {
+			if street, _ := b.generationCtx.Value(hubStreetKey{}).(*hubStreetPlan); street != nil {
+				permitSpray = permitSpray && street.owners[b.owner]
+				permitTwoCoaters = permitTwoCoaters || permitSpray
+			}
+		}
+		if tracks, ok := planStandardSharedInputs(p, r, b.setting, permitSpray, permitTwoCoaters); ok {
+			if usesFoundryCore(b.generationCtx) && tracks.sprayPrefix > 0 {
+				tracks.sprayPrefix = 2
+			}
+			l, err := b.buildStandardSharedTracks(p, r, count, conf, tracks)
+			if err != nil {
+				return nil, err
+			}
+			return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+		}
+	}
 	l := &line{recipe: r, info: p}
-	ports := planMachineInserters(p, r, b.setting, count)
+	ports := foundationPorts
+	if !useFoundationPorts {
+		ports = planMachineInserters(p, r, b.setting, count)
+	}
 	if labSevenPorts(p, r) && count > ports.layers {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "七物料研究站单元必须按实际堆叠能力拆列"}
 	}
@@ -137,6 +250,12 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	pre := 0.
 	if p.IncreasePoints > 0 && p.ProductionMode >= 0 {
 		pre = 4
+		if usesFoundryCore(b.generationCtx) {
+			pre = 2
+		}
+		if p.MachineType == 1 && usesFoundryPairedDose(b.generationCtx) {
+			pre = 1
+		}
 	}
 	if labSevenPorts(p, r) {
 		pre += 4
@@ -150,8 +269,14 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	if p.MachineType == 6 {
 		ground = int(math.Ceil(float64(count) / float64(ports.layers)))
 	}
-	spacing := machineSpacing(p.MachineType, conf, b.setting.extraSpace(p.MachineType))
-	if b.policy != nil && b.policy.density == densityDense {
+	spacing := b.setting.productionRowPitch(p.MachineType, conf, b.policy)
+	shortTracks := shortProductionBelts(b.generationCtx) && b.policy != nil && b.policy.lineAssembly.reverseOutputRows &&
+		!b.policy.separateBelts && !b.policy.lineAssembly.useFlyTransport &&
+		!usesFoundryCore(b.generationCtx) && !useFoundationPorts && pairCount == 0
+	if shortTracks && b.policy.usesGroundRows() {
+		spacing = conf.Space + float64(b.setting.extraSpace(p.MachineType))
+	}
+	if b.policy != nil && b.policy.density == densityDense && !b.policy.groundRowGeometry {
 		var err error
 		spacing, err = denseLineSpacing(p.MachineType, b.setting.extraSpace(p.MachineType))
 		if err != nil {
@@ -160,7 +285,7 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	}
 	beltLen := int(float64(ground)*spacing + conf.Start + pre)
 	var densePositions []float64
-	if b.policy != nil && b.policy.density == densityDense {
+	if b.policy != nil && b.policy.density == densityDense && !b.policy.groundRowGeometry {
 		densePositions = denseTrackPositions(ground, spacing, float64(int(conf.Start))+pre, float64(beltLen-1))
 	}
 	machineX := math.Floor(conf.Left + conf.Start + pre)
@@ -169,6 +294,38 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 	trackCount := len(r.Items) + len(r.Results)
 	if labSevenPorts(p, r) {
 		trackCount--
+	}
+	var armTracks map[*placed][]*placed
+	var fixedAnchors [][]bool
+	maxStep := 1.
+	if b.policy.usesGroundRows() && !b.policy.separateBelts && !b.policy.lineAssembly.useFlyTransport {
+		maxStep = b.standardTrackStep()
+		fixedAnchors = make([][]bool, trackCount)
+		armTracks = make(map[*placed][]*placed, trackCount)
+		for i := range fixedAnchors {
+			fixedAnchors[i] = make([]bool, beltLen)
+			// 喷涂及供剂附件使用入口整数段，分拣器按每台机器的真实轨位固定抓取节点。
+			for x := 0; x <= int(pre) && x < beltLen; x++ {
+				fixedAnchors[i][x] = true
+			}
+		}
+		for _, group := range [][]machineInserterPort{ports.inputs, ports.outputs} {
+			for _, port := range group {
+				if port.lateral {
+					continue
+				}
+				track := bottom - port.reach
+				if port.top {
+					track = bottom + port.reach - 1
+				}
+				for column := 0; column < ground; column++ {
+					for _, slot := range port.slots {
+						x := column*int(spacing) + int(conf.Start) + int(pre) + slot
+						fixedAnchors[track][x] = true
+					}
+				}
+			}
+		}
 	}
 	for i := 0; i < trackCount; i++ {
 		if err := b.checkGeneration("机器行传送带装配"); err != nil {
@@ -181,6 +338,10 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 		var row []*placed
 		if densePositions != nil {
 			row = b.denseTrack(densePositions, y)
+		} else if fixedAnchors != nil {
+			var lookup []*placed
+			row, lookup = b.standardTrackNodes(fixedAnchors[i], y, maxStep)
+			armTracks[row[0]] = lookup
 		} else {
 			row = b.straight(0, y, beltLen, 2)
 		}
@@ -205,6 +366,12 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 		l.outputs = append(l.outputs, belts[track])
 	}
 	l.output = l.outputs[0]
+	inserterTrack := func(track []*placed) []*placed {
+		if lookup := armTracks[track[0]]; lookup != nil {
+			return lookup
+		}
+		return track
+	}
 	groundMachines := []*placed{}
 	for i := 0; i < ground; i++ {
 		if i%32 == 0 {
@@ -253,7 +420,7 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 			remaining -= layers
 			previous := base
 			for z := 1; z < layers; z++ {
-				m := b.make(p.MachineID, base.a.x, base.a.y, float64(z)*3)
+				m := b.make(p.MachineID, base.a.x, base.a.y, float64(z)*labLayerStep)
 				m.record = base.record
 				m.densityPattern = base.densityPattern
 				m.record.Parameters = append([]int32{}, base.record.Parameters...)
@@ -270,7 +437,7 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 			}
 		}
 		for index, port := range ports.inputs {
-			if err := b.buildMachineInserterPort(m, l.inputs[index], port, conf, machineIndex, spacing, pre, false, 0); err != nil {
+			if err := b.buildMachineInserterPort(m, inserterTrack(l.inputs[index]), port, conf, machineIndex, spacing, pre, false, 0); err != nil {
 				return nil, err
 			}
 		}
@@ -283,7 +450,7 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 			if len(r.Results) > 1 {
 				filter = r.Results[index]
 			}
-			if err := b.buildMachineInserterPort(m, l.outputs[index], port, conf, machineIndex, spacing, pre, true, filter); err != nil {
+			if err := b.buildMachineInserterPort(m, inserterTrack(l.outputs[index]), port, conf, machineIndex, spacing, pre, true, filter); err != nil {
 				return nil, err
 			}
 		}
@@ -293,9 +460,31 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 			return nil, err
 		}
 	}
+	if shortTracks {
+		b.trimMachineTrackEnds(l, start)
+	}
+	return b.finishMachineTracks(l, conf, mode, lineIndex, last, start)
+}
+
+// finishMachineTracks 按物流模式确定已装配物料带的方向、标记和附件，再核验实际设备及分拣能力。
+func (b *builder) finishMachineTracks(l *line, conf geometry, mode, lineIndex int, last bool, start int) (*line, error) {
+	if isCompactFoundryTrackProfile(foundryTrackProfile(b.generationCtx)) {
+		if err := b.tightenFoundryTrackPitch(l, start); err != nil {
+			return nil, err
+		}
+	}
+	p, r := l.info, l.recipe
+	core := usesFoundryCore(b.generationCtx)
+	if core {
+		b.trimFoundryTrackTails(l, start)
+	}
 	if p.IncreasePoints > 0 && p.ProductionMode >= 0 {
+		coatX := 2.
+		if core {
+			coatX = 1
+		}
 		for _, row := range l.inputs {
-			c := b.make(2313, 2, row[0].a.y, 0)
+			c := b.make(2313, coatX, row[0].a.y, 0)
 			c.record.OutputToSlot = 14
 			c.record.InputFromSlot = 15
 			c.record.OutputFromSlot = 15
@@ -303,7 +492,7 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 			l.coaters = append(l.coaters, c)
 		}
 	}
-	if b.policy != nil && b.policy.lineAssembly.reverseOutputRows {
+	if !l.colliderCorridor && b.policy != nil && b.policy.lineAssembly.reverseOutputRows {
 		for _, row := range l.outputs {
 			reverse(row)
 		}
@@ -325,7 +514,7 @@ func (b *builder) buildLine(p quant.Production, r quant.Recipe, count, mode, lin
 }
 
 // finishLocalLine 职责：为已装配机器单元补齐设施、供电与容量证据；使用：普通和参考密铺共同出口；边界：不重新排列机器或改写参考臂姿态。
-func (b *builder) finishLocalLine(l *line, conf geometry, p quant.Production, mode, lineIndex int, last bool, start int) (*line, error) {
+func (b *builder) finishLocalLine(l *line, conf geometry, p productionLine, mode, lineIndex int, last bool, start int) (*line, error) {
 	if b.policy != nil && b.policy.density == densityDense && b.generationCtx != nil {
 		root, _ := b.generationCtx.Value(densityPolarRootKey{}).(bool)
 		precise, _ := b.generationCtx.Value(densityPrototypeFootprintKey{}).(bool)
@@ -352,7 +541,7 @@ func (b *builder) finishLocalLine(l *line, conf geometry, p quant.Production, mo
 		}
 	}
 	if *b.setting.NeedPower {
-		if !l.referenceLowTracks && (b.policy == nil || b.policy.lineAssembly.useLocalLinePower) {
+		if !l.referenceLowTracks && !l.shortAxisRack && (b.policy == nil || b.policy.lineAssembly.useLocalLinePower) {
 			// 固定规则只提供低成本的基线杆；随后统一按最终机器和分拣器端点补齐。
 			if err := b.linePower(l, conf, p.MachineType, mode, lineIndex, last, start); err != nil {
 				return nil, err

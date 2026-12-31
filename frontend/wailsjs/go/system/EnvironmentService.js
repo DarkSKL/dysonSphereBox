@@ -9,3 +9,7 @@ export function CheckDysonSphereExe(arg1) {
 export function LoadOrInitDysonSphereExe() {
   return window['go']['system']['EnvironmentService']['LoadOrInitDysonSphereExe']();
 }
+
+export function OpenDysonSphereGame() {
+  return window['go']['system']['EnvironmentService']['OpenDysonSphereGame']();
+}

@@ -53,6 +53,8 @@ type RunOptions struct {
 	Scorers map[string]ScoreFunc
 	// Comparators 职责：提供具名双方比较器；使用：复杂真实领域选优；边界：运行开始复制目录，工具无法访问。
 	Comparators map[string]Comparator
+	// StopConditions 职责：比较当前完整胜者与本批初始已验证基线；使用：显式 stopWhen；边界：只能停止尚未派发的后续波。
+	StopConditions map[string]func(winner, baseline *FrozenSnapshot) (bool, error)
 	// Observe 职责：同步报告候选生命周期；使用：服务预览适配；边界：错误或 panic 致命，回调可能并发调用。
 	Observe func(CandidateEvent) error
 	// Timeout 职责：任务总时限；使用：服务取消联动；边界：零值四分钟，负值拒绝。
@@ -105,7 +107,7 @@ type RunResult struct {
 	Candidates int
 }
 
-// budget 职责：在所有嵌套工作区共享计数与保留字节；使用：引擎；边界：父候选等待子组不占工具并发槽。
+// budget 职责：为根状态和嵌套候选统一计量保留字节及执行次数；使用：引擎；边界：同一祖先拥有的状态只计一次。
 type budget struct {
 	mu                sync.Mutex
 	limits            Limits
@@ -154,7 +156,8 @@ type workspace struct {
 	region    string
 	candidate int
 	retained  int64
-	counted   bool
+	// inherited 职责：记录父工作区已计量的只读槽表；使用：计算分叉的独占额度；边界：根工作区为空，无需归还继承额度。
+	inherited map[slotID]slot
 }
 
 // executor 职责：保存一次任务调度设施；使用：Run；边界：不复用任务参数和可变领域状态。
@@ -194,6 +197,11 @@ func Run(ctx context.Context, p *Plan, i *BlueprintInstance, options RunOptions)
 		comparators[k] = v
 	}
 	options.Comparators = comparators
+	conditions := make(map[string]func(*FrozenSnapshot, *FrozenSnapshot) (bool, error), len(options.StopConditions))
+	for key, test := range options.StopConditions {
+		conditions[key] = test
+	}
+	options.StopConditions = conditions
 	i.mu.Lock()
 	if i.running {
 		i.mu.Unlock()
@@ -240,6 +248,16 @@ func Run(ctx context.Context, p *Plan, i *BlueprintInstance, options RunOptions)
 		sort.Slice(e.groups, func(a, b int) bool { return e.groups[a].Path < e.groups[b].Path })
 		result = &RunResult{Fingerprint: p.fingerprint, Trace: e.trace, Revision: i.Revision(), Steps: e.budget.steps, Candidates: e.budget.candidates, CandidateGroups: e.groups, ExecutionEventsLost: e.executionLost}
 	}()
+	i.mu.Lock()
+	initialSize, err := stateSize(i.slots, nil)
+	i.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if err = e.budget.resize(initialSize); err != nil {
+		return nil, err
+	}
+	root.retained = initialSize
 	err = e.flow(ctx, p.flow, root, nil, p.id)
 	if err == nil {
 		err = ctx.Err()
@@ -346,9 +364,10 @@ func (e *executor) node(ctx context.Context, n *compiledNode, w *workspace, inpu
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		for index, r := range regions {
-			regionWork := &workspace{scope: w.scope, instance: w.instance, region: r, candidate: w.candidate, retained: w.retained, counted: w.counted}
+			regionWork := *w
+			regionWork.region = r
 			regionPath := path + "/region:" + r
-			err = e.trackScope(e.eventFor(n, regionWork, regionPath, path, "region", "started"), regionWork, func() error { return e.flow(ctx, n.children, regionWork, inputs, regionPath) })
+			err = e.trackScope(e.eventFor(n, &regionWork, regionPath, path, "region", "started"), &regionWork, func() error { return e.flow(ctx, n.children, &regionWork, inputs, regionPath) })
 			w.retained = regionWork.retained
 			if err != nil {
 				for _, unstarted := range regions[index+1:] {
@@ -441,17 +460,20 @@ func (e *executor) call(ctx context.Context, n *compiledNode, w *workspace, inpu
 		return err
 	}
 	step.scope = w.scope
-	if w.counted {
-		step.reserve = e.budget.resize
-	}
-	values, err := resolve(ctx, e.plan.registry, n.args, inputs, w.instance, w.region, w.candidate, path, step)
-	if err != nil {
-		return err
-	}
-	tr.EffectiveParameters, _ = json.Marshal(values)
-	args, err := t.bind(values.(map[string]any), path)
-	if err != nil {
-		return err
+	step.reserve = e.budget.resize
+	args := n.fixedArgs
+	if args.IsValid() {
+		tr.EffectiveParameters = append(json.RawMessage(nil), n.fixedJSON...)
+	} else {
+		values, resolveErr := resolve(ctx, e.plan.registry, n.args, inputs, w.instance, w.region, w.candidate, path, step)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		tr.EffectiveParameters, _ = json.Marshal(values)
+		args, err = t.bind(values.(map[string]any), path)
+		if err != nil {
+			return err
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return err
@@ -494,38 +516,31 @@ func (e *executor) call(ctx context.Context, n *compiledNode, w *workspace, inpu
 		}
 		return &ExecutionError{Node: path, Tool: t.spec.ID, Cause: cause, Recoverable: recoverable, declaredCode: code}
 	}
-	var resize func(int64) error
 	oldRetained, newRetained, reserved := w.retained, w.retained, int64(0)
 	transferred := int64(0)
-	if w.counted {
-		resize = func(size int64) error {
-			newRetained = size
-			delta := size - oldRetained
-			if delta > 0 {
-				// Stage已为暂存和提交副本预留空间；提交时转移这笔额度，不把同一副本再计一次。
-				// commit持有step.mu；失败时不转移，原暂存额度仍由expire统一归还。
-				transferred = min(delta, step.stagedBytes)
-				if x := e.budget.resize(delta - transferred); x != nil {
-					return x
-				}
-				reserved = delta - transferred
+	err = step.commit(ctx, w.inherited, func(size int64) error {
+		newRetained = size
+		delta := size - oldRetained
+		if delta > 0 {
+			// Stage 已预留暂存副本的空间，提交时转交这笔额度。失败时仍由 expire 统一归还。
+			transferred = min(delta, step.stagedBytes)
+			if x := e.budget.resize(delta - transferred); x != nil {
+				return x
 			}
-			return nil
+			reserved = delta - transferred
 		}
+		return nil
+	})
+	if err != nil {
+		_ = e.budget.resize(-reserved)
+		return err
 	}
-	err = step.commit(ctx, resize)
-	if w.counted {
-		if err != nil {
-			_ = e.budget.resize(-reserved)
-		} else {
-			step.mu.Lock()
-			step.stagedBytes -= transferred
-			step.mu.Unlock()
-			if newRetained < oldRetained {
-				_ = e.budget.resize(newRetained - oldRetained)
-			}
-			w.retained = newRetained
-		}
+	step.mu.Lock()
+	step.stagedBytes -= transferred
+	step.mu.Unlock()
+	if newRetained < oldRetained {
+		_ = e.budget.resize(newRetained - oldRetained)
 	}
-	return err
+	w.retained = newRetained
+	return nil
 }

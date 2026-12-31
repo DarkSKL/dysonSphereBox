@@ -30,6 +30,20 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/agent/chat': RouteRecordInfo<
+      '/agent/chat',
+      '/agent/chat',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/agent/MarkdownContent': RouteRecordInfo<
+      '/agent/MarkdownContent',
+      '/agent/MarkdownContent',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/community/': RouteRecordInfo<
       '/community/',
       '/community',
@@ -37,9 +51,51 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/community/activity/[slug]': RouteRecordInfo<
+      '/community/activity/[slug]',
+      '/community/activity/:slug',
+      { slug: ParamValue<true> },
+      { slug: ParamValue<false> },
+      | never
+    >,
+    '/community/feedback': RouteRecordInfo<
+      '/community/feedback',
+      '/community/feedback',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/community/forum': RouteRecordInfo<
+      '/community/forum',
+      '/community/forum',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/community/market': RouteRecordInfo<
+      '/community/market',
+      '/community/market',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/community/multiplayer': RouteRecordInfo<
       '/community/multiplayer',
       '/community/multiplayer',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/community/profile': RouteRecordInfo<
+      '/community/profile',
+      '/community/profile',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/community/studio': RouteRecordInfo<
+      '/community/studio',
+      '/community/studio',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -54,6 +110,20 @@ declare module 'vue-router/auto-routes' {
     '/dysonSphere/blueprint-generator': RouteRecordInfo<
       '/dysonSphere/blueprint-generator',
       '/dysonSphere/blueprint-generator',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/dysonSphere/control/': RouteRecordInfo<
+      '/dysonSphere/control/',
+      '/dysonSphere/control',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/dysonSphere/control/chat': RouteRecordInfo<
+      '/dysonSphere/control/chat',
+      '/dysonSphere/control/chat',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -100,6 +170,20 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/dysonSphere/pet-preview': RouteRecordInfo<
+      '/dysonSphere/pet-preview',
+      '/dysonSphere/pet-preview',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/dysonSphere/seed': RouteRecordInfo<
+      '/dysonSphere/seed',
+      '/dysonSphere/seed',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/dysonSphere/settings': RouteRecordInfo<
       '/dysonSphere/settings',
       '/dysonSphere/settings',
@@ -114,9 +198,9 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '/system/dashboard': RouteRecordInfo<
-      '/system/dashboard',
-      '/system/dashboard',
+    '/system/credits': RouteRecordInfo<
+      '/system/credits',
+      '/system/credits',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -154,15 +238,63 @@ declare module 'vue-router/auto-routes' {
       views:
         | never
     }
+    'src/pages/agent/chat.vue': {
+      routes:
+        | '/agent/chat'
+      views:
+        | never
+    }
+    'src/pages/agent/MarkdownContent.vue': {
+      routes:
+        | '/agent/MarkdownContent'
+      views:
+        | never
+    }
     'src/pages/community/index.vue': {
       routes:
         | '/community/'
       views:
         | never
     }
+    'src/pages/community/activity/[slug].vue': {
+      routes:
+        | '/community/activity/[slug]'
+      views:
+        | never
+    }
+    'src/pages/community/feedback.vue': {
+      routes:
+        | '/community/feedback'
+      views:
+        | never
+    }
+    'src/pages/community/forum.vue': {
+      routes:
+        | '/community/forum'
+      views:
+        | never
+    }
+    'src/pages/community/market.vue': {
+      routes:
+        | '/community/market'
+      views:
+        | never
+    }
     'src/pages/community/multiplayer.vue': {
       routes:
         | '/community/multiplayer'
+      views:
+        | never
+    }
+    'src/pages/community/profile.vue': {
+      routes:
+        | '/community/profile'
+      views:
+        | never
+    }
+    'src/pages/community/studio.vue': {
+      routes:
+        | '/community/studio'
       views:
         | never
     }
@@ -175,6 +307,18 @@ declare module 'vue-router/auto-routes' {
     'src/pages/dysonSphere/blueprint-generator.vue': {
       routes:
         | '/dysonSphere/blueprint-generator'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/control/index.vue': {
+      routes:
+        | '/dysonSphere/control/'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/control/chat.vue': {
+      routes:
+        | '/dysonSphere/control/chat'
       views:
         | never
     }
@@ -214,6 +358,18 @@ declare module 'vue-router/auto-routes' {
       views:
         | never
     }
+    'src/pages/dysonSphere/pet-preview.vue': {
+      routes:
+        | '/dysonSphere/pet-preview'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/seed.vue': {
+      routes:
+        | '/dysonSphere/seed'
+      views:
+        | never
+    }
     'src/pages/dysonSphere/settings.vue': {
       routes:
         | '/dysonSphere/settings'
@@ -226,9 +382,9 @@ declare module 'vue-router/auto-routes' {
       views:
         | never
     }
-    'src/pages/system/dashboard.vue': {
+    'src/pages/system/credits.vue': {
       routes:
-        | '/system/dashboard'
+        | '/system/credits'
       views:
         | never
     }

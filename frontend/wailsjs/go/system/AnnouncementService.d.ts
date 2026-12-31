@@ -5,11 +5,15 @@ import {system} from '../models';
 
 export function CaptureSession():Promise<string>;
 
+export function GetDetail(arg1:string,arg2:string):Promise<announcement.NoticeDetailDTO>;
+
 export function GetHistory(arg1:string,arg2:number,arg3:number):Promise<announcement.NoticeHistoryDTO>;
 
 export function GetHistoryItem(arg1:string,arg2:string,arg3:number):Promise<system.ClientNoticeHistoryEntry>;
 
 export function GetLatest(arg1:string):Promise<announcement.NoticeLatestDTO>;
+
+export function MarkDetailRead(arg1:string,arg2:string,arg3:number):Promise<system.ClientNoticeMarkReadReceipt>;
 
 export function MarkHistoryRead(arg1:string,arg2:string,arg3:number):Promise<system.ClientNoticeMarkReadReceipt>;
 

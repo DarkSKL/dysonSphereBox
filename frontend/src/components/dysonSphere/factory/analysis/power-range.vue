@@ -6,9 +6,9 @@ import ItemIcon from '../item-icon.vue'
 import type {AnalysisSceneBuilder} from '../../../../types/analysis-g6'
 import type {FactoryBuildingStatistics, FactoryStatistics} from '../../../../types/factory-statistics'
 import {analysisReducedMotion, iconHtml, mixHex, type AnalysisPalette} from '../../../../composables/dysonSphere/useAnalysisCharts'
-import {buildPowerProfile, escapeHtml, formatInteger, formatPower, formatValue, powerStageHoldEnd, POWER_STAGES} from '../../../../pages/services/dysonSphere/factory-analysis'
-import {chartIcon, chartNode, chartPath, chartText} from '../../../../pages/services/dysonSphere/analysis/g6-rendering'
-import {ensureFactoryIcons} from '../../../../pages/services/dysonSphere/factory-icons'
+import {buildPowerProfile, escapeHtml, formatInteger, formatPower, formatValue, powerStageHoldEnd, POWER_STAGES} from '../../../../utils/dysonSphere/factory-analysis'
+import {chartIcon, chartNode, chartPath, chartText} from './g6-rendering'
+import {ensureFactoryIcons} from '../../../../services/dysonSphere/factory-icons'
 
 // =============== 建筑用电构成 ===============
 // 说明：每层对应一种实际建筑型号，层厚表示该型号在模拟周期中的合计功率；悬停查看原始统计。

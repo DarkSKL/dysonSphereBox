@@ -35,6 +35,10 @@ func (b *builder) prepareFlyInletCoaters(l *line) error {
 
 // validateLineSprayOrder 职责：沿真实输入带方向验证全部机器取料点都在喷涂节点之后；使用：局部实体与连接完成后；边界：同位置的无关喷涂机不算覆盖，缺链、分叉入口或循环明确失败。
 func validateLineSprayOrder(l *line) error {
+	return validateLineSprayOrderExcept(l, nil)
+}
+
+func validateLineSprayOrderExcept(l *line, shared map[int]bool) error {
 	if len(l.coaters) == 0 {
 		return nil
 	}
@@ -42,7 +46,10 @@ func validateLineSprayOrder(l *line) error {
 	for _, machine := range l.machines {
 		machines[machine] = true
 	}
-	for _, row := range l.inputs {
+	for index, row := range l.inputs {
+		if shared[index] {
+			continue
+		}
 		members, indegree, pickups := map[*placed]bool{}, map[*placed]int{}, map[*placed]bool{}
 		for _, belt := range row {
 			members[belt] = true

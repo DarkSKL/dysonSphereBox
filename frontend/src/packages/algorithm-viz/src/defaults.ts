@@ -16,14 +16,15 @@ export const SPEED_MAX = 8;
 /** 默认完整展示全部建筑；内存按实际对象和实例池容量增长，不因默认数量阈值丢弃操作。 */
 export const DEFAULT_MAX_OBJECTS = Infinity;
 
-/** 画质档位：像素比上限与抗锯齿 */
+/** 画质档位控制画布采样和远景简化。 */
 export interface AlgoVizQualityPreset {
   readonly maxDpr: number;
   readonly antialias: boolean;
+  readonly simplifyDistant: boolean;
 }
 
 export const QUALITY_PRESETS: Readonly<Record<AlgoVizQuality, AlgoVizQualityPreset>> = {
-  low: { maxDpr: 1, antialias: false },
-  mid: { maxDpr: 1.5, antialias: true },
-  high: { maxDpr: 2, antialias: true },
+  low: { maxDpr: 1, antialias: false, simplifyDistant: true },
+  mid: { maxDpr: 1.5, antialias: true, simplifyDistant: true },
+  high: { maxDpr: 2, antialias: true, simplifyDistant: false },
 };

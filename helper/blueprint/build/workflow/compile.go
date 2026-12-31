@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -51,6 +52,9 @@ type compiledNode struct {
 	items        any
 	groups       any
 	scorer       string
+	// fixedArgs 职责：复用已通过强类型校验的常量值；使用：重复的叶工具；边界：只接受按值传递时没有可变别名的类型。
+	fixedArgs reflect.Value
+	fixedJSON json.RawMessage
 }
 
 // compileState 职责：记录每条路径必然有效的产物及依赖；使用：分支汇合；边界：不可达失败路径不贡献产物。
@@ -64,23 +68,10 @@ type compileState struct {
 
 // copy 职责：分离路径分析状态；使用：分支；边界：依赖集合仅由本次编译使用。
 func (s compileState) copy() compileState {
-	a := map[*artifactDef]bool{}
-	d := map[*artifactDef]map[*artifactDef]bool{}
-	for k, v := range s.available {
-		a[k] = v
-	}
-	for k, v := range s.deps {
-		x := map[*artifactDef]bool{}
-		for dep, b := range v {
-			x[dep] = b
-		}
-		d[k] = x
-	}
-	evidence := map[*artifactDef]bool{}
-	for key, value := range s.evidence {
-		evidence[key] = value
-	}
-	return compileState{available: a, deps: d, validated: s.validated, live: s.live, evidence: evidence}
+	s.available = maps.Clone(s.available)
+	s.deps = maps.Clone(s.deps)
+	// 内层依赖集及验证证据发布后只读；只有分支汇合需要对实际合并的集合写时复制。
+	return s
 }
 
 // compiler 职责：维护有限展开上下文；使用：Compile；边界：不保存实例状态。
@@ -89,6 +80,8 @@ type compiler struct {
 	docs  map[string]*Document
 	nodes int
 	calls map[string]bool
+	// emptyArgs 职责：复用同一工具的省略参数绑定；使用：子流程多处展开；边界：仅限无可变成员的常量值。
+	emptyArgs map[*tool]reflect.Value
 }
 
 // Compile 职责：构建可执行强契约计划；使用：Load 之后；边界：错误配置不创建领域实体。
@@ -101,7 +94,7 @@ func Compile(doc *Document, r *Registry, options CompileOptions) (*Plan, error) 
 		return nil, e
 	}
 	p := &Plan{registry: r, limits: l, id: doc.ID, initial: append([]Artifact(nil), options.Initial...)}
-	c := &compiler{plan: p, docs: map[string]*Document{}, calls: map[string]bool{}}
+	c := &compiler{plan: p, docs: map[string]*Document{}, calls: map[string]bool{}, emptyArgs: make(map[*tool]reflect.Value)}
 	var frozen [][]byte
 	totalBytes := 0
 	for _, source := range append([]*Document{doc}, options.Libraries...) {
@@ -340,8 +333,22 @@ func (c *compiler) node(n Node, doc *Document, inputs map[string]Parameter, s co
 			}
 		}
 		if !dynamic {
-			if _, e = t.bind(cn.args, path); e != nil {
-				return fail(e)
+			fixed := c.emptyArgs[t]
+			if len(cn.args) > 0 || !fixed.IsValid() {
+				fixed, e = t.bind(cn.args, path)
+				if e != nil {
+					return fail(e)
+				}
+			}
+			if valueArgument(t.args) {
+				cn.fixedArgs = fixed
+				cn.fixedJSON, e = json.Marshal(cn.args)
+				if e != nil {
+					return fail(e)
+				}
+				if len(cn.args) == 0 {
+					c.emptyArgs[t] = fixed
+				}
 			}
 		}
 		s = applyContract(s, t.spec)
@@ -448,6 +455,9 @@ func (c *compiler) node(n Node, doc *Document, inputs map[string]Parameter, s co
 		s.validated = false
 	case n.Candidates != nil:
 		spec := n.Candidates
+		if spec.StopWhen != "" && !spec.IncludeCurrent {
+			return fail(errConfig("stopWhen requires an approved includeCurrent baseline"))
+		}
 		if spec.IncludeCurrent {
 			if spec.Selection == "first" || spec.Groups != nil {
 				return fail(errConfig("includeCurrent supports best/items only"))
@@ -577,7 +587,7 @@ func (c *compiler) node(n Node, doc *Document, inputs map[string]Parameter, s co
 
 // applyContract 职责：模拟内容及依赖失效；使用：静态路径验证；边界：不把仅声明但未实际写入视为运行成功。
 func applyContract(s compileState, spec ToolSpec) compileState {
-	s = s.copy()
+	// flow 持有当前分支的独立表；switch、候选与回退在入口分叉，顺序工具只替换自己写入的依赖集。
 	previous := map[*artifactDef]map[*artifactDef]bool{}
 	for _, artifact := range spec.Provides {
 		if contains(spec.Reads, artifact) {
@@ -661,35 +671,52 @@ func commonState(states []compileState) compileState {
 			continue
 		}
 		out.validated = out.validated && s.validated
-		if out.evidence == nil {
-			out.evidence = map[*artifactDef]bool{}
-		}
-		for key := range s.evidence {
-			out.evidence[key] = true
-		}
+		out.evidence = unionDependencies(out.evidence, s.evidence)
 		for d := range out.available {
 			if !s.available[d] {
 				delete(out.available, d)
-				continue
-			}
-			if out.deps[d] == nil {
-				out.deps[d] = map[*artifactDef]bool{}
-			}
-			for dep := range s.deps[d] {
-				out.deps[d][dep] = true
 			}
 		}
 		for d, deps := range s.deps {
-			if out.deps[d] == nil {
-				out.deps[d] = map[*artifactDef]bool{}
-			}
-			for dep := range deps {
-				out.deps[d][dep] = true
-			}
+			out.deps[d] = unionDependencies(out.deps[d], deps)
 		}
 	}
 	if !found {
 		return compileState{available: map[*artifactDef]bool{}, deps: map[*artifactDef]map[*artifactDef]bool{}, live: false}
 	}
 	return out
+}
+
+// unionDependencies 职责：合并两条编译路径的只读依赖证据；使用：候选和分支汇合；边界：写入只发生在新集合中。
+func unionDependencies(left, right map[*artifactDef]bool) map[*artifactDef]bool {
+	if len(left) == 0 {
+		return right
+	}
+	for key := range right {
+		if !left[key] {
+			joined := maps.Clone(left)
+			maps.Copy(joined, right)
+			return joined
+		}
+	}
+	return left
+}
+
+// valueArgument 职责：识别可安全按值传给并发工具的静态参数；使用：编译期绑定；边界：指针、映射、切片和接口仍在每次调用时绑定独立副本。
+func valueArgument(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Bool, reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		return true
+	case reflect.Array:
+		return valueArgument(t.Elem())
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			if !valueArgument(t.Field(i).Type) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

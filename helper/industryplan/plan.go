@@ -235,7 +235,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 	req.Quant.Scheme = opening.scheme
 	base := opening.plan
 	if req.byproductTrial != nil {
-		base, err = quant.Solve(ctx, req.Quant)
+		base, err = quant.SolveForIndustry(ctx, req.Quant)
 		if err != nil {
 			return Result{}, err
 		}
@@ -322,7 +322,7 @@ func planWithFactoryBlocks(ctx context.Context, req Request, world World, valida
 			}
 			// 自动选择的硅矿不足时回退制造；玩家明确选择的直接采集仍保留真实缺口。
 			req.Quant.Settings.DirectResourceItemIDs = slices.DeleteFunc(slices.Clone(req.Quant.Settings.DirectResourceItemIDs), func(id int) bool { return id == 1003 })
-			base, err = quant.Solve(ctx, req.Quant)
+			base, err = quant.SolveForIndustry(ctx, req.Quant)
 			if err != nil {
 				return Result{}, err
 			}

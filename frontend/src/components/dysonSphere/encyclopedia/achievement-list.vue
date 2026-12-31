@@ -63,7 +63,7 @@ const emit = defineEmits<{(event: 'open', key: EncyclopediaKey): void}>()
 .achievement-tip { margin: 2px 0 0; color: var(--ds-text-muted); font-size: 12px; line-height: 1.6; }
 .achievement-related { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 180px; }
 .related-button { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border: 1px solid transparent; border-radius: 2px; padding: 0; background: var(--ds-hover-bg); cursor: pointer; transition: border-color 150ms, background-color 150ms; }
-.related-button { --bracket-size: 8px; --bracket-color: var(--ds-brand); }
+.related-button { --bracket-size: 8px; --bracket-color: var(--ds-brand); --bracket-inset: -1px; }
 .related-button:hover, .related-button:focus-visible { background: var(--ds-active-bg); outline: none; }
 @container encyclopedia (max-width: 600px) { .section-heading { padding-inline: 12px 16px; } .achievement-row { grid-template-columns: 32px minmax(0, 1fr); padding: 10px 12px; } .achievement-related { grid-column: 2; justify-content: flex-start; max-width: none; } }
 @media (prefers-reduced-motion: reduce) { .achievement-row, .related-button { transition: none; } }

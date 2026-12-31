@@ -12,6 +12,7 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/quant"
+	"DysonSphereBox/utils/exact"
 )
 
 // betterTransportCandidate 职责：把直连及局部排布比较交给共同形状规则；使用：两侧设施数无差异时；边界：不修改实体或物料。
@@ -23,8 +24,22 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 	if err := b.preflightStrictStationCapacity(req); err != nil {
 		return err
 	}
+	if _, casimir := ctx.Value(casimirTracksKey{}).(casimirTracksPlan); casimir {
+		b.reorderCasimirTrackConnections()
+	}
 	if err := b.prepareStationTransportEntries(ctx); err != nil {
 		return err
+	}
+	if (req.Mode == 3 || req.Mode == 4) && b.directBoundaryUnits != nil && b.connectedGlobalPower {
+		if err := b.preflightFixedRoutingGeometry(ctx, req); err != nil {
+			return err
+		}
+	}
+	if usesCasimirSectionFit(ctx) && b.connectedGlobalPower {
+		// 先安置真实地面供电设施。公共布线绕开实际电塔，最终球面再证覆盖。
+		if err := b.completeConnectedPower(ctx); err != nil {
+			return err
+		}
 	}
 	if err := b.routeTransport(ctx); err != nil {
 		return err
@@ -34,6 +49,11 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 	}
 	if b.connectedCompactBelts {
 		if err := b.trimConnectedTails(); err != nil {
+			return err
+		}
+	}
+	if profile := foundryTrackProfile(ctx); profile == foundrySparseTracks || profile == foundrySharedTaps {
+		if err := b.compactFoundryStraightRuns(ctx); err != nil {
 			return err
 		}
 	}
@@ -53,9 +73,31 @@ func (b *builder) completePreparedConnected(ctx context.Context, req Request) er
 		return nil
 	}
 	if req.SurfaceLayout == nil || req.SurfaceLayout.Mode == "planar" {
+		if req.Mode == 1 && b.cascadeTransport != nil && b.setting.EnableFlowMonitor {
+			// 级联使用全局供电，先固定监测器，再统一为全部真实设施选塔。
+			originalPower := b.setting.NeedPower
+			disabled := false
+			b.setting.NeedPower = &disabled
+			err := b.completeBoundaryFlowMonitors(ctx, req.Mode)
+			b.setting.NeedPower = originalPower
+			if err != nil {
+				return err
+			}
+		}
 		return b.completeConnectedPower(ctx)
 	}
-	return b.completeConnectedSurfacePower(ctx, req)
+	if edge, _ := ctx.Value(stationEdgePowerKey{}).(bool); edge {
+		if err := b.anchorStationEdgePower(ctx, req.SurfaceLayout); err != nil {
+			return err
+		}
+	}
+	if err := b.completeConnectedSurfacePower(ctx, req); err != nil {
+		return err
+	}
+	if shorten, _ := ctx.Value(hubFreeBeltShortcutsKey{}).(bool); shorten {
+		return b.thinNeighborhoodCargoRuns(ctx)
+	}
+	return nil
 }
 
 // preflightStrictStationCapacity 职责：提前拒绝必留设施已超过单纬带高度的标准黑盒；使用：布局固定后、运输寻路前；边界：不计算可裁尾带的包络，不影响原生跨带或后续可重排的候选。
@@ -105,14 +147,18 @@ func (b *builder) prepareConnectedRows(ctx context.Context, req Request, dataset
 // 边界：仅在真实单元保证触及纬带上限时省略高度估算；其余仍按当前合同试装，布线、碰撞和终检照常执行。
 func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, dataset *quant.Dataset, heightLimit float64, compact bool, measureHeight func() (float64, error)) error {
 	b.generationCtx = ctx
+	if hasCascadeOutputs(b.flowGraph) {
+		b.denseSpatial, b.connectedGlobalPower = true, true
+		b.denseStreetCandidate = false
+		b.denseProducerSplits = nil
+		policy := *b.policy
+		policy.branchChains = false
+		policy.neighborPacking = false
+		policy.logistics.reportSharedPath = true
+		b.policy = &policy
+	}
 	if b.setting.EnableIntermediateBuffer {
 		b.denseSpatial, b.connectedGlobalPower = true, true
-	}
-	if b.connectedGlobalPower {
-		originalPower := b.setting.NeedPower
-		disabled := false
-		b.setting.NeedPower = &disabled
-		defer func() { b.setting.NeedPower = originalPower }()
 	}
 	rows, err := b.planTransportRows(ctx, req, dataset)
 	if err != nil {
@@ -121,10 +167,21 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 	if len(byproductPriorityGroups(b.transportRoutes)) > 0 {
 		b.denseSpatial, b.connectedGlobalPower = true, true
 	}
+	// 行规划可能把候选切换到全局补电。先确定策略，再关闭装配阶段的固定塔位，把选址交给全局供电流程。
+	if b.connectedGlobalPower {
+		originalPower := b.setting.NeedPower
+		disabled := false
+		b.setting.NeedPower = &disabled
+		defer func() { b.setting.NeedPower = originalPower }()
+	}
+	branchRoutes, flatRows := b.branchDirectCandidates()
 	x, y, columnWidth := 0., 0., 0.
 	horizontal := req.SurfaceLayout != nil && req.SurfaceLayout.Mode == "autoTropic" && (!compact || b.connectedHorizontalPacking)
 	packing := &packingIndex{}
-	var denseUnits []denseSpatialUnit
+	denseUnits, cofedRows, err := b.prepareStandardCofeed(ctx, flatRows)
+	if err != nil {
+		return err
+	}
 	streetOwners := map[int]bool{}
 	if b.denseStreetCandidate {
 		denseUnits, streetOwners, err = b.prepareDenseConnectedStreets(ctx, rows, req.Setting.NeedPower == nil || *req.Setting.NeedPower)
@@ -132,8 +189,32 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 			return err
 		}
 	}
+	var pairedRows map[*transportRow]bool
+	if b.cascadeTransport == nil {
+		var pairUnits []denseSpatialUnit
+		pairUnits, pairedRows, err = b.assembleRefineryPairs(ctx, cofedRows)
+		if err != nil {
+			return err
+		}
+		denseUnits = append(denseUnits, pairUnits...)
+	}
+	var foundationCells map[*transportRow]int
+	var foundationCoreFlip map[*transportRow]bool
+	if active, _ := foundationTracks(ctx); active {
+		plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan)
+		if plan == nil {
+			return quadrantError("炉排两侧缺少真实分区")
+		}
+		foundationCells = plan.quadrantRows(rows)
+		if usesFoundryCore(ctx) {
+			foundationCoreFlip, err = b.prepareFoundryCorePorts(ctx, plan, rows, foundationCells)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	for i, row := range rows {
-		if streetOwners[row.owner] {
+		if pairedRows[row] || streetOwners[row.owner] || cofedRows[row] {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -142,9 +223,18 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 		reportProgress(ctx, "ports", "正在装配机器行与逐物品过滤端口", i+1, len(rows))
 		b.owner = row.owner
 		begin := len(b.all)
-		row.line, err = b.buildLine(row.info, row.recipe, row.count, 1, 0, true)
+		if foundationCoreFlip[row] {
+			b.generationCtx = context.WithValue(ctx, foundryCorePortsKey{}, true)
+		}
+		row.line, err = b.buildFoundationRow(row, flatRows[row], foundationCells)
+		if foundationCoreFlip[row] {
+			b.generationCtx = ctx
+		}
 		if err != nil {
 			return err
+		}
+		if compactProcessActive(ctx) {
+			b.reportCompactProcessRow(row)
 		}
 		for item, belts := range row.line.inputs {
 			row.inputs[row.recipe.Items[item]] = belts[0]
@@ -190,7 +280,7 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 		for _, item := range items {
 			endpoint := row.inputs[item]
 			role := recipeInputRole
-			if (req.Mode == 1 || b.directBoundaryUnits != nil) && item == productionSprayItem(row.info) && productionRecipeInputCount(row.recipe, item) == 0 {
+			if (req.Mode == 1 || b.directBoundaryUnits != nil) && item == productionSprayItem(row.info) && !hasRecipeInput(row.recipe, item) {
 				role = sprayInputRole
 			}
 			stub := b.prepareConnectedInputStub(row, item, role, endpoint)
@@ -200,7 +290,7 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 				row.sprayInput, row.sprayStub = stub[0], stub
 			}
 		}
-		if (req.Mode == 1 || b.directBoundaryUnits != nil) && row.sprayInput != nil && productionRecipeInputCount(row.recipe, productionSprayItem(row.info)) > 0 {
+		if (req.Mode == 1 || b.directBoundaryUnits != nil) && row.sprayInput != nil && hasRecipeInput(row.recipe, productionSprayItem(row.info)) {
 			row.sprayStub = b.prepareConnectedInputStub(row, productionSprayItem(row.info), sprayInputRole, row.sprayInput)
 			row.sprayInput = row.sprayStub[0]
 		}
@@ -221,6 +311,10 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 				}
 			}
 		}
+		if foundryTrackProfile(ctx) == foundrySharedTaps && row.info.MachineType == 2 {
+			reverseFoundryTapShipment(row.line)
+		}
+		b.orderFoundationTrunk(row)
 		if err := b.attachFilteredOutputs(row); err != nil {
 			return err
 		}
@@ -284,11 +378,28 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "机器和过滤端口超过 30 万建筑，请拆分目标"}
 		}
 	}
+	denseUnits, err = b.joinBranchDirectRows(ctx, denseUnits, branchRoutes)
+	if err != nil {
+		return err
+	}
 	if b.denseMaterialNetworks != nil {
+		if err := b.prepareStationSharedCoaters(ctx, denseUnits); err != nil {
+			return err
+		}
 		denseUnits, err = b.prepareDenseMaterialNetworkGeometry(ctx, denseUnits)
 		if err != nil {
 			return err
 		}
+		if b.policy.neighborPacking && (b.policy.density == densityStandard || compactProcessActive(ctx)) && !b.policy.contourPacking {
+			denseUnits, err = b.joinNeighborConsumptionRows(ctx, denseUnits)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	denseUnits, err = b.prepareTerminalShareFactories(ctx, rows, denseUnits)
+	if err != nil {
+		return err
 	}
 	if b.denseProducerSplits != nil {
 		denseUnits, err = b.prepareDenseProducerSplitters(ctx, denseUnits)
@@ -300,12 +411,16 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 	if err != nil {
 		return err
 	}
+	denseUnits, err = b.prepareCascadeTransport(ctx, denseUnits)
+	if err != nil {
+		return err
+	}
 	if b.directBoundaryUnits != nil {
 		if !b.denseSpatial {
 			return &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "黑盒边界设施必须参与全场密铺占位"}
 		}
 		for _, route := range b.transportRoutes {
-			if route.to != nil {
+			if route.to != nil && route.cascade == nil && !route.localCofeed && len(route.directArms) == 0 {
 				route.end = route.to.inputEndpoint(route.edge.ItemID, route.inputRole)
 				if route.priorityInput != nil {
 					route.end = route.priorityInput
@@ -341,6 +456,25 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 				}
 			}
 			denseUnits[i].entities = entities
+		}
+		layout, _ := ctx.Value(casimirLayoutKey{}).(casimirLayout)
+		if usesStationProcessCells(ctx) || b.policy.neighborPacking && (b.policy.density == densityStandard || layout.kind == casimirDirect || compactProcessActive(ctx)) && !b.policy.contourPacking {
+			denseUnits, err = b.joinNeighborProductionRows(ctx, denseUnits)
+			if err != nil {
+				return err
+			}
+		}
+		if tight, _ := ctx.Value(priorityFactoryTightKey{}).(bool); tight || req.Mode == 1 && shortProductionBelts(ctx) {
+			denseUnits, err = b.dockPriorityFactoryGates(ctx, denseUnits)
+			if err != nil {
+				return err
+			}
+		}
+		if req.Mode == 1 && shortProductionBelts(ctx) {
+			denseUnits, err = b.dockProductionCascadePorts(ctx, denseUnits)
+			if err != nil {
+				return err
+			}
 		}
 		denseUnits, err = b.prepareDenseBentRows(ctx, denseUnits)
 		if err != nil {
@@ -378,14 +512,74 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 				return err
 			}
 		}
-		if b.denseUnitOrder != nil {
-			denseUnits, err = b.denseUnitOrder(ctx, denseUnits)
+		if plan, _ := ctx.Value(quadrantPlanKey{}).(*quadrantPlan); plan != nil {
+			if foundationCells != nil {
+				err = b.foundationTapPlacement(ctx, plan, rows, denseUnits)
+				if err == nil && usesFoundryPairedDose(ctx) {
+					err = b.joinFoundryPairedDose(ctx, plan, rows, denseUnits)
+				}
+				if err == nil && usesFoundryCore(ctx) {
+					err = b.joinFoundryCore(ctx, plan, rows, denseUnits)
+				}
+				if profile := foundryTrackProfile(ctx); err == nil && isCompactFoundryTrackProfile(profile) && profile != foundrySharedTaps {
+					denseUnits, err = b.compactFoundryTrackPairs(ctx, plan, rows, denseUnits, heightLimit)
+				}
+			} else {
+				err = b.placePlanarFoundry(ctx, plan, rows, denseUnits)
+			}
+		} else if count, _ := ctx.Value(refineryCellsKey{}).(int); count > 1 {
+			denseUnits, err = b.placeRefineryCells(ctx, denseUnits, rows, count, heightLimit)
+		} else if clearance, regional := ctx.Value(priorityFactoryPlacementKey{}).(int); regional && len(denseUnits) >= 10 {
+			err = b.placeRefineryFactory(ctx, denseUnits, clearance)
+			if tight, _ := ctx.Value(priorityFactoryTightKey{}).(bool); tight && err == nil {
+				err = b.compactPriorityFactory(ctx, denseUnits, heightLimit)
+			}
+		} else if clearance, regional := ctx.Value(refineryFactoryKey{}).(int); regional && len(denseUnits) >= 10 {
+			err = b.placeRefineryFactory(ctx, denseUnits, clearance)
+		} else {
+			if usesStationProcessCells(ctx) {
+				denseUnits, err = b.groupStationProcessCells(ctx, denseUnits, heightLimit)
+			} else if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); street != nil {
+				denseUnits, err = b.groupHubStreet(ctx, denseUnits, heightLimit, street)
+			} else {
+				denseUnits, err = b.groupStationHubs(ctx, denseUnits, heightLimit)
+			}
 			if err != nil {
 				return err
 			}
+			var alignedPairs bool
+			alignedPairs, err = b.placeStandardCompactPairColumn(ctx, denseUnits)
+			if err != nil {
+				return err
+			}
+			if !alignedPairs {
+				denseUnits, err = b.placeProductionUnits(ctx, denseUnits, heightLimit)
+			}
+			polarRoot, _ := ctx.Value(densityPolarRootKey{}).(bool)
+			compactProcessEnvelope := usesStationProcessCells(ctx) && b.policy.density == densityStandard
+			if err == nil && !alignedPairs && !polarRoot && b.polarFrame == nil && (compactProcessEnvelope || req.Mode == 1 && shortProductionBelts(ctx)) {
+				err = b.compactDenseSpatialUnits(ctx, denseUnits, denseLatitudeHeightLimit(ctx, heightLimit))
+			}
+			if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); err == nil && street != nil && street.interleave {
+				denseUnits = street.interleaveUnits
+				err = b.refineHubInterleaved(ctx, denseUnits, heightLimit)
+			}
 		}
-		if err := b.placeDenseSpatialUnits(ctx, denseUnits, heightLimit); err != nil {
+		if err != nil {
 			return err
+		}
+		// 及早淘汰伸出整排的候选，避免围绕这段长尾继续全厂寻路。
+		if orient, _ := ctx.Value(hubOrientKey{}).(bool); orient {
+			if err := b.orientHubRows(ctx, denseUnits); err != nil {
+				return err
+			}
+		}
+		if b.policy.density == densityStandard {
+			if err := checkLayoutOutline(len(b.all), func(i int) [2]float64 {
+				return [2]float64{b.all[i].a.x, b.all[i].a.y}
+			}); err != nil {
+				return err
+			}
 		}
 		// 平面全场落位已经真实提交，立即展示排布；后续球面补电与装箱不能让画面仍停在原点机器行。
 		b.previewCheckpoint("layout")
@@ -397,15 +591,30 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 			low, _ := bounds(b.all)
 			shift(b.all, -math.Floor(low.x), -math.Floor(low.y), 0)
 		}
+		if terminalSeamsEnabled(ctx) {
+			denseUnits, err = b.joinTerminalSeams(ctx, denseUnits)
+			if err != nil {
+				return err
+			}
+		}
 		if err := b.placePolarUnitFrames(ctx, denseUnits); err != nil {
 			return err
 		}
+		if req.Mode == 1 && shortProductionBelts(ctx) {
+			b.compactMode1ChemicalEnd(denseUnits)
+		}
+		if productionPackingOptions(ctx).ExchangeUnits {
+			if err := b.exchangeProductionUnits(ctx, denseUnits); err != nil {
+				return err
+			}
+		}
+		// 此时各单元已经放定，原生坐标内的换位也已完成。
 	}
 	// 规范边全部接好后已成为整体物理图，不能再由旧的逐产线块装箱移动并拉断跨块路线。
 	b.surfaceBlocks = nil
 	b.zones = planZones(req.Plan)
 	for _, route := range b.transportRoutes {
-		if route.to != nil {
+		if route.to != nil && route.cascade == nil && !route.localCofeed && len(route.directArms) == 0 {
 			if b.policy != nil && b.policy.connectedRows.keepAssignedRouteEnd && route.end != nil {
 				continue
 			}
@@ -419,14 +628,38 @@ func (b *builder) prepareRowsWithHeight(ctx context.Context, req Request, datase
 		}
 	}
 	// 全场落位与原生坐标变换已经完成；在开始耗时布线前发布完整排布，避免画面一直停留在逐行装配阶段。
+	if b.policy.sharedSupply && req.Mode == 1 && b.directBoundaryUnits == nil && b.polarFrame == nil && len(rows) > 1 && !math.IsInf(heightLimit, 1) {
+		b.orientProductionInlets(ctx, rows, heightLimit)
+	}
 	b.previewCheckpoint("layout")
 	return nil
 }
 
 // attachFilteredOutputs 职责：从逐产物独立出货带按消费者流量拆出过滤支路；使用：机器行平移前；边界：不同产物不共享机器干线，同物品各份额仍合并核算带容量。
 func (b *builder) attachFilteredOutputs(row *transportRow) error {
-	if handled, err := b.planDenseProducerSplit(row); handled {
+	currentCoproductSupply(b.generationCtx).orderOutputs(row, b.denseMaterialNetworks)
+	if row.terminalShare != nil {
+		return nil
+	}
+	if err := b.arrangeTerminalTrunk(row); err != nil {
 		return err
+	}
+	if b.prepareFoundryConsumptionOverflow(row) {
+		return nil
+	}
+	directItems := map[int]bool(nil)
+	for _, route := range row.outputs {
+		if len(route.directArms) != 0 {
+			if directItems == nil {
+				directItems = map[int]bool{}
+			}
+			directItems[route.edge.ItemID] = true
+		}
+	}
+	if len(directItems) == 0 {
+		if handled, err := b.planDenseProducerSplit(row); handled {
+			return err
+		}
 	}
 	// output 职责：保存同一产物的独立机器带和消费者分支；使用：物理轨位排序；边界：不同产物绝不借用同一机器输出干线。
 	type output struct {
@@ -436,6 +669,9 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 	outputs := []output{}
 	cursor := math.Inf(1)
 	for _, item := range row.recipe.Results {
+		if directItems[item] {
+			continue
+		}
 		belts := row.line.outputForItem(item)
 		if len(belts) == 0 {
 			return &blueprint.Error{Code: "GEN_E_PORT_CAPACITY", Message: fmt.Sprintf("机器行产物%d没有独立输出带", item)}
@@ -501,7 +737,10 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 			trunk = group.belts[0]
 			cursor = trunk.a.x - 1
 		}
-		if b.denseSpatial && (!recycled || b.policy != nil && b.policy.density == densityDense) && len(group.routes) == 1 && productionSprayItem(row.info) != group.routes[0].edge.ItemID {
+		// 独立产物轨只有一个去向时，原带末端即可出货。机器上的分拣器已经完成取放及多产物过滤。
+		directOutput := !recycled || group.routes[0].edge.FlowKind == cascadeSegmentKind ||
+			b.policy != nil && b.policy.density == densityDense || b.canCompactRecycleDirectOutput(row, group.routes[0].edge.ItemID)
+		if len(group.routes) == 1 && directOutput && b.canConnectOutputBelt() && productionSprayItem(row.info) != group.routes[0].edge.ItemID {
 			route := group.routes[0]
 			route.start, route.path = trunk, []*placed{trunk}
 			route.sharedPath = append([]*placed(nil), group.belts[1:]...)
@@ -512,7 +751,7 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 				// 优先门已将回流与纯物品净产出分开；单一去向直接取净出口，保留全部共同毛流段用于容量核验。
 				route.sharedPath = append([]*placed(nil), shared[:len(shared)-1]...)
 			}
-			trunk.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+			trunk.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 			if route.to == nil {
 				route.boundary = trunk
 			}
@@ -521,7 +760,15 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 			}
 			continue
 		}
-		if !recycled && b.usesDensePairedOutputs(row) {
+		// 星际塔双排的地面原料回弯横过中央出货轨。先越过回弯，再在地面放置过滤支路。
+		if b.policy != nil && b.policy.mode == 4 && row.line.densePaired && trunk == row.line.output[0] {
+			b.extendDensePairFilteredOutlet(row.line)
+			group.belts = row.line.output
+			trunk = group.belts[0]
+			shared = append([]*placed(nil), group.belts...)
+			cursor = math.Min(cursor, trunk.a.x-1)
+		}
+		if !recycled && row.terminalTrunk == nil && b.usesDensePairedOutputs(row) {
 			var err error
 			cursor, err = b.attachDensePairedOutputs(row, group.belts, group.routes, cursor)
 			if err != nil {
@@ -561,9 +808,20 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 			trunk = main
 			shared = append(shared, main)
 		}
-		for _, route := range group.routes {
+		for index, route := range group.routes {
+			if index > 0 && index == len(group.routes)-1 && b.canContinueOutputTrunk(row, route.edge.ItemID) {
+				// 最后一个去向得到前面侧取后余下的同种物料，直接使用已在侧取臂外留出的主带末端。
+				route.trunkContinuation = true
+				route.start, route.path = trunk, []*placed{trunk}
+				route.sharedPath = append([]*placed(nil), shared[:len(shared)-1]...)
+				trunk.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
+				if route.to == nil {
+					route.boundary = trunk
+				}
+				continue
+			}
 			capacity := inserterCapacityPerMinute(b.setting.InserterLv, 1)
-			arms := int(math.Ceil((route.rate - 1e-8) / capacity))
+			arms := rateCeilCount(exact.MustQuo(route.rate, capacity))
 			arms = max(1, arms)
 			// 每个过滤器有自己的抓取点；输入共享带的总流量另在拆行阶段核算。
 			branch := []*placed{}
@@ -590,7 +848,7 @@ func (b *builder) attachFilteredOutputs(row *transportRow) error {
 			branch = append(branch, end)
 			route.start, route.path = end, branch
 			route.sharedPath = append([]*placed{}, shared...)
-			end.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+			end.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 			if route.to == nil {
 				route.boundary = end
 			}
@@ -627,6 +885,13 @@ func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, bl
 	world := func(v vector) placement.Vector {
 		return placement.Vector{v.x * planarGridLength, v.z*1.3333333 + .2, v.y * planarGridLength}
 	}
+	bulkMargin := stationBulkPlacementMargin(ctx)
+	if usesCompactStationProcessCells(ctx) {
+		// 普通双面细轨在局部装箱时给相向机器留出球面收缩余量。
+		bulkMargin = max(bulkMargin, .20)
+	}
+	form, compact := compactStationProcessShapeFrom(ctx)
+	singleProcessTower := compact && form.cells == 1
 	for _, p := range block {
 		if ctx.Err() != nil {
 			return out, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "机器行轮廓登记已取消或超时"}
@@ -649,6 +914,15 @@ func (b *builder) connectedBlockShape(ctx context.Context, row *transportRow, bl
 			return out, &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 		}
 		for shapeIndex, shape := range shapes {
+			if p.record.RecipeID > 0 {
+				shape.Extents[0] += bulkMargin
+				shape.Extents[2] += bulkMargin
+			}
+			if singleProcessTower && surfaceIsStation(p.record.ItemID) {
+				// 单塔周边有多个低位实物轨时，给不可移动的供需塔留出球面投影余量。
+				shape.Extents[0] += .25
+				shape.Extents[2] += .25
+			}
 			if b.setting.EnableIntermediateBuffer && (p.record.ItemID == 2101 || p.record.ItemID == 2106) {
 				// 缓存只在装箱阶段增加少量球面收缩余量；实际碰撞盒和最终验收仍读取原型。
 				shape.Extents[0] += .25

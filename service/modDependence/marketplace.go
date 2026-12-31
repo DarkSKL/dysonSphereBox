@@ -21,6 +21,11 @@ import (
 type MarketplaceService struct {
 }
 
+// GetThunderstoreCatalog 职责：提供全局排序所需的关键字命中集；使用：模组页中文分类、下载或点赞排序；边界：原分页签名和安装流程不变。
+func (service *MarketplaceService) GetThunderstoreCatalog(keyword string, force bool) ([]ModDependenceResponse.RemoteModPackageDTO, error) {
+	return marketplaceHelper.ThunderstoreCatalog(context.Background(), keyword, force)
+}
+
 // TranslateDescriptions 职责：暴露可选的描述批量翻译；使用：市场页为可见描述传入最多二十项及会话标识；边界：token 仅由 Go 持有，错误由页面保留原文并手动重试。
 func (service *MarketplaceService) TranslateDescriptions(texts []string, sessionKey string) (translationAPI.BatchData, error) {
 	return translationHelper.TranslateBatch(context.Background(), texts, sessionKey)
@@ -30,6 +35,20 @@ func (service *MarketplaceService) TranslateDescriptions(texts []string, session
 // 职责：按来源、分页和关键字读取统一远端包列表。
 // 使用：source 支持 thunderstore、manual；keyword 为空时返回默认分页。
 // 边界：Thunderstore 使用本地缓存与分页，manual 当前返回空列表等待导入流程填充。
+// @MCP:tool
+// @MCP:name search_mods
+// @MCP:group mod
+// @MCP:description 搜索 Thunderstore Mod，返回分页摘要
+// @MCP:displayName 搜索模组
+// @MCP:prompt 适用场景：当用户需要「搜索模组」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolSearchMods
+// @MCP:param keyword {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer"}
+// @MCP:param pageSize {"default":10,"maximum":20,"minimum":1,"type":"integer"}
+// @MCP:required keyword
 func (service *MarketplaceService) GetRemotePackageList(source string, page int, pageSize int, keyword string) (ModDependenceResponse.RemotePackageListData, error) {
 	return marketplaceHelper.ListRemotePackages(context.Background(), marketplaceContract.RemotePackageQuery{
 		Source:   sourceConstant.ModSource(source),
@@ -52,4 +71,16 @@ func (service *MarketplaceService) RefreshRemotePackageList(source string, page 
 		Keyword:  keyword,
 		UseCache: false,
 	})
+}
+
+// ResolveThunderstorePackage 按命名空间、包名和可选版本号定位单个 Thunderstore 模组包。
+// 职责：提供版本时按 thunderstore:{namespace}:{packageName}:{version} 精确定位；未提供版本时解析该包最新可用版本。
+// 使用：社区论坛模组卡片跳转至模组市场并直接定位对应包或版本时调用。
+// 边界：只查询 Thunderstore 市场索引，不自动执行安装或修改本地文件。
+func (service *MarketplaceService) ResolveThunderstorePackage(namespace string, packageName string, version string) (*ModDependenceResponse.RemoteModPackageDTO, error) {
+	ctx := context.Background()
+	if version != "" {
+		return marketplaceHelper.ResolveRemotePackage(ctx, "thunderstore:"+namespace+":"+packageName+":"+version)
+	}
+	return marketplaceHelper.ResolveLatestRemotePackage(ctx, namespace, packageName)
 }

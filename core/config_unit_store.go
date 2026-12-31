@@ -7,21 +7,30 @@ package core
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	systemModel "DysonSphereBox/model/system"
+	"gorm.io/gorm"
 )
+
+// configRevision 职责：标记已完成的单项配置写入；使用：进程内权限快照失效；边界：不保存配置值或用户信息。
+var configRevision atomic.Uint64
+
+// ConfigRevision 职责：读取单项配置变更代次；使用：跳过重复 SQLite 读取；边界：使用 SetWithDB 的事务由业务方提交后另行标记。
+func ConfigRevision() uint64 { return configRevision.Load() }
 
 // Get 直接从 SQLite 中获取值。
 // 职责：按 ConfigUnit 的分组和键名读取单个配置值。
 // 使用：service/helper 需要最新配置时调用。
 // 边界：配置不存在时返回空字符串；数据库未初始化或查询失败时返回错误。
 func (model *ConfigUnit) Get() (string, error) {
-	if err := model.validate(); err != nil {
+	db := GLOBAL.DB
+	if err := model.validate(db); err != nil {
 		return "", err
 	}
 
 	var config systemModel.Config
-	result := GLOBAL.DB.
+	result := db.
 		Where(&systemModel.Config{Group: model.Group, Key: model.Key}).
 		Order("id").
 		Limit(1).
@@ -41,7 +50,16 @@ func (model *ConfigUnit) Get() (string, error) {
 // 使用：配置服务保存用户设置时调用。
 // 边界：数据库未初始化或写入失败时返回错误，不做业务合法性校验；空字符串会真实写入，用于清除配置。
 func (model *ConfigUnit) Set(val string) error {
-	if err := model.validate(); err != nil {
+	if err := model.SetWithDB(GLOBAL.DB, val); err != nil {
+		return err
+	}
+	configRevision.Add(1)
+	return nil
+}
+
+// SetWithDB 职责：通过指定数据库句柄保存配置；使用：事务内传入 tx；边界：沿用 Set 的零值写入语义。
+func (model *ConfigUnit) SetWithDB(db *gorm.DB, val string) error {
+	if err := model.validate(db); err != nil {
 		return err
 	}
 
@@ -51,7 +69,7 @@ func (model *ConfigUnit) Set(val string) error {
 	}
 
 	// Assign 必须使用 map：GORM 对结构体会忽略零值字段，Set("") 将无法清空已有值。
-	err := GLOBAL.DB.
+	err := db.
 		Where(&systemModel.Config{Group: model.Group, Key: model.Key}).
 		Assign(map[string]interface{}{"value": val}).
 		FirstOrCreate(&config).
@@ -67,7 +85,7 @@ func (model *ConfigUnit) Set(val string) error {
 // 职责：统一阻断空分组、空键名和未初始化数据库。
 // 使用：Get/Set 执行数据库操作前调用。
 // 边界：只做基础设施校验，不检查配置值内容是否符合业务规则。
-func (model *ConfigUnit) validate() error {
+func (model *ConfigUnit) validate(db *gorm.DB) error {
 	if model == nil {
 		return errors.New("config unit is nil")
 	}
@@ -77,7 +95,7 @@ func (model *ConfigUnit) validate() error {
 	if model.Key == "" {
 		return errors.New("config key cannot be empty")
 	}
-	if GLOBAL.DB == nil {
+	if db == nil {
 		return errors.New("database is not initialized")
 	}
 

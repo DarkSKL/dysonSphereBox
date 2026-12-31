@@ -42,6 +42,10 @@ type DistributorFallback struct {
 
 // DistributorCandidateSpec 职责：完整解释一个配送候选；使用：外部隔离候选及单次求解；边界：纯值参数，不保存实体、Builder 或已有获胜者。
 type DistributorCandidateSpec struct {
+	// ProductionPacking 职责：选择接头与机排的几何优化；使用：配送黑盒内部；边界：配送设施仍使用原有端口与库存规则。
+	ProductionPacking ProductionPackingOptions `json:"productionPacking,omitempty,omitzero"`
+	// CascadeModel 指定黑盒内多级净产出通道的分流模型；使用：独立模型比较；边界：零值沿用原配送候选。
+	CascadeModel int16 `json:"cascadeModel,omitempty"`
 	// ID 职责：提供枚举内稳定身份；使用：诊断；边界：不参与几何运算。
 	ID string `json:"id"`
 	// GroupID 职责：标识同拓扑策略组；使用：引擎归约及备用条件；边界：与街道容量组数不同。
@@ -58,6 +62,10 @@ type DistributorCandidateSpec struct {
 	RowSpan float64 `json:"rowSpan" min:"0" max:"10000" unit:"grid"`
 	// RowPacking 职责：保留普通功能行阵及其接线间距；使用：显式普通策略；边界：不改变碰撞或球面许可。
 	RowPacking bool `json:"rowPacking"`
+	// LargeField 职责：启用大型球面黑盒的装箱余量和机排；使用：大厂优先组；边界：保持公开密度及最终规则。
+	LargeField bool `json:"largeField,omitempty"`
+	// Recovery 职责：标记独立无解保险；使用：整棵原选区搜索与已终检保险结果归约；边界：不切换机器排或提高装备。
+	Recovery bool `json:"recovery,omitempty"`
 	// MaterialOrder 职责：启用物料邻接排序；使用：普通配送；边界：不改变生产计划。
 	MaterialOrder bool `json:"materialOrder"`
 	// ConsumerFirst 职责：选择消费者优先物料排序；使用：MaterialOrder；边界：单独为真无效并拒绝。
@@ -76,7 +84,7 @@ type DistributorCandidateSpec struct {
 	HeightLimit float64 `json:"heightLimit" min:"0" unit:"grid"`
 	// GroupRows 职责：保留 mode5 整组基线；使用：逐行装配；边界：不改变机器数量。
 	GroupRows bool `json:"groupRows"`
-	// Compact 职责：启用 mode5 真实轮廓压缩；使用：逐行装配；边界：不选择其他候选。
+	// Compact 职责：启用真实轮廓紧凑装配；使用：mode5 逐行布局或普通大厂优先候选；边界：保留实际端口和完整规则。
 	Compact bool `json:"compact"`
 	// SurfacePairs 职责：启用 mode5 球面反向交错；使用：自动球面布局；边界：仍须后续完整终检。
 	SurfacePairs bool `json:"surfacePairs"`
@@ -86,6 +94,8 @@ type DistributorCandidateSpec struct {
 
 // DistributorSearchOptions 职责：集中配置配送枚举参数；使用：工具默认值和显式配置覆盖；边界：零值不偷偷填充默认表，空切片表示不枚举对应策略。
 type DistributorSearchOptions struct {
+	// RecoveryOnly 职责：从本窗口的普通策略表派生独立保险种子；使用：原选区保险工作链；边界：主搜索仍消费未经替换的原枚举。
+	RecoveryOnly bool `json:"recoveryOnly,omitempty"`
 	// Standard 职责：提供普通全场策略；使用：mode2 standard；边界：返回规格不引用此切片。
 	Standard []distributor.FieldStrategy `json:"standard"`
 	// StandardRows 职责：提供追加的普通功能行阵策略；使用：显式生产参数；边界：不替代Standard原候选，空表不追加。
@@ -221,6 +231,10 @@ func validateDistributorTopologyFields(spec DistributorCandidateSpec) error {
 
 // validateDistributorCandidateParameters 职责：集中校验具名规格的静态策略关系；使用：单规格校验复用；边界：不读取输入或改变装配行为。
 func validateDistributorCandidateParameters(spec DistributorCandidateSpec) error {
+	if spec.ProductionPacking.LocalSupplyCells &&
+		(spec.Street || spec.Topology != DistributorStandardField && spec.Topology != DistributorDenseBlackbox) {
+		return distributorSpecError("局部供给单元仅用于独立配送黑盒")
+	}
 	if spec.RowPacking && spec.Topology != DistributorStandardField {
 		return distributorSpecError("rowPacking仅适用于普通配送")
 	}
@@ -240,7 +254,7 @@ func validateDistributorCandidateParameters(spec DistributorCandidateSpec) error
 	if err := validateDistributorFieldStrategy(strategy, spec.Topology); err != nil {
 		return err
 	}
-	if spec.HeightLimit != 0 || spec.GroupRows || spec.Compact || spec.SurfacePairs {
+	if spec.HeightLimit != 0 || spec.GroupRows || spec.SurfacePairs || spec.Compact && (!spec.LargeField || spec.Topology != DistributorStandardField) {
 		return distributorSpecError("全场配送不消费 mode5 空间策略")
 	}
 	if spec.Topology == DistributorStandardField {
@@ -264,6 +278,9 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 	}
 	if err := ValidateDistributorSearchOptions(options); err != nil {
 		return nil, err
+	}
+	if options.RecoveryOnly {
+		return distributorRecoverySpecs(input, options)
 	}
 	b, err := input.newAssembly(ctx, nil)
 	if err != nil {
@@ -303,11 +320,12 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 			}
 		}
 	} else {
-		recycle, err := denseBlackboxHasMachineRecycle(req.Plan, dataset)
+		recycle, err := denseBlackboxHasMachineRecycle(req.productions, dataset)
 		if err != nil {
 			return nil, err
 		}
-		detached := !recycle && !b.setting.EnableIntermediateBuffer && !needsByproductPriority(req.Plan, b.flowGraph, dataset)
+		detached := distributorDetachedSurfaceSupported(req) && !recycle && !hasCascadeOutputs(input.graph) &&
+			!b.setting.EnableIntermediateBuffer && !needsByproductPriority(req.Plan, b.flowGraph, dataset)
 		street := b.hasDenseFlyStreet(req, dataset)
 		strategies := options.Dense
 		if denseNativeLatitude(req) {
@@ -339,7 +357,9 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 				streetAfter = topology.GroupID
 			}
 		}
-		if options.GroundFallback && len(groundAfter) > 0 {
+		groundRequired, _ := ctx.Value(denseGroundTracksKey{}).(bool)
+		// 球面规格已要求地面轨时，地面备用与非街道主组装配相同。
+		if options.GroundFallback && len(groundAfter) > 0 && !(groundRequired && seenGroups[string(DistributorDenseBlackbox)]) {
 			topology := DistributorCandidateSpec{Topology: DistributorDenseBlackbox, Ground: true, Fallback: distributorFallback(groundAfter)}
 			topology.GroupID = distributorGroupID(topology)
 			if !seenGroups[topology.GroupID] {
@@ -367,6 +387,7 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 			}
 		}
 	}
+	specs = prioritizeLargeDistributor(input, specs)
 	for _, spec := range specs {
 		if err := validateDistributorSpec(input, spec); err != nil {
 			return nil, err
@@ -375,6 +396,14 @@ func EnumerateDistributorCandidates(ctx context.Context, input *PreparedInput, o
 	specs, err = normalizeDistributorCandidateSpecs(ctx, input, specs)
 	if err != nil {
 		return nil, err
+	}
+	if req.Mode == 2 {
+		specs = cascadeCandidates(input.graph, specs, func(spec *DistributorCandidateSpec) *int16 {
+			if spec.Topology != DistributorDenseBlackbox && spec.Topology != DistributorStandardField {
+				return nil
+			}
+			return &spec.CascadeModel
+		})
 	}
 	for i := range specs {
 		specs[i].ID = fmt.Sprintf("%s/%d", specs[i].GroupID, i)
@@ -400,7 +429,7 @@ func AssembleDistributorCandidate(ctx context.Context, input *PreparedInput, spe
 		return AssemblySnapshot{}, err
 	}
 	if spec.Topology == DistributorDenseDetached {
-		recycle, err := denseBlackboxHasMachineRecycle(input.request.Plan, input.dataset)
+		recycle, err := denseBlackboxHasMachineRecycle(input.request.productions, input.dataset)
 		if err != nil {
 			return AssemblySnapshot{}, err
 		}
@@ -420,7 +449,7 @@ func AssembleDistributorCandidate(ctx context.Context, input *PreparedInput, spe
 		}
 		return AssemblySnapshot{}, err
 	}
-	geometry, err := freezeAssembly(ctx, b, input.request, input.dataset)
+	geometry, err := freezeAssembly(ctx, b, input.request, input)
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -455,6 +484,10 @@ func DistributorCandidateMetrics(validation FinalValidation) (LayoutMetrics, err
 
 // BetterDistributorCandidate 职责：将所有配送拓扑的最终比较交给共同形状规则；使用：引擎归约完整终检结果；边界：规格不改变验收线或排序次序，设施数必须来自真实定稿，不保存获胜者。
 func BetterDistributorCandidate(spec DistributorCandidateSpec, facilities int, metrics LayoutMetrics, other DistributorCandidateSpec, otherFacilities int, otherMetrics LayoutMetrics) bool {
+	if spec.Recovery != other.Recovery {
+		// 两边都已通过整厂规则和区域验证。保险只在原搜索没有可采用的成品时交付。
+		return !spec.Recovery
+	}
 	return BetterLayoutCandidate(metrics, facilities, otherMetrics, otherFacilities)
 }
 
@@ -492,6 +525,9 @@ func validateDistributorSpec(input *PreparedInput, spec DistributorCandidateSpec
 	if err := validateDistributorCandidateParameters(spec); err != nil {
 		return err
 	}
+	if spec.LargeField && (!largeDistributorField(input) || spec.Street || (spec.Topology != DistributorStandardField && spec.Topology != DistributorDenseBlackbox)) {
+		return distributorSpecError("大厂候选需要适用的球面黑盒")
+	}
 	if spec.Topology == DistributorInternalMode5 {
 		if input.request.Mode != 5 {
 			return distributorSpecError("内部 mode5 规格与输入模式不符")
@@ -511,12 +547,29 @@ func validateDistributorSpec(input *PreparedInput, spec DistributorCandidateSpec
 	} else if input.request.Density != densityDense {
 		return distributorSpecError("密铺规格与输入密度不符")
 	}
+	if spec.Topology == DistributorDenseDetached && !distributorDetachedSurfaceSupported(input.request) {
+		return &blueprint.Error{Code: "GEN_E_SURFACE", Message: "分离式配送没有固定的原生单元坐标，无法用于原生窗口"}
+	}
 	return nil
+}
+
+// distributorDetachedSurfaceSupported 职责：在试装前排除要求固定原生坐标的窗口；使用：分离式配送各策略的共同资格。
+// 边界：分离式装配在平面全场布线且不建立 polarFrame，原生窗口的编码必须读取该框架；原来的平面、严格单带和原生子环仍进入各自校验。
+func distributorDetachedSurfaceSupported(req Request) bool {
+	return req.SurfaceLayout == nil || !req.SurfaceLayout.polarRoot
 }
 
 // newDistributorAssembly 职责：应用唯一规格并创建短时装配内存；使用：单次求解与局部测量共用；边界：禁用历史获胜者剪枝，不共享可变实体。
 func newDistributorAssembly(ctx context.Context, input *PreparedInput, spec DistributorCandidateSpec) (*builder, context.Context, error) {
+	ctx, err := cascadeCandidateContext(ctx, input.graph, spec.CascadeModel)
+	if err != nil {
+		return nil, ctx, err
+	}
+	ctx = spec.ProductionPacking.apply(ctx)
 	ctx = context.WithValue(ctx, denseFlyFacilityPruneDisabledKey{}, true)
+	if spec.LargeField {
+		ctx = context.WithValue(ctx, largeDistributorFieldKey{}, spec)
+	}
 	if spec.RowPacking {
 		ctx = context.WithValue(ctx, denseBalancedFrameKey{}, false)
 	}
@@ -562,6 +615,9 @@ func newDistributorAssembly(ctx context.Context, input *PreparedInput, spec Dist
 func assembleDistributorSpec(ctx context.Context, b *builder, input *PreparedInput, spec DistributorCandidateSpec) error {
 	switch spec.Topology {
 	case DistributorStandardField, DistributorDenseBlackbox:
+		if spec.LargeField && spec.Compact && !spec.ProductionPacking.LocalSupplyCells {
+			return b.assembleCompactLargeDistributor(ctx, input, spec.Scale)
+		}
 		return b.assembleDenseFlyBlackbox(ctx, input.request, input.dataset, spec.Scale, spec.Street)
 	case DistributorDenseDetached:
 		return b.assembleDenseFlyLayout(ctx, input.request, input.dataset, spec.Scale, spec.Street)

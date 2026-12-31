@@ -5,20 +5,36 @@ package build
 
 import (
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build/placement"
 	"context"
 	"math"
 )
 
 // addShape 职责：统一追加已确定形状及其空间桶；使用：各模式登记局部轮廓；边界：不隐式平移或对齐端口，保持原始插入顺序。
 func (packing *packingIndex) addShape(shape packingShape) {
-	index := len(packing.shapes)
-	packing.shapes = append(packing.shapes, shape)
-	if packing.dense {
-		packing.addDenseShape(&shape, index)
-		return
+	packing.compactCells = nil
+	if packing.cells == nil {
+		packing.cells = make(map[[3]int][]int)
 	}
-	packingShapeCells(shape, func(cell [3]int) bool {
-		packing.cells.addCell(cell, index)
+	index := len(packing.shapes)
+	if shape.kind == "static" && !shape.gridPort {
+		packing.staticShapeIDs = append(packing.staticShapeIDs, index)
+	}
+	if packing.dense {
+		shape.denseClass = denseShapeKind(shape.kind)
+	}
+	packing.shapes = append(packing.shapes, shape)
+	cells := packingShapeCellRange(shape)
+	if index == 0 {
+		packing.coveredCells = cells
+	} else {
+		for axis := range cells.low {
+			packing.coveredCells.low[axis] = min(packing.coveredCells.low[axis], cells.low[axis])
+			packing.coveredCells.high[axis] = max(packing.coveredCells.high[axis], cells.high[axis])
+		}
+	}
+	cells.each(func(cell [3]int) bool {
+		packing.cells[cell] = append(packing.cells[cell], index)
 		return true
 	})
 }
@@ -32,82 +48,131 @@ func (packing *packingIndex) register(contour packingContour, dx, dy float64) {
 
 // packingIndex 职责：维护已放置产线的真实几何空间哈希；使用：有界轮廓靠拢；边界：最终物流路由和球面规则仍由统一出口验证。
 type packingIndex struct {
+	// staticShapeIDs 和 forbiddenOrigins 在同一装箱候选内复用；使用：排除已证明与静态实体重叠的整格原点；边界：未标记的格仍做全套轮廓检查。
+	staticShapeIDs   []int
+	forbiddenOrigins []int32
 	// dense 职责：使用同次密铺带间规则及节点净距；使用：全场密铺索引；边界：普通轮廓检查不改变。
 	dense  bool
 	shapes []packingShape
-	cells  worldSpatialBuckets
-	high   vector
-	ready  bool
+	cells  map[[3]int][]int
+	// coveredCells 包含所有实际登记的整数桶，查询可排除外部空桶，仍保留原窄相位。
+	coveredCells worldSpatialRange
+	// compactCells 是已冻结索引的只读桶表。增量登记使其失效。
+	compactCells *packingCompactCells
+	high         vector
+	ready        bool
 	// query 职责：复用所有宽相位共用的查询代次规则；使用：本候选串行查询；边界：不跨候选或协程共享。
 	query collisionQueryMarks
-	// 普通轮廓的相邻平移常被同一部件挡住，下次从该下标开始；新轮廓仍逐件核对。
+	// 普通轮廓的相邻平移常被同一部件挡住。只复用下标，每次仍按当前姿态重验。
 	firstOrdinaryShape int
-	// 上次碰撞的固定形状下标加一，零表示没有记录。已登记形状只追加。
+	// 已登记的固定形状只追加，下标加一让零值表示没有阻挡记录。
 	ordinaryBlocker int
-	// denseCells 职责：一个空间桶保留所有类别分组；使用：密铺试摆；边界：与普通桶分别使用。
-	denseCells map[[3]int]*densePackingCell
 	// infillAnchors 职责：保存已落位块的有限边缘候选；使用：水平行架回填旧空槽；边界：只尝试不扩展既有包络的全局落点。
 	infillAnchors []vector
 }
 
 // fits 职责：查询一条轮廓是否可平移到指定位置；使用：有界候选选择；边界：不把失败候选写入占位索引。
 func (packing *packingIndex) fits(ctx context.Context, contour packingContour, dx, dy float64) bool {
+	delta := placement.Vector{dx * planarGridLength, 0, dy * planarGridLength}
 	first := packing.firstOrdinaryShape
 	if packing.dense || first >= len(contour.shapes) {
 		first = 0
 	}
 	for offset := range contour.shapes {
-		if ctx.Err() != nil {
-			return false
-		}
 		i := first + offset
 		if i >= len(contour.shapes) {
 			i -= len(contour.shapes)
 		}
-		shape := shiftPackingShape(contour.shapes[i], dx, dy)
-		if packing.dense {
-			packing.query.begin(len(packing.shapes))
-			if !packing.denseShapeFits(&shape) {
+		if ctx.Err() != nil {
+			return false
+		}
+		source := &contour.shapes[i]
+		var shape packingShape
+		shifted := source.gridPort
+		if !packing.dense {
+			shape = shiftPackingShape(*source, dx, dy)
+			if offset == 0 && packing.ordinaryBlocker > 0 {
+				fixed := &packing.shapes[packing.ordinaryBlocker-1]
+				// 旧实体所在桶不能封死远处的新轮廓。只有包围盒重叠才直接重查窄相位。
+				if shape.low[0] <= fixed.high[0] && shape.high[0] >= fixed.low[0] &&
+					shape.low[2] <= fixed.high[2] && shape.high[2] >= fixed.low[2] &&
+					shape.low[1] <= fixed.high[1] && shape.high[1] >= fixed.low[1] &&
+					packingShapesConflict(&shape, fixed) {
+					return false
+				}
+			}
+			if !packing.ordinaryShapeFits(&shape) {
+				packing.firstOrdinaryShape = i
 				return false
 			}
 			continue
 		}
-		if offset == 0 && packing.ordinaryBlocker > 0 {
-			fixed := &packing.shapes[packing.ordinaryBlocker-1]
-			// 两个包围盒仍重叠才可越过查桶。用新姿态重验窄相位，不能沿用上一格的结论。
-			if shape.low[0] <= fixed.high[0] && shape.high[0] >= fixed.low[0] &&
-				shape.low[2] <= fixed.high[2] && shape.high[2] >= fixed.low[2] &&
-				shape.low[1] <= fixed.high[1] && shape.high[1] >= fixed.low[1] &&
-				packingShapesConflict(&shape, fixed) {
-				return false
-			}
+		var cells worldSpatialRange
+		if shifted {
+			// 整格接驳柱必须先按原规则吸附，才能得到实际桶范围。
+			shape = shiftPackingShape(*source, dx, dy)
+			cells = packingShapeCellRange(shape)
+		} else {
+			cells = worldSpatialBounds(source.low.Add(delta), source.high.Add(delta), packingCellMeters)
 		}
-		if !packing.ordinaryShapeFits(&shape) {
-			packing.firstOrdinaryShape = i
-			return false
+		for axis := range cells.low {
+			cells.low[axis] = max(cells.low[axis], packing.coveredCells.low[axis])
+			cells.high[axis] = min(cells.high[axis], packing.coveredCells.high[axis])
+		}
+		if cells.low[0] > cells.high[0] || cells.low[1] > cells.high[1] || cells.low[2] > cells.high[2] {
+			continue
+		}
+		packing.query.begin(len(packing.shapes))
+		denseMask := denseShapeQueryMask(denseShapeKind(source.kind))
+		// 每个空间桶只查一次；有潜在冲突类别命中时才构造完整窄相位用形状。
+		for x := cells.low[0]; x <= cells.high[0]; x++ {
+			for y := cells.low[1]; y <= cells.high[1]; y++ {
+				for z := cells.low[2]; z <= cells.high[2]; z++ {
+					for _, index := range packing.cells[[3]int{x, y, z}] {
+						other := &packing.shapes[index]
+						if other.denseClass&denseMask == 0 || packing.query.seen(index) {
+							continue
+						}
+						if !shifted {
+							shape = shiftPackingShape(*source, dx, dy)
+							shifted = true
+						}
+						if denseSpatialConflict(&shape, other) {
+							return false
+						}
+					}
+				}
+			}
 		}
 	}
 	return true
 }
 
-// ordinaryShapeFits 按登记时相同的坐标顺序查询；单桶内每个形状仅登记一次，不必写去重标记。
+// ordinaryShapeFits 职责：按原顺序查询普通轮廓；使用：仅查询与登记范围相交的桶；边界：跨桶去重，已冻结小范围使用同序平铺表。
 func (packing *packingIndex) ordinaryShapeFits(shape *packingShape) bool {
-	r := worldSpatialBounds(shape.low, shape.high, 4)
-	if r.low == r.high {
-		for _, index := range packing.cells.at(r.low) {
-			if packingShapesConflict(shape, &packing.shapes[index]) {
-				packing.ordinaryBlocker = index + 1
-				return false
-			}
+	cells := packingShapeCellRange(*shape)
+	for axis := range cells.low {
+		cells.low[axis] = max(cells.low[axis], packing.coveredCells.low[axis])
+		cells.high[axis] = min(cells.high[axis], packing.coveredCells.high[axis])
+		if cells.low[axis] > cells.high[axis] {
+			return true
 		}
-		return true
 	}
-	packing.query.begin(len(packing.shapes))
-	for x := r.low[0]; x <= r.high[0]; x++ {
-		for y := r.low[1]; y <= r.high[1]; y++ {
-			for z := r.low[2]; z <= r.high[2]; z++ {
-				for _, index := range packing.cells.at([3]int{x, y, z}) {
-					if !packing.query.seen(index) && packingShapesConflict(shape, &packing.shapes[index]) {
+	spanning := cells.low != cells.high
+	if spanning {
+		packing.query.begin(len(packing.shapes))
+	}
+	for x := cells.low[0]; x <= cells.high[0]; x++ {
+		for y := cells.low[1]; y <= cells.high[1]; y++ {
+			for z := cells.low[2]; z <= cells.high[2]; z++ {
+				var indices []int
+				if packed := packing.compactCells; packed != nil {
+					indices = packed.indices(x, y, z)
+				} else {
+					indices = packing.cells[[3]int{x, y, z}]
+				}
+				for _, index := range indices {
+					if (!spanning || !packing.query.seen(index)) && packingShapesConflict(shape, &packing.shapes[index]) {
 						packing.ordinaryBlocker = index + 1
 						return false
 					}

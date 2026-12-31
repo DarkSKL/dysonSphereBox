@@ -36,6 +36,21 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	if b.polarFrame != nil {
 		bottom, top = max(0, bottom), min(float64(b.polarFrame.height-1), top)
 	}
+	left := positions[0].x
+	for _, p := range positions {
+		left = min(left, p.x)
+	}
+	// 实体原点外仍有模型盒；在盒外结束三层接口，留下厂内接驳升降空间，不能将低层接口硬贴到机器侧面。
+	handoff := math.Floor(low.x) - 4
+	left = min(left, handoff-3)
+	plan := &denseBoundaryLayout{handoffX: handoff, levelLimitX: handoff + .5, maximumX: math.Floor(low.x) - .5, minimumX: left, minimumY: bottom, maximumY: top, outputs: make(map[*transportRoute]vector)}
+	if b.polarFrame != nil {
+		bottom, top, err = b.mode1NativeMonitoredBoundaryRows(ctx, bottom, top)
+		if err != nil {
+			return nil, err
+		}
+		bottom, top = mode1NativeBoundaryRows(b.polarFrame, left, bottom, top)
+	}
 	if top < bottom {
 		return nil, &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: "生产实体范围内没有独立的输入输出槽"}
 	}
@@ -48,14 +63,6 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	if len(groups) > rows || len(positions) > denseBoundaryLevels*rows-len(groups) {
 		return nil, &blueprint.Error{Code: "GEN_E_SURFACE_CAPACITY", Message: fmt.Sprintf("当前工厂高度最多容纳%d条独立原料带（三层），实际需要%d条；请提高带等级或使用物流设施", max(0, denseBoundaryLevels*rows-len(groups)), len(positions))}
 	}
-	left := positions[0].x
-	for _, p := range positions {
-		left = min(left, p.x)
-	}
-	// 实体原点外仍有模型盒；在盒外结束三层接口，留下厂内接驳升降空间，不能将低层接口硬贴到机器侧面。
-	handoff := math.Floor(low.x) - 4
-	left = min(left, handoff-3)
-	plan := &denseBoundaryLayout{handoffX: handoff, levelLimitX: handoff + .5, maximumX: math.Floor(low.x) - .5, minimumX: left, minimumY: bottom, maximumY: top, outputs: make(map[*transportRoute]vector)}
 	reserved := make(map[int]bool)
 	outputRows := make(map[int]bool)
 	for _, group := range groups {
@@ -124,6 +131,49 @@ func (b *builder) planDenseBoundaries(ctx context.Context, positions []vector, l
 	return result, nil
 }
 
+// mode1NativeMonitoredBoundaryRows 职责：给直连东西向接口的监测器预留原型纬向占地；使用：分配监测带所在整数行前。
+// 边界：只约束接口槽位，不扩大原生窗口或改变带段和监测器的正式几何校验。
+func (b *builder) mode1NativeMonitoredBoundaryRows(ctx context.Context, bottom, top float64) (float64, float64, error) {
+	overflow, _ := ctx.Value(mode1MonitorBoundaryRetryKey{}).(*mode1MonitorBoundaryOverflow)
+	if overflow == nil || !b.setting.EnableFlowMonitor {
+		return bottom, top, nil
+	}
+	footprint, err := prototypeLayoutFootprint(2030, b.models[2030])
+	if err != nil {
+		return 0, 0, err
+	}
+	// 东向入料与西向交付的方向相反。监测器局部经向外包旋转成纬向外包，两种朝向都要容纳。
+	inset := math.Ceil(math.Max(-footprint[0].x, footprint[1].x))
+	if overflow.north {
+		return bottom, min(top, float64(b.polarFrame.height-1)-inset), nil
+	}
+	return max(bottom, inset), top, nil
+}
+
+// mode1NativeBoundaryRows 职责：去掉极点收缩后无法放置相邻带头的端行；使用：直连固定短带的槽位分配。
+// 边界：用和实际边界索引一致的带段净距筛选，布局仍须检查完整静态盒、跨层带段和最终球面规则。
+func mode1NativeBoundaryRows(frame *densePolarFrame, x, bottom, top float64) (float64, float64) {
+	// 原料固定短带至少有三个连续带段，第一段与第三段没有公共端点。
+	// 在逐槽配对之前，用同一米制中心和带段净距筛除这些端行。
+	const clearance = 2 * ordinaryBeltRadius
+	index := &denseRoutePortIndex{polarFrame: frame}
+	fits := func(y float64) bool {
+		a := vector{x: x, y: y}
+		c := vector{x: x + 1, y: y}
+		first, second := index.world(a), index.world(c)
+		delta := first.Sub(second)
+		// 同纬线相邻两段的最近端点相隔一格。比较等价的地面中间带段米制长度。
+		return delta.Dot(delta) >= clearance*clearance-1e-6
+	}
+	for bottom <= top && !fits(bottom) {
+		bottom++
+	}
+	for top >= bottom && !fits(top) {
+		top--
+	}
+	return bottom, top
+}
+
 // compactDenseGroundBoundary 职责：为可在地面接入的接口去掉大型分层接入预留；使用：联合槽位已确定、端口尚未创建；边界：先按真实静态盒及节点核验所有新短带和交付尾带，不可行时保持原三层方案。
 func (b *builder) compactDenseGroundBoundary(ctx context.Context, plan *denseBoundaryLayout, inputs []vector, productionLeft float64) error {
 	for _, p := range inputs {
@@ -131,7 +181,18 @@ func (b *builder) compactDenseGroundBoundary(ctx context.Context, plan *denseBou
 			return nil
 		}
 	}
-	index, err := b.newDenseRoutePortIndex(ctx)
+	if compactProductionPorts(ctx) {
+		left, ok, err := b.findDenseGroundBoundaryColumn(ctx, plan, inputs, math.Floor(productionLeft))
+		if err != nil {
+			return err
+		}
+		if ok {
+			plan.moveDenseGroundBoundary(left, inputs)
+			plan.maximumX = max(plan.maximumX, plan.levelLimitX)
+			return nil
+		}
+	}
+	index, err := b.prepareDenseRoutePortIndex(ctx)
 	if err != nil {
 		return err
 	}
@@ -157,6 +218,12 @@ func (b *builder) compactDenseGroundBoundary(ctx context.Context, plan *denseBou
 			previous = next
 		}
 	}
+	plan.moveDenseGroundBoundary(left, inputs)
+	return nil
+}
+
+// moveDenseGroundBoundary 职责：提交已验证的地面列及其真实短带交接列；使用：两种地面边界规划；边界：不移动已有生产实体或改变槽位高度。
+func (plan *denseBoundaryLayout) moveDenseGroundBoundary(left float64, inputs []vector) {
 	plan.minimumX, plan.handoffX, plan.levelLimitX = left, left+1, left+1.5
 	for i := range inputs {
 		inputs[i].x = left
@@ -165,7 +232,129 @@ func (b *builder) compactDenseGroundBoundary(ctx context.Context, plan *denseBou
 		p.x = left
 		plan.outputs[group] = p
 	}
-	return nil
+}
+
+// findDenseGroundBoundaryColumn 职责：从生产最西列向外逐列查找可接线的地面边界；使用：启用紧凑接口的候选；边界：只试原地面方案向内的改变量，无解仍交由原规划。
+func (b *builder) findDenseGroundBoundaryColumn(ctx context.Context, plan *denseBoundaryLayout, inputs []vector, productionColumn float64) (float64, bool, error) {
+	outputs := make([]vector, 0, len(plan.outputs))
+	for _, p := range plan.outputs {
+		outputs = append(outputs, p)
+	}
+	sort.Slice(outputs, func(i, j int) bool { return outputs[i].y < outputs[j].y })
+	routes := b.transportRoutingRoutes()
+	for x := productionColumn; x > productionColumn-3; x-- {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		trial := *plan
+		trial.minimumX, trial.handoffX, trial.levelLimitX = x, x+1, x+1.5
+		trial.maximumX = max(trial.maximumX, trial.levelLimitX)
+		index, err := b.newDenseRoutePortIndex(ctx)
+		if err != nil {
+			return 0, false, err
+		}
+		index.boundary = &trial
+		if b.fitsDenseGroundBoundary(ctx, index, inputs, outputs, routes) {
+			return x, true, nil
+		}
+	}
+	return 0, false, ctx.Err()
+}
+
+// fitsDenseGroundBoundary 职责：核对已有边界段、拟建短带与生产端第一步可达性；使用：地面列试摆；边界：试摆索引独占，完整路径及最终球面规则保持原验收。
+func (b *builder) fitsDenseGroundBoundary(ctx context.Context, index *denseRoutePortIndex, inputs, outputs []vector, routes []*transportRoute) bool {
+	plan := index.boundary
+	for _, entity := range b.all {
+		if !surfaceIsBelt(entity.record.ItemID) {
+			continue
+		}
+		next := entity
+		if entity.output != nil && surfaceIsBelt(entity.output.record.ItemID) {
+			next = entity.output
+		}
+		if !index.boundarySpanAllowed(entity.a, next.a) {
+			return false
+		}
+		index.addBeltSpan(entity)
+	}
+	monitorHosts := make([]*placed, 0, len(inputs)+len(outputs))
+	trialNodes := make([]*placed, 0, 3*(len(inputs)+len(outputs)))
+	appendStem := func(p vector, output bool, count int) bool {
+		path := make([]*placed, count)
+		for step := range path {
+			point := vector{plan.minimumX + float64(step), p.y, 0}
+			if !index.nodeClear(point, nil) || step > 0 && !index.spanClear(path[step-1].a, point) {
+				return false
+			}
+			node := &placed{a: point, b: point, record: blueprint.Building{ItemID: int16(2000 + b.setting.BeltLv)}}
+			path[step] = node
+			if step > 0 {
+				if output {
+					connect(node, path[step-1])
+					index.addBeltSpan(node)
+				} else {
+					connect(path[step-1], node)
+					index.addBeltSpan(path[step-1])
+				}
+			}
+			index.addNode(node)
+		}
+		// 第二节点及其两侧包含真实监测宿主与第一条走廊带段。
+		monitorHosts = append(monitorHosts, path[1])
+		trialNodes = append(trialNodes, path...)
+		return true
+	}
+	for _, p := range inputs {
+		if ctx.Err() != nil || !appendStem(p, false, 3) {
+			return false
+		}
+	}
+	outputCount := 3
+	if b.setting.EnableFlowMonitor {
+		outputCount++
+	}
+	for _, p := range outputs {
+		if ctx.Err() != nil || !appendStem(p, true, outputCount) {
+			return false
+		}
+	}
+	if b.setting.EnableFlowMonitor {
+		all := append(append([]*placed(nil), b.all...), trialNodes...)
+		for _, host := range monitorHosts {
+			if !b.flowMonitorNodeClearAmong(host, all) {
+				return false
+			}
+		}
+	}
+	_, high := bounds(b.all)
+	env := transportEnvironment{densePorts: index,
+		minimum: vector{plan.minimumX, plan.minimumY - 8, 0},
+		maximum: vector{math.Ceil(high.x) + 8, plan.maximumY + 8, transportMaxHeight}}
+	if b.polarFrame != nil {
+		env.minimum.x = max(env.minimum.x, -8)
+		env.minimum.y = max(env.minimum.y, 0)
+		env.maximum.x = min(env.maximum.x, b.polarFrame.longitudeLimit()+8)
+		env.maximum.y = min(env.maximum.y, float64(b.polarFrame.height-1))
+	}
+	for _, route := range routes {
+		if ctx.Err() != nil || !denseBoundaryPortEscapes(&env, route.transportSource(), true) ||
+			!denseBoundaryPortEscapes(&env, route.end, false) {
+			return false
+		}
+	}
+	return true
+}
+
+// denseBoundaryPortEscapes 职责：在新边界限制与临时带占位下检查向西接头可离开实际端口；使用：试摆靠近西墙的既有源宿；边界：沿用寻路器端口方向和原生槽位权限。
+func denseBoundaryPortEscapes(env *transportEnvironment, port *placed, source bool) bool {
+	if port == nil || !surfaceIsBelt(port.record.ItemID) || port.a.x > env.densePorts.boundary.maximumX+1 {
+		return true
+	}
+	preferred := vector{x: -1}
+	if env.densePorts.outward(port, preferred, source).x >= -1e-6 {
+		return true
+	}
+	return len(env.densePortals(port, port, port, preferred, source, false)) > 0
 }
 
 // matchDenseBoundarySlots 职责：以保序动态规划最小化纬向偏移和升层代价；使用：输入端一维有序槽位匹配；边界：每个槽只使用一次，保留路线原顺序，最多三层且不越过地面输出预留。

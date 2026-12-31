@@ -37,18 +37,18 @@ func (b *builder) assembleFlyLayout(ctx context.Context, req Request, dataset *q
 			if err := b.checkGeneration("配送机器行规划"); err != nil {
 				return err
 			}
-			production := req.Plan.Productions[owner]
+			production := req.productions[owner]
 			recipe, err := datasetRecipeForProduction(dataset, production)
 			if err != nil {
 				return err
 			}
-			counts, err := layoutLineCounts(production, recipe, b.setting, dataset.ByID[production.MachineID].Speed, req.Density)
+			counts, err := layoutLineCounts(production, recipe, b.setting, req.Density)
 			if err != nil {
 				return err
 			}
 			b.owner = owner
 			completed++
-			reportProgress(ctx, "production", "正在紧凑排布"+dataset.ByID[production.MainItemID].Name+"配送产线", completed, len(req.Plan.Productions))
+			reportProgress(ctx, "production", "正在紧凑排布"+dataset.ByID[production.MainItemID].Name+"配送产线", completed, len(req.productions))
 			perGroup := 1
 			if variant.GroupRows && req.SurfaceLayout == nil {
 				perGroup = len(counts)
@@ -102,7 +102,7 @@ func (b *builder) assembleFlyLayout(ctx context.Context, req Request, dataset *q
 			_, high := bounds(b.all[zoneBegin:])
 			zoneX = math.Ceil(high.x) + 1 + gap
 		}
-		b.zoneRanges = append(b.zoneRanges, zoneRange{zone: zoneIndex, begin: zoneBegin, end: len(b.all)})
+		b.zoneRanges = append(b.zoneRanges, zoneRange{begin: zoneBegin, end: len(b.all)})
 	}
 	if len(zones) > 1 {
 		b.warnings = append(b.warnings, fmt.Sprintf("多目标保留%d个分区；共享中间产物只生成一份，配送边按规范逐边分配；外部输入和副产物接口见物流诊断", len(zones)))

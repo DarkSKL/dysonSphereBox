@@ -27,6 +27,11 @@
   font-style: normal;
   font-weight: 200 800;
   font-display: swap;
+  // 校准 Oxanium 与思源黑体（Source Han Sans SC）在 flex 居中容器内的视觉中轴，
+  // 消除数字/英文标识相对左侧中文标签偏高浮起的字体度量错位，同时保留完整下降部空间。
+  ascent-override: 98%;
+  descent-override: 21%;
+  line-gap-override: 0%;
 }
 
 @font-face {
@@ -49,31 +54,36 @@
   // 外壳底色与首页戴森球场景的日间背景一致（#ebebeb），切换页面时不跳色
   --ds-bg-app: #e6e6e6;
   --ds-bg-shell: #ebebeb;
-  // 快捷栏、侧边栏、标题栏为半透明，叠在整窗宇宙背景上
-  --ds-bg-rail: rgb(226 226 228 / 0.72);
-  --ds-bg-sidebar: rgb(231 231 233 / 0.6);
-  --ds-bg-header: rgb(236 236 238 / 0.55);
+  // 快捷栏、侧边栏、标题栏为通透亚克力玻璃层，叠在整窗宇宙背景上（保持纯色 token 以兼容 background-color 用法）
+  --ds-bg-rail: rgb(232 232 235 / 0.46);
+  --ds-bg-sidebar: rgb(235 235 238 / 0.36);
+  --ds-bg-header: rgb(236 236 238 / 0.52);
+  // 亚克力材质：半透明玻璃底色 + 适度磨砂模糊（保留背后星点柔焦光斑而非完全抹平）+ 极细噪点与微弱边线
+  --ds-acrylic-header-bg: rgb(236 236 238 / 0.4);
+  --ds-acrylic-rail-filter: blur(6px) saturate(106%);
+  --ds-acrylic-sidebar-filter: blur(5px) saturate(105%);
+  --ds-acrylic-header-filter: blur(5px) saturate(105%);
+  --ds-acrylic-rail-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.16) 0%, transparent 45%);
+  --ds-acrylic-sidebar-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.14) 0%, transparent 45%);
+  --ds-acrylic-header-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.14) 0%, transparent 100%);
+  --ds-acrylic-border: rgb(0 0 0 / 0.06);
+  --ds-acrylic-edge: rgb(255 255 255 / 0.24);
+  --ds-acrylic-edge-soft: rgb(255 255 255 / 0.16);
+  --ds-acrylic-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)'/%3E%3C/svg%3E");
+  --ds-acrylic-noise-opacity: 0.02;
   --ds-bg-panel: #f3f3f3;
   --ds-bg-panel-elevated: #f8f8f8;
-  // 宇宙背景分层：星点层按 360×320 平铺并缓慢平移；两层星云各自漂移，形成流动感。
-  // 星云层比窗口四周各大 10%，坐标以该放大层为基准换算（视口 v% ≈ 层内 (v + 10) / 1.2 %），漂移时不露边。
-  // 日间：近似首页场景的日间星云（恒星附近的灰色云团 + 淡白云团）与灰色星点
+  // 整窗宇宙背景：CSS 只提供底色与暗角，星云 / 星点 / 流星由 Canvas 绘制
+  // （composables/layout/cosmos/palette.ts 维护对应的日夜色值，修改基调时两处同步）。
+  // 日间：中心略亮的灰白天穹，四角极轻微压暗
+  --ds-cosmos-base: radial-gradient(ellipse 85% 75% at 62% 44%, #f2f2f3 0%, #ebebeb 55%, #e2e2e4 100%);
+  --ds-cosmos-vignette: radial-gradient(ellipse 125% 105% at 56% 46%, transparent 58%, rgb(0 0 0 / 0.045) 100%);
+  // 静态平铺星点：仅供工厂分析等局部场景作为 CSS 星空底纹，整窗背景不再使用
   --ds-cosmos-stars:
     radial-gradient(1px 1px at 46px 64px, rgb(90 90 94 / 0.32), transparent) 0 0 / 360px 320px,
     radial-gradient(1px 1px at 228px 132px, rgb(90 90 94 / 0.24), transparent) 0 0 / 360px 320px,
     radial-gradient(1.5px 1.5px at 296px 248px, rgb(90 90 94 / 0.2), transparent) 0 0 / 360px 320px,
     radial-gradient(1px 1px at 132px 226px, rgb(90 90 94 / 0.18), transparent) 0 0 / 360px 320px;
-  --ds-cosmos-nebula-a:
-    radial-gradient(ellipse 41.7% 50% at 66.7% 54.2%, rgb(196 196 200 / 0.42), transparent 70%) no-repeat,
-    radial-gradient(ellipse 37.5% 33.3% at 18.3% 15%, rgb(255 255 255 / 0.45), transparent 70%) no-repeat;
-  --ds-cosmos-nebula-b:
-    radial-gradient(ellipse 33.3% 37.5% at 26.7% 76.7%, rgb(255 255 255 / 0.55), transparent 70%) no-repeat,
-    radial-gradient(ellipse 30% 36% at 84% 22%, rgb(186 186 190 / 0.26), transparent 70%) no-repeat;
-  // 闪烁星点层：由布局单独做透明度动画
-  --ds-bg-twinkle:
-    radial-gradient(1.5px 1.5px at 84px 118px, rgb(80 80 84 / 0.34), transparent) 0 0 / 530px 470px,
-    radial-gradient(1.5px 1.5px at 402px 356px, rgb(80 80 84 / 0.28), transparent) 0 0 / 530px 470px,
-    radial-gradient(2px 2px at 268px 92px, rgb(80 80 84 / 0.22), transparent) 0 0 / 610px 550px;
   // 首页文字遮罩：左侧淡化场景，保证标题可读
   --ds-scene-scrim: linear-gradient(90deg, rgb(235 235 235 / 0.72), rgb(235 235 235 / 0) 52%);
 
@@ -115,6 +125,32 @@
   --ds-hover-bg: rgb(0 0 0 / 0.045);
   --ds-pressed-bg: rgb(0 0 0 / 0.12);
   --ds-focus-ring: rgb(0 0 0 / 0.32);
+
+  // 通用滚动条（轨道游标 · 盒子原生风格）：12px 热区 + 对齐 --ds-border-subtle 的 1px 极淡中轴导轨 + 4px→6px 微切角游标；
+  // 日间完全沿用盒子石墨无彩色体系（#1c1c1e / #3a3a3d / #000000），极简克制、不引入蓝色。
+  --ds-scrollbar-size: 12px;
+  --ds-scrollbar-track: transparent;
+  --ds-scrollbar-rail: rgb(0 0 0 / 0.06);
+  --ds-scrollbar-thumb: rgb(28 28 30 / 0.2);
+  --ds-scrollbar-thumb-start: rgb(28 28 30 / 0.2);
+  --ds-scrollbar-thumb-end: rgb(28 28 30 / 0.14);
+  --ds-scrollbar-cap-start: rgb(28 28 30 / 0.32);
+  --ds-scrollbar-cap-end: rgb(28 28 30 / 0.3);
+  --ds-scrollbar-thumb-hover-start: rgb(28 28 30 / 0.44);
+  --ds-scrollbar-thumb-hover-end: rgb(28 28 30 / 0.32);
+  --ds-scrollbar-cap-hover-start: rgb(28 28 30 / 0.68);
+  --ds-scrollbar-cap-hover-end: rgb(28 28 30 / 0.62);
+  --ds-scrollbar-thumb-active-start: #3a3a3d;
+  --ds-scrollbar-thumb-active-end: #1c1c1e;
+  --ds-scrollbar-cap-active-start: #000000;
+  --ds-scrollbar-cap-active-end: #000000;
+  // 论坛 @ 提及语义：日间以墨黑字重与细下划线融入正文，避免像代码块胶囊；提及本人仅用轻度底纹区分
+  --ds-mention-text: #1c1c1e;
+  --ds-mention-underline: rgb(0 0 0 / 0.24);
+  --ds-mention-underline-hover: rgb(0 0 0 / 0.72);
+  --ds-mention-hover-bg: rgb(0 0 0 / 0.05);
+  --ds-mention-self-bg: rgb(0 0 0 / 0.075);
+  --ds-mention-node-bg: rgb(0 0 0 / 0.055);
   // 浮层遮罩：卡片安装进度、失败提示等覆盖在图片上的半透明层
   --ds-overlay-bg: rgb(235 235 235 / 0.88);
 
@@ -147,6 +183,53 @@
   --ds-folder-ring-b: #ecc35a;
   --ds-folder-ring-c: #f5e7c4;
   --ds-folder-glow: 0 1px 6px rgb(176 122 28 / 0.08);
+  // 模组可更新图标高亮：延续顶栏更新提示的琥珀语义，采用扁平填充与清晰细边框
+  --ds-update-badge-bg: rgb(186 116 20 / 0.16);
+  --ds-update-badge-bg-hover: rgb(186 116 20 / 0.26);
+  --ds-update-badge-border: rgb(176 104 14 / 0.56);
+  --ds-update-badge-border-hover: #9a5808;
+  --ds-update-badge-text: #9a5808;
+
+  // 骨架屏阶梯：日间延续无彩色中性灰阶，亮扫微光保持克制不刺眼；on-dark 用于深色轮播/封面叠加层
+  --ds-skel-base: rgb(0 0 0 / 0.072);
+  --ds-skel-soft: rgb(0 0 0 / 0.044);
+  --ds-skel-strong: rgb(0 0 0 / 0.115);
+  --ds-skel-shine: rgb(255 255 255 / 0.56);
+  --ds-skel-on-dark-base: rgb(255 255 255 / 0.14);
+  --ds-skel-on-dark-soft: rgb(255 255 255 / 0.085);
+  --ds-skel-on-dark-shine: rgb(255 255 255 / 0.24);
+
+  // 社区头衔视觉阶梯：日间以中性灰、清雅青绿、典雅岩紫、鎏金赞助与石墨黑官方标识区分，不引入刺眼亮蓝
+  --ds-title-basic-bg: rgb(0 0 0 / 0.042);
+  --ds-title-basic-border: rgb(0 0 0 / 0.14);
+  --ds-title-basic-text: #4a4a4e;
+  --ds-title-advanced-bg: rgb(14 159 142 / 0.085);
+  --ds-title-advanced-border: rgb(14 159 142 / 0.3);
+  --ds-title-advanced-text: #0c6f63;
+  --ds-title-rare-bg: rgb(104 76 146 / 0.085);
+  --ds-title-rare-border: rgb(104 76 146 / 0.32);
+  --ds-title-rare-text: #543a7c;
+  --ds-title-sponsor-bg: linear-gradient(135deg, rgb(186 132 32 / 0.15), rgb(224 182 86 / 0.08));
+  --ds-title-sponsor-border: rgb(176 122 28 / 0.44);
+  --ds-title-sponsor-text: #7e5208;
+  --ds-title-sponsor-glow: 0 1px 4px rgb(176 122 28 / 0.1);
+  --ds-title-official-bg: #1e1e21;
+  --ds-title-official-border: #1e1e21;
+  --ds-title-official-text: #f4f4f6;
+
+  // 论坛精华帖标识（恒星日冕 · 星环铭牌）：日间采用建筑级拉丝古铜金，克制融入白灰黑基调
+  --ds-featured-accent: #a66a12;
+  --ds-featured-text: #5e3804;
+  --ds-featured-bg: linear-gradient(135deg, #fbf4e4 0%, #f3e4c2 100%);
+  --ds-featured-border: rgb(166 106 18 / 0.44);
+  --ds-featured-plaque-rim: linear-gradient(135deg, #c28522 0%, #8f5b0e 52%, rgb(166 106 18 / 0.36) 100%);
+  --ds-featured-plaque-core: linear-gradient(135deg, #fffdf7 0%, #f5e8cb 100%);
+  --ds-featured-plaque-sheen: linear-gradient(115deg, rgb(255 255 255 / 0.72) 0%, transparent 48%);
+  --ds-featured-inset: inset 0 1px 0 rgb(255 255 255 / 0.56);
+  --ds-featured-glow: 0 1px 3px rgb(140 88 12 / 0.12);
+  --ds-featured-hairline: linear-gradient(90deg, transparent 0%, rgb(166 106 18 / 0.52) 26%, rgb(166 106 18 / 0.52) 74%, transparent 100%);
+  --ds-featured-surface-bg: radial-gradient(ellipse 46% 125% at 96% 18%, rgb(184 126 28 / 0.085) 0%, rgb(184 126 28 / 0.02) 48%, transparent 78%);
+  --ds-featured-surface-hover-bg: radial-gradient(ellipse 52% 130% at 96% 18%, rgb(184 126 28 / 0.125) 0%, rgb(184 126 28 / 0.035) 50%, var(--ds-hover-bg) 100%);
 }
 
 :root[data-theme='dark'] {
@@ -154,27 +237,31 @@
   // 深邃黑底：与首页戴森球场景的夜间背景一致（#03060d），星云与炫蓝强调色是主要色彩来源
   --ds-bg-app: #020409;
   --ds-bg-shell: #03060d;
-  --ds-bg-rail: rgb(2 4 9 / 0.72);
-  --ds-bg-sidebar: rgb(6 10 20 / 0.55);
-  --ds-bg-header: rgb(3 6 13 / 0.5);
+  --ds-bg-rail: rgb(2 4 9 / 0.54);
+  --ds-bg-sidebar: rgb(2 4 9 / 0.44);
+  --ds-bg-header: rgb(2 4 9 / 0.52);
+  // 夜间烟熏黑透明亚克力：以纯黑半透明压暗底色，自然衔接反馈星系与戴森球场景的 #03060d 深黑舞台，同时保留轻度磨砂星光透出
+  --ds-acrylic-header-bg: rgb(2 4 9 / 0.46);
+  --ds-acrylic-rail-filter: blur(6px) saturate(108%);
+  --ds-acrylic-sidebar-filter: blur(5px) saturate(106%);
+  --ds-acrylic-header-filter: blur(5px) saturate(106%);
+  --ds-acrylic-rail-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.016) 0%, transparent 42%);
+  --ds-acrylic-sidebar-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.012) 0%, transparent 40%);
+  --ds-acrylic-header-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.012) 0%, transparent 100%);
+  --ds-acrylic-border: rgb(140 170 230 / 0.075);
+  --ds-acrylic-edge: rgb(255 255 255 / 0.02);
+  --ds-acrylic-edge-soft: rgb(255 255 255 / 0.014);
+  --ds-acrylic-noise-opacity: 0.024;
   --ds-bg-panel: #0a0f1a;
   --ds-bg-panel-elevated: #0f1624;
-  // 夜间：近似首页场景的夜间星云（恒星附近的深蓝 #16305e 与洋红紫 #4b1d52 云团）与冷白星点
+  // 夜间：深邃纯黑过渡到极微弱深蓝底色，由 Canvas 星云提供柔和色彩层次，避免大面积 CSS 径向渐变出现色带
+  --ds-cosmos-base: radial-gradient(ellipse 85% 75% at 62% 44%, #060b18 0%, #030711 52%, #020409 100%);
+  --ds-cosmos-vignette: radial-gradient(ellipse 125% 105% at 56% 46%, transparent 52%, rgb(0 0 0 / 0.5) 100%);
   --ds-cosmos-stars:
     radial-gradient(1px 1px at 38px 52px, rgb(214 230 255 / 0.62), transparent) 0 0 / 360px 320px,
     radial-gradient(1px 1px at 214px 118px, rgb(214 230 255 / 0.42), transparent) 0 0 / 360px 320px,
     radial-gradient(1.5px 1.5px at 302px 236px, rgb(214 230 255 / 0.5), transparent) 0 0 / 360px 320px,
     radial-gradient(1px 1px at 116px 274px, rgb(214 230 255 / 0.34), transparent) 0 0 / 360px 320px;
-  --ds-cosmos-nebula-a:
-    radial-gradient(ellipse 45.8% 50% at 66.7% 51.7%, rgb(22 48 94 / 0.46), transparent 70%) no-repeat,
-    radial-gradient(ellipse 37.5% 33.3% at 23.3% 23.3%, rgb(22 48 94 / 0.24), transparent 70%) no-repeat;
-  --ds-cosmos-nebula-b:
-    radial-gradient(ellipse 33.3% 37.5% at 56.7% 70%, rgb(75 29 82 / 0.42), transparent 70%) no-repeat,
-    radial-gradient(ellipse 29.2% 37.5% at 86.7% 21.7%, rgb(75 29 82 / 0.26), transparent 70%) no-repeat;
-  --ds-bg-twinkle:
-    radial-gradient(1.5px 1.5px at 84px 118px, rgb(214 230 255 / 0.9), transparent) 0 0 / 530px 470px,
-    radial-gradient(1.5px 1.5px at 402px 356px, rgb(214 230 255 / 0.75), transparent) 0 0 / 530px 470px,
-    radial-gradient(2px 2px at 268px 92px, rgb(255 236 210 / 0.7), transparent) 0 0 / 610px 550px;
   --ds-scene-scrim: linear-gradient(90deg, rgb(3 6 13 / 0.58), rgb(3 6 13 / 0) 52%);
 
   --ds-border-subtle: rgb(140 170 230 / 0.09);
@@ -211,6 +298,31 @@
   --ds-hover-bg: rgb(190 190 255 / 0.06);
   --ds-pressed-bg: rgb(76 194 255 / 0.2);
   --ds-focus-ring: rgb(76 194 255 / 0.5);
+
+  // 夜间通用滚动条（轨道游标 · 盒子原生风格）：中轴导轨精确对齐 --ds-border-subtle（rgb(140 170 230 / 0.09)），
+  // 静息承接深空冷灰蓝与微弱炫蓝端光，悬停/拖拽纯正过渡至盒子主炫蓝体系（#7dd4ff / #4cc2ff / #2a9be6）。
+  --ds-scrollbar-track: transparent;
+  --ds-scrollbar-rail: rgb(140 170 230 / 0.09);
+  --ds-scrollbar-thumb: rgb(140 170 230 / 0.26);
+  --ds-scrollbar-thumb-start: rgb(140 170 230 / 0.28);
+  --ds-scrollbar-thumb-end: rgb(140 170 230 / 0.18);
+  --ds-scrollbar-cap-start: rgb(76 194 255 / 0.48);
+  --ds-scrollbar-cap-end: rgb(76 194 255 / 0.42);
+  --ds-scrollbar-thumb-hover-start: rgb(76 194 255 / 0.58);
+  --ds-scrollbar-thumb-hover-end: rgb(76 194 255 / 0.36);
+  --ds-scrollbar-cap-hover-start: rgb(125 212 255 / 0.9);
+  --ds-scrollbar-cap-hover-end: rgb(125 212 255 / 0.78);
+  --ds-scrollbar-thumb-active-start: #7dd4ff;
+  --ds-scrollbar-thumb-active-end: #2a9be6;
+  --ds-scrollbar-cap-active-start: #d8f3ff;
+  --ds-scrollbar-cap-active-end: #b8e8ff;
+  // 夜间论坛 @ 提及语义：以主炫蓝轻盈融入正文，悬停或提及本人时叠加克制冷蓝底纹
+  --ds-mention-text: #4cc2ff;
+  --ds-mention-underline: transparent;
+  --ds-mention-underline-hover: rgb(76 194 255 / 0.58);
+  --ds-mention-hover-bg: rgb(76 194 255 / 0.12);
+  --ds-mention-self-bg: rgb(76 194 255 / 0.15);
+  --ds-mention-node-bg: rgb(76 194 255 / 0.11);
   --ds-overlay-bg: rgb(3 6 13 / 0.84);
 
   // 资源启用状态：夜间以炫蓝为主、青绿点缀的能量环，暗尾融入深空底色；卡片底色为纯色，只加轻微外发光
@@ -237,25 +349,74 @@
   --ds-folder-ring-b: #ffe49a;
   --ds-folder-ring-c: #5a3a10;
   --ds-folder-glow: 0 0 14px rgb(255 193 90 / 0.1);
+  // 夜间模组可更新图标高亮：恒星琥珀扁平填充与清晰细边框，在深空蓝绿环中保持明确区分
+  --ds-update-badge-bg: rgb(255 193 90 / 0.18);
+  --ds-update-badge-bg-hover: rgb(255 193 90 / 0.28);
+  --ds-update-badge-border: rgb(255 193 90 / 0.58);
+  --ds-update-badge-border-hover: #ffc15a;
+  --ds-update-badge-text: #ffc15a;
+
+  // 夜间骨架屏阶梯：深空冷灰蓝层级与轻度冷青扫光，自然融入 #0a0f1a 面板与深黑舞台
+  --ds-skel-base: rgb(148 176 228 / 0.115);
+  --ds-skel-soft: rgb(148 176 228 / 0.068);
+  --ds-skel-strong: rgb(148 176 228 / 0.175);
+  --ds-skel-shine: rgb(150 212 255 / 0.16);
+  --ds-skel-on-dark-base: rgb(186 216 255 / 0.14);
+  --ds-skel-on-dark-soft: rgb(186 216 255 / 0.08);
+  --ds-skel-on-dark-shine: rgb(76 194 255 / 0.22);
+
+  // 夜间社区头衔视觉阶梯：深空星尘灰蓝、科技青蓝、星云紫、恒星暖金赞助与炫蓝官方标识
+  --ds-title-basic-bg: rgb(148 168 208 / 0.09);
+  --ds-title-basic-border: rgb(148 168 208 / 0.22);
+  --ds-title-basic-text: #bcc7df;
+  --ds-title-advanced-bg: rgb(76 194 255 / 0.12);
+  --ds-title-advanced-border: rgb(76 194 255 / 0.34);
+  --ds-title-advanced-text: #7ed7ff;
+  --ds-title-rare-bg: rgb(156 124 255 / 0.14);
+  --ds-title-rare-border: rgb(168 140 255 / 0.38);
+  --ds-title-rare-text: #cdbfff;
+  --ds-title-sponsor-bg: linear-gradient(135deg, rgb(255 193 90 / 0.19), rgb(238 148 48 / 0.09));
+  --ds-title-sponsor-border: rgb(255 198 102 / 0.5);
+  --ds-title-sponsor-text: #ffd686;
+  --ds-title-sponsor-glow: 0 0 10px rgb(255 193 90 / 0.16);
+  --ds-title-official-bg: linear-gradient(135deg, rgb(76 194 255 / 0.24), rgb(110 116 255 / 0.22));
+  --ds-title-official-border: rgb(116 210 255 / 0.55);
+  --ds-title-official-text: #ddf5ff;
+
+  // 夜间论坛精华帖标识（恒星日冕 · 星环铭牌）：深空烟熏鎏金铭牌与定向金属切边
+  --ds-featured-accent: #ffc464;
+  --ds-featured-text: #ffe3a6;
+  --ds-featured-bg: linear-gradient(135deg, rgb(42 29 12 / 0.84), rgb(26 19 10 / 0.78));
+  --ds-featured-border: rgb(255 202 110 / 0.46);
+  --ds-featured-plaque-rim: linear-gradient(135deg, #ffe39e 0%, #d49430 48%, rgb(255 204 114 / 0.3) 100%);
+  --ds-featured-plaque-core: linear-gradient(135deg, #241a0c 0%, #15110a 100%);
+  --ds-featured-plaque-sheen: linear-gradient(115deg, rgb(255 236 184 / 0.16) 0%, transparent 48%);
+  --ds-featured-inset: inset 0 1px 0 rgb(255 236 184 / 0.2);
+  --ds-featured-glow: 0 0 12px rgb(255 194 92 / 0.16);
+  --ds-featured-hairline: linear-gradient(90deg, transparent 0%, rgb(255 206 116 / 0.56) 24%, rgb(255 206 116 / 0.56) 76%, transparent 100%);
+  --ds-featured-surface-bg: radial-gradient(ellipse 46% 125% at 96% 18%, rgb(255 196 96 / 0.095) 0%, rgb(255 196 96 / 0.022) 48%, transparent 78%);
+  --ds-featured-surface-hover-bg: radial-gradient(ellipse 52% 130% at 96% 18%, rgb(255 196 96 / 0.14) 0%, rgb(255 196 96 / 0.04) 50%, var(--ds-hover-bg) 100%);
 }
 
 // =============== 页面布局 Token ===============
-// 说明：统一功能页内容区的外边距，所有页面根容器都应引用这些变量，不单独写死边距数值。
-// 边界：只描述页面级留白，不影响布局壳层（快捷栏、侧边栏、标题栏）；首页等全屏场景页可不使用。
+// 说明：统一常规功能页内容区的留白基准（以论坛工作台为参照），所有常规页面根容器均应引用这些变量，不单独写死边距数值。
+// 边界：只描述页面级留白，不影响布局壳层（快捷栏、侧边栏、标题栏）；3D 戴森球、反馈星系等全屏沉浸场景页可不使用。
 :root {
   --ds-page-padding-x: clamp(20px, 2.4vw, 48px);
-  --ds-page-padding-top: clamp(28px, 3vw, 56px);
+  --ds-page-padding-top: clamp(12px, 1.8vw, 22px);
   --ds-page-padding-bottom: 40px;
   --ds-page-max-width: 960px;
 }
 
 // =============== 括角卡片 ===============
-// 说明：全局统一的选中 / 强调卡片外框，取代整圈矩形描边与左侧指示条：只在左上、右下两角绘制直角括线。
-//       每段括线从角点向外渐隐；出现时沿路径从角点「生长」到全长，消失时收回。括线用 background 渐变绘制，
-//       不占布局、不改变内容尺寸，宿主只需 position 非 static。
+// 说明：全局统一的选中 / 强调卡片外框，取代整圈矩形描边与左侧指示条：只在左上、右下两角绘制贴合圆角的流光括线。
+//       使用 border-box / padding-box 差集遮罩构造等宽圆角环，再以双角径向渐变绘制由角点向外柔化渐隐的光弧，
+//       确保任意 border-radius（0/2/4/8px）与不同系统缩放下均无断角、变细、双层叠色或锯齿；出现时从角点平滑生长，消失时收回。
 // 使用：给元素加 .ds-bracket（常亮，挂载时生长一次）或 .ds-bracket-hover（悬停/聚焦/选中时生长）；
-//       通过 --bracket-color、--bracket-size 调整颜色与括线全长。
-// 边界：只绘制外框，不设置背景色与圆角；宿主若已有 border 应改为透明以避免叠框。最外层快捷栏不使用此样式。
+//       通过 --bracket-color、--bracket-size、--bracket-width、--bracket-inset 调整颜色、流光长度、线宽与外扩偏移。
+// 边界：只绘制外框，不设置背景色与圆角；采用整数 border 宽度保证 100%/125%/150%/200% DPI 四边对齐。
+//       含 1px border 且无 overflow: hidden 的宿主可设 --bracket-inset: -1px 直接覆于边框之上；
+//       同时含 overflow: hidden 的卡片应使用 ::before 内描边，使流光与卡片外圆角精确重合。最外层快捷栏不使用此样式。
 @property --bracket-len {
   syntax: '<length>';
   inherits: false;
@@ -263,7 +424,8 @@
 }
 :root {
   --bracket-size: 14px;
-  --bracket-width: 1.5px;
+  --bracket-width: 2px;
+  --bracket-inset: 0px;
 }
 .ds-bracket,
 .ds-bracket-hover {
@@ -274,14 +436,36 @@
 .ds-bracket-hover::after {
   --bracket-len: 0px;
   position: absolute;
-  inset: 0;
+  inset: var(--bracket-inset);
   z-index: 0;
+  box-sizing: border-box;
+  border: var(--bracket-width) solid transparent;
   border-radius: inherit;
   background:
-    linear-gradient(to right, var(--bracket-color), transparent) left top / var(--bracket-len) var(--bracket-width) no-repeat,
-    linear-gradient(to bottom, var(--bracket-color), transparent) left top / var(--bracket-width) var(--bracket-len) no-repeat,
-    linear-gradient(to left, var(--bracket-color), transparent) right bottom / var(--bracket-len) var(--bracket-width) no-repeat,
-    linear-gradient(to top, var(--bracket-color), transparent) right bottom / var(--bracket-width) var(--bracket-len) no-repeat;
+    radial-gradient(
+      circle calc(var(--bracket-len) * 1.35) at 0 0,
+      var(--bracket-color) 0%,
+      var(--bracket-color) 24%,
+      color-mix(in srgb, var(--bracket-color) 46%, transparent) 58%,
+      color-mix(in srgb, var(--bracket-color) 12%, transparent) 84%,
+      transparent 100%
+    ) border-box,
+    radial-gradient(
+      circle calc(var(--bracket-len) * 1.35) at 100% 100%,
+      var(--bracket-color) 0%,
+      var(--bracket-color) 24%,
+      color-mix(in srgb, var(--bracket-color) 46%, transparent) 58%,
+      color-mix(in srgb, var(--bracket-color) 12%, transparent) 84%,
+      transparent 100%
+    ) border-box;
+  -webkit-mask:
+    linear-gradient(#000 0 0) padding-box,
+    linear-gradient(#000 0 0) border-box;
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) padding-box,
+    linear-gradient(#000 0 0) border-box;
+  mask-composite: exclude;
   pointer-events: none;
   content: '';
   transition: --bracket-len 280ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -298,8 +482,7 @@
 .ds-bracket-hover.router-link-active::after,
 .ds-bracket-hover[aria-current='page']::after,
 .ds-bracket-hover[aria-pressed='true']::after,
-.ds-bracket-hover[aria-checked='true']::after,
-.ds-bracket-on::after {
+.ds-bracket-hover[aria-checked='true']::after {
   --bracket-len: var(--bracket-size);
 }
 @keyframes ds-bracket-draw {
@@ -308,6 +491,170 @@
 @media (prefers-reduced-motion: reduce) {
   .ds-bracket::after,
   .ds-bracket-hover::after { transition: none; animation: none; }
+}
+
+// =============== 实景骨架屏原语 ===============
+// 说明：统一社区及各功能区的结构化骨架块底色与 GPU 合成扫光，确保与真实组件的圆角、层级和日夜主题一致。
+// 使用：在严格复刻真实组件 DOM 结构的骨架容器中组合 .ds-skel 及层次修饰类（-soft / -strong / -on-dark / -circle / -round / -pill / -inline）。
+// 边界：减少动态偏好或关闭页面动画时隐藏扫光伪元素，仅保留静态层次底块，避免截断光带残留。
+.ds-skel {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  flex-shrink: 0;
+  border-radius: 3px;
+  background: var(--ds-skel-base);
+  --ds-skel-active-shine: var(--ds-skel-shine);
+}
+
+.ds-skel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ds-skel-active-shine) 50%,
+    transparent 100%
+  );
+  animation: ds-skel-sweep 1.7s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+.ds-skel-inline {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.ds-skel-soft {
+  background: var(--ds-skel-soft);
+}
+
+.ds-skel-strong {
+  background: var(--ds-skel-strong);
+}
+
+.ds-skel-on-dark {
+  background: var(--ds-skel-on-dark-base);
+  --ds-skel-active-shine: var(--ds-skel-on-dark-shine);
+}
+
+.ds-skel-on-dark-soft {
+  background: var(--ds-skel-on-dark-soft);
+  --ds-skel-active-shine: var(--ds-skel-on-dark-shine);
+}
+
+.ds-skel-round {
+  border-radius: 4px;
+}
+
+.ds-skel-circle {
+  border-radius: 50%;
+}
+
+@keyframes ds-skel-sweep {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.ds-page-animations-off .ds-skel::after {
+  display: none;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-skel::after {
+    display: none;
+    animation: none;
+  }
+}
+
+// =============== 统一媒体加载占位底板 ===============
+// 说明：论坛与社区所有图片（帖子正文图、评论图、封面横幅、缩略图与大图灯箱）加载期间统一展示昼夜压印戴森环底图，
+//       并在 .is-loading 时叠加柔和斜向扫光特效；实图解码完成后通过 .is-loaded 平滑隐去，避免透明 PNG 透底。
+// 使用：在定位容器内放置 <span class="ds-media-placeholder" :class="{'is-loading': loading, 'is-loaded': loaded}" />，
+//       或直接复用 ForumMediaImage 组件。
+// 边界：遵循 .ds-page-animations-off 与系统 prefers-reduced-motion 减弱动态偏好。
+.ds-media-placeholder {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background-color: var(--ds-bg-panel);
+  background-image: url('./assets/images/community/card-loading-light.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 1;
+  pointer-events: none;
+  transition: opacity 200ms ease-out;
+
+  &.is-loaded {
+    opacity: 0;
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0 -45%;
+    opacity: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      105deg,
+      transparent 28%,
+      rgb(255 255 255 / 0.36) 50%,
+      transparent 72%
+    );
+    pointer-events: none;
+    transition: opacity 180ms ease;
+  }
+
+  &.is-loading::after {
+    opacity: 1;
+    animation: ds-media-placeholder-sheen 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+}
+
+:root[data-theme='dark'] .ds-media-placeholder {
+  background-color: #080e1a;
+  background-image: url('./assets/images/community/card-loading-dark.webp');
+
+  &::after {
+    background: linear-gradient(
+      105deg,
+      transparent 28%,
+      rgb(168 214 255 / 0.095) 50%,
+      transparent 72%
+    );
+  }
+}
+
+@keyframes ds-media-placeholder-sheen {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.ds-page-animations-off .ds-media-placeholder {
+  transition: none;
+
+  &::after {
+    display: none;
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-media-placeholder {
+    transition: none;
+
+    &::after {
+      display: none;
+      animation: none;
+    }
+  }
 }
 
 html,
@@ -346,21 +693,126 @@ samp,
   font-variant-ligatures: none;
 }
 
-* {
-  scrollbar-color: var(--ds-border-default) transparent;
-  scrollbar-width: thin;
+// =============== 全局通用滚动条（轨道游标 · Orbital Vernier） ===============
+// 说明：12px 拖拽热区正中铺设 1px 两端渐隐导轨线，滑块采用建筑微切角与上下/左右 2px 双端高亮光帽：
+//       静息态以 4px 透明边框在 12px 槽内呈现 4px 游标（外圆角 5px 对应内圆角 1px 微切角），
+//       悬停与拖拽以 3px 透明边框加粗至 6px（对应内圆角 2px 建筑切角）并点亮双端光帽与能量渐变，去除原生箭头。
+// 边界：Chromium 121+ / Windows WebView2 同时声明标准 scrollbar-width/scrollbar-color 会屏蔽
+//       ::-webkit-scrollbar* 伪元素，故将标准兜底规则严格隔离在 @supports not selector(::-webkit-scrollbar) 内；
+//       滑块必须显式声明 background-origin/clip: padding-box，确保 2px 端帽贴齐可见滑块内边缘而非被透明边框裁切。
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-color: var(--ds-scrollbar-thumb) var(--ds-scrollbar-track);
+    scrollbar-width: thin;
+  }
 }
 
 *::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: var(--ds-scrollbar-size);
+  height: var(--ds-scrollbar-size);
+}
+
+*::-webkit-scrollbar-track {
+  background-color: var(--ds-scrollbar-track);
+  background-repeat: no-repeat;
+}
+
+*::-webkit-scrollbar-track:vertical {
+  background-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    var(--ds-scrollbar-rail) 12%,
+    var(--ds-scrollbar-rail) 88%,
+    transparent 100%
+  );
+  background-size: 1px 100%;
+  background-position: center;
+}
+
+*::-webkit-scrollbar-track:horizontal {
+  background-image: linear-gradient(
+    to right,
+    transparent 0%,
+    var(--ds-scrollbar-rail) 12%,
+    var(--ds-scrollbar-rail) 88%,
+    transparent 100%
+  );
+  background-size: 100% 1px;
+  background-position: center;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 *::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 8px;
-  background: var(--ds-border-default);
+  min-height: 40px;
+  min-width: 40px;
+  border: 4px solid transparent;
+  border-radius: 5px;
+  background-color: transparent;
+  background-image:
+    linear-gradient(to bottom, var(--ds-scrollbar-cap-start) 0 1.5px, transparent 5px),
+    linear-gradient(to top, var(--ds-scrollbar-cap-end) 0 1.5px, transparent 5px),
+    linear-gradient(180deg, var(--ds-scrollbar-thumb-start), var(--ds-scrollbar-thumb-end));
+  background-origin: padding-box;
   background-clip: padding-box;
+  background-repeat: no-repeat;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-image:
+    linear-gradient(to bottom, var(--ds-scrollbar-cap-hover-start) 0 1.5px, transparent 6px),
+    linear-gradient(to top, var(--ds-scrollbar-cap-hover-end) 0 1.5px, transparent 6px),
+    linear-gradient(180deg, var(--ds-scrollbar-thumb-hover-start), var(--ds-scrollbar-thumb-hover-end));
+  background-origin: padding-box;
+  background-clip: padding-box;
+  background-repeat: no-repeat;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-image:
+    linear-gradient(to bottom, var(--ds-scrollbar-cap-active-start) 0 1.5px, transparent 6px),
+    linear-gradient(to top, var(--ds-scrollbar-cap-active-end) 0 1.5px, transparent 6px),
+    linear-gradient(180deg, var(--ds-scrollbar-thumb-active-start), var(--ds-scrollbar-thumb-active-end));
+  background-origin: padding-box;
+  background-clip: padding-box;
+  background-repeat: no-repeat;
+}
+
+*::-webkit-scrollbar-thumb:horizontal {
+  background-image:
+    linear-gradient(to right, var(--ds-scrollbar-cap-start) 0 1.5px, transparent 5px),
+    linear-gradient(to left, var(--ds-scrollbar-cap-end) 0 1.5px, transparent 5px),
+    linear-gradient(90deg, var(--ds-scrollbar-thumb-start), var(--ds-scrollbar-thumb-end));
+}
+
+*::-webkit-scrollbar-thumb:horizontal:hover {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-image:
+    linear-gradient(to right, var(--ds-scrollbar-cap-hover-start) 0 1.5px, transparent 6px),
+    linear-gradient(to left, var(--ds-scrollbar-cap-hover-end) 0 1.5px, transparent 6px),
+    linear-gradient(90deg, var(--ds-scrollbar-thumb-hover-start), var(--ds-scrollbar-thumb-hover-end));
+}
+
+*::-webkit-scrollbar-thumb:horizontal:active {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background-image:
+    linear-gradient(to right, var(--ds-scrollbar-cap-active-start) 0 1.5px, transparent 6px),
+    linear-gradient(to left, var(--ds-scrollbar-cap-active-end) 0 1.5px, transparent 6px),
+    linear-gradient(90deg, var(--ds-scrollbar-thumb-active-start), var(--ds-scrollbar-thumb-active-end));
 }
 
 *:focus-visible {
@@ -373,40 +825,297 @@ samp,
   color: var(--ds-text-primary);
 }
 
+// 隐藏 Windows WebView2 / Edge 为密码框自动注入的原生明文切换按钮，
+// 避免与账号弹窗及 Naive UI show-password-on 自定义显隐图标并排重复；
+// 单独成条以避免浏览器因不识别其他私有伪元素而丢弃整条规则。
+input[type='password']::-ms-reveal {
+  display: none;
+}
+
 .driver-popover.driverjs-theme-dsb {
-  max-width: min(360px, calc(100vw - 32px));
+  min-width: min(272px, calc(100vw - 24px));
+  max-width: min(412px, calc(100vw - 24px));
+  padding: 14px 16px 13px;
   border: 1px solid var(--ds-border-default);
   border-radius: 4px;
   background: var(--ds-bg-panel-elevated);
   color: var(--ds-text-primary);
-  box-shadow: 0 18px 42px rgb(5 20 50 / 0.2), 0 0 0 1px var(--ds-border-subtle);
+  box-shadow: 0 18px 42px rgb(5 20 50 / 0.22), 0 0 0 1px var(--ds-border-subtle);
+  font-family: var(--ds-font-ui);
+}
+
+.driver-popover.driverjs-theme-dsb * {
+  font-family: var(--ds-font-ui);
+}
+
+// 覆写 Driver.js 默认纯白三角箭头，使四向指示箭头在日夜主题下与气泡底色保持一致。
+.driver-popover.driverjs-theme-dsb .driver-popover-arrow-side-left {
+  border-color: transparent;
+  border-left-color: var(--ds-bg-panel-elevated);
+}
+
+.driver-popover.driverjs-theme-dsb .driver-popover-arrow-side-right {
+  border-color: transparent;
+  border-right-color: var(--ds-bg-panel-elevated);
+}
+
+.driver-popover.driverjs-theme-dsb .driver-popover-arrow-side-top {
+  border-color: transparent;
+  border-top-color: var(--ds-bg-panel-elevated);
+}
+
+.driver-popover.driverjs-theme-dsb .driver-popover-arrow-side-bottom {
+  border-color: transparent;
+  border-bottom-color: var(--ds-bg-panel-elevated);
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-header-bar {
+  margin: -2px 26px 10px 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-chapters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-chapter-btn {
+  all: unset;
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 0 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  transition: color 140ms ease;
+
+  &:hover {
+    color: var(--ds-text-primary);
+  }
+
+  &.is-active {
+    color: var(--ds-brand);
+    font-weight: 700;
+
+    &::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 1.5px;
+      background: var(--ds-brand);
+    }
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-chapter-idx {
+  font-family: var(--ds-font-display);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ds-text-muted);
+  line-height: 1.35;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-switch-btn {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 3px;
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+
+  &:hover {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-hover-bg);
+    color: var(--ds-brand);
+  }
+
+  &:focus-visible {
+    outline: 1.5px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
 }
 
 .driver-popover.driverjs-theme-dsb .driver-popover-title {
+  padding-right: 22px;
   color: var(--ds-text-primary);
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 700;
-  line-height: 1.45;
+  line-height: 1.42;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-title-emoji {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  object-fit: contain;
+  user-select: none;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-title-text {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .driver-popover.driverjs-theme-dsb .driver-popover-description {
+  margin-top: 8px;
+  max-height: min(46vh, 300px);
+  overflow-y: auto;
+  padding-right: 2px;
   color: var(--ds-text-secondary);
-  font-size: 13px;
-  line-height: 1.75;
+  font-size: 12.5px;
+  line-height: 1.68;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-lead {
+  margin: 0;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-tips {
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--ds-border-subtle);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-tip-item {
+  position: relative;
+  padding-left: 12px;
+  font-size: 12px;
+  line-height: 1.62;
+  color: var(--ds-text-secondary);
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: 1px;
+    top: 8px;
+    width: 4px;
+    height: 4px;
+    border-radius: 1px;
+    background: var(--ds-brand);
+    opacity: 0.85;
+  }
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-strong {
+  font-weight: 700;
+  color: var(--ds-text-primary);
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-kbd {
+  display: inline-block;
+  padding: 0 5px;
+  margin: 0 1px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 3px;
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-primary);
+  font-family: var(--ds-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  font-variant-ligatures: none;
+  vertical-align: baseline;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-inline-emoji {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  margin: 0 2px;
+  vertical-align: -4px;
+  object-fit: contain;
+  user-select: none;
+}
+
+.driver-popover.driverjs-theme-dsb .ds-tour-footnote {
+  margin: 8px 0 0;
+  padding-top: 7px;
+  border-top: 1px dashed var(--ds-border-subtle);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ds-text-muted);
+}
+
+.driver-popover.driverjs-theme-dsb .driver-popover-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ds-border-subtle);
+  gap: 8px;
 }
 
 .driver-popover.driverjs-theme-dsb .driver-popover-progress-text {
+  font-family: var(--ds-font-display);
+  font-variant-numeric: tabular-nums;
   color: var(--ds-text-muted);
   font-size: 12px;
 }
 
 .driver-popover.driverjs-theme-dsb .driver-popover-close-btn {
+  top: 9px;
+  right: 10px;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
   color: var(--ds-text-muted);
-  font-size: 22px;
+  font-size: 19px;
+  line-height: 22px;
+  outline: none;
 }
 
 .driver-popover.driverjs-theme-dsb .driver-popover-close-btn:hover {
+  background: var(--ds-hover-bg);
   color: var(--ds-brand);
+}
+
+.driver-popover.driverjs-theme-dsb .driver-popover-close-btn:focus-visible {
+  outline: 1.5px solid var(--ds-focus-ring);
+  outline-offset: 1px;
 }
 
 .driver-popover.driverjs-theme-dsb .driver-popover-navigation-btns {
@@ -421,6 +1130,7 @@ samp,
   text-shadow: none;
   font-size: 12px;
   line-height: 18px;
+  white-space: nowrap;
 }
 
 .driver-popover.driverjs-theme-dsb .driver-popover-prev-btn {
@@ -439,6 +1149,37 @@ samp,
   border-color: var(--ds-brand-hover);
   background: var(--ds-hover-bg);
   color: var(--ds-brand);
+}
+
+@media (max-height: 520px), (max-width: 720px) {
+  .driver-popover.driverjs-theme-dsb {
+    padding: 11px 13px 10px;
+  }
+
+  .driver-popover.driverjs-theme-dsb .ds-tour-header-bar {
+    margin-bottom: 7px;
+    padding-bottom: 6px;
+  }
+
+  .driver-popover.driverjs-theme-dsb .ds-tour-title-emoji {
+    width: 26px;
+    height: 26px;
+  }
+
+  .driver-popover.driverjs-theme-dsb .driver-popover-title {
+    font-size: 13.5px;
+  }
+
+  .driver-popover.driverjs-theme-dsb .driver-popover-description {
+    margin-top: 6px;
+    max-height: min(38vh, 196px);
+    font-size: 12px;
+  }
+
+  .driver-popover.driverjs-theme-dsb .driver-popover-footer {
+    margin-top: 9px;
+    padding-top: 8px;
+  }
 }
 
 @supports (view-transition-name: root) {

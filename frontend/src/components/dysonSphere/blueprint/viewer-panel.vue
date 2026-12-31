@@ -4,11 +4,14 @@
 // * 使用：资源详情抽屉（environment.vue）与量化蓝图页（blueprint-generator.vue）通过 defineExpose 调用预览 API。
 // * 边界：这里只做 props / emit 映射与布局；不直接调用 dsp-blueprint-editor，也不触碰 html[data-theme]。
 import {ref} from 'vue'
-import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../../pages/services/dysonSphere/blueprint-preview-host'
+import OrbitalLoader from '../../common/orbital-loader.vue'
+import {BLUEPRINT_PREVIEW_BUILDING_LIMIT} from '../../../services/dysonSphere/blueprint-preview-host'
 import {useBlueprintViewer, type UseBlueprintViewerEmit} from '../../../composables/useBlueprintViewer'
 
 interface BlueprintViewerPanelProps {
   code: string
+  visible?: boolean
+  retainOnDeactivate?: boolean
   interactive?: boolean
   selectedBuildings?: number[]
   focusIndex?: number | null
@@ -17,7 +20,7 @@ interface BlueprintViewerPanelProps {
   revision?: number
 }
 
-const props = withDefaults(defineProps<BlueprintViewerPanelProps>(), {interactive: false, selectedBuildings: () => [], focusIndex: null, focusRevision: 0, maxBuildings: BLUEPRINT_PREVIEW_BUILDING_LIMIT, revision: 0})
+const props = withDefaults(defineProps<BlueprintViewerPanelProps>(), {visible: true, interactive: false, selectedBuildings: () => [], focusIndex: null, focusRevision: 0, maxBuildings: BLUEPRINT_PREVIEW_BUILDING_LIMIT, revision: 0})
 const emit = defineEmits<{
   (event: 'ready', value: {buildingCount: number; blank?: boolean}): void
   (event: 'select', value: {index: number | null}): void
@@ -30,6 +33,7 @@ const containerRef = ref<HTMLElement | null>(null)
 
 const {isLoadingViewer, viewerError, buildingCount, api} = useBlueprintViewer({
   container: containerRef,
+  visible: () => props.visible,
   code: () => props.code,
   revision: () => props.revision,
   interactive: () => props.interactive,
@@ -37,6 +41,7 @@ const {isLoadingViewer, viewerError, buildingCount, api} = useBlueprintViewer({
   focusRevision: () => props.focusRevision,
   selectedBuildings: () => props.selectedBuildings,
   maxBuildings: () => props.maxBuildings,
+  retainOnDeactivate: props.retainOnDeactivate,
 }, emit as UseBlueprintViewerEmit)
 
 // 暴露 API：签名与拆分前一致，调用方无需改动
@@ -55,8 +60,7 @@ defineExpose(api)
       <span v-if="!isLoadingViewer && !viewerError && buildingCount" class="blueprint-viewer-hint">左键拖动平移 · 右键拖动旋转 · 滚轮缩放</span>
 
       <div v-if="isLoadingViewer" class="blueprint-viewer-overlay">
-        <n-spin size="small" />
-        <span>正在加载模型</span>
+        <OrbitalLoader size="md" label="正在加载模型" />
       </div>
 
       <div v-if="viewerError" class="blueprint-viewer-overlay blueprint-viewer-overlay-error">

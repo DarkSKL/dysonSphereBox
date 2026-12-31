@@ -5,16 +5,20 @@ package build
 // 边界：不选择具体模式、不放置建筑、不装配物流网络，也不发布预览事件。
 
 import (
+	"math"
+	"reflect"
+
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
 	"DysonSphereBox/helper/transport"
-	"fmt"
-	"math"
-	"reflect"
+	"DysonSphereBox/utils/exact"
 )
 
 // DefaultLabLayers 是常规布局的默认研究站层数，较低的存档科技上限仍优先。
 const DefaultLabLayers = 3
+
+// NormalizeSetting 让方案分享与生成入口共用设备默认值、等级限制和额定带宽；仅校验配置，不执行布局。
+func NormalizeSetting(s Setting) (Setting, error) { return normalizeSetting(s) }
 
 // normalizeSetting 职责：补齐参考默认值并限制生成规模；使用：布局前；边界：不截断请求机器总数。
 func normalizeSetting(s Setting) (Setting, error) {
@@ -48,15 +52,18 @@ func normalizeSetting(s Setting) (Setting, error) {
 		value := true
 		s.Mix2 = &value
 	}
+	if s.StationInputPilerLevel > 4 {
+		return s, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "塔进料场景的集装级别必须为 0 到 4"}
+	}
 	if s.BeltLv > 3 || s.InserterLv > 4 || s.MaxLays > 15 || s.MergeType > 2 || s.BlockWidthLimit < 10 {
 		return s, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "带/分拣器等级、堆叠或布局方式无效"}
 	}
 	// 旧工作区的 BeltSpeed 只作读取兼容，不能覆盖所选等级的单带能力。
-	capacity, err := transport.BeltCapacityPerMinute(s.BeltLv)
+	capacity, err := transport.BeltCapacityRat(s.BeltLv)
 	if err != nil {
 		return s, err
 	}
-	s.BeltSpeed = capacity
+	s.BeltSpeed = exact.Float64(capacity)
 	return s, nil
 }
 
@@ -88,13 +95,15 @@ func estimateFactoryRows(data *quant.Dataset, rows []quant.Production, belt, ins
 		return 0, 0
 	}
 	ordinary := stationRowPlans()[0]
-	for i, row := range rows {
-		index, ok := data.RecipeByID[row.RecipeID]
-		if !ok || row.MachineType < 1 || row.MachineType > 6 {
+	for i, raw := range rows {
+		if raw.MachineType < 1 || raw.MachineType > 6 {
 			continue
 		}
-		recipe := data.Recipes[index]
-		counts, err := lineCounts(row, recipe, setting, data.ByID[row.MachineID].Speed)
+		row, recipe, err := validatedProductionRecipe(data, raw)
+		if err != nil {
+			continue
+		}
+		counts, err := lineCounts(row, recipe, setting)
 		if err != nil {
 			continue
 		}
@@ -135,105 +144,80 @@ func estimateFactoryRows(data *quant.Dataset, rows []quant.Production, belt, ins
 }
 
 // lineCounts 职责：按单机满负荷毛流、真实带宽和列上限均匀拆列；使用：每条量化产线；边界：不把期望速率均摊到整数机器当作已降速，不丢机器。
-func lineCounts(p quant.Production, r quant.Recipe, s Setting, speed float64) ([]int, error) {
-	return lineCountsWithStrategy(p, r, s, speed, false, 0)
+func lineCounts(p productionLine, r quant.Recipe, s Setting) ([]int, error) {
+	return lineCountsWithStrategy(p, r, s, false)
 }
 
-// lineCountsWithStrategy 在同一工序的额定毛流和行上限内分组。已知普通行列数时先计入几何限制，零表示沿用独立带路分组。
-func lineCountsWithStrategy(p quant.Production, r quant.Recipe, s Setting, speed float64, capacityFill bool, columns int) ([]int, error) {
-	capacity, err := transport.BeltCapacityPerMinute(s.BeltLv)
-	if err != nil {
-		return nil, err
-	}
-	if p.MachineCount <= 0 || p.MachineCount > 10000 || r.TimeSpend <= 0 || !finitePositive(speed) {
-		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "机器数、配方周期或设备速度无效"}
-	}
-	maxUse := 0.
-	for _, n := range r.ItemCounts {
-		maxUse = math.Max(maxUse, n)
-	}
-	for _, n := range r.ResultCounts {
-		maxUse = math.Max(maxUse, n)
-	}
-	acc := 1.
-	if p.ProductionMode == 1 && p.IncreaseLv > 0 {
-		rates := []float64{0, .25, .5, 1}
-		acc += rates[p.IncreaseLv]
-	}
-	perMachine := 60 / (r.TimeSpend / 60) * speed * maxUse * acc
-	if !finitePositive(perMachine) {
-		return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("配方 %d 没有有效的单机物料流量", r.ID)}
-	}
-	theory := int(math.Floor((capacity + 1e-6) / perMachine))
-	limit := s.maxCount(p.MachineType)
-	if s.MaxMachineInALine > 0 && p.MachineType != 6 {
+// lineCountsWithStrategy 职责：在同一真实容量和行上限内选择均衡或优先填满分组；使用：mode1密铺独立候选；边界：默认仍均衡，策略不改变机器数、每台能力或请求设置。
+func lineCountsWithStrategy(p productionLine, r quant.Recipe, s Setting, capacityFill bool) ([]int, error) {
+	return lineCountsWithinRows(p, r, s, capacityFill, s.productionRowLimit(p.MachineType))
+}
+
+// productionRowLimit 给出玩家对一条物理机器排设定的上限。研究站按其独立的堆叠列数处理。
+func (s Setting) productionRowLimit(machineType int) int {
+	limit := s.maxCount(machineType)
+	if s.MaxMachineInALine > 0 && machineType != 6 {
 		limit = min(limit, s.MaxMachineInALine)
 	}
-	limit = min(limit, theory)
-	layers := 1
-	if labSevenPorts(p, r) || columns > 0 && p.MachineType == 6 {
-		ports := planMachineInserters(p, r, s, p.MachineCount)
-		if ports.capacityError != nil {
-			return nil, ports.capacityError
-		}
-		layers = ports.layers
-		if labSevenPorts(p, r) {
-			limit = min(limit, layers)
-		}
-	}
-	if columns > 0 {
-		limit = min(limit, columns*layers)
-	}
-	// 喷涂及自定义倍率以可信计划的单机毛流为准；每种物品独立占带，
-	// 不能累加不同产物，也不能用期望流量/取整机器数低估整行满载需求。
-	inputs, outputs, err := machineInserterRates(p, r)
+	return limit
+}
+
+// lineCountsWithinRows 在已知物理排位上限内，再以每种物料的实际单带毛流收紧容量组。
+func lineCountsWithinRows(p productionLine, r quant.Recipe, s Setting, capacityFill bool, rowLimit int) ([]int, error) {
+	limit, err := productionBeltRowLimit(p, r, s, rowLimit)
 	if err != nil {
 		return nil, err
 	}
-	for _, rate := range inputs {
-		perMachine = math.Max(perMachine, rate)
-	}
-	for _, rate := range outputs {
-		perMachine = math.Max(perMachine, rate)
-	}
-	denominator := p.ExactMachineCount
-	if denominator <= 0 {
-		denominator = float64(p.MachineCount)
-	}
-	for _, rate := range p.Inputs {
-		if p.Capacity != nil && rate.ItemID == productionSprayItem(p) && productionRecipeInputCount(r, rate.ItemID) > 0 {
-			// 同物品的原料与供剂走两条真实带；已验证的配置毛流分别约束容量，不能重新合计到一条机器带。
-			for _, role := range []productionInputRole{recipeInputRole, sprayInputRole} {
-				configured, err := configuredRoleInputRate(p, r, rate.ItemID, role)
-				if err != nil {
-					return nil, err
-				}
-				perMachine = math.Max(perMachine, configured/float64(p.MachineCount))
-			}
-			continue
-		}
-		perMachine = math.Max(perMachine, rate.RatePerMinute/denominator)
-	}
-	for _, rate := range p.Outputs {
-		perMachine = math.Max(perMachine, rate.RatePerMinute/denominator)
-	}
-	limit = min(limit, int(math.Floor((capacity+1e-6)/perMachine)))
-	if limit <= 0 {
-		return nil, &blueprint.Error{Code: "GEN_E_OVERFLOW", Message: "带速不足以支持一台机器，请升级传送带"}
-	}
-	lines := int(math.Ceil(float64(p.MachineCount) / float64(limit)))
-	balanced := int(math.Ceil(float64(p.MachineCount) / float64(lines)))
+	return splitMachineRows(p.MachineCount, limit, capacityFill), nil
+}
+
+// splitMachineRows 在正的单行容量内均分或先填满。总台数及单行上限在拆分前由物料和模板共同核定。
+func splitMachineRows(machineCount, limit int, capacityFill bool) []int {
+	lines := (machineCount + limit - 1) / limit
+	balanced := (machineCount + lines - 1) / lines
 	if capacityFill {
 		balanced = limit
 	}
-	result := []int{}
-	for left := p.MachineCount; left > 0; {
+	result := make([]int, 0, lines)
+	for left := machineCount; left > 0; {
 		n := min(left, balanced)
 		result = append(result, n)
 		left -= n
 	}
-	if columns > 0 && layers > 1 && limit > layers {
-		return alignLabRows(result, limit, layers), nil
+	return result
+}
+
+// productionBeltRowLimit 职责：求单行满负荷上限；使用：档位试算和真实拆行；边界：只核验能力，最小档位试算无需生成逐行数组。
+func productionBeltRowLimit(p productionLine, r quant.Recipe, s Setting, rowLimit int) (int, error) {
+	capacity, err := transport.BeltCapacityRat(s.BeltLv)
+	if err != nil {
+		return 0, err
 	}
-	return result, nil
+	if p.MachineCount <= 0 || p.MachineCount > 10000 || p.facts == nil {
+		return 0, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: "无效的机器数或产线事实"}
+	}
+	limit := rowLimit
+	if labSevenPorts(p, r) {
+		ports := planLabSevenInserters(p, r, s, p.MachineCount)
+		if ports.capacityError != nil {
+			return 0, ports.capacityError
+		}
+		limit = min(limit, ports.layers)
+	}
+	// 喷涂及自定义倍率以可信计划的单机毛流为准；每种物品独立占带，
+	// 不能累加不同产物，也不能用期望流量/取整机器数低估整行满载需求。
+	maximum := exact.Clone(p.facts.SingleMachineSprayInput)
+	for _, loads := range []map[int]materialRate{p.facts.SingleMachineRecipeInputs, p.facts.SingleMachineGrossOutputs} {
+		for _, amount := range loads {
+			maximum = exact.Max(maximum, amount)
+		}
+	}
+	if !exact.IsPositive(maximum) {
+		return 0, machineMaterialFlowError(r.ID, "单机没有正的物料毛流")
+	}
+	limit = min(limit, rateFloorCount(exact.MustQuo(capacity, maximum)))
+	if limit <= 0 {
+		return 0, &blueprint.Error{Code: "GEN_E_OVERFLOW", Message: "带速不足以支持一台机器，请升级传送带"}
+	}
+	return limit, nil
 }

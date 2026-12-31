@@ -335,7 +335,14 @@ func (b *builder) compactDenseSpatialUnits(ctx context.Context, units []denseSpa
 				}
 				deltas = append(aligned, deltas...)
 			}
+			tight, _ := ctx.Value(priorityFactoryTightKey{}).(bool)
 			for _, delta := range deltas {
+				if tight {
+					delta.x, delta.y = math.Round(delta.x), math.Round(delta.y)
+					if delta == (vector{}) {
+						continue
+					}
+				}
 				if low.x+delta.x < originalLow.x-1e-7 || low.y+delta.y < originalLow.y-1e-7 || high.x+delta.x > originalHigh.x+1e-7 || high.y+delta.y > maximumY+1e-7 {
 					continue
 				}

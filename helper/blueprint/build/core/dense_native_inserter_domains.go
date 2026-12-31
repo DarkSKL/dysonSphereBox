@@ -17,10 +17,12 @@ type nativeInserterEndpoints struct {
 	yaw, yaw2     float32
 }
 
-// nativeInserterChoice 职责：保存已核验记录和实际动态盒；使用：联合冲突检查；边界：不能以端点距离替代盒检测。
+// nativeInserterChoice 职责：保存端点、实测跨度与实际动态盒；使用：联合冲突检查；边界：完整记录只在提交时生成，不能以端点距离替代盒检测。
 type nativeInserterChoice struct {
-	record blueprint.Building
-	boxes  []placement.OwnedBox
+	endpoints nativeInserterEndpoints
+	span      int32
+	boxes     []placement.OwnedBox
+	cost      float64
 }
 
 // nativeInserterDomain 职责：关联原实体下标与可建端点；使用：约束求解；边界：每个实体只选一个候选。
@@ -34,28 +36,33 @@ func (b *builder) chooseNativeInserterEndpoints(ctx context.Context, records []b
 	for i := range domains {
 		domain := &domains[i]
 		original := records[domain.index]
-		cost := func(choice nativeInserterChoice) float64 {
-			c := choice.record
+		for j := range domain.choices {
+			choice := &domain.choices[j]
 			result := 0.
-			for n, p := range []blueprint.Point{c.LocalOffset, c.LocalOffset2} {
+			for n, p := range []blueprint.Point{choice.endpoints.first, choice.endpoints.second} {
 				q := []blueprint.Point{original.LocalOffset, original.LocalOffset2}[n]
 				result += math.Pow(float64(p.X-q.X), 2) + math.Pow(float64(p.Y-q.Y), 2) + math.Pow(float64(p.Z-q.Z), 2)
 			}
-			if len(original.Parameters) > 0 && c.Parameters[0] > original.Parameters[0] {
+			if len(original.Parameters) > 0 && choice.span > original.Parameters[0] {
 				result += 100
 			}
-			return result
+			choice.cost = result
 		}
-		sort.SliceStable(domain.choices, func(i, j int) bool { return cost(domain.choices[i]) < cost(domain.choices[j]) })
+		sort.SliceStable(domain.choices, func(i, j int) bool { return domain.choices[i].cost < domain.choices[j].cost })
 	}
 	sort.SliceStable(domains, func(i, j int) bool { return len(domains[i].choices) < len(domains[j].choices) })
-	selected, err := solveNativeInserterDomains(ctx, domains)
+	selected, err := solveNativeInserterDomains(ctx, records, domains)
 	if err != nil {
 		return 0, err
 	}
 	adjusted := 0
 	for i, domain := range domains {
-		candidate, original := domain.choices[selected[i]].record, records[domain.index]
+		choice, original := domain.choices[selected[i]], records[domain.index]
+		candidate := original
+		candidate.LocalOffset, candidate.LocalOffset2 = choice.endpoints.first, choice.endpoints.second
+		candidate.Yaw, candidate.Yaw2 = choice.endpoints.yaw, choice.endpoints.yaw2
+		candidate.Parameters = append([]int32(nil), original.Parameters...)
+		candidate.Parameters[0] = choice.span
 		arm := b.all[domain.index]
 		if candidate.LocalOffset != original.LocalOffset || candidate.LocalOffset2 != original.LocalOffset2 || candidate.Yaw != original.Yaw || candidate.Yaw2 != original.Yaw2 {
 			adjusted++

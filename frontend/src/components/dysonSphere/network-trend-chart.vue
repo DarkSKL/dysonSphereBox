@@ -62,7 +62,14 @@ const option = computed<EChartsOption>(() => {
     animationEasingUpdate: 'cubicOut',
     backgroundColor: 'transparent',
     textStyle: {fontFamily: colors.fontFamily, color: colors.textColor3},
-    grid: {left: 12, right: 16, top: 30, bottom: 12, containLabel: true},
+    grid: {
+      left: 12,
+      right: 16,
+      top: 30,
+      bottom: 12,
+      outerBoundsMode: 'same',
+      outerBoundsContain: 'axisLabel',
+    },
     tooltip: {
       show: props.samples.length > 0,
       trigger: 'axis',
@@ -90,7 +97,7 @@ const option = computed<EChartsOption>(() => {
       min: 0,
       // 说明：最小量程 1 Mbps，避免空闲时微小波动被放大成满幅曲线。
       max: (extent) => niceCeil(Math.max(1, extent.max * 1.15)),
-      splitNumber: 3,
+      splitNumber: 4,
       name: 'Mbps',
       nameTextStyle: {color: colors.textColor3, fontFamily: numericFont, fontSize: 10, align: 'left'},
       nameGap: 12,

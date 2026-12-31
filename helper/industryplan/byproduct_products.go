@@ -20,7 +20,12 @@ import (
 // 边界：不读取新矿点、不分工，不把尚未确定的燃料量或布局能力当作供给。
 // 逻辑流：先应用同一世界的量化默认值，再比较自动配方，最后用该配方的主单净余料独立试算各成品。
 func PreviewByproductProducts(ctx context.Context, req Request, world World) ([]quant.ItemRate, []quant.Target, error) {
-	req, _, err := normalize(req)
+	targets, err := quant.ProjectIndustryTargets(req.Quant.Targets)
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Quant.Targets = targets
+	req, _, err = normalize(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -49,6 +54,12 @@ func Plan(ctx context.Context, req Request, world World, validate Validator, pro
 // planByproductOrders 在首档物料报价因实测机位不足即将缩量时，可先用同档完整的实物运输合同试一次。
 // 普通联合规划没有另一个入口，重试失败时仍按原退件决定下档，不混用两轮的供需或工地回执。
 func planByproductOrders(ctx context.Context, req Request, world World, validate Validator, progress func(Progress), fullFreight func(Request, quant.Result) (Result, bool)) (Result, error) {
+	// 后续可能缩放目标或为同一物品追加发电自用量，先统一成跨星球使用的每分钟速率。
+	targets, err := quant.ProjectIndustryTargets(req.Quant.Targets)
+	if err != nil {
+		return Result{}, err
+	}
+	req.Quant.Targets = targets
 	if len(req.ByproductProductIDs) == 0 {
 		return planOrder(ctx, req, world, validate, progress)
 	}
@@ -361,7 +372,7 @@ func (t *byproductTrial) retuneForSource(ctx context.Context, book Result, id in
 // primaryPlan 职责：取得同一配方和必需目标关闭加工的用量；使用：辨别可选工序是否增加了受限货物；边界：量化失败不产生缩量依据。
 func (t *byproductTrial) primaryPlan(ctx context.Context) *quant.Result {
 	if t.primary == nil {
-		primary, err := quant.Solve(ctx, t.quant.WithByproductProducts(nil, false))
+		primary, err := quant.SolveForIndustry(ctx, t.quant.WithByproductProducts(nil, false))
 		if err != nil {
 			return nil
 		}
@@ -413,7 +424,7 @@ func (t byproductTrial) restorePriorityWithinSupply(ctx context.Context, book Re
 			return nil
 		}
 	}
-	quoted, err := quant.Solve(ctx, t.quant.WithByproductOutputLimits(limits))
+	quoted, err := quant.SolveForIndustry(ctx, t.quant.WithByproductOutputLimits(limits))
 	if err != nil {
 		return nil
 	}
@@ -421,7 +432,7 @@ func (t byproductTrial) restorePriorityWithinSupply(ctx context.Context, book Re
 	for _, p := range targets[:len(targets)-1] {
 		previous := quote.limits[p.ItemID]
 		quote.limits[p.ItemID] = p.RatePerMinute
-		next, err := quant.Solve(ctx, t.quant.WithByproductOutputLimits(quote.limits))
+		next, err := quant.SolveForIndustry(ctx, t.quant.WithByproductOutputLimits(quote.limits))
 		if err != nil || !significant(byproductTargetRate(next, p.ItemID)-byproductTargetRate(quoted, p.ItemID)) ||
 			!retainsByproductOutput(quoted, next) || slices.ContainsFunc(gaps, func(gap ResourceGap) bool {
 			need := recipeItemRate(next.RawInputs, gap.ItemID)
@@ -480,12 +491,12 @@ func (t byproductTrial) lowerLimits(ctx context.Context, ids []int, attempt int)
 			continue
 		}
 		active[id] = true
-		before, err := quant.Solve(ctx, t.quant.WithByproductOutputLimits(limits))
+		before, err := quant.SolveForIndustry(ctx, t.quant.WithByproductOutputLimits(limits))
 		if err != nil {
 			break
 		}
 		delete(limits, id)
-		after, err := quant.Solve(ctx, t.quant.WithByproductOutputLimits(limits))
+		after, err := quant.SolveForIndustry(ctx, t.quant.WithByproductOutputLimits(limits))
 		limits[id] = 0
 		if err != nil {
 			continue

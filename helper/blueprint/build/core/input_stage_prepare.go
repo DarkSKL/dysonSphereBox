@@ -127,7 +127,7 @@ func NormalizeInputProductions(ctx context.Context, request *NormalizedInputRequ
 	if err != nil {
 		return nil, inputStageCause(ctx, err)
 	}
-	snapshot.Plan, err = normalizeProductionRateBasis(ctx, snapshot.Plan, facts.dataset)
+	snapshot.productions, err = validatedLines(ctx, snapshot.Plan, facts.dataset)
 	if err != nil {
 		return nil, inputStageCause(ctx, err)
 	}

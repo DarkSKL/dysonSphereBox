@@ -30,6 +30,9 @@ type denseSurfaceRelocation struct {
 
 // mapPoint 职责：将位置转换到目标纬度，前三档按行补偿格距并保持正交朝向；使用：两端姿态及cargo目标；边界：高度独立于XY，堆叠和箱顶附件保持同轴，不修改pitch/tilt。
 func (move *denseSurfaceRelocation) mapPoint(point blueprint.Point, yaw float32) (blueprint.Point, float32) {
+	if move.sourceAnchor == move.targetAnchor && !move.halfTurn && move.shiftX == 0 && move.shiftY == 0 {
+		return point, yaw
+	}
 	step := float32(2*float32(math.Pi)) / 1000
 	if move.orthogonal {
 		return move.mapOrthogonalPoint(point, yaw)
@@ -61,13 +64,22 @@ func RotateSurfacePose(oldUp placement.Vector, sine, cosine float64) (longitude,
 }
 
 // relocatedSurfaceRecords 职责：生成目标纬度的新记录和Area；使用：边缘与高纬候选；边界：不修改source或records，整数原点平移与建议纬度同步，变形后的几何须重新校验。
-func relocatedSurfaceRecords(source *surfaceEncoding, records []blueprint.Building, target int, orthogonal, halfTurn bool) (*surfaceEncoding, []blueprint.Building, error) {
+func (b *builder) relocatedSurfaceRecords(source *surfaceEncoding, records []blueprint.Building, target int, orthogonal, halfTurn bool) (*surfaceEncoding, []blueprint.Building, error) {
 	if source == nil || source.planar || source.plan == nil || source.plan.GridSegment != 200 || len(source.areas) != 1 || source.plan.PrimaryAreaIndex != 0 || source.relocation != nil {
 		return nil, nil, &blueprint.Error{Code: "GEN_E_SURFACE_UNVERIFIED", Message: "球面位置适配只支持已核对的原版单Area"}
 	}
 	move := &denseSurfaceRelocation{sourceRecords: append([]blueprint.Building(nil), records...), sourceAnchor: source.plan.AnchorLatitudeGrid, targetAnchor: target, sourceSegments: longitudeSegmentCount(source.plan.AnchorLatitudeGrid, 200), targetSegments: longitudeSegmentCount(target, 200)}
 	move.orthogonal, move.centerX = orthogonal, float64(source.areas[0].Width-1)/2
 	move.halfTurn, move.height = halfTurn, float64(source.areas[0].Height)
+	// 同一原生锚点和朝向下，映射严格为恒等。沿用已建造区和真实包络，仍执行该区的全部落地、货物和连续起点验证。
+	if !halfTurn && target == move.sourceAnchor {
+		encoding, plan := *source, *source.plan
+		plan.Bands = append([]SurfaceBandPlan(nil), plan.Bands...)
+		plan.BeltConnectionsChecked, plan.StaticCollidersChecked, plan.CollisionCoverage = false, false, "none"
+		encoding.areas = append([]blueprint.Area(nil), source.areas...)
+		encoding.plan, encoding.relocation, encoding.anchorCandidates = &plan, move, nil
+		return &encoding, append([]blueprint.Building(nil), records...), nil
+	}
 	transformed := append([]blueprint.Building(nil), records...)
 	view := make([]*placed, len(records))
 	for i := range transformed {
@@ -84,6 +96,9 @@ func relocatedSurfaceRecords(source *surfaceEncoding, records []blueprint.Buildi
 	for i := range transformed {
 		record := &transformed[i]
 		view[i] = &placed{record: *record, a: vector{float64(record.LocalOffset.X), float64(record.LocalOffset.Y), float64(record.LocalOffset.Z)}, b: vector{float64(record.LocalOffset2.X), float64(record.LocalOffset2.Y), float64(record.LocalOffset2.Z)}}
+		if len(b.all) == len(records) && records[i].ItemID == b.all[i].record.ItemID && records[i].ModelIndex == b.all[i].record.ModelIndex {
+			view[i].layoutFootprint = b.all[i].layoutFootprint
+		}
 	}
 	low, high := bounds(view)
 	move.shiftX, move.shiftY = math.Floor(low.x), math.Floor(low.y)
@@ -114,6 +129,11 @@ func relocatedSurfaceRecords(source *surfaceEncoding, records []blueprint.Buildi
 
 // validateRelocatedSurface 职责：复核最终实际碰撞、跨格能力及供电；使用：建议点和连续有效区间；边界：几何刚体不代表网格跨度不变，实际变长导致能力下降时明确拒绝。
 func validateRelocatedSurface(ctx context.Context, req Request, encoding *surfaceEncoding, records []blueprint.Building) error {
+	restore, err := encoding.beginPositionSnapshot(records)
+	if err != nil {
+		return err
+	}
+	defer restore()
 	if err := encoding.validateBeltDistancesContext(ctx, records); err != nil {
 		return err
 	}
@@ -126,15 +146,12 @@ func validateRelocatedSurface(ctx context.Context, req Request, encoding *surfac
 			return err
 		}
 	}
-	if err := encoding.validateDynamicFacilities(ctx, records); err != nil {
+	spans := map[int32]int32{}
+	if err := encoding.validateDynamicFacilitiesMeasured(ctx, records, spans); err != nil {
 		return err
 	}
 	// 建议锚点和逐个公布起点共享完整选择体积规则，不能只在最终建议点验一次。
 	if err := encoding.validateSplitterClearance(ctx, records); err != nil {
-		return err
-	}
-	spans := map[int32]int32{}
-	if _, err := encoding.surfaceInserterBoxesMeasured(ctx, records, spans); err != nil {
 		return err
 	}
 	for _, record := range records {
@@ -172,7 +189,9 @@ func (b *builder) relocateDenseSurface(ctx context.Context, req Request, source 
 	target, direction := band.high-int(source.areas[0].Height)+1, -1
 	selection, _ := densityLatitudeSelectionFor(req.SurfaceLayout.LatitudeZone)
 	center := selection.position == "center"
-	orthogonal := selection.tier <= 3
+	// 直构组沿用已经通过预检的米制槽位和线路。中心锚点仍由选区计算并复验。
+	rigidStrip := b.policy != nil && b.policy.stripCasimir && stripDenseCenter(req.SurfaceLayout)
+	orthogonal := selection.tier <= 3 && !rigidStrip
 	orientations := []bool{false}
 	if orthogonal && req.Mode != 1 {
 		// 塔与配送器没有固定左侧原料接口，可比较两个正交排向；北侧优先采用南侧布局的半周对称排向。
@@ -197,7 +216,7 @@ func (b *builder) relocateDenseSurface(ctx context.Context, req Request, source 
 		if center {
 			candidateTarget = target + []int{0, -1, 1, -2, 2}[adjustment]
 		}
-		encoding, result, err := relocatedSurfaceRecords(source, records, candidateTarget, orthogonal, halfTurn)
+		encoding, result, err := b.relocatedSurfaceRecords(source, records, candidateTarget, orthogonal, halfTurn)
 		if err != nil {
 			last = err
 			continue
@@ -213,7 +232,7 @@ func (b *builder) relocateDenseSurface(ctx context.Context, req Request, source 
 				gap = encoding.plan.AnchorLatitudeGrid - band.low
 			}
 			if gap > 0 {
-				aligned, alignedRecords, alignErr := relocatedSurfaceRecords(source, records, candidateTarget-direction*gap, orthogonal, halfTurn)
+				aligned, alignedRecords, alignErr := b.relocatedSurfaceRecords(source, records, candidateTarget-direction*gap, orthogonal, halfTurn)
 				if alignErr == nil && validateDensityLatitudePlan(req.SurfaceLayout, aligned.plan) == nil {
 					if alignErr = validateRelocatedSurface(ctx, req, aligned, alignedRecords); alignErr == nil {
 						return aligned, alignedRecords, nil
@@ -232,6 +251,55 @@ func (b *builder) relocateDenseSurface(ctx context.Context, req Request, source 
 
 // validateRelocatedCargoOffsets 职责：验证固定offset及实际五样本取货窗口仍有合法物料身份和喷涂顺序；使用：有效落点区间；边界：不调用游戏自动纠偏，不把生成时.08米理想目标保真误作原生跨纬限制。
 func (b *builder) validateRelocatedCargoOffsets(encoding *surfaceEncoding, records []blueprint.Building) error {
+	var topology *cargoRangeTopology
+	return b.validateCargoAtAnchor(encoding, records, &topology)
+}
+
+// cargoRangeTopology 仅属于同一次连续纬度验证，存储不随锚点改变的实体身份、合法带分量和喷涂宿主。
+// 各起点的球面位置、货物曲线、五点采样、喷涂枢轴及先后距离仍在该起点重新计算。
+type cargoRangeTopology struct {
+	indices map[*placed]int
+	scopes  []denseMachineCargoScope
+	allowed []map[int32]bool
+	coaters map[*placed]*placed
+}
+
+func (b *builder) cargoTopologyForRecords(records []blueprint.Building) (*cargoRangeTopology, error) {
+	scopes, err := b.denseMachineCargoScopes()
+	if err != nil {
+		return nil, err
+	}
+	top := &cargoRangeTopology{indices: make(map[*placed]int, len(b.all)), scopes: scopes, allowed: make([]map[int32]bool, len(scopes)), coaters: map[*placed]*placed{}}
+	for i, p := range b.all {
+		top.indices[p] = i
+	}
+	type trackKey struct {
+		first  **placed
+		length int
+	}
+	tracks := make(map[trackKey]map[int32]bool)
+	for i, scope := range scopes {
+		if len(scope.track) == 0 {
+			continue
+		}
+		// 同一个完整物料分量供多根机器臂使用。只在确为同一底层切片区间时共享白名单。
+		key := trackKey{&scope.track[0], len(scope.track)}
+		allowed := tracks[key]
+		if allowed == nil {
+			allowed = make(map[int32]bool, len(scope.track))
+			for _, node := range scope.track {
+				if n, ok := top.indices[node]; ok && surfaceIsBelt(records[n].ItemID) {
+					allowed[records[n].Index] = true
+				}
+			}
+			tracks[key] = allowed
+		}
+		top.allowed[i] = allowed
+	}
+	return top, nil
+}
+
+func (b *builder) validateCargoAtAnchor(encoding *surfaceEncoding, records []blueprint.Building, fixed **cargoRangeTopology) error {
 	if len(records) != len(b.all) {
 		return &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "落点范围的实体与记录数量不一致"}
 	}
@@ -241,20 +309,22 @@ func (b *builder) validateRelocatedCargoOffsets(encoding *surfaceEncoding, recor
 	}
 	coaterPivots := map[*placed]density.CargoSample{}
 	positions := make([]density.CargoPoint, len(world))
-	indices := make(map[*placed]int, len(b.all))
 	for i, p := range world {
 		positions[i] = density.CargoPoint{p.x, p.y, p.z}
-		indices[b.all[i]] = i
 	}
 	sampler, err := density.NewCargoSampler(records, positions)
 	if err != nil {
 		return err
 	}
-	scopes, err := b.denseMachineCargoScopes()
-	if err != nil {
-		return err
+	if *fixed == nil {
+		*fixed, err = b.cargoTopologyForRecords(records)
+		if err != nil {
+			return err
+		}
 	}
-	for _, scope := range scopes {
+	top := *fixed
+	indices := top.indices
+	for scopeIndex, scope := range top.scopes {
 		arm := scope.arm
 		i := indices[arm]
 		anchor, index, offset := arm.input, records[i].InputObjIdx, records[i].InputOffset
@@ -265,12 +335,7 @@ func (b *builder) validateRelocatedCargoOffsets(encoding *surfaceEncoding, recor
 		if !ok || records[j].Index != index {
 			return &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "落点范围检查缺少存活货物锚点"}
 		}
-		allowed := map[int32]bool{}
-		for _, node := range scope.track {
-			if n, alive := indices[node]; alive && surfaceIsBelt(records[n].ItemID) {
-				allowed[records[n].Index] = true
-			}
-		}
+		allowed := top.allowed[scopeIndex]
 		if !allowed[index] {
 			return &blueprint.Error{Code: "GEN_E_DENSITY_CARGO", Message: "落点范围的货物锚点越过物料轨道身份"}
 		}
@@ -293,7 +358,12 @@ func (b *builder) validateRelocatedCargoOffsets(encoding *surfaceEncoding, recor
 		if coater := scope.coater; coater != nil && !scope.output {
 			pivot, known := coaterPivots[coater]
 			if !known {
-				host, hostErr := b.denseCargoCoaterHost(coater)
+				host := top.coaters[coater]
+				var hostErr error
+				if host == nil {
+					host, hostErr = b.denseCargoCoaterHost(coater)
+					top.coaters[coater] = host
+				}
 				if hostErr != nil {
 					return hostErr
 				}
@@ -316,7 +386,7 @@ func (b *builder) validateRelocatedCargoOffsets(encoding *surfaceEncoding, recor
 	return nil
 }
 
-// requiresRelocationRange 统一冻结阶段与独占视图的锚点范围准入，已有迁移或原生密铺须完整验证。
+// requiresRelocationRange 职责：识别需要计算连续落点的原生或迁移布局；使用：范围步骤读取快照前；边界：固定普通锚点沿用既有区域。
 func requiresRelocationRange(req Request, encoding *surfaceEncoding) bool {
 	return encoding != nil && (encoding.relocation != nil || denseNativeLatitude(req))
 }
@@ -330,11 +400,15 @@ func (b *builder) finalizeDenseRelocationRange(ctx context.Context, req Request,
 	if err != nil {
 		return err
 	}
+	var topology *cargoRangeTopology
 	check := func(candidate *surfaceEncoding) error {
 		if err := validateRelocatedSurface(ctx, req, candidate, records); err != nil {
 			return err
 		}
-		return b.validateRelocatedCargoOffsets(candidate, records)
+		if _, err := proveSurfaceSprayChannels(ctx, candidate, records); err != nil {
+			return err
+		}
+		return b.validateCargoAtAnchor(candidate, records, &topology)
 	}
 	if err := check(encoding); err != nil {
 		return err
@@ -366,15 +440,11 @@ func (b *builder) finalizeDenseRelocationRange(ctx context.Context, req Request,
 	maximum := float64(safe[len(safe)-1]) * 360 / float64(encoding.plan.GridSegment*5)
 	encoding.plan.SafeLatitudeMinDegrees, encoding.plan.SafeLatitudeMaxDegrees = &minimum, &maximum
 	if b.logistics != nil {
-		scopes, err := b.denseMachineCargoScopes()
-		if err != nil {
-			return err
-		}
 		rule, method := "dense-surface-rigid-relocation", "刚体迁移"
 		if encoding.relocation == nil || encoding.relocation.orthogonal {
 			rule, method = "dense-surface-orthogonal", "保持建筑朝向并补偿横向格距"
 		}
-		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: rule, Status: "passed", Message: fmt.Sprintf("球面几何从纬圈%d到%d，%s；逐起点复核机器、经槽位修正拉伸的臂盒、分流器完整选择净空、塔距及真实线路；%d个带侧端点的固定offset及完整取货窗口、跨度能力和供电已核验连续起点%d..%d，范围外不承诺可用", nativeSourceAnchor(encoding), anchor, method, len(scopes), safe[0], safe[len(safe)-1])})
+		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: rule, Status: "passed", Message: fmt.Sprintf("球面几何从纬圈%d到%d，%s；逐起点复核机器、经槽位修正拉伸的臂盒、分流器完整选择净空、塔距及真实线路；%d个带侧端点的固定offset及完整取货窗口、跨度能力和供电已核验连续起点%d..%d，范围外不承诺可用", nativeSourceAnchor(encoding), anchor, method, len(topology.scopes), safe[0], safe[len(safe)-1])})
 	}
 	return nil
 }

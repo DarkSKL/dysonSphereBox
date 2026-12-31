@@ -1,6 +1,6 @@
 package generator
 
-// 文件职责：显式枚举塔口精修参数，复用同一装配、几何和校验链。
+// 文件职责：显式枚举物流塔的摆放和端口精修参数，复用同一装配、几何和校验链。
 // 使用：includeCurrent保留完整已验证基线；边界：工具只生产规格或单个装配图，候选选择和预算由引擎维护。
 import (
 	core "DysonSphereBox/helper/blueprint/build/core"
@@ -34,12 +34,20 @@ func (t *toolset) PrepareRefinement(ctx context.Context, s *workflow.StepContext
 		return fmt.Errorf("station refinement requires station winner")
 	}
 	specs := []core.StationCandidateSpec{}
-	if args.Enabled && choice.Station.Kind == "blackbox" && !choice.Station.NearbyInputPorts {
-		spec, err := core.RefineStationCandidate(choice.Station)
-		if err != nil {
-			return domainFailure(ctx, s, err)
-		}
-		if !core.StationPairOnly(verified) {
+	if !args.Enabled {
+		return workflow.Stage(s, t.keys.refinement, specs)
+	}
+	pairOnly := core.StationPairOnly(verified)
+	if !pairOnly {
+		specs = append(specs, verified.StationFrameRefinements(choice.Station)...)
+		specs = append(specs, verified.StationIndependentSupplyRefinements(choice.Station)...)
+	}
+	if choice.Station.Kind == "blackbox" && !choice.Station.NearbyInputPorts {
+		if !pairOnly {
+			spec, err := core.RefineStationCandidate(choice.Station)
+			if err != nil {
+				return domainFailure(ctx, s, err)
+			}
 			specs = append(specs, spec)
 		}
 		if pair, ok := core.StationPairRefinement(verified, choice.Station); ok {
@@ -101,7 +109,7 @@ func (t *toolset) SelectValidated(ctx context.Context, s *workflow.StepContext, 
 	return workflow.Stage(s, t.keys.selected, selectedFactory{verified})
 }
 
-// refinementComparison 职责：仅接受同塔数、面积不增且实际线长下降的精修；使用：引擎只读比较；边界：二者必须已验证，平局保留基线。
+// refinementComparison 职责：按共同占地顺序接受同塔数精修；使用：引擎只读比较；边界：二者必须已验证，平局保留基线。
 func (r *runtime) refinementComparison(a, b *workflow.FrozenSnapshot) (int, error) {
 	first, err := workflow.SnapshotRead(a, r.keys.verified, "")
 	if err != nil {
@@ -134,6 +142,9 @@ func (r *runtime) refinementComparison(a, b *workflow.FrozenSnapshot) (int, erro
 
 // observationVerified 职责：为观察器选择当前阶段已验证的完整产物；使用：内外层候选事件；边界：只读快照查询，最终封装优先于过渡产物。
 func (r *runtime) observationVerified(snapshot *workflow.FrozenSnapshot) (core.VerifiedSnapshot, error) {
+	if approved, err := workflow.SnapshotRead(snapshot, r.keys.approved, ""); err == nil {
+		return approved.Verified, nil
+	}
 	if selected, err := workflow.SnapshotRead(snapshot, r.keys.selected, ""); err == nil {
 		return selected.Verified, nil
 	}

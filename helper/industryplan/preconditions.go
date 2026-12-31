@@ -29,6 +29,6 @@ func mandatoryInputsLowerBound(ctx context.Context, req Request, base quant.Resu
 	}
 	q := req.Quant
 	q.Targets = append(slices.Clone(req.Quant.Targets), quant.Target{ItemID: 1209, RatePerMinute: math.Ceil(photons / (12 * uptime))})
-	result, err := quant.Solve(ctx, q)
+	result, err := quant.SolveForIndustry(ctx, q)
 	return result, true, err
 }

@@ -75,6 +75,8 @@ interface TileState {
  */
 export class ShellLayer {
   readonly group = new THREE.Group();
+  // 前后半球和各材质引用同一时钟与透明度，动画帧只需写入一次。
+  private readonly common = { uAlpha: { value: 1 }, uOver: { value: 0 }, uTime: { value: 0 } };
 
   private readonly tilt = new THREE.Group();
   private readonly spin = new THREE.Group();
@@ -118,7 +120,6 @@ export class ShellLayer {
     this.latticeTilt.rotation.set(-0.45, 0.3, 0.28);
     this.group.add(this.tilt, this.latticeTilt);
 
-    const common = () => ({ uAlpha: { value: 1 }, uOver: { value: 0 }, uTime: { value: 0 } });
     const fly = () => ({
       uRadius: { value: SHELL_RADIUS },
       uFar: { value: FLY_FAR },
@@ -128,7 +129,7 @@ export class ShellLayer {
     const pointScale = { value: 400 };
 
     this.nodeUniforms = {
-      ...common(),
+      ...this.common,
       uColor: { value: new THREE.Color() },
       uHot: { value: new THREE.Color() },
       uBuild: { value: 0 },
@@ -137,7 +138,7 @@ export class ShellLayer {
       uSize: { value: 0.1 },
     };
     this.frameUniforms = {
-      ...common(),
+      ...this.common,
       uColor: { value: new THREE.Color() },
       uAlt: { value: new THREE.Color() },
       uHot: { value: new THREE.Color() },
@@ -146,7 +147,7 @@ export class ShellLayer {
       uWidth: { value: 0.03 },
     };
     this.tileUniforms = {
-      ...common(),
+      ...this.common,
       ...fly(),
       uCell: { value: new THREE.Color() },
       uEdge: { value: new THREE.Color() },
@@ -158,7 +159,7 @@ export class ShellLayer {
       uCover: { value: 1 },
     };
     this.sparkUniforms = {
-      ...common(),
+      ...this.common,
       ...fly(),
       uColor: { value: new THREE.Color() },
       uHot: { value: new THREE.Color() },
@@ -168,7 +169,7 @@ export class ShellLayer {
       uCount: { value: SPARKS_PER_TILE },
     };
     this.latticeUniforms = {
-      ...common(),
+      ...this.common,
       uColor: { value: new THREE.Color() },
       uHot: { value: new THREE.Color() },
       uBuild: { value: 10 },
@@ -177,7 +178,7 @@ export class ShellLayer {
       uVis: { value: 0 },
     };
     this.latticeNodeUniforms = {
-      ...common(),
+      ...this.common,
       uColor: this.latticeUniforms.uColor,
       uHot: this.latticeUniforms.uHot,
       uBuild: { value: 10 },
@@ -186,13 +187,13 @@ export class ShellLayer {
       uSize: { value: 0.09 },
     };
     this.auraUniforms = {
-      ...common(),
+      ...this.common,
       uA: { value: new THREE.Color() },
       uB: { value: new THREE.Color() },
       uVis: { value: 0 },
     };
     this.moteUniforms = {
-      ...common(),
+      ...this.common,
       uA: { value: new THREE.Color() },
       uB: { value: new THREE.Color() },
       uC: { value: new THREE.Color() },
@@ -525,23 +526,8 @@ export class ShellLayer {
     this.moteUniforms.uA.value.copy(p.shellRim);
     this.moteUniforms.uB.value.copy(p.shellLattice);
     this.moteUniforms.uC.value.copy(p.shellCellEdge);
-    for (const u of this.allUniforms()) {
-      u.uAlpha.value = p.shellAlpha;
-      u.uOver.value = p.over;
-    }
-  }
-
-  private allUniforms(): Uniforms[] {
-    return [
-      this.nodeUniforms,
-      this.frameUniforms,
-      this.tileUniforms,
-      this.sparkUniforms,
-      this.latticeUniforms,
-      this.latticeNodeUniforms,
-      this.auraUniforms,
-      this.moteUniforms,
-    ];
+    this.common.uAlpha.value = p.shellAlpha;
+    this.common.uOver.value = p.over;
   }
 
   /** reducedMotion：减少动态效果时壳板直接落位，不播放飞行动画 */
@@ -556,7 +542,7 @@ export class ShellLayer {
     this.latticeUniforms.uVis.value = THREE.MathUtils.smoothstep(P, 0.25, 0.85);
     this.auraUniforms.uVis.value = 0.25 + 0.75 * THREE.MathUtils.smoothstep(P, 0.0, 0.9);
     this.moteUniforms.uVis.value = 0.3 + 0.7 * P;
-    for (const u of this.allUniforms()) u.uTime.value = time;
+    this.common.uTime.value = time;
 
     this.spin.rotation.y += dt * 0.05 * spinSpeed;
     this.latticeTilt.rotation.y -= dt * 0.03 * spinSpeed;

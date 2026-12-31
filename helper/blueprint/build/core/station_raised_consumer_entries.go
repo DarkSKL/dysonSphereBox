@@ -7,6 +7,10 @@ import "context"
 // raiseStationConsumerEntries 职责：将独立配方入口延长为通过原校验的实体降层链。
 // 使用：普通塔实验性边界准备中、主路布线之前；边界：只处理未接入且有完整stub的真实配方入口，回流及供剂入口保持原样，仍须完整终检。
 func (b *builder) raiseStationConsumerEntries(ctx context.Context, env *transportEnvironment, routes []*transportRoute) error {
+	terminalDepth := map[int]int(nil)
+	if terminalSeamsEnabled(ctx) {
+		terminalDepth = terminalSeamsDepth(b.flowGraph)
+	}
 	seen := map[*placed]bool{}
 	owner := b.owner
 	defer func() { b.owner = owner }()
@@ -15,6 +19,12 @@ func (b *builder) raiseStationConsumerEntries(ctx context.Context, env *transpor
 			return err
 		}
 		if r.to == nil || r.to.line == nil || r.end == nil || r.start == nil || r.inputRole != recipeInputRole || recipeHasMachineRecycle(r.to.recipe) || seen[r.end] {
+			continue
+		}
+		if street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan); street != nil && street.local[r] {
+			continue
+		}
+		if b.terminalShortFeed(ctx, r, terminalDepth) {
 			continue
 		}
 		old := r.end

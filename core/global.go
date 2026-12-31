@@ -6,6 +6,7 @@ package core
 
 import (
 	"context"
+	"sync"
 
 	"gorm.io/gorm"
 )
@@ -47,3 +48,6 @@ type Global struct {
 // 使用：启动流程写入，service/helper 读取。
 // 边界：不应存放请求级状态、页面状态或业务缓存。
 var GLOBAL = new(Global)
+
+// ServerClientMu 职责：串行化应用服务器客户端的生命周期和账号会话切换；使用：core 启停及账号会话共享；边界：锁外使用已捕获的客户端。
+var ServerClientMu sync.Mutex

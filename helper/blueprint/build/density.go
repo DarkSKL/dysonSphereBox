@@ -4,8 +4,8 @@ package build
 // 使用：factory 服务和工作区导出；边界：密度是否合法不代表请求中的全部设备可生成。
 
 import (
-	algorithm "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/contract"
+	algorithm "DysonSphereBox/helper/blueprint/build/core"
 )
 
 // DensityProfileVersion 职责：公开当前密集布局规则版本；使用：结果失效与导出溯源；边界：不接受客户端覆盖。
@@ -17,7 +17,10 @@ func NormalizeDensity(value string) (string, error) { return contract.NormalizeD
 // DensityLatitudeOptions 职责：公开建造区域元数据；使用：数据集描述；边界：选区能力不代表任意蓝图均可放入。
 func DensityLatitudeOptions() []DensityLatitudeOption { return algorithm.DensityLatitudeOptions() }
 
-// NormalizeSurfaceLayout 职责：复用引擎的建造区域校验；使用：工作区导出；边界：只校验配置，不承诺当前产量可放入。
+// NormalizeSetting 使用生成器的设备规则校验并补全工作区布局设置。
+func NormalizeSetting(setting Setting) (Setting, error) { return algorithm.NormalizeSetting(setting) }
+
+// NormalizeSurfaceLayout 使用生成器的区域规则校验并复制布局配置。
 func NormalizeSurfaceLayout(layout *SurfaceLayout) (*SurfaceLayout, error) {
 	return algorithm.NormalizeSurfaceLayout(layout)
 }

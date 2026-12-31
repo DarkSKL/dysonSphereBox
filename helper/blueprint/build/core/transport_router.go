@@ -8,8 +8,10 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/utils/exact"
 )
 
 // transportSearchLimit 职责：限制每条路线的搜索展开；使用：三维 A*；边界：与生成 context 的四分钟上限共同生效。
@@ -90,15 +92,23 @@ type transportPathCacheKey struct {
 
 // transportEnvironment 职责：维护静态/动态分层空间哈希和路径缓存；使用：逐 lane 增量提交；边界：失败候选不污染其它排布候选。
 type transportEnvironment struct {
+	cellGrid *transportCellGrid
+	// marginalBelts 职责：按新增带段计算同料合流成本；使用：独立短带候选；边界：共享尾链的容量、方向和可达性仍按整条路线验证。
+	marginalBelts bool
+	compactSteps  []vector
 	// reservedSpans及索引保护未来接口的连续短段，生命周期限定当前候选。
 	reservedSpans      []transportReservedSpan
 	reservedSpanBounds transportReservedBounds
 	reservedSpanIndex  worldSpatialIndex
+	// reservedEdgeCache 按预留通道的版本共享有向整数边的几何交集，访问权限由每次查询独立判断。
+	reservedEdgeCache *transportReservedEdgeCache
 	// searchQueue 职责：复用本环境串行搜索的堆容量；使用：每轮先清空长度；边界：只保存同一节点工作区的指针，不跨候选共享。
 	searchQueue transportPathQueue
 	// searchArena/searchIndex 职责：复用本候选串行搜索的节点内存；使用：每路开启新代次；边界：不跨环境或并发共享，返回路径只含坐标值。
-	searchArena      transportNodeArena
-	searchIndex      transportSearchIndex
+	searchArena transportNodeArena
+	searchIndex transportSearchIndex
+	// goalProofMemo 职责：跨同一条路线的前缀试探复用可核对的反向证明；使用：整数多目标寻路；边界：离开当前固定占位阶段立即释放。
+	goalProofMemo    *transportGoalProofMemo
 	blocked          map[vector]bool
 	reserved         map[vector]map[*placed]bool
 	cache            map[transportPathCacheKey][]vector
@@ -127,10 +137,16 @@ func (b *builder) routeTransport(ctx context.Context) error {
 	if b.directBoundaryUnits != nil {
 		return b.routeTransportRoutes(ctx, nil, b.busFabric == nil, routes)
 	}
+	if local, ok := b.lineBoundaryPositions(); ok {
+		return b.routeTransportRoutes(ctx, local, true, routes)
+	}
 	minimum, maximum := bounds(b.all)
 	positions := transportInputPositions(b.transportRoutes, minimum, maximum, b.busFabric == nil && !b.connectedLegacyInputs)
 	if b.denseSpatial && !b.connectedLegacyInputs {
 		positions = b.denseInputPositions(minimum, maximum)
+	}
+	if len(positions) > 0 && len(b.all) > 0 && b.policy != nil && b.policy.mode == 1 {
+		ctx = context.WithValue(ctx, denseRouteStaticPreparationKey{}, &denseRouteStaticPreparation{owner: b})
 	}
 	var err error
 	positions, err = b.fitDenseInputHeight(ctx, positions, minimum, maximum)
@@ -138,11 +154,6 @@ func (b *builder) routeTransport(ctx context.Context) error {
 		return err
 	}
 	return b.routeTransportRoutes(ctx, positions, b.busFabric == nil, routes)
-}
-
-// routeTransportWithInputs 职责：从给定西侧边界端口完成所有真实物料路线；使用：就近入口、环路基线和同输入回归比较；边界：端口数必须匹配全部外供 lane，之后仍执行同一占位、容量和最终规则。
-func (b *builder) routeTransportWithInputs(ctx context.Context, inputPositions []vector) error {
-	return b.routeTransportWithStrategy(ctx, inputPositions, b.busFabric == nil)
 }
 
 // routeTransportWithStrategy 职责：以相同实体端点选择走廊软代价；使用：公开默认策略与同布局回归比较；边界：仅改变寻路目标，不改变物料图、硬约束或预算，不新增用户配置。
@@ -155,9 +166,21 @@ func (b *builder) transportRoutingRoutes() []*transportRoute {
 	routes := append([]*transportRoute{}, b.denseProducerSplitRoutes()...)
 	routes = append(routes, b.productionBufferRoutes()...)
 	routes = append(routes, b.byproductPriorityRoutes()...)
-	routes = append(routes, b.transportRoutes...)
+	routes = append(routes, b.cascadeRoutingRoutes()...)
+	for _, route := range b.transportRoutes {
+		if route.cascade != nil && route.to != nil {
+			continue
+		}
+		if !route.placedJoin && !route.localCofeed && len(route.directArms) == 0 {
+			routes = append(routes, route)
+		}
+	}
 	routes = append(routes, b.denseStreetRoutes...)
-	routes = append(routes, b.denseMaterialNetworkRoutes()...)
+	for _, join := range b.denseMaterialNetworkRoutes() {
+		if !join.placedJoin {
+			routes = append(routes, join)
+		}
+	}
 	for _, recycle := range b.machineRecycles {
 		routes = append(routes, recycle.route)
 	}
@@ -166,9 +189,14 @@ func (b *builder) transportRoutingRoutes() []*transportRoute {
 
 // routeTransportRoutes 职责：准备全图占位并逐条提交真实接线；使用：边界入口与指定策略共用已汇集的路线；边界：只在接线完成后递增计数，保持原取消、预算和失败行为。
 func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vector, preferCorridor bool, routes []*transportRoute) error {
+	routes, spillErr := b.prepareCoproductOverflow(ctx, routes)
+	if spillErr != nil {
+		return spillErr
+	}
 	reportProgress(ctx, "routing-prepare", "正在准备全图物流端口与占位", 0, len(routes))
 	// 分层接口复用逐段净空接驳；普通模式仍保留普通机器布局及严格带段碰撞规则，不能按整根垂直柱封死另一层入口。
-	preciseRouting := b.denseSpatial || b.denseBoundary != nil
+	_, lineDock := b.lineBoundaryPositions()
+	preciseRouting := b.denseSpatial || b.denseBoundary != nil || lineDock
 	external := 0
 	b.owner = -1
 	for _, route := range routes {
@@ -186,13 +214,13 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		}
 		position := inputPositions[external]
 		p := b.make(2000+b.setting.BeltLv, position.x, position.y, position.z)
-		p.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+		p.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 		route.start, route.boundary = p, p
 		route.path = []*placed{p}
 		if route.end == nil {
 			// 外供物品直接作为目标时仍生成一段真实带，两端分别表示供给和交付边界。
 			route.end = b.make(2000+b.setting.BeltLv, p.a.x+2, p.a.y, 0)
-			route.end.record.Parameters = []int32{int32(route.edge.ItemID), int32(math.Ceil(route.rate))}
+			route.end.record.Parameters = []int32{int32(route.edge.ItemID), beltRateLabel(route.rate)}
 		}
 		b.appendDenseInputStem(route)
 		external++
@@ -203,6 +231,12 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	if err := b.prepareLeftoverBoundaries(ctx, inputPositions); err != nil {
 		return err
 	}
+	options := productionPackingOptions(ctx)
+	if options.MatchInputs {
+		if err := b.matchTransportInputs(ctx, routes); err != nil {
+			return err
+		}
+	}
 	b.previewCheckpoint("routing")
 	minimum, maximum := bounds(b.all)
 	var buildingBlocked map[vector]bool
@@ -212,12 +246,16 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	} else if b.denseSpatial {
 		buildingBlocked, err = denseTransportObstacles(ctx, b.all)
 	} else {
-		buildingBlocked, err = stationBuildingObstacles(ctx, b.all)
+		buildingBlocked, err = stationBuildingObstacles(ctx, b.all, false)
 	}
 	if err != nil {
 		return err
 	}
 	env := &transportEnvironment{blocked: buildingBlocked, reserved: map[vector]map[*placed]bool{}, cache: map[transportPathCacheKey][]vector{}, minimum: vector{math.Floor(minimum.x) - 8, math.Floor(minimum.y) - 8, 0}, maximum: vector{math.Ceil(maximum.x) + 8, math.Ceil(maximum.y) + 8, transportMaxHeight}, preferCorridor: preferCorridor, beltCorridors: map[[2]int]bool{}}
+	if fit, ok := ctx.Value(machineDirectPackingKey{}).(machineDirectPacking); ok {
+		env.minimum.x, env.minimum.y = float64(fit.envelope[0]), float64(fit.envelope[1])
+		env.maximum.x, env.maximum.y = float64(fit.envelope[2]), float64(fit.envelope[3])
+	}
 	if b.polarFrame != nil {
 		env.minimum.x = math.Max(env.minimum.x, -8)
 		env.maximum.x = math.Min(env.maximum.x, b.polarFrame.longitudeLimit()+8)
@@ -225,6 +263,9 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	if b.denseSpatial && b.denseLatitudeSpan > 0 {
 		env.minimum.y = math.Max(env.minimum.y, 0)
 		env.maximum.y = math.Min(env.maximum.y, b.denseLatitudeSpan-1)
+	}
+	if tight, _ := ctx.Value(priorityFactoryTightKey{}).(bool); tight {
+		b.limitPriorityRoutingEnvelope(env)
 	}
 	if preciseRouting {
 		env.densePorts, err = b.newDenseRoutePortIndex(ctx)
@@ -254,11 +295,7 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		}
 		if !preciseRouting && p.record.ItemID >= 2011 && p.record.ItemID <= 2014 {
 			// 分拣器胶囊通道也进入离散占位，最终仍由版本化 slotPose 精确预检决定。
-			for x := math.Floor(math.Min(p.a.x, p.b.x)); x <= math.Ceil(math.Max(p.a.x, p.b.x)); x++ {
-				for y := math.Floor(math.Min(p.a.y, p.b.y)); y <= math.Ceil(math.Max(p.a.y, p.b.y)); y++ {
-					env.blocked[vector{x, y, math.Round(p.a.z)}] = true
-				}
-			}
+			blockTransportInserter(env.blocked, p)
 		}
 	}
 	// 为所有未来入口预留落地柱，防止先路由的高架封死尚未接线的端口。
@@ -314,6 +351,13 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	}
 	incoming := map[*placed][]*placed{}
 	incomingCounts := map[*placed]int{}
+	if preciseRouting && b.policy.mode == 1 && b.policy.density == densityDense {
+		env.buildTransportCellGrid()
+	}
+	orthogonalStationRails := b.policy.usesOrthogonalStationRoutes()
+	env.marginalBelts = shortProductionBelts(ctx)
+	cutCorners := b.denseSpatial && b.polarFrame != nil && usesDenseBeltCollisions(ctx) && foundryTrackProfile(ctx) != foundrySharedTaps && !orthogonalStationRails
+	var cornerCutChains [][]*placed
 	for _, p := range b.all {
 		if p.output != nil {
 			incomingCounts[p.output]++
@@ -322,7 +366,45 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	// 外供端口及球面位置已冻结；之后每条路线只追加带节点并更新源端 output。
 	b.previewCheckpoint("routing")
 	b.orderDenseBoundaryRoutes(routes)
+	if profile, foundry := ctx.Value(planarFoundryProfileKey{}).(int); foundry && profile >= 7 {
+		orderFoundryLocalRoutes(routes)
+	}
+	if usesFoundryThroughRails(ctx) {
+		b.orderFoundryThroughRoutes(routes)
+	}
+	foundryShorts, throughOre, throughDose := 0, 0, 0
+	street, _ := ctx.Value(hubStreetKey{}).(*hubStreetPlan)
+	streetRails := map[*transportRoute]bool{}
+	terminalRails := map[*transportRoute]bool{}
+	terminalDepth := map[int]int(nil)
+	if terminalSeamsEnabled(ctx) {
+		terminalDepth = terminalSeamsDepth(b.flowGraph)
+	}
+	if street != nil {
+		orderHubStreetRoutes(street, routes)
+		if street.interleave && b.policy.density == densityStandard {
+			orderHubInterleaveRoutes(street, routes)
+		}
+	}
 	// 边界准备可能补齐出货终点；此时才统计真正需要全图接线的路线。
+	if usesFoundryCore(ctx) {
+		// 主排必须先接到所有取货点，余量支路才有真实可续接的带尾。
+		sort.SliceStable(routes, func(i, j int) bool {
+			return !routes[i].foundryOverflow && routes[j].foundryOverflow
+		})
+	}
+	if supply := currentCoproductSupply(ctx); supply != nil && supply.overflow {
+		sort.SliceStable(routes, func(i, j int) bool {
+			return routes[i].edge.FlowKind != coproductOverflowKind && routes[j].edge.FlowKind == coproductOverflowKind
+		})
+	}
+	var drainTrunks map[*placed]*transportRoute
+	if compactProcessActive(ctx) {
+		drainTrunks = b.compactPreferDrainAndSpillOutput(routes)
+		if drainTrunks == nil {
+			return terminalShareError("缺少联产取用排主货路或余料接收主轨")
+		}
+	}
 	total, completed := 0, 0
 	for _, route := range routes {
 		if !(route.to == nil && route.from != nil && route.end == nil) {
@@ -330,12 +412,22 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		}
 	}
 	reportProgress(ctx, "routing", "正在自动连接内部物料与外部入口", 0, total)
+	resample := preciseRouting && b.policy != nil && !b.policy.separateBelts
+	longitudeFactor := 1.
+	if resample {
+		longitudeFactor = denseLongBeltLongitudeFactor(ctx)
+	}
 	for _, route := range routes {
 		if ctx.Err() != nil {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全图传送带寻路已取消或超时"}
 		}
 		if route.to == nil && route.from != nil && route.end == nil {
 			continue
+		}
+		if route.foundryOverflow {
+			if err := prepareFoundryOverflowRoute(route); err != nil {
+				return err
+			}
 		}
 		source := route.transportSource()
 		start := source.a
@@ -362,10 +454,80 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		destination := end
 		points, steps := []vector(nil), 0
 		maxSearchExpanded, searches := 0, 0
-		if preciseRouting {
+		var outer []vector
+		if street != nil && street.direct[route] && preciseRouting && len(tail) == 0 &&
+			source.a.z == 0 && route.end.a.z == 0 {
+			outer = env.tryHubStreetRail(route, orthogonalStationRails)
+			if len(outer) > 0 {
+				streetRails[route] = true
+			}
+		}
+		var ribbonAlternative []vector
+		if _, active := ribbonPlan(ctx); active && preciseRouting &&
+			len(outer) == 0 && len(tail) == 0 && incomingCounts[route.end] == 0 && ribbonRailEligible(route) {
+			ribbonAlternative = env.tryHubStreetRail(route, orthogonalStationRails)
+		}
+		var terminalAlternative []vector
+		if len(outer) == 0 && preciseRouting && len(tail) == 0 && incomingCounts[route.end] == 0 && b.terminalShortFeed(ctx, route, terminalDepth) {
+			terminalAlternative = env.tryHubStreetRail(route, orthogonalStationRails)
+			if !terminalSeamsCompare(ctx) && len(terminalAlternative) > 0 {
+				outer = terminalAlternative
+				terminalRails[route] = true
+				terminalAlternative = nil
+			}
+		}
+		if usesFoundryThroughRails(ctx) && preciseRouting && len(tail) == 0 && route.edge.FlowKind == "station-spray-chain" {
+			outer = env.tryFoundryThroughDose(route)
+			if len(outer) != 0 {
+				throughDose++
+			}
+		}
+		if len(outer) == 0 && b.policy != nil && b.policy.sprayStreets && preciseRouting && len(tail) == 0 && route.edge.FlowKind == "station-spray-chain" {
+			outer = env.trySprayStreetOuter(source, route.end, minimum, maximum)
+		}
+		if profile, foundry := ctx.Value(planarFoundryProfileKey{}).(int); len(outer) == 0 && foundry && profile >= 7 && preciseRouting && len(tail) == 0 {
+			outer = env.tryFoundryLocal(route)
+			if len(outer) > 0 {
+				foundryShorts++
+			}
+		}
+		var ore []vector
+		if len(outer) == 0 && preciseRouting && len(tail) == 0 && usesFoundryThroughRails(ctx) {
+			ore = env.tryFoundryThroughOre(route, vector{x: start.x - source.a.x, y: start.y - source.a.y})
+		}
+		if len(ore) != 0 {
+			points = ore
+			throughOre++
+		} else if len(outer) != 0 {
+			points = outer
+			if !streetRails[route] && !terminalRails[route] {
+				b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "spray-street-exterior", Status: "passed", Message: "供剂实际短带经固定单元外侧接驳"})
+			}
+		} else if lineDock && len(tail) == 0 && source.a.y == route.end.a.y && source.a.z == route.end.a.z &&
+			math.Abs(source.a.x-route.end.a.x) == 1 && env.densePathClear([]vector{source.a, route.end.a}, source, route.end) {
+			// 接头的目标就是紧邻的已有节点，完整净空成立时直接连过去，避免在同一格再放一节带。
+			points = []vector{route.end.a}
+		} else if preciseRouting {
 			var tailIndex int
 			preferred := vector{start.x - source.a.x, start.y - source.a.y, 0}
-			points, tailIndex, steps, maxSearchExpanded, searches = env.findDenseTransportPath(ctx, route, tail, incomingCounts, preferred)
+			mergeCounts := incomingCounts
+			primary := drainTrunks[route.end]
+			if primary != nil && primary != route && len(tail) > 0 {
+				mergeCounts = compactDrainMergeCounts(primary.path, tail, incomingCounts)
+			}
+			if compactProcessActive(ctx) && b.policy.density == densityDense && len(tail) > 0 && route.priorityInput != nil {
+				mergeCounts = compactDenseSideMergeCounts(tail, mergeCounts)
+			}
+			tailIndex = -1
+			if env.marginalBelts && len(tail) == 0 && mergeCounts[route.end] == 0 && cascadeOverflowFloor(route) == 0 {
+				points = env.tryHubStreetRail(route, orthogonalStationRails)
+			}
+			if len(points) == 0 {
+				points, tailIndex, steps, maxSearchExpanded, searches = env.findDenseTransportPath(ctx, route, tail, mergeCounts, preferred)
+			}
+			if primary != nil && primary != route && (tailIndex < 0 || !compactDrainAnchors(primary.path)[tail[tailIndex]]) {
+				return transportAllocationError(route.edge, route.rate, "联产取用行的主货路缺少可复核的直带侧入口")
+			}
 			if tailIndex >= 0 {
 				merge, tail = tail[tailIndex], tail[tailIndex:]
 				end, destination = merge.a, merge.a
@@ -425,6 +587,17 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		if ctx.Err() != nil {
 			return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全图传送带寻路已取消或超时"}
 		}
+		if len(ribbonAlternative) > 0 && merge == nil &&
+			(len(points) == 0 || len(ribbonAlternative) < len(points) &&
+				terminalFeedLength(env.densePorts, source.a, ribbonAlternative) <= terminalFeedLength(env.densePorts, source.a, points)) {
+			points = ribbonAlternative
+		}
+		if len(terminalAlternative) > 0 && merge == nil && (len(points) == 0 ||
+			len(terminalAlternative) <= len(points) && terminalFeedLength(env.densePorts, source.a, terminalAlternative)+.05 <
+				terminalFeedLength(env.densePorts, source.a, points)) {
+			points = terminalAlternative
+			terminalRails[route] = true
+		}
 		if len(points) == 0 {
 			reason := "本轮有界寻路未找到完整可行路线"
 			if maxSearchExpanded >= transportSearchLimit {
@@ -445,15 +618,15 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 				v := vector{end.x + d.x, end.y + d.y, end.z + d.z}
 				targetCells = append(targetCells, fmt.Sprintf("(%.0f,%.0f,%.0f):blocked=%t,reserved=%t", v.x, v.y, v.z, env.blocked[beltCell(v)], env.reservedByOther(v, route.start, route.end)))
 			}
-			return &blueprint.Error{Code: "GEN_E_ROUTE", Message: fmt.Sprintf("物品 %d、边 %s、%.3f/min %s；端口 (%.0f,%.0f,%.0f)→(%.0f,%.0f,%.0f)，单次最高展开 %d/%d、本路 %d 次共 %d、全图累计 %d、高度上限 %d，端点占位 %t/%t，可达邻格 %d/%d，边界 %.0f..%.0f/%.0f..%.0f，目标邻格 %v", route.edge.ItemID, route.edge.ID, route.rate, reason, route.start.a.x, route.start.a.y, route.start.a.z, route.end.a.x, route.end.a.y, route.end.a.z, maxSearchExpanded, transportSearchLimit, searches, steps, env.totalExpanded, transportMaxHeight, env.blocked[beltCell(start)], env.blocked[beltCell(end)], freeNeighbors(start), freeNeighbors(end), env.minimum.x, env.maximum.x, env.minimum.y, env.maximum.y, targetCells)}
+			return &blueprint.Error{Code: "GEN_E_ROUTE", Message: fmt.Sprintf("物品 %d、边 %s、%.3f/min %s；端口 (%.0f,%.0f,%.0f)→(%.0f,%.0f,%.0f)，单次最高展开 %d/%d、本路 %d 次共 %d、全图累计 %d、高度上限 %d，端点占位 %t/%t，可达邻格 %d/%d，边界 %.0f..%.0f/%.0f..%.0f，目标邻格 %v", route.edge.ItemID, route.edge.ID, exact.Float64(route.rate), reason, route.start.a.x, route.start.a.y, route.start.a.z, route.end.a.x, route.end.a.y, route.end.a.z, maxSearchExpanded, transportSearchLimit, searches, steps, env.totalExpanded, transportMaxHeight, env.blocked[beltCell(start)], env.blocked[beltCell(end)], freeNeighbors(start), freeNeighbors(end), env.minimum.x, env.maximum.x, env.minimum.y, env.maximum.y, targetCells)}
 		}
-		if b.denseSpatial && b.policy != nil && b.policy.density == densityDense {
+		if resample {
 			target := route.end
 			if merge != nil {
 				target = merge
 			}
 			var removed int
-			points, removed = env.compactDenseLongRoute(points, source, target, denseLongBeltLongitudeFactor(ctx))
+			points, removed = env.compactDenseLongRoute(points, source, target, longitudeFactor)
 			if removed > 0 && b.logistics != nil {
 				b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "dense-long-belt-segments", Status: "passed", Message: fmt.Sprintf("物品%d自由直带采用最长1.5格节点间距，减少%d个带节点；保留端部接驳及转角，实际带速和容量不变，最终球面规则继续核验", route.edge.ItemID, removed)})
 			}
@@ -467,6 +640,9 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		}
 		previewBase := len(b.all)
 		path := b.byPath(points)
+		if cutCorners && len(path) >= 2*denseRouteCornerPortGuard+1 {
+			cornerCutChains = append(cornerCutChains, path)
+		}
 		for _, point := range path {
 			incomingCounts[point]++
 		}
@@ -487,18 +663,20 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 		route.path = append(route.path, path...)
 		// 合流锚点随新入带向上游推进，避免所有供应者把同一格的四个邻位耗尽。
 		// 保存完整下游尾链，诊断检查的仍是此物料实际抵达消费者的连续路线。
-		incoming[route.end] = append([]*placed{}, path...)
-		if preciseRouting && denseIntegerNode(source.a) {
+		if primary := drainTrunks[route.end]; primary == nil || primary == route {
+			incoming[route.end] = append([]*placed{}, path...)
+		}
+		if primary := drainTrunks[route.end]; preciseRouting && denseIntegerNode(source.a) && (primary == nil || primary == route) {
 			// 整数源本身也是合法有向尾链的一部分；保留它供短接路线的下一供应者合流。
 			incoming[route.end] = append([]*placed{source}, incoming[route.end]...)
 		}
 		for _, point := range points {
 			if preciseRouting {
-				env.densePorts.blockNode(env.blocked, point)
+				env.densePorts.visitBlockedNodes(point, func(cell vector) { env.setTransportCellBlocked(cell, true) })
 			} else {
 				env.blocked[beltCell(point)] = true
 			}
-			env.beltCorridors[beltColumn(point)] = true
+			env.addTransportBeltColumn(beltColumn(point))
 		}
 		if env.densePorts != nil {
 			env.densePorts.addNode(source)
@@ -506,12 +684,43 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 				env.densePorts.addNode(point)
 			}
 		}
-		env.version++
+		env.advanceRouteOccupancy()
 		b.previewRouteAppend(previewBase, source)
 		completed++
 		reportProgress(ctx, "routing", "正在自动连接内部物料与外部入口", completed, total)
 	}
+	if throughOre > 0 || throughDose > 0 {
+		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{
+			RuleID: "foundry-through-rails", Status: "passed",
+			Message: fmt.Sprintf("%d条独立外供矿轨和%d段实际供剂接头使用就近短轨；保持原塔口、配置毛流及完整终检", throughOre, throughDose),
+		})
+	}
+	if foundryShorts > 0 {
+		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "planar-foundry-local-routes", Status: "passed",
+			Message: fmt.Sprintf("%d条中间品或供剂连接由实际相邻端点直接短接，保留现场喷涂和原有物料端", foundryShorts)})
+	}
 	reportProgress(ctx, "routing-finalize", "正在核验全图接线并绑定共享物流链", 0, 0)
+	shortened := b.shortenStrictTransportRoutes(ctx, env, routes, incomingCounts)
+	if len(cornerCutChains) > 0 {
+		shortened += b.cutDenseRouteCorners(ctx, env, routes, cornerCutChains, incomingCounts)
+	}
+	if ctx.Err() != nil {
+		return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全图传送带寻路已取消或超时"}
+	}
+	if reroute, _ := ctx.Value(hubRerouteKey{}).(bool); reroute {
+		shortened += b.rerouteHubFreeRuns(ctx, env, routes, incomingCounts)
+	}
+	if err := verifyCompactDrainTracks(routes, drainTrunks); err != nil {
+		return err
+	}
+	if shortened > 0 {
+		b.previewCheckpoint("routing")
+	}
+	if street != nil {
+		if err := b.auditHubStreetRails(street, streetRails, routes); err != nil {
+			return err
+		}
+	}
 	inserterStatus := "passed"
 	inserterMessage := "机器单臂及逐物品过滤分支按实际跨度和已验证保守吞吐检查，不把带容量当作分拣器容量"
 	for _, check := range b.logistics.Checks {
@@ -529,6 +738,16 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	if env.guidedCalls > 0 {
 		b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "bounded-native-routing", Status: "passed", Message: fmt.Sprintf("大型原生网格执行%d次有界代价搜索；单次整数主路及目标后缀保留2倍代价界，允许重开节点，碰撞、容量、高度及展开预算不变；不宣称整厂全局最优", env.guidedCalls)})
 	}
+	if err := b.terminalSeamShortProof(routes, terminalRails); err != nil {
+		return err
+	}
+	if supply := currentCoproductSupply(ctx); supply != nil && supply.overflow {
+		for _, r := range routes {
+			if r.edge.FlowKind == coproductOverflowKind {
+				b.logistics.Checks = append(b.logistics.Checks, LogisticsCheck{RuleID: "coproduct-tail-supply", Status: "passed", Message: fmt.Sprintf("物品%d沿取料尾端续带到同源接收口，实线%d节，上游合计配置满负荷%.2f件/分", r.edge.ItemID, len(r.path), exact.Float64(r.rate))})
+			}
+		}
+	}
 	if err := b.validateDenseBoundaryRoutes(ctx); err != nil {
 		return err
 	}
@@ -538,15 +757,29 @@ func (b *builder) routeTransportRoutes(ctx context.Context, inputPositions []vec
 	if err := b.commitProductionBuffers(); err != nil {
 		return err
 	}
+	if err := b.commitCascadeTransport(); err != nil {
+		return err
+	}
 	if err := b.commitByproductPriorityInputs(); err != nil {
 		return err
 	}
 	return b.commitMode1Deliveries()
 }
 
+// advanceRouteOccupancy 在新带路登记完毕后切换占位版本。旧版本路径无法再次命中，在此释放。
+func (env *transportEnvironment) advanceRouteOccupancy() {
+	env.version++
+	clear(env.cache)
+}
+
 // reservedByOther 职责：在路径终点筛选前排除未来端口的垂直净空；使用：同物品 lane 寻路；边界：仅放行当前 route 自己拥有的端点柱。
 func (env *transportEnvironment) reservedByOther(v vector, source, target *placed) bool {
-	for owner := range env.reserved[beltCell(v)] {
+	return env.transportCellReserved(beltCell(v), source, target)
+}
+
+// transportCellReserved 职责：读取已对齐格点的预留权限；使用：邻格占位查询；边界：仅源和宿保留原豁免。
+func (env *transportEnvironment) transportCellReserved(cell vector, source, target *placed) bool {
+	for owner := range env.reserved[cell] {
 		if owner != source && owner != target {
 			return true
 		}
@@ -584,7 +817,7 @@ func (env *transportEnvironment) findTransportPathWithinBounds(ctx context.Conte
 		return append([]vector{}, path...), 0
 	}
 	allowed := func(v vector) bool {
-		if v.x < env.minimum.x || v.y < env.minimum.y || v.x > env.maximum.x || v.y > env.maximum.y || v.z < 0 || v.z > transportMaxHeight || env.blocked[beltCell(v)] && v != start && v != end {
+		if v.x < env.minimum.x || v.y < env.minimum.y || v.x > env.maximum.x || v.y > env.maximum.y || v.z+1e-6 < env.minimum.z || v.z > transportMaxHeight || env.blocked[beltCell(v)] && v != start && v != end {
 			return false
 		}
 		for owner := range env.reserved[beltCell(v)] {
@@ -608,12 +841,34 @@ func (env *transportEnvironment) findTransportPathWithinBounds(ctx context.Conte
 	if maxCost > 0 && heuristic(start) > maxCost {
 		return nil, 0
 	}
-	first := &transportPathNode{point: start, score: heuristic(start), length: 1}
-	queue := transportPathQueue{first}
-	seen := map[vector]*transportPathNode{start: first}
-	seenFrontier := map[vector][]*transportPathNode{}
+	stepsToTry := []vector{{-1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
+	if len(env.compactSteps) > 0 && shorterThan == 0 && maxCost == 0 {
+		stepsToTry = env.compactSteps
+		heuristic = func(v vector) float64 {
+			return max(math.Abs(v.x-end.x), math.Abs(v.y-end.y), math.Abs(v.z-end.z))
+		}
+	}
+	arena := &env.searchArena
+	arena.used = 0
+	first := arena.add(transportPathNode{point: start, score: heuristic(start), length: 1})
+	queue := append(env.searchQueue[:0], first)
+	defer func() { env.searchQueue = queue[:0] }()
+	seen := &env.searchIndex
+	var seenFrontier map[vector][]*transportPathNode
 	if shorterThan > 0 {
-		seenFrontier[start] = []*transportPathNode{first}
+		seenFrontier = map[vector][]*transportPathNode{start: {first}}
+	} else {
+		seen.reset(start, env.minimum, env.maximum)
+		if len(env.compactSteps) > 0 && seen.general == nil {
+			for _, delta := range stepsToTry {
+				if !denseIntegerNode(delta) {
+					*seen = transportSearchIndex{general: make(map[vector]*transportPathNode)}
+					break
+				}
+			}
+		}
+		_, slot := seen.lookup(start)
+		seen.store(start, slot, first)
 	}
 	serial := 0
 	for len(queue) > 0 && steps < transportSearchLimit {
@@ -634,20 +889,48 @@ func (env *transportEnvironment) findTransportPathWithinBounds(ctx context.Conte
 			for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
 				path[i], path[j] = path[j], path[i]
 			}
-			env.cache[key] = append([]vector{}, path...)
+			if env.cache != nil {
+				env.cache[key] = append([]vector{}, path...)
+			}
 			return path, steps
 		}
-		for _, delta := range []vector{{-1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}} {
+		for _, delta := range stepsToTry {
 			v := vector{current.point.x + delta.x, current.point.y + delta.y, current.point.z + delta.z}
 			length := current.length + 1
-			if !canImprove(v, length) || !allowed(v) || !env.denseTransportStepClear(current.point, v) || !env.reservedSpanClear(current.point, v, source, target) {
+			if !canImprove(v, length) {
+				continue
+			}
+			var old *transportPathNode
+			slot := -1
+			if shorterThan <= 0 {
+				old, slot = seen.lookup(v)
+				if old == &unavailableTransportPoint || old != nil && old.closed {
+					continue
+				}
+			}
+			if old == nil && !allowed(v) {
+				if shorterThan <= 0 && slot >= 0 {
+					seen.store(v, slot, &unavailableTransportPoint)
+				}
 				continue
 			}
 			distance := current.distance + env.transportStepCost(current.point, v)
+			if len(env.compactSteps) > 0 && shorterThan == 0 && maxCost == 0 {
+				if v.z > env.maximum.z {
+					continue
+				}
+				distance = current.distance + 1 + .1*math.Abs(delta.z) + .04*v.z
+			}
 			if maxCost > 0 && distance+heuristic(v) > maxCost {
 				continue
 			}
-			old := seen[v]
+			if old != nil && distance >= old.distance {
+				continue
+			}
+			// 相同起点及固定占用下，已关闭或无法降低代价的前缀不能再入堆。仅在真实松弛时核验这条有向邻边。
+			if !env.denseTransportStepClear(current.point, v) || !env.reservedSpanClear(current.point, v, source, target) {
+				continue
+			}
 			if shorterThan > 0 {
 				// 长度受限搜索是带资源约束的路径问题：同一坐标不能只保留
 				// 加权代价最低的前缀，否则较贵但更短的前缀可能被误剪。
@@ -675,13 +958,10 @@ func (env *transportEnvironment) findTransportPathWithinBounds(ctx context.Conte
 						candidate.discarded = true
 					}
 				}
-				node := &transportPathNode{point: v, parent: current, distance: distance, score: distance + heuristic(v), order: serial, length: length}
+				node := arena.add(transportPathNode{point: v, parent: current, distance: distance, score: distance + heuristic(v), order: serial, length: length})
 				serial++
 				seenFrontier[v] = append(frontier, node)
 				heap.Push(&queue, node)
-				continue
-			}
-			if old != nil && (old.closed || distance >= old.distance) {
 				continue
 			}
 			if old != nil {
@@ -691,8 +971,8 @@ func (env *transportEnvironment) findTransportPathWithinBounds(ctx context.Conte
 				continue
 			}
 			serial++
-			node := &transportPathNode{point: v, parent: current, distance: distance, score: distance + heuristic(v), order: serial, length: length}
-			seen[v] = node
+			node := arena.add(transportPathNode{point: v, parent: current, distance: distance, score: distance + heuristic(v), order: serial, length: length})
+			seen.store(v, slot, node)
 			heap.Push(&queue, node)
 		}
 	}

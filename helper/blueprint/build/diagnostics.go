@@ -11,6 +11,12 @@ type RuleAudit = algorithm.RuleAudit
 // TransportLane 职责：公开运输通道；使用：结果展示；边界：不执行寻路。
 type TransportLane = algorithm.TransportLane
 
+// PacketBeltLoad 是已核验的逐带货包和件数负载。
+type PacketBeltLoad = algorithm.PacketBeltLoad
+
+// StationPortAddress 定位实体塔的原版槽。
+type StationPortAddress = algorithm.StationPortAddress
+
 // BoundaryPort 职责：公开边界端口；使用：连接诊断；边界：不建立实际连接。
 type BoundaryPort = algorithm.BoundaryPort
 

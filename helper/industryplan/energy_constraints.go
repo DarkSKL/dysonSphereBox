@@ -45,7 +45,7 @@ func fuelConflictRetry(ctx context.Context, submitted, req Request, world World,
 	if ok && significant(recipeItemRate(rejected.Plan.RawInputs, raw)-recipeItemRate(next.RawInputs, raw)) &&
 		expansionSameExternal(rejected.Plan.ExternalInputItemIDs, next.ExternalInputItemIDs) {
 		trial.Quant.Targets = req.Quant.Targets
-		if plan, err := quant.Solve(ctx, trial.Quant); err == nil && plan.FlowGraph.Digest == primary.FlowGraph.Digest {
+		if plan, err := quant.SolveForIndustry(ctx, trial.Quant); err == nil && plan.FlowGraph.Digest == primary.FlowGraph.Digest {
 			submitted.Quant.Scheme.ItemRecipeChoices = trial.Quant.Scheme.ItemRecipeChoices
 			return submitted, true, true
 		}
