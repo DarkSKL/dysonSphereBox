@@ -36,7 +36,7 @@ button { font: inherit; }
   transition: left var(--pet-motion), top var(--pet-motion);
 }
 
-.pet-anchor[data-dragging], .pet-anchor[data-dragging] > * { transition: none; }
+.pet-anchor[data-ring-motion], .pet-anchor[data-dragging], .pet-anchor[data-dragging] > * { transition: none; }
 
 .pet-ring, .pet-canvas, .pet-button {
   position: absolute;
@@ -54,6 +54,8 @@ button { font: inherit; }
 
 .pet-canvas {
   z-index: 2;
+  transform: translate(-50%, -50%) scale(var(--drag-scale-x, 1), var(--drag-scale-y, 1));
+  transition: transform 180ms ease-out;
   width: var(--canvas-size);
   height: var(--canvas-size);
   pointer-events: none;
@@ -61,6 +63,7 @@ button { font: inherit; }
 }
 
 .pet-anchor[data-state="open"] .pet-canvas { filter: none; }
+.pet-anchor[data-pressed] .pet-canvas { scale: .96; }
 
 .pet-button {
   z-index: 3;

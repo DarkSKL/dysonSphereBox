@@ -6,7 +6,7 @@ import type { DocOutlineTab } from '../types/forum-editor';
 //       让多章节漫游引导在窄屏抽屉、大纲侧栏与检查器分段间精准展开、滚动定位并在结束时还原状态。
 // 边界：只注册当前处于激活态的控制器，不持有任何业务表单或网络请求状态。
 
-export interface StudioHomeTourController {
+interface StudioHomeTourController {
   readonly setLedgerTab: (tab: 'works' | 'drafts' | 'rejected') => void;
   readonly scrollToTop: () => void;
   readonly scrollToSelector: (selector: string) => void;
@@ -19,7 +19,7 @@ export interface StudioPostPanelSnapshot {
   readonly outlineTab: DocOutlineTab;
 }
 
-export interface StudioPostTourController {
+interface StudioPostTourController {
   readonly setLeftOpen: (open: boolean) => void;
   readonly setRightOpen: (open: boolean) => void;
   readonly setOutlineTab: (tab: DocOutlineTab) => void;
@@ -38,7 +38,7 @@ export interface StudioResourcePanelSnapshot {
   readonly previewMode: boolean;
 }
 
-export interface StudioResourceTourController {
+interface StudioResourceTourController {
   readonly setLeftOpen: (open: boolean) => void;
   readonly setRightOpen: (open: boolean) => void;
   readonly setPreviewMode: (preview: boolean) => void;

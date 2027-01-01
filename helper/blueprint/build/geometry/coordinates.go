@@ -80,17 +80,55 @@ func SurfaceToWorld32(position SurfacePosition) (WorldPoint, error) {
 	if err := position.Validate(); err != nil {
 		return WorldPoint{}, err
 	}
-	latitude, longitude := float32(position.Latitude), float32(position.Longitude)
-	radius := float32(position.Height)*float32(LayerPitch) + float32(BaseLift) + 200
+	return worldAtAngles32(position.Frame, float32(position.Longitude), float32(position.Latitude), float32(position.Height), nil)
+}
+
+// SurfaceProjection32 在同一批原版球面点中复用相同单精度角度的三角值。每个工位使用自己的零值实例。
+// 命中要求角度的所有位相同，覆盖旧槽只影响计算次数。
+type SurfaceProjection32 struct {
+	angles [128]struct {
+		bits     uint32
+		sin, cos float32
+		valid    bool
+	}
+}
+
+// World32 将已绑定原版球心坐标系的一批经纬度和高度换算为米，逐点核对数值与纬度范围。单点传 nil 时直接求三角值。
+func (batch *SurfaceProjection32) World32(longitude, latitude Radians, height HeightLayers) (WorldPoint, error) {
+	if err := validateSurfaceCoordinates(longitude, latitude, height); err != nil {
+		return WorldPoint{}, err
+	}
+	return worldAtAngles32(PlanetWorldFrame(), float32(longitude), float32(latitude), float32(height), batch)
+}
+
+func (batch *SurfaceProjection32) sincos(angle float32) (float32, float32) {
+	if batch == nil {
+		s, c := math.Sincos(float64(angle))
+		return float32(s), float32(c)
+	}
+	bits := math.Float32bits(angle)
+	entry := &batch.angles[(bits^bits>>11^bits>>21)&127]
+	if !entry.valid || entry.bits != bits {
+		s, c := math.Sincos(float64(angle))
+		entry.bits, entry.sin, entry.cos, entry.valid = bits, float32(s), float32(c), true
+	}
+	return entry.sin, entry.cos
+}
+
+func worldAtAngles32(frame Frame, longitude, latitude, height float32, batch *SurfaceProjection32) (WorldPoint, error) {
+	radius := height*float32(LayerPitch) + float32(BaseLift) + 200
 	if radius <= 0 {
 		return WorldPoint{}, fmt.Errorf("球面半径必须为正数")
 	}
-	cosLatitude := float32(math.Cos(float64(latitude)))
-	result := WorldPoint{Frame: position.Frame,
-		X: WorldLength(cosLatitude * float32(math.Sin(float64(longitude))) * radius),
-		Y: WorldLength(float32(math.Sin(float64(latitude))) * radius),
-		Z: WorldLength(cosLatitude * -float32(math.Cos(float64(longitude))) * radius)}
-	return result, result.Validate()
+	// 同一角度的正弦和余弦共用一次象限归约。先转回原版单精度，再按原次序乘半径。
+	sinLat, cosLat := batch.sincos(latitude)
+	sinLon, cosLon := batch.sincos(longitude)
+	result := WorldPoint{Frame: frame,
+		X: WorldLength(cosLat * sinLon * radius),
+		Y: WorldLength(sinLat * radius),
+		Z: WorldLength(cosLat * -cosLon * radius)}
+	// 输入已经核实球心坐标框架，结果沿用同一框架，只需检查降为 float32 后的非有限结果。
+	return result, finite(float64(result.X), float64(result.Y), float64(result.Z))
 }
 
 // WorldToSurface 职责：从有框架的球心世界点恢复弧度及层高；使用：明确的诊断和往返转换；边界：双精度逆解不冒充游戏自动吸附或逐位可逆。

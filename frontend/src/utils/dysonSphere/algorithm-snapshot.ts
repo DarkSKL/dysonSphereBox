@@ -9,7 +9,7 @@ const fields: Record<keyof AlgoVizBuilding, true> = {
 const buildingKeys = Object.keys(fields) as (keyof AlgoVizBuilding)[];
 
 /** 只认逐字段完全相同；不使用浮点容差或可能碰撞的摘要跳过正式状态。 */
-export function sameSnapshotBuilding(left: AlgoVizBuilding, right: AlgoVizBuilding): boolean {
+function sameSnapshotBuilding(left: AlgoVizBuilding, right: AlgoVizBuilding): boolean {
   return buildingKeys.every(key => left[key] === right[key]);
 }
 

@@ -6,6 +6,8 @@ package environment
 
 import (
 	"fmt"
+
+	"DysonSphereBox/helper/blueprint"
 )
 
 // readBlueprintBuilding 读取单个建筑记录并分派到对应格式。
@@ -116,7 +118,7 @@ func readBlueprintBuildingV2(reader *blueprintBinaryReader, num int32) (Blueprin
 // readBlueprintBuildingV1WithPrefix 读取带 -100 前缀的中间版建筑记录。
 // 职责：兼容游戏早期带负前缀但仍使用旧版坐标顺序的建筑结构。
 // 使用：readBlueprintBuilding 在 firstWord == -100 时调用。
-// 边界：该结构没有新版文本内容字段，忽略旧版未知保留字段并保留 Num 供诊断。
+// 边界：第二端水平角后保存首端倾角，该结构没有新版文本内容字段。
 func readBlueprintBuildingV1WithPrefix(reader *blueprintBinaryReader, num int32) (BlueprintBuilding, error) {
 	index, err := reader.readInt32()
 	if err != nil {
@@ -142,7 +144,8 @@ func readBlueprintBuildingV1WithPrefix(reader *blueprintBinaryReader, num int32)
 	if err != nil {
 		return BlueprintBuilding{}, err
 	}
-	if _, err := reader.readInt32(); err != nil {
+	tilt, err := reader.readFloat32()
+	if err != nil {
 		return BlueprintBuilding{}, err
 	}
 	itemID, err := reader.readInt16()
@@ -165,6 +168,7 @@ func readBlueprintBuildingV1WithPrefix(reader *blueprintBinaryReader, num int32)
 		Yaw:          yaw,
 		LocalOffset2: &localOffset2,
 		Yaw2:         &yaw2,
+		Tilt:         &tilt,
 	}
 
 	if err := readBlueprintBuildingCommon(reader, &building, false); err != nil {
@@ -291,26 +295,13 @@ func readBlueprintBuildingCommon(reader *blueprintBinaryReader, building *Bluepr
 	}
 	content := ""
 	if hasContent {
-		// 游戏 C# 端先写 content.Length（UTF-16 字符数），非零时再用 BinaryWriter.Write(string)
-		// 写入 7-bit LEB128 UTF-8 字节长度前缀及 UTF-8 内容；含中文时两长度并不相等，需以 LEB128 字节数为准。
-		declaredLength, err := reader.readInt32()
+		// 复用生成器的文本校验，按 UTF-8 字节长度移动游标，兼容含中文的旧蓝图。
+		text, consumed, err := blueprint.ReadBuildingContent(reader.data[reader.offset:])
 		if err != nil {
 			return err
 		}
-		if declaredLength < 0 {
-			return fmt.Errorf("建筑内容长度无效: %d", declaredLength)
-		}
-		if declaredLength > 0 {
-			byteLength, err := reader.read7BitEncodedInt()
-			if err != nil {
-				return err
-			}
-			contentBytes, err := reader.readBytes(byteLength)
-			if err != nil {
-				return err
-			}
-			content = string(contentBytes)
-		}
+		reader.offset += consumed
+		content = text
 	}
 
 	building.OutputObjIdx = outputObjIdx

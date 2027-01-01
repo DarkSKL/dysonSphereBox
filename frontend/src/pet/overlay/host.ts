@@ -1,3 +1,4 @@
+import type { SurfaceFrame } from './surface'
 import type { PetSize } from '../size'
 
 // =============== WebView2 协议 ===============
@@ -23,6 +24,8 @@ export type Circle = Point & { r: number }
 export type CapturedOrb = Point & { png: string }
 type Capture = (width: number, height: number) => CapturedOrb | null
 export type PetAction = 'restore' | 'independent' | 'passthrough' | 'size' | 'hide' | 'snapshot'
+  | 'card-focus' | 'chat-send' | 'chat-cancel' | 'action-approve' | 'action-reject' | 'action-recover'
+  | 'game-stop' | 'game-stage' | 'planning-toggle' | 'bridge-reconnect'
 type RegionMessage = {
   type: 'regions'
   width: number
@@ -30,11 +33,12 @@ type RegionMessage = {
   circles: Circle[]
   polygons: Point[][]
 }
-type HostMessage = { type: 'ready' } | RegionMessage | { type: 'action'; action: PetAction; value: string }
+type HostMessage = { type: 'ready' } | { type: 'menu-focus'; value: string } | RegionMessage | { type: 'action'; action: PetAction; value: string }
 type PetWindow = Window & {
   chrome?: { webview?: { postMessage(message: string): void } }
   __dsboxPetReceive?: (state: HostState) => void
   __dsboxPetCapture?: Capture
+  __dsboxPetSurface?: (batch: SurfaceFrame[]) => void
 }
 
 const host = window as PetWindow
@@ -44,11 +48,13 @@ export function send(message: HostMessage): void {
 }
 
 // 先安装接收与取样入口，再通知宿主。页面卸载时只解除本次安装的回调。
-export function connect(receive: (state: HostState) => void, capture: Capture): () => void {
+export function connect(receive: (state: HostState) => void, capture: Capture, surface: (batch: SurfaceFrame[]) => void): () => void {
+  host.__dsboxPetSurface = surface
   host.__dsboxPetReceive = receive
   host.__dsboxPetCapture = capture
   send({ type: 'ready' })
   return () => {
+    if (host.__dsboxPetSurface === surface) delete host.__dsboxPetSurface
     if (host.__dsboxPetReceive === receive) delete host.__dsboxPetReceive
     if (host.__dsboxPetCapture === capture) delete host.__dsboxPetCapture
   }

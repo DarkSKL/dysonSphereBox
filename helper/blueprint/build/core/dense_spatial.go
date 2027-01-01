@@ -5,6 +5,7 @@ package build
 
 import (
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build/layoutgpu"
 	"DysonSphereBox/helper/blueprint/build/placement"
 	"context"
 	"fmt"
@@ -332,6 +333,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 	packing := &packingIndex{dense: b.policy == nil || b.policy.density == densityDense && !compactProcessActive(ctx) || b.policy.nodePacking, cells: map[[3]int][]int{}}
 	// 生产主体作为坐标起点。后续真实接头可从西侧接入，整体落定后再恢复非负平面坐标。
 	west, south := 0., 0.
+	gpu := layoutgpu.FromContext(ctx)
 	placedEntities := map[*placed]bool{}
 	placedStations := []*placed{}
 	scorePacking := b.policy.shape.packingCost
@@ -349,6 +351,13 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 			wires = production.placedWires(number, placedEntities)
 		} else {
 			wires = b.denseSpatialUnitWires(unit, placedEntities)
+		}
+		// 旋转和平移只改坐标。每个单元筛一次物流塔，避免每个候选格重复扫描整条生产线。
+		var movingStations []*placed
+		for _, entity := range unit.entities {
+			if surfaceIsStation(entity.record.ItemID) {
+				movingStations = append(movingStations, entity)
+			}
 		}
 		bestArea, bestWire, bestAspect := math.Inf(1), math.Inf(1), math.Inf(1)
 		bestScore := math.Inf(1)
@@ -409,17 +418,27 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 				// 大厂仍保留同一搜索预算，但覆盖完整纬向范围；不能把预算全部耗在前几行。
 				columns = max(2, budget/rows)
 			}
+			var witnesses packingWitnesses
+			gpuWarmup := 0
+			// 设备读回按零原点索引。向西、向南扩展的布局沿用完整 CPU 碰撞检查。
+			if gpu != nil && !packing.dense && packing.ready && minX == 0 && minY == 0 {
+				gpuWarmup = packingGPUWarmupCandidates
+			}
+			var rejected int64
 			for y := minY; y <= maxY && attempts < budget; y++ {
 				for column := 0; column < columns && attempts < budget; column++ {
 					x := minX + column
 					if columns < totalColumns {
 						x = minX + column*(maxX-minX)/(columns-1)
 					}
-					attempts++
-					if err := b.checkGeneration("全场实体密铺位置搜索"); err != nil {
-						rotatePlacedQuarter(unit.entities, 4-turns)
-						return false, err
+					// 评分淘汰的格点仅做算术，每批检查取消；实际碰撞检查仍使用同一上下文。
+					if attempts%64 == 0 {
+						if err := b.checkGeneration("全场实体密铺位置搜索"); err != nil {
+							rotatePlacedQuarter(unit.entities, 4-turns)
+							return false, err
+						}
 					}
+					attempts++
 					if forbidden.blocks(x, y) {
 						continue
 					}
@@ -446,7 +465,18 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					if score > bestScore || score == bestScore && (area > bestArea || area == bestArea && (wire > bestWire || wire == bestWire && aspect >= bestAspect)) {
 						continue
 					}
-					if !stationPlacementClear(unit.entities, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, contour, dx, dy) {
+					if gpuWarmup > 0 {
+						gpuWarmup--
+						if gpuWarmup == 0 {
+							// 设备沿用整数候选坐标系，只给原双精度检查提供相交证据。
+							witnesses = packing.gpuWitnesses(ctx, gpu, contour, low, maxX+1, min(maxY+1, (budget+columns-1)/columns))
+						}
+					}
+					if witnesses.conflicts(x, y, dx, dy, contour.shapes, packing.shapes) {
+						rejected++
+						continue
+					}
+					if !stationPlacementClear(movingStations, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, contour, dx, dy) {
 						continue
 					}
 					bestArea, bestWire, bestAspect = area, wire, aspect
@@ -455,6 +485,9 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					bestWest, bestSouth = xLow, yLow
 					bestHigh, bestContour = vector{xHigh, yHigh, 0}, contour
 				}
+			}
+			if rejected > 0 {
+				gpu.Rejected(rejected)
 			}
 			rotatePlacedQuarter(unit.entities, 1)
 		}
@@ -508,7 +541,7 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 					if score > bestScore || score == bestScore && (area > bestArea || area == bestArea && wire >= bestWire) {
 						continue
 					}
-					if !stationPlacementClear(unit.entities, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, bestContour, dx, dy) {
+					if !stationPlacementClear(movingStations, placedStations, vector{x: dx, y: dy}) || !packing.fits(ctx, bestContour, dx, dy) {
 						continue
 					}
 					bestArea, bestWire, bestAspect, bestScore = area, wire, aspect, score
@@ -525,10 +558,8 @@ func (b *builder) packDenseSpatialUnits(ctx context.Context, units []denseSpatia
 		}
 		for _, entity := range unit.entities {
 			placedEntities[entity] = true
-			if surfaceIsStation(entity.record.ItemID) {
-				placedStations = append(placedStations, entity)
-			}
 		}
+		placedStations = append(placedStations, movingStations...)
 		for _, row := range unit.transportRows() {
 			row.quarterTurns = (row.quarterTurns + bestTurns) % 4
 		}

@@ -186,6 +186,8 @@ type StationCandidateSpec struct {
 	FieldPacking StationFieldPacking `json:"fieldPacking"`
 	// NearbyInputPorts 职责：标识获选规格派生的就近口精修；使用：引擎显式新候选；边界：不携带winner实体。
 	NearbyInputPorts bool `json:"nearbyInputPorts"`
+	// PairInput 记录同源两行共享候选首条规范份额的一基序号。仅供跨星施工精修，零保留独立带。
+	PairInput int `json:"pairInput,omitempty"`
 }
 
 // algorithmContext 职责：将显式塔策略适配到现有几何原语；使用：单候选局部计算；边界：上下文仅在本次调用内存在，不跨步骤保存。
@@ -204,6 +206,9 @@ func (spec StationCandidateSpec) algorithmContext(ctx context.Context, req Reque
 		if entry.enabled {
 			ctx = context.WithValue(ctx, entry.key, true)
 		}
+	}
+	if spec.PairInput > 0 {
+		ctx = context.WithValue(ctx, stationPairKey{}, spec.PairInput)
 	}
 	if spec.HoleSpan > 0 {
 		ctx = context.WithValue(ctx, denseSpatialHolesKey{}, spec.HoleSpan)
@@ -760,6 +765,9 @@ func assembleStationCandidate(ctx context.Context, input *PreparedInput, spec St
 	fixedTopology := spec.Kind == stripBoardWeaveKind || spec.Kind == stripBoardFactoryKind || spec.Kind == stripFactoryKind || spec.Kind == directFoundryKind || spec.Kind == lowerColliderKind || spec.Kind == transferColliderKind || spec.Kind == sharedColliderKind || spec.Kind == compactPackedColliderKind || spec.Kind == packedColliderKind || spec.Kind == stationBanksKind || spec.Kind == stationBanksStackInputsKind || spec.Kind == stationProductionChainKind || spec.Kind == stationCloseChainKind || spec.Kind == stationPeriodicKind || spec.Kind == stationPeriodicJoinedKind || spec.Kind == stationPeriodicSeamKind
 	if spec.Kind != "blackbox" && spec.Kind != "field" && !fixedTopology && spec.Kind != colliderCorridorKind && spec.Kind != colliderBanksKind && spec.Kind != productionStationsKind && spec.Kind != productionStackFieldsKind && spec.Kind != refineryFactoryKind && spec.Kind != priorityFactoryKind && spec.Kind != refineryCellsKind {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "未知物流塔实体拓扑"}
+	}
+	if spec.PairInput != 0 && (spec.PairInput < 0 || !input.request.AllowStationPair || !input.request.CompactMachineRows || input.request.Mode != 4 || spec.Density != densityStandard || spec.Kind != "blackbox" || spec.Street || spec.MaterialNetworks || spec.SharedInputs || spec.NearbyInputPorts) {
+		return nil, &blueprint.Error{Code: "GEN_E_PORT_UNVERIFIED", Message: "共享单入口仅支持跨星球普通塔的相邻机器行精修"}
 	}
 	if fixedTopology && spec != (StationCandidateSpec{Kind: spec.Kind, InputFingerprint: input.fingerprint, Density: input.request.Density, StationID: config.StationID, WarperStock: spec.WarperStock}) {
 		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "固定塔容量组不消费其它布局参数"}

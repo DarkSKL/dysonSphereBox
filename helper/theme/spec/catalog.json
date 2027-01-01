@@ -13,12 +13,12 @@
     {"key":"title","name":"主控标题","target":"h1","kind":"text"},
     {"key":"composer","name":"对话输入","target":"Composer","kind":"region"},
     {"key":"suggestions","name":"示例问题","target":".suggestions","kind":"tabs"},
-    {"key":"history","name":"继续上次对话","target":".resume","kind":"button"},
+    {"key":"history","name":"打开会话列表","target":".history-btn","kind":"button"},
     {"key":"intro","name":"欢迎提示","target":"p","kind":"text"},
-    {"key":"example","name":"示例提问","target":"button","kind":"tabs"},
+    {"key":"example","name":"示例提问","target":".suggestion-chip","kind":"tabs"},
     {"key":"question","name":"对话输入框","target":"n-input","kind":"input","from":"dysonSphere/control/composer"},
-    {"key":"tool","name":"工具选择按钮","target":".tool","kind":"button","from":"dysonSphere/control/composer"},
-    {"key":"send","name":"发送提问","target":".send","kind":"button","from":"dysonSphere/control/composer"},
+    {"key":"tool","name":"模型选择按钮","target":".model","kind":"button","from":"dysonSphere/control/composer"},
+    {"key":"send","name":"发送或停止","target":"@发送","alternatives":["@停止生成"],"kind":"button","from":"dysonSphere/control/composer"},
     {"key":"results","name":"主控内容","target":"","kind":"results"}
   ]},
   {"id":"game.chat","label":"主控对话","path":"dysonSphere/control/chat","template":[["toolbar"],["results"],["composer"]],"parts":[
@@ -26,13 +26,13 @@
     {"key":"messages","name":"消息区","target":".messages","kind":"region"},
     {"key":"composer","name":"对话输入","target":"Composer","kind":"region"},
     {"key":"question","name":"对话输入框","target":"n-input","kind":"input","from":"dysonSphere/control/composer"},
-    {"key":"tool","name":"工具选择按钮","target":".tool","kind":"button","from":"dysonSphere/control/composer"},
-    {"key":"send","name":"发送提问","target":".send","kind":"button","from":"dysonSphere/control/composer"},
-    {"key":"history","name":"历史会话","target":".fixed-history","kind":"region","hint":"独立摆放会话历史时，使用图层设置的尺寸。"},
+    {"key":"tool","name":"模型选择按钮","target":".model","kind":"button","from":"dysonSphere/control/composer"},
+    {"key":"send","name":"发送或停止","target":"@发送","alternatives":["@停止生成"],"kind":"button","from":"dysonSphere/control/composer"},
+    {"key":"history","name":"历史会话","target":".history-rail","kind":"region","hint":"独立摆放会话历史时，使用图层设置的尺寸。"},
     {"key":"expand","name":"展开历史会话","target":"@展开历史会话","kind":"button","from":"dysonSphere/control/chat-toolbar"},
     {"key":"back","name":"返回主控","target":"@返回主控","kind":"button","from":"dysonSphere/control/chat-toolbar"},
-    {"key":"create","name":"新对话","target":"@新对话","kind":"button","from":"dysonSphere/control/chat-toolbar"},
-    {"key":"preferences","name":"AI设置","target":"button:4","kind":"button","from":"dysonSphere/control/chat-toolbar"},
+    {"key":"create","name":"新对话","target":"@新对话（返回主控）","kind":"button","from":"dysonSphere/control/chat-toolbar"},
+    {"key":"preferences","name":"AI设置","target":"@AI 设置","kind":"button","from":"dysonSphere/control/chat-toolbar"},
     {"key":"results","name":"主控对话内容","target":"","kind":"results"}
   ]},
   {"id":"game.mods","label":"模组","path":"dysonSphere/mod","template":[["search","source","language","refresh"],["results"]],"parts":[
@@ -194,6 +194,29 @@
     {"key":"moreDeliverables","name":"添加多级出口","target":".deliver-add","kind":"button","from":"dysonSphere/factory/cascade-dock","hint":"展开油氢与多级出口面板后按当前方案显示。"},
     {"key":"paletteItems","name":"物品库列表","target":".palette-list","kind":"region","from":"dysonSphere/factory/flow-canvas","hint":"左侧物品库展开时显示，可配同组的物品搜索框和显示模式。"},
     {"key":"results","name":"量化与蓝图内容","target":"","kind":"results"}
+  ]},
+  {"id":"game.industry","label":"特殊蓝图（跨星球产业线）","path":"dysonSphere/industry-planner","template":[["title","saves"],["results"]],"parts":[
+    {"key":"title","name":"跨星球产业线标题","target":".page-title","kind":"text"},
+    {"key":"saves","name":"存档选择与目录","target":".save-toolbar","kind":"region"},
+    {"key":"settings","name":"全部产业线设置","target":".controls","kind":"region","hint":"包含目标、规划条件和各项设置。单独移出的分组不会重复显示。"},
+    {"key":"goals","name":"交付目标","target":".delivery-goals","kind":"region"},
+    {"key":"byproducts","name":"副产物加工","target":"@副产物加工","kind":"region"},
+    {"key":"conditions","name":"规划条件","target":".planning-conditions","kind":"region"},
+    {"key":"energy","name":"能源与供电","target":".energy-settings","kind":"region"},
+    {"key":"photons","name":"临界光子","target":".photon-settings","kind":"region"},
+    {"key":"mining","name":"采矿与建造","target":".mining-settings","kind":"region"},
+    {"key":"recipes","name":"配方与玩家外供","target":".recipe-settings","kind":"region"},
+    {"key":"logistics","name":"星际运输","target":".logistics-settings","kind":"region"},
+    {"key":"compute","name":"计算设置","target":".compute-settings","kind":"region"},
+    {"key":"run","name":"生成规划与任务进度","target":".run-bar","kind":"region","hint":"生成、暂停后继续和取消都保留原有条件检查。"},
+    {"key":"views","name":"星图、关系与结果切换","target":".visual-switch","kind":"region","hint":"选择存档并开始规划后显示。"},
+    {"key":"results","name":"跨星球产业线工作台","target":"","kind":"results","hint":"保留星图、规划结果、蓝图预览和导出。单独放这一个控件就能使用完整功能。"}
+  ]},
+  {"id":"game.seed","label":"地图种子","path":"dysonSphere/seed","template":[["toolbar"],["results"]],"parts":[
+    {"key":"toolbar","name":"种子与星图工具栏","target":".hud-top","kind":"region"},
+    {"key":"scanner","name":"种子筛选与扫描","target":".hud-left-slot","kind":"region"},
+    {"key":"inspector","name":"恒星与行星详情","target":".hud-right-slot","kind":"region"},
+    {"key":"results","name":"地图种子星图","target":"","kind":"results"}
   ]},
   {"id":"encyclopedia","label":"游戏图鉴","path":"dysonSphere/encyclopedia","template":[["title","search"],["categories"],["results"],["source"]],"parts":[
     {"key":"title","name":"图鉴标题","target":".encyclopedia-heading","kind":"text"},

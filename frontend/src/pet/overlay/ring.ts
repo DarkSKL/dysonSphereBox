@@ -3,7 +3,11 @@ import { clamp } from './work-areas'
 import './ring.css'
 
 // =============== 环形菜单绘制 ===============
-// 同一进度控制指示灯、符号和外径，反向收起时沿用当前半径。
+// 起步就向外移动，到位时减速。贴边位移和反向收起始终复用同一条曲线。
+function expansion(phase: number): number {
+  return phase * (1 + phase * (1 - phase))
+}
+
 function ease(a: number, b: number, x: number): number {
   const u = clamp((x - a) / (b - a), 0, 1)
   return u * u * (3 - 2 * u)
@@ -14,25 +18,29 @@ export function createRing(
   host: HTMLElement,
   onHover: (index: number | null) => void,
   onSelect: (index: number) => void,
-  onGeometry: () => void,
+  onGeometry: (progress: number) => void,
 ) {
   host.innerHTML = ringFace()
-  const wheel = host.querySelector<SVGSVGElement>('.orbit-wheel')!
+  const wheel = host.querySelector<HTMLDivElement>('.orbit-wheel')!
   const sectors = Array.from(wheel.querySelectorAll<SVGUseElement>('.orbit-target'))
   const labels = wheel.querySelectorAll<SVGTextElement>('.orbit-name')
   const grids = wheel.querySelectorAll<SVGPatternElement>('pattern')
   const tile = wheel.querySelector<SVGPathElement>('.orbit-tile')!
-  const base = wheel.querySelector<SVGCircleElement>('.orbit-base')!
+  const back = wheel.querySelector<SVGSVGElement>('.orbit-back')!
+  const reveal = wheel.querySelector<HTMLDivElement>('.orbit-reveal')!
+  const bezel = wheel.querySelector<SVGSVGElement>('.orbit-bezel')!
+  const ticks = wheel.querySelector<SVGGElement>('.orbit-edges')!
+  const ink = wheel.querySelector<SVGSVGElement>('.orbit-ink')!
   const innerRim = wheel.querySelector<SVGCircleElement>('.orbit-inner-rim')!
-  const cover = wheel.querySelector<SVGCircleElement>('.orbit-cover')!
   const source = wheel.querySelector<SVGRadialGradientElement>('.orbit-source')!
   const guide = wheel.querySelector<SVGPathElement>('.orbit-guide')!
   const sides = wheel.querySelector<SVGPathElement>('.orbit-sides')!
   const edges = wheel.querySelectorAll<SVGGElement>('.orbit-edge')
-  const rails = wheel.querySelectorAll<SVGGElement>('.orbit-rail')
-  const contents = sectors.map(target => target.parentElement!.querySelectorAll<SVGGElement>('.orbit-content'))
+  const icons = wheel.querySelectorAll<SVGGElement>('.orbit-icon')
+  const parts = sectors.map((target, i) => [target.parentElement!, icons[i], edges[i]])
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
   const innerGap = 14
+  const fullRadius = 199
   let active: number | null = null
   let lastDiameter = 0
   let lastScale = 0
@@ -61,50 +69,49 @@ export function createRing(
     })
   }
 
-  // 外沿、底盘、暖黄边和命中区使用同一半径。纹理和图标保持原有的像素密度。
+  // 扇区被多处引用，逐帧改路径会连带重绘点阵、裁切和背光。只在球径比例改变时给盘面定型。
+  function fitFace(inner: number): void {
+    const edge = fullRadius - 3
+    tile.setAttribute('d', sectorPath(inner, edge))
+    const end = edge - 8
+    const side = (r: number, sign: number) => (r * .5 - 1.25) * sign + ' ' + (-r * .866)
+    sides.setAttribute('d', `M${side(inner + 4, 1)}L${side(end, 1)} M${side(inner + 4, -1)}L${side(end, -1)}`)
+
+    const distance = (inner + 184) / 2
+    icons.forEach((icon, i) => {
+      const a = i * Math.PI / 3
+      const transform = `translate(${Math.sin(a) * distance} ${-Math.cos(a) * distance})`
+      icon.querySelectorAll('.orbit-content').forEach(layer => layer.setAttribute('transform', transform))
+    })
+  }
+
+  // 只缩放底盘与外圈。中层按同心圆揭开，扇区与指针热区一同裁切，球窝始终贴着宠物。
   function paint(): void {
-    wheel.style.visibility = phase ? 'visible' : 'hidden'
-    if (!phase) {
-      host.inert = !open
+    if (!phase && !open) {
+      host.inert = true
       if (outer) {
+        wheel.style.visibility = 'hidden'
         outer = 0
-        onGeometry()
+        onGeometry(0)
       }
       return
     }
-    const progress = ease(0, 1, phase)
+    if (!outer) wheel.style.visibility = 'visible'
+    const progress = expansion(phase)
+    const start = radius + 2
+    outer = start + (fullRadius - start) * progress
+    // 外圈描边中心与宿主上报的半径一致，容器自身的尺寸保持不变。
+    const scale = 'scale(' + (outer - .5) / (fullRadius - .5) + ')'
+    back.style.transform = scale
+    bezel.style.transform = scale
+    // 400 单位的正方形内，裁到倒角内侧，底盘继续承接缝隙和收起期间的点击。
+    reveal.style.clipPath = `circle(${(outer - 1) / 4}%)`
     const inner = radius + innerGap
-    outer = radius - 2 + (201 - radius) * progress
-    const edge = outer - 3
-    tile.setAttribute('d', sectorPath(inner, edge))
-    base.setAttribute('r', String(outer - 1))
-    cover.setAttribute('r', String(outer - .5))
-
-    // 导光弧在球后露出，分区的窄边只延伸到当前外沿。
-    const rail = radius + innerGap / 2
-    rails.forEach(node => { node.style.opacity = String(ease(rail - 4, rail + 5, outer)) })
-    const end = Math.max(inner, edge - 8)
-    const start = Math.min(inner + 4, end)
-    const side = (r: number, sign: number) => (r * .5 - 1.25) * sign + ' ' + (-r * .866)
-    sides.setAttribute('d', `M${side(start, 1)}L${side(end, 1)} M${side(start, -1)}L${side(end, -1)}`)
-    edges.forEach(node => {
-      node.setAttribute('transform', 'scale(' + outer / 199 + ')')
-      node.style.opacity = String(ease(inner + 4, inner + 30, outer))
-    })
-
-    // 两层符号共用同一个落点，底板上的微孔保持在盘面坐标系里。
-    const distance = (inner + 184) / 2
-    const ink = ease(.55, .92, progress)
-    contents.forEach((layers, i) => {
-      const a = i * Math.PI / 3
-      const r = distance - (1 - ink) * 9
-      const transform = `translate(${Math.sin(a) * r} ${-Math.cos(a) * r})`
-      layers.forEach(content => {
-        content.setAttribute('transform', transform)
-        content.style.opacity = String(ink)
-      })
-    })
-    onGeometry()
+    const edgeOpacity = String(ease(inner + 4, inner + 30, outer))
+    const inkOpacity = String(ease(.55, .92, progress))
+    if (ticks.style.opacity !== edgeOpacity) ticks.style.opacity = edgeOpacity
+    if (ink.style.opacity !== inkOpacity) ink.style.opacity = inkOpacity
+    onGeometry(progress)
     if (focusPending) {
       focusPending = false
       sectors[selected ?? 0].focus({ preventScroll: true })
@@ -128,6 +135,33 @@ export function createRing(
     tick(previous)
   }
 
+  // =============== 首次盘面预绘 ===============
+  // 等小球入场结束后只绘制两帧。首击优先，已开始预绘或真实展开后都不再安排。
+  let prepainted = false
+  let prepaintFrame: number | undefined
+
+  function stopPrepaint(): void {
+    if (prepaintFrame !== undefined) cancelAnimationFrame(prepaintFrame)
+    prepaintFrame = undefined
+    if (!wheel.dataset.prepaint) return
+    parts[0].forEach(part => part.classList.remove('is-lit'))
+    delete wheel.dataset.prepaint
+  }
+
+  function prepaint(): void {
+    if (prepainted || open || !host.inert || !radius || !motionEnabled || motion.matches) return
+    prepainted = true
+    // 入场结束事件可能早于本帧回调，两种盘面分别放在不同的绘制帧。
+    prepaintFrame = requestAnimationFrame(() => {
+      wheel.dataset.prepaint = 'partial'
+      parts[0].forEach(part => part.classList.add('is-lit'))
+      prepaintFrame = requestAnimationFrame(() => {
+        wheel.dataset.prepaint = 'full'
+        prepaintFrame = requestAnimationFrame(stopPrepaint)
+      })
+    })
+  }
+
   // =============== 焦点与示范高亮 ===============
   // 初次展开沿用原型的暖黄示范。操作、收起或停用动画立即结束示范，避免覆盖真实选择。
   function stopPreview(): void {
@@ -136,21 +170,34 @@ export function createRing(
   }
 
   function motionChanged(): void {
+    stopPrepaint()
     if (preview !== undefined) light(selected)
     animate()
   }
   motion.addEventListener('change', motionChanged)
 
-  function light(index: number | null): void {
+  // 初始高亮跟随盘面显现。保持同一选择时保留标记，避免补播脉冲。
+  function light(index: number | null, initial = false): void {
     stopPreview()
     if (active === index) return
+    if (active !== null) parts[active].forEach(part => part.classList.remove('is-lit', 'is-initial'))
     active = index
-    sectors.forEach((target, i) => target.parentElement!.classList.toggle('is-lit', i === index))
+    if (index !== null) parts[index].forEach(part => {
+      part.classList.add('is-lit')
+      if (initial) part.classList.add('is-initial')
+    })
     onHover(index)
   }
 
   function setOpen(value: boolean, tool: number | null = null): void {
     if (value === open) return
+    if (value) {
+      const interrupted = !!wheel.dataset.prepaint
+      stopPrepaint()
+      prepainted = true
+      // 首击落在预绘帧内时，先在 inert 下结清临时高亮，避免切到别的工具时首扇区还在淡出。
+      if (interrupted) void getComputedStyle(wheel).visibility
+    }
     open = value
     pressed = undefined
     // 收起期间底盘仍接住鼠标，防止连点穿过圆盘误触卡片的关闭键和握把。
@@ -160,12 +207,13 @@ export function createRing(
     if (!open) focusPending = false
     selected = open ? tool : null
     wheel.classList.toggle('is-open', open)
+    const initial = open && phase === 0
     animate()
     if (open && selected === null && motionEnabled && !motion.matches) {
-      light(0)
+      light(0, initial)
       preview = window.setTimeout(() => light(null), 1100)
     } else {
-      light(selected)
+      light(selected, initial)
     }
   }
 
@@ -208,7 +256,9 @@ export function createRing(
   }
 
   return {
+    prepaint,
     setOpen,
+    get progress() { return expansion(phase) },
     get radiusRatio() { return outer ? (outer - .5) / 200 : 0 },
     setMotionEnabled(value: boolean) {
       if (motionEnabled === value) return
@@ -234,6 +284,7 @@ export function createRing(
       if (next === radius) return
       radius = next
       const inner = radius + innerGap
+      fitFace(inner)
       const rail = radius + innerGap / 2
       const x = Math.sin(Math.PI / 8) * rail
       const y = -Math.cos(Math.PI / 8) * rail
@@ -244,6 +295,8 @@ export function createRing(
       paint()
     },
     destroy() {
+      prepainted = true
+      stopPrepaint()
       cancelAnimationFrame(frame)
       stopPreview()
       motion.removeEventListener('change', motionChanged)

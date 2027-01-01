@@ -55,6 +55,8 @@ const (
 	BaseLift WorldLength = .2
 	// BeltCenterLift 职责：保存平面带中心相对200半径基球的抬升；使用：带几何；边界：不改建筑根点。
 	BeltCenterLift WorldLength = .4
+	// BeltLinkDistanceSquared 职责：给出原版双带接线的米制距离平方上限；使用：球面选址与终检；边界：不适用于设备端口。
+	BeltLinkDistanceSquared float32 = 5.3
 )
 
 // Frame 职责：明确所属星球、命名框架和轴空间；使用：点、方向和距离交接；边界：空ID、未知星球或空间均拒绝。
@@ -174,10 +176,14 @@ func (point SurfacePosition) Validate() error {
 	if point.Frame.Space != PlanetWorld {
 		return fmt.Errorf("球面位置需要球心世界框架")
 	}
-	if err := finite(float64(point.Longitude), float64(point.Latitude), float64(point.Height)); err != nil {
+	return validateSurfaceCoordinates(point.Longitude, point.Latitude, point.Height)
+}
+
+func validateSurfaceCoordinates(longitude, latitude Radians, height HeightLayers) error {
+	if err := finite(float64(longitude), float64(latitude), float64(height)); err != nil {
 		return err
 	}
-	if math.Abs(float64(point.Latitude)) > math.Pi/2+1e-7 {
+	if math.Abs(float64(latitude)) > math.Pi/2+1e-7 {
 		return fmt.Errorf("纬度超过已核对的球面范围")
 	}
 	return nil

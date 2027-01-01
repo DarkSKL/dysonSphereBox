@@ -16,7 +16,7 @@ import {
 // 边界：不直接发网络请求，仅通过 onLoadMore 回调通知业务层分页；系统开启减少动态时跳过补间动画直接落位；
 //       组件失活或卸载时完整释放 RAF、定时器与观察器。
 
-export interface UseBlockScrollRailOptions {
+interface UseBlockScrollRailOptions {
   /** 横向滚动容器元素引用。 */
   readonly railRef: Ref<HTMLElement | null>
   /** 双行网格容器元素引用，用于读取列起点像素偏移。 */

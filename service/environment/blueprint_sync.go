@@ -19,6 +19,19 @@ import (
 // 职责：创建环境操作记录，并把客户端蓝图文件同步到真实 BlueprintRoot。
 // 使用：蓝图卡片左键启用时调用。
 // 边界：蓝图目录 needConfirm 时拒绝写入；目标文件冲突时返回错误。
+// @MCP:tool
+// @MCP:name enable_blueprint
+// @MCP:group blueprint
+// @MCP:description 启用本地资源库中的指定蓝图并同步到游戏蓝图目录；目录未确认或目标冲突时失败
+// @MCP:displayName 启用蓝图
+// @MCP:prompt 适用场景：当用户需要「启用蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolEnableBlueprint
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) EnableBlueprint(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("enable", "blueprint", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -123,6 +136,19 @@ func (service *EnvironmentManagerService) enableBlueprintWithoutOperation(itemId
 // 职责：创建环境操作记录，只删除已登记且 hash 未变化的游戏侧蓝图文件。
 // 使用：蓝图卡片左键禁用时调用。
 // 边界：目标文件被修改时拒绝删除，避免覆盖玩家在游戏侧的改动。
+// @MCP:tool
+// @MCP:name disable_blueprint
+// @MCP:group blueprint
+// @MCP:description 禁用本地资源库中的指定蓝图并移除游戏侧同步文件；游戏侧文件被修改时拒绝删除
+// @MCP:displayName 禁用蓝图
+// @MCP:prompt 适用场景：当用户需要「禁用蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolDisableBlueprint
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) DisableBlueprint(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("disable", "blueprint", itemId, map[string]interface{}{
 		"itemId": itemId,

@@ -18,7 +18,7 @@ func finalPowerConsumer(record blueprint.Building) bool {
 
 // powerResearchLab 职责：识别使用研究站堆叠插槽的生产设施；使用：补塔、规则和剪塔；边界：仅覆盖两个受支持的原版研究站原型。
 func powerResearchLab(record blueprint.Building) bool {
-	return (record.ItemID == 2901 || record.ItemID == 2902) && record.RecipeID > 0
+	return stackableLab(int(record.ItemID)) && record.RecipeID > 0
 }
 
 // validPowerLabSupport 职责：验证 PowerSystem 追到底层所需的真实相邻堆叠边；使用：装配指针和正式记录共用；边界：同列、同原型、同配方并通过 14 到 15 的堆叠插槽，不能借用远处设施。
@@ -46,12 +46,12 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 	for i := range records {
 		byIndex[records[i].Index] = i
 	}
-	centers, err := finalPowerConsumerCenters(ctx, records, byIndex, positions)
+	centers, err := finalPowerCenters(&finalPowerPrunePoll{ctx: ctx}, records, byIndex, positions)
 	if err != nil {
 		return 0, err
 	}
 	poles := []int{}
-	occupied := worldSpatialIndex{}
+	occupied := worldPointSpatialIndex{}
 
 	parents := make([]int, len(records))
 	for i := range parents {
@@ -103,30 +103,54 @@ func validateFinalPowerCoverage(ctx context.Context, encoding *surfaceEncoding, 
 	return len(networks), nil
 }
 
-// finalPowerConsumerCenters 职责：从正式记录解析消费者接电位置；使用：覆盖审计与剪塔共用；边界：破损的研究站链明确失败，分拣器仍使用实体首端。
-func finalPowerConsumerCenters(ctx context.Context, records []blueprint.Building, byIndex map[int32]int, positions []vector) ([]vector, error) {
-	centers := append([]vector(nil), positions...)
+// finalPowerCenters 供电塔去冗余和成品审计共用。仅同列、同配方、逐层正确连接的研究站可沿链使用底层接电点。
+func finalPowerCenters(poll *finalPowerPrunePoll, records []blueprint.Building, byIndex map[int32]int, positions []vector) ([]vector, error) {
+	centers := positions
+	var base []int
+	var occupied []bool
 	for i, record := range records {
-		if ctx.Err() != nil {
-			return nil, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "接电位置检查已取消或超时"}
+		if err := poll.check(); err != nil {
+			return nil, err
 		}
 		if !powerResearchLab(record) {
 			continue
 		}
-		current := i
-		for records[current].InputObjIdx >= 0 {
+		if record.InputObjIdx < 0 {
+			if record.LocalOffset.Z != 0 {
+				return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠缺少接地底层", record.Index)}
+			}
+			continue
+		}
+		if base == nil {
+			centers = append([]vector(nil), positions...)
+			base, occupied = make([]int, len(records)), make([]bool, len(records))
+			for j := range base {
+				base[j] = -1
+			}
+		}
+		current, path := i, make([]int, 0)
+		for base[current] < 0 {
+			if err := poll.check(); err != nil {
+				return nil, err
+			}
+			path = append(path, current)
 			upper := records[current]
+			if upper.InputObjIdx < 0 {
+				base[current] = current
+				break
+			}
 			j, exists := byIndex[upper.InputObjIdx]
-			if !exists || records[j].AreaIndex != upper.AreaIndex ||
+			if !exists || occupied[j] || upper.AreaIndex != records[j].AreaIndex ||
 				!validPowerLabSupport(upper, records[j], localPowerOffset(upper), localPowerOffset(records[j])) {
 				return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠供电链无效", record.Index)}
 			}
+			occupied[j] = true
 			current = j
 		}
-		if records[current].LocalOffset.Z != 0 {
-			return nil, &blueprint.Error{Code: "GEN_E_POWER_COVERAGE", Message: fmt.Sprintf("研究站 %d 的堆叠缺少接地底层", record.Index)}
+		for _, j := range path {
+			base[j] = base[current]
 		}
-		centers[i] = positions[current]
+		centers[i] = positions[base[current]]
 	}
 	return centers, nil
 }

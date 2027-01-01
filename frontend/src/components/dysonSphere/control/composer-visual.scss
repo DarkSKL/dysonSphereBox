@@ -1,0 +1,298 @@
+// 正式对话和只读样例共用布局。
+.composer {
+  position: relative;
+  padding: 16px 15px 12px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(118%);
+  box-shadow: 0 12px 34px -22px rgb(0 0 0 / 0.22);
+  transition: border-color 180ms ease-out, box-shadow 220ms ease-out, background-color 180ms ease-out;
+
+  &:focus-within {
+    border-color: var(--ds-border-strong);
+    background: color-mix(in srgb, var(--ds-bg-panel-elevated) 92%, transparent);
+    box-shadow: 0 12px 38px -22px var(--ds-brand-glow);
+  }
+}
+
+.composer :deep(.n-input) {
+  background: transparent;
+  box-shadow: none;
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.composer :deep(.n-input-wrapper) {
+  padding: 0 4px;
+}
+
+.composer :deep(.n-input__textarea-el),
+.composer :deep(.n-input__textarea-mirror) {
+  padding-block: 0;
+}
+
+// 与输入框的 2 到 4 行自适应范围一致，首帧先留出两行，避免移入图层后反复触发尺寸观察。
+.composer :deep(.n-input__textarea-mirror) {
+  min-height: 2lh;
+  max-height: 4lh;
+}
+
+.composer :deep(.n-input__placeholder) {
+  padding-block: 0;
+  color: var(--ds-text-muted);
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 140ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out, transform 120ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease-out, box-shadow 180ms ease-out;
+}
+
+.model {
+  min-width: 0;
+  max-width: min(360px, 58%);
+  height: 31px;
+  padding: 0 10px;
+  gap: 6px;
+  color: var(--ds-text-primary);
+  border: 1px solid var(--ds-border-default);
+  border-radius: 6px;
+  background: var(--ds-hover-bg);
+  font-size: 12.5px;
+
+  &:hover,
+  &[aria-expanded='true'] {
+    border-color: var(--ds-border-strong);
+    background: var(--ds-active-bg);
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
+}
+
+.model svg,
+.level {
+  flex: none;
+}
+
+.provider,
+.level {
+  color: var(--ds-text-secondary);
+  white-space: nowrap;
+}
+
+.level {
+  font-family: var(--ds-font-mono);
+  font-size: 11px;
+}
+
+.model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chev {
+  color: var(--ds-text-muted);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.is-open {
+    transform: rotate(180deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.assistant-label,
+.key-hint {
+  font-size: 12px;
+  color: var(--ds-text-muted);
+}
+
+.assistant-label {
+  margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &.is-exhausted {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    max-width: 100%;
+    padding: 2px 5px;
+    margin-left: -5px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ds-error);
+    font-family: inherit;
+    font-weight: 500;
+    line-height: 1.4;
+    text-align: left;
+
+    &:hover {
+      background: var(--ds-error-bg);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    &:active {
+      transform: scale(0.98);
+    }
+
+    &:focus-visible {
+      outline: 1.5px solid var(--ds-error-border);
+      outline-offset: 1px;
+    }
+  }
+}
+
+.assistant-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.key-hint {
+  font-family: var(--ds-font-mono);
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.send {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 6px;
+  color: var(--ds-brand-contrast-text);
+  background: var(--ds-brand);
+
+  &.is-idle {
+    opacity: 0.36;
+    cursor: default;
+  }
+
+  &.is-ready:hover:enabled {
+    transform: translateY(-1px);
+    box-shadow: 0 5px 16px -4px var(--ds-brand-glow);
+  }
+
+  &:active:enabled {
+    transform: scale(0.93);
+  }
+
+  &.is-running {
+    border-radius: 50%;
+  }
+
+  &:disabled {
+    box-shadow: none;
+  }
+}
+
+.send-glyph-enter-active,
+.send-glyph-leave-active {
+  transition: opacity 110ms ease-out, transform 130ms cubic-bezier(0.22, 1, 0.36, 1), filter 110ms ease-out;
+}
+
+.send-glyph-enter-from,
+.send-glyph-leave-to {
+  opacity: 0.2;
+  filter: blur(1.5px);
+  transform: scale(0.8);
+}
+
+@container (max-width: 720px) {
+  .composer {
+    padding: 13px 12px 10px;
+    border-radius: 10px;
+  }
+  .composer-actions {
+    margin-top: 9px;
+  }
+  .key-hint {
+    display: none;
+  }
+}
+
+@container (max-width: 520px) {
+  .composer :deep(.n-input) {
+    font-size: 14px;
+  }
+  .composer-actions {
+    gap: 7px;
+  }
+  .model {
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+  .send {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@container (max-width: 420px) {
+  .provider,
+  .model svg:first-child {
+    display: none;
+  }
+}
+
+@container (max-width: 340px) {
+  .composer-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .assistant-label {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin-left: 4px;
+
+    &.is-exhausted {
+      margin-left: 0;
+    }
+  }
+  .model {
+    max-width: 100%;
+    justify-self: start;
+  }
+}
+
+:global(.ds-page-animations-off) .composer,
+:global(.ds-page-animations-off) .composer * {
+  transition: none !important;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer,
+  .composer * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

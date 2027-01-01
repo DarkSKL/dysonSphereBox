@@ -9,9 +9,13 @@ import (
 
 	mpAPI "DysonSphereBox/apiDefinition/multiplayer"
 	mpConstant "DysonSphereBox/constant/multiplayer"
+	"DysonSphereBox/core"
 	"DysonSphereBox/helper/multiplayer/forward"
 	"DysonSphereBox/helper/multiplayer/lobby"
 	"DysonSphereBox/helper/multiplayer/p2p"
+	accountHelper "DysonSphereBox/helper/system/account"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // 职责：构造一次完整投影并推进序号；使用：GetState 与主动推送共用；边界：锁内完成读取，保持空数组和可选字段语义。
@@ -23,7 +27,7 @@ func (c *controller) getState() State {
 		StateRevision: c.revision,
 		Connection:    ConnectionView{State: c.connState, LastErrorCode: c.lastErr, LastErrorMessage: c.lastMessage},
 		Notice:        c.notice,
-		Account:       AccountView{LoggedIn: c.opts.token() != ""},
+		Account:       AccountView{LoggedIn: accountHelper.Token() != ""},
 		Lobby:         LobbyView{Watching: c.lobby.Watching, Total: c.lobby.Total, List: lobby.CloneSummaries(c.lobby.List)},
 		Links:         []LinkView{},
 		LocalPorts:    []forward.LocalPort{},
@@ -86,10 +90,11 @@ func (c *controller) getState() State {
 	return state
 }
 
-// 职责：提交最新状态；使用：连接、房间或链路发生变化时；边界：没有订阅者时不生成状态，外部回调始终在解锁后执行。
+// emit 职责：提交最新状态。使用：连接、房间或链路变化时推进状态版本。边界：解锁后仅向就绪的桌面运行时发送事件。
 func (c *controller) emit() {
-	if c.opts.emit != nil {
-		c.opts.emit(c.getState())
+	state := c.getState()
+	if ctx := core.GLOBAL.RuntimeContext; ctx != nil {
+		runtime.EventsEmit(ctx, mpConstant.StateEventName, state)
 	}
 }
 

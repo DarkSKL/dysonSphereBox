@@ -44,8 +44,6 @@ type Store struct {
 	tombs   []tombstone
 	bytes   int
 	closed  bool
-	// now 职责：隔离测试时钟；使用：包内 TTL 测试；边界：生产使用 UTC 当前时间。
-	now func() time.Time
 }
 
 // Writer 职责：签发单个任务不可冒用的写入能力；使用：生成生命周期；边界：任务移除或终态后拒绝，不按相同 TaskID 找回新记录。
@@ -54,7 +52,7 @@ type Writer struct {
 	entry *record
 }
 
-// New 职责：创建受限日志；使用：测试或服务定制预算；边界：只能收紧默认预算，零值 Store 同样可用。
+// New 职责：创建受限日志；使用：业务服务定制预算；边界：只能收紧默认预算，零值 Store 同样可用。
 func New(limits Limits) (*Store, error) {
 	l, err := normalized(limits)
 	if err != nil {
@@ -70,9 +68,6 @@ func (s *Store) initialize() {
 		if s.limits.MaxTasks == 0 {
 			s.limits, _ = normalized(Limits{})
 		}
-	}
-	if s.now == nil {
-		s.now = func() time.Time { return time.Now().UTC() }
 	}
 }
 
@@ -141,7 +136,7 @@ func (s *Store) start(taskID string, graph workflow.PlanDescription, bindGraph b
 			return nil, fault("capacity", "日志总容量已达上限")
 		}
 	}
-	entry := &record{id: taskID, fingerprint: bounded(graph.Fingerprint, 256), state: "running", graph: raw, bytes: len(raw), started: s.now()}
+	entry := &record{id: taskID, fingerprint: bounded(graph.Fingerprint, 256), state: "running", graph: raw, bytes: len(raw), started: time.Now().UTC()}
 	if !bindGraph {
 		entry.trackingCode = bounded(code, 128)
 		entry.trackingMessage = bounded(message, 2048)
@@ -178,7 +173,7 @@ func (w *Writer) Append(event workflow.ExecutionEvent) error {
 	event = sanitize(event)
 	event.Fingerprint = entry.fingerprint
 	if event.Timestamp.IsZero() {
-		event.Timestamp = s.now()
+		event.Timestamp = time.Now().UTC()
 	}
 	if entry.last == ^uint64(0) {
 		entry.lost++
@@ -229,7 +224,7 @@ func (w *Writer) FinishWithLost(state, code, message string, engineLost uint64) 
 	}
 	w.entry.state = state
 	w.entry.engineLost = max(w.entry.engineLost, engineLost)
-	w.entry.finished = s.now()
+	w.entry.finished = time.Now().UTC()
 	w.entry.code = bounded(code, 128)
 	w.entry.message = bounded(message, 2048)
 	return nil
@@ -301,7 +296,7 @@ func (s *Store) remove(id string) {
 			break
 		}
 	}
-	s.tombs = append(s.tombs, tombstone{id: id, until: s.now().Add(s.limits.TTL)})
+	s.tombs = append(s.tombs, tombstone{id: id, until: time.Now().UTC().Add(s.limits.TTL)})
 	if len(s.tombs) > 2*s.limits.MaxTasks {
 		copy(s.tombs, s.tombs[1:])
 		s.tombs[len(s.tombs)-1] = tombstone{}
@@ -311,7 +306,7 @@ func (s *Store) remove(id string) {
 
 // prune 职责：惰性清理完成任务与过期标记；使用：每个公开入口；边界：读取不会延长 TTL，活动任务由数量和字节预算约束。
 func (s *Store) prune() {
-	now := s.now()
+	now := time.Now().UTC()
 	kept := s.tombs[:0]
 	for _, item := range s.tombs {
 		if now.Before(item.until) {

@@ -11,7 +11,7 @@ export interface AlgorithmMirrorEntry {
   readonly index?: number
 }
 
-export interface AlgorithmReplayDiff {
+interface AlgorithmReplayDiff {
   readonly removes: AlgoVizOperation[]
   readonly replaces: AlgoVizOperation[]
   readonly adds: AlgoVizOperation[]

@@ -1,3 +1,4 @@
+import {mergeRatesBy, sumRates} from '../industry-quantities'
 import type {quant} from '../../../wailsjs/go/models'
 import {addRat, compareRat, isPositiveExactValue, parseExactNumber, parseExactOrNumber, parseExactText, ratToExactNumberLike} from './factory-exact'
 
@@ -5,9 +6,11 @@ import {addRat, compareRat, isPositiveExactValue, parseExactNumber, parseExactOr
 // 说明：只把后端守恒流图映射为画板节点、端口和坐标，并叠加未消费草稿原输入起点卡与锚点语义；不猜测产线连接。
 // 边界：节点拖动仅影响展示；缺少规范图的旧快照必须重新量化，由后端重建流边。
 
-export type FlowNodeKind = 'source' | 'production' | 'target' | 'leftover'
+type FlowNodeKind = 'source' | 'production' | 'target' | 'leftover'
 
-export interface FlowPort {
+interface FlowPortTotal {rate: number; exact?: quant.ExactNumber; correction: number}
+
+interface FlowPort {
   id: string
   itemId: number
   name: string
@@ -17,6 +20,8 @@ export interface FlowPort {
 }
 
 export interface FlowNodeOverlay {
+  // 跨星总览按产物对齐，工厂工作台沿用来源层级。
+  align?: 'sources' | 'outputs'
   recipeName?: (recipeId: number) => string | undefined
   fixedSupplyOf?: (itemId: number) => {mode: 'exact' | 'cap'; ratePerMinute: number; rateExact?: string} | undefined
   pinnedRecipeOf?: (recipeId: number) => {machineCount?: number; ratePerMinute?: number; rateExact?: string} | undefined
@@ -49,6 +54,7 @@ export interface FlowNodeData {
   isSeedInput?: boolean
   deliverDeclared?: boolean
   hasCascadeEdges?: boolean
+  group?: {blocks: number; machines: number; machineId: number}
 }
 
 export interface FlowLayoutNode {id: string; level: number; position: {x: number; y: number}; data: FlowNodeData}
@@ -95,7 +101,7 @@ const ROW_GAP = 28
 const PORT_HEIGHT = 22
 const NODE_BASE = {source: 94, production: 158, target: 112, leftover: 94}
 
-export const portId = (side: 'in' | 'out', itemId: number): string => `${side}-${itemId}`
+const portId = (side: 'in' | 'out', itemId: number): string => `${side}-${itemId}`
 const estimateHeight = (node: FlowLayoutNode): number => NODE_BASE[node.data.kind] + Math.max(node.data.inputs.length, node.data.outputs.length, 1) * PORT_HEIGHT
 
 /** 职责：仅接收完整的配置满负荷数据；使用：节点映射；边界：不替旧快照推算缺失值，不把未提供显示成零产能。 */
@@ -125,7 +131,7 @@ function isValidFlowEdgeRate(edge: quant.FlowEdge): boolean {
  * 逻辑流：1. 读取稳定节点与精确流边 => 2. 汇总边速率作为端口标签 => 3. 注入锚点/派生/循环元数据 => 4. 沿后端 SCC 层级排布。
  */
 export function buildFlowGraph(
-  plan: quant.Result | null,
+  plan: (Pick<quant.Result, 'flowGraph' | 'productions'> & Partial<quant.Result>) | null,
   itemName: (id: number) => string,
   measure?: (id: string) => number | undefined,
   overlay?: FlowNodeOverlay,
@@ -194,18 +200,21 @@ export function buildFlowGraph(
   const isDeliverDeclared = (itemId: number): boolean =>
     overlay?.isDeliverItem ? overlay.isDeliverItem(itemId) : planDeliverSet.has(itemId)
 
-  const ports = new Map<string, {inputs: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>; outputs: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>}>()
+  const ports = new Map<string, {inputs: Map<number, FlowPortTotal>; outputs: Map<number, FlowPortTotal>}>()
   for (const node of graph.nodes) ports.set(node.id, {inputs: new Map(), outputs: new Map()})
-  const accumPort = (bucket: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>, itemId: number, rate: number, exact?: quant.ExactNumber): void => {
+  const accumPort = (bucket: Map<number, FlowPortTotal>, itemId: number, rate: number, exact?: quant.ExactNumber): void => {
     const existing = bucket.get(itemId)
     if (!existing) {
-      bucket.set(itemId, {rate, exact, count: 1})
+      bucket.set(itemId, {rate, exact, correction: 0})
       return
     }
     const prevRat = parseExactNumber(existing.exact)
     const nextRat = parseExactNumber(exact)
     const mergedExact = prevRat && nextRat ? (ratToExactNumberLike(addRat(prevRat, nextRat)) as quant.ExactNumber) : undefined
-    bucket.set(itemId, {rate: existing.rate + rate, exact: mergedExact, count: existing.count + 1})
+    // 逐边累加时保留浮点低位，避免多工地的合计误跨整数边界。
+    const adjusted = rate - existing.correction
+    const total = existing.rate + adjusted
+    bucket.set(itemId, {rate: total, exact: mergedExact, correction: (total - existing.rate) - adjusted})
   }
   for (const edge of edges) {
     accumPort(ports.get(edge.target)!.inputs, edge.itemId, edge.rate, edge.exact)
@@ -224,7 +233,7 @@ export function buildFlowGraph(
   const derivedIds = new Set(plan.derivedTargetItemIds ?? [])
 
   const toPorts = (
-    rates: Map<number, {rate: number; exact?: quant.ExactNumber; count: number}>,
+    rates: Map<number, FlowPortTotal>,
     side: 'in' | 'out',
     production?: quant.Production,
     boundaryExact?: Map<number, quant.ExactNumber>,
@@ -245,7 +254,9 @@ export function buildFlowGraph(
     }))
   }
 
-  const levels = new Map(graph.nodes.map(node => [node.id, node.level]))
+  const levels = overlay?.align === 'outputs' && graph.components?.length
+    ? outputAlignedLevels(graph, componentOf)
+    : new Map(graph.nodes.map(node => [node.id, node.level]))
   const nodes: FlowLayoutNode[] = graph.nodes.map(node => {
     const production = node.kind === 'production' ? plan.productions[node.productionIndex] : undefined
     const nodePorts = ports.get(node.id)!
@@ -256,7 +267,7 @@ export function buildFlowGraph(
     const derived = kind === 'target' ? derivedMap.get(node.itemId) : undefined
     const isDerived = kind === 'target' && (derivedIds.has(node.itemId) || Boolean(derived))
     const expectedExact = production?.outputExact ?? boundaryExact?.get(node.itemId) ?? (kind === 'source' ? outputs[0]?.exact : inputs[0]?.exact)
-    const totalRate = production?.outputCount ?? (kind === 'source' ? outputs : inputs).reduce((sum, port) => sum + port.rate, 0)
+    const totalRate = production?.outputCount ?? sumRates((kind === 'source' ? outputs : inputs).map(port => port.rate))
     let hasExplicitTarget = false
     if (kind === 'target') {
       if (!isDerived) {
@@ -270,7 +281,7 @@ export function buildFlowGraph(
     const recipeName = production ? overlay?.recipeName?.(production.recipeId) : undefined
     return {
       id: node.id,
-      level: node.level,
+      level: levels.get(node.id) ?? node.level,
       position: {x: 0, y: 0},
       data: {
         kind,
@@ -325,6 +336,72 @@ export function buildFlowGraph(
 
   layout(nodes, edges, levels, node => measure?.(node.id) ?? estimateHeight(node))
   return {nodes, edges, notice: ''}
+}
+
+// =============== 跨星工序总览 ===============
+// 说明：按同一层级、配方、设备与增产设置折叠制造块，沿原始边汇总每种物料；详细画布与施工数据共用原图。
+export function groupProductionBlocks(flow: FlowLayout): FlowLayout {
+  const groups = new Map<string, FlowLayoutNode[]>()
+  const alias = new Map<string, string>()
+  for (const node of flow.nodes) {
+    const p = node.data.production
+    const id = p ? ['process', node.position.x, node.data.itemId, p.recipeId, p.machineId, p.machineType, p.machineLv,
+      p.proliferatorMode, p.productionMode, p.increaseLv, p.increasePoints].join(':') : node.id
+    alias.set(node.id, id)
+    const group = groups.get(id)
+    if (group) group.push(node)
+    else groups.set(id, [node])
+  }
+  if (groups.size === flow.nodes.length) return flow
+
+  const mergePorts = (group: FlowLayoutNode[], side: 'inputs' | 'outputs'): FlowPort[] => {
+    return mergeRatesBy(group.flatMap(node => node.data[side]), port => port.itemId)
+      .sort((a,b) => a.itemId - b.itemId)
+  }
+  const nodes: FlowLayoutNode[] = []
+  const levels = new Map<string, number>()
+  for (const [id, group] of groups) {
+    const first = group[0]!
+    let data = first.data
+    if (group.length > 1 && data.production) {
+      data = {...data, production: undefined, productionIndex: undefined, capacity: undefined,
+        inputs: mergePorts(group, 'inputs'), outputs: mergePorts(group, 'outputs'),
+        expectedRate: sumRates(group.map(n => n.data.expectedRate)),
+        group: {blocks: group.length, machines: group.reduce((sum, n) => sum + n.data.production!.machineCount, 0), machineId: data.production.machineId}}
+    }
+    levels.set(id, first.level)
+    nodes.push({id, level: first.level, data, position: {x: 0, y: 0}})
+  }
+  const links = flow.edges.map(original => {
+    const source = alias.get(original.source)!, target = alias.get(original.target)!
+    const id = `${source}>${target}:${original.itemId}:${Number(original.cycle)}`
+    return {...original, id, source, target}
+  })
+  const edges = mergeRatesBy(links, link => link.id)
+  layout(nodes, edges, levels, () => 72)
+  return {nodes, edges, notice: flow.notice}
+}
+
+/** 跨星总览从产出端反推最晚列位。通往多个工序的物料以最靠左的下游为准，避免回头。 */
+function outputAlignedLevels(graph: quant.FlowGraph, componentOf: ReadonlyMap<string, string>): Map<string, number> {
+  const parents = new Map<string, Set<string>>()
+  for (const edge of graph.edges) {
+    const from = componentOf.get(edge.sourceNodeId)!, to = componentOf.get(edge.targetNodeId)!
+    if (from === to) continue
+    const incoming = parents.get(to)
+    if (incoming) incoming.add(from)
+    else parents.set(to, new Set([from]))
+  }
+  const rightmost = graph.components.reduce((max, component) => Math.max(max, component.level), 0)
+  const columns = new Map<string, number>()
+  for (const {id} of graph.components.slice().reverse()) {
+    const column = columns.get(id) ?? rightmost
+    columns.set(id, column)
+    for (const parent of parents.get(id) ?? []) {
+      columns.set(parent, Math.min(columns.get(parent) ?? rightmost, column - 1))
+    }
+  }
+  return new Map(graph.nodes.map(node => [node.id, columns.get(node.componentId) ?? node.level]))
 }
 
 // =============== 画板分层 ===============

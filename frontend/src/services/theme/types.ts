@@ -57,7 +57,7 @@ export interface Layout {
 }
 
 export type Action = 'themes' | 'account' | 'sponsor' | 'toggleMode' | 'blueprints' | 'mods' | 'settings' |
-  'encyclopedia' | 'notifications' | 'logs' | 'community' | 'headless' | 'tools' | 'resources' | 'home'
+  'encyclopedia' | 'notifications' | 'logs' | 'community' | 'headless' | 'tools' | 'industry' | 'seed' | 'resources' | 'home'
 
 export interface Target {
   page?: string

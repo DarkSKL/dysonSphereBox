@@ -48,15 +48,17 @@ func singleMachineLine(dataset *quant.Dataset, line productionLine, share materi
 	if err != nil {
 		return productionLine{}, err
 	}
-	p.RunsPerMinuteExact, _, err = quant.ToExactNumberChecked(exact.Mul(f.RunsPerMinute, share))
+	runs := exact.Mul(f.RunsPerMinute, share)
+	p.RunsPerMinuteExact, _, err = quant.ToExactNumberChecked(runs)
 	if err != nil {
 		return productionLine{}, err
 	}
-	scale := func(items []quant.ItemRate, amounts map[int]materialRate) ([]quant.ItemRate, error) {
+	// 单机工况由精确配方和执行次数恢复，旧快照的十进制边流量只用于分配物流份额。
+	scale := func(items []quant.ItemRate) ([]quant.ItemRate, error) {
 		out := make([]quant.ItemRate, len(items))
 		for i, item := range items {
 			var err error
-			item.Exact, item.RatePerMinute, err = quant.ToExactNumberChecked(exact.Mul(amounts[item.ItemID], share))
+			item.Exact, item.RatePerMinute, err = quant.ToExactNumberChecked(exact.Mul(exact.Abs(f.NetPerRun[item.ItemID]), runs))
 			if err != nil {
 				return nil, err
 			}
@@ -64,11 +66,11 @@ func singleMachineLine(dataset *quant.Dataset, line productionLine, share materi
 		}
 		return out, nil
 	}
-	p.Inputs, err = scale(p.Inputs, f.ExpectedNetInputs)
+	p.Inputs, err = scale(p.Inputs)
 	if err != nil {
 		return productionLine{}, err
 	}
-	p.Outputs, err = scale(p.Outputs, f.ExpectedNetOutputs)
+	p.Outputs, err = scale(p.Outputs)
 	if err != nil {
 		return productionLine{}, err
 	}
@@ -77,5 +79,17 @@ func singleMachineLine(dataset *quant.Dataset, line productionLine, share materi
 		return productionLine{}, err
 	}
 	p.Capacity = facts.Capacity
-	return productionLine{Production: p, facts: facts, netInputs: facts.ExpectedNetInputs, netOutputs: facts.ExpectedNetOutputs}, nil
+	work := productionLine{Production: p, facts: facts, netInputs: facts.ExpectedNetInputs, netOutputs: facts.ExpectedNetOutputs}
+	if !f.StrictExact {
+		// 原图各条边独立投影，分机后其合计仍须逐物料还原原图。
+		portion := func(rates map[int]materialRate) map[int]materialRate {
+			out := make(map[int]materialRate, len(rates))
+			for item, rate := range rates {
+				out[item] = exact.Mul(rate, share)
+			}
+			return out
+		}
+		work.netInputs, work.netOutputs = portion(line.netInputs), portion(line.netOutputs)
+	}
+	return work, nil
 }

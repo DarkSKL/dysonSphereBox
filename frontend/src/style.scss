@@ -482,8 +482,7 @@
 .ds-bracket-hover.router-link-active::after,
 .ds-bracket-hover[aria-current='page']::after,
 .ds-bracket-hover[aria-pressed='true']::after,
-.ds-bracket-hover[aria-checked='true']::after,
-.ds-bracket-on::after {
+.ds-bracket-hover[aria-checked='true']::after {
   --bracket-len: var(--bracket-size);
 }
 @keyframes ds-bracket-draw {
@@ -552,10 +551,6 @@
 
 .ds-skel-circle {
   border-radius: 50%;
-}
-
-.ds-skel-pill {
-  border-radius: 999px;
 }
 
 @keyframes ds-skel-sweep {

@@ -64,10 +64,16 @@ func (encoding *surfaceEncoding) validateInserterGeometry(ctx context.Context, r
 	if err != nil {
 		return err
 	}
-	return checkInserterBoxConflicts(ctx,boxes)
+	return validateInserterBoxConflicts(ctx, boxes)
 }
 
-func checkInserterBoxConflicts(ctx context.Context,boxes []placement.OwnedBox)error{
+// validateInserterBoxConflicts 职责：复核真实臂盒互撞。使用：局部规则和整星重测共用。边界：只接受本次槽位校正后的动态盒。
+func validateInserterBoxConflicts(ctx context.Context, boxes []placement.OwnedBox) error {
+	return checkInserterBoxConflicts(ctx, boxes)
+}
+
+// checkInserterBoxConflicts 职责：按游戏动态盒检查分拣器冲突；使用：试摆与最终校验共用；边界：仅检查调用方传入的实体。
+func checkInserterBoxConflicts(ctx context.Context, boxes []placement.OwnedBox) error {
 	left, right, statistics, err := placement.FirstConflictWithStatistics(ctx, boxes)
 	recordPerformanceCollision(ctx, "inserterBuildColliders", statistics.CandidatePairs, statistics.NarrowPhaseChecks)
 	if err != nil {

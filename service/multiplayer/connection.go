@@ -9,16 +9,18 @@ import (
 	"fmt"
 	"time"
 
+	mpAPI "DysonSphereBox/apiDefinition/multiplayer"
 	loggingConstant "DysonSphereBox/constant/logging"
 	mpConstant "DysonSphereBox/constant/multiplayer"
 	"DysonSphereBox/helper/multiplayer/link"
 	"DysonSphereBox/helper/multiplayer/p2p"
 	"DysonSphereBox/helper/multiplayer/socket"
+	accountHelper "DysonSphereBox/helper/system/account"
 )
 
 // 职责：开始保持在线；使用：前端连接意图；边界：未登录直接拒绝，重复连接不启动第二个循环。
 func (c *controller) connect() ActionResult {
-	if c.opts.token() == "" {
+	if accountHelper.Token() == "" {
 		return ActionResult{Code: 7, Msg: "请先登录"}
 	}
 	c.mu.Lock()
@@ -115,10 +117,6 @@ func (c *controller) setOffline(stop chan struct{}, code int) {
 // 边界：同一端口重试 ListenPortRetries 次；只有连续失败才换号并写回，避免一次瞬时占用永久改掉用户端口。
 // 逻辑流：1. 读取持久化端口 => 2. 原端口退避重试 => 3. 仍失败则换号并记录 => 4. 返回真实末次错误。
 func (c *controller) startHost() (*p2p.Host, int, error) {
-	if c.opts.listenAddrs != nil {
-		h, err := p2p.NewHost(0, c.opts.listenAddrs)
-		return h, 0, err
-	}
 	port := p2p.ListenPort()
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -154,16 +152,14 @@ func (c *controller) startHost() (*p2p.Host, int, error) {
 	return nil, 0, fmt.Errorf("libp2p 监听失败：%w", lastErr)
 }
 
-// resolveDialTarget 职责：获取本次控制链路拨号使用的地址与凭据；使用：runSession 每次拨号前调用；边界：优先使用原子快照函数避免切服竞态。
+// resolveDialTarget 职责：获取本次控制链路拨号使用的地址与凭据；使用：runSession 每次拨号前调用；边界：始终从同一快照取地址和凭据，避免切换服务器时串用账号。
 func (c *controller) resolveDialTarget() (string, string, error) {
-	if c.opts.dialTarget != nil {
-		return c.opts.dialTarget()
-	}
-	url, err := c.opts.socketURL()
+	baseURL, token := accountHelper.CurrentServerDialCredentials()
+	url, err := mpAPI.SocketURL(baseURL)
 	if err != nil {
 		return "", "", err
 	}
-	return url, c.opts.token(), nil
+	return url, token, nil
 }
 
 // setConnectionMessage 保存可向用户展示的失败原因。

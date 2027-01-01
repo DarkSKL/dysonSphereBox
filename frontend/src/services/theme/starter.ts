@@ -8,7 +8,7 @@ import {defaultTitleBar} from './title-bar'
 const icons: Record<string, string> = {
   'game.home': 'house', 'game.control': 'sparkle', 'game.chat': 'message', 'game.mods': 'boxes',
   'game.resources': 'folder', 'game.blueprint': 'cpu', encyclopedia: 'book', 'game.headless': 'server',
-  'game.settings': 'tools', 'community.home': 'globe', 'community.forum': 'message', 'community.market': 'package',
+  'game.industry': 'orbit', 'game.seed': 'stars', 'game.settings': 'tools', 'community.home': 'globe', 'community.forum': 'message', 'community.market': 'package',
   'community.multiplayer': 'users', 'community.feedback': 'stars', 'community.studio': 'edit',
   'community.profile': 'account', 'community.activity': 'activity', 'system.about': 'orbit', 'system.credits': 'heart',
   'system.log': 'log', 'system.settings': 'settings',
@@ -37,6 +37,7 @@ export function starterTheme(): Theme {
     const id = module.id.replaceAll('.', '-')
     const page = modulePage(module, id)
     if (id === 'game-home') page.title = '首页'
+    if (id === 'game-industry') page.title = '特殊蓝图'
     if (id === 'encyclopedia') page.title = '图鉴'
     instances[id] = module.id
     pages.push(page)
@@ -44,7 +45,7 @@ export function starterTheme(): Theme {
   }
   // 对话和活动一般从其他页面进入，仍能通过添加页面单独放置。
   const items = ['game.home', 'game.control', 'game.mods', 'game.resources', 'game.blueprint',
-    'encyclopedia', 'game.headless', 'game.settings'].map(id => start(byModule.get(id)!))
+    'game.industry', 'encyclopedia', 'game.seed', 'game.headless', 'game.settings'].map(id => start(byModule.get(id)!))
   items.push({id: 'community', title: '社区', icon: 'globe',
     children: moduleGroups[1].items.filter(m => m.id !== 'community.activity').map(start)})
   items.push({id: 'system', title: '更多', icon: 'menu', children: moduleGroups[2].items.map(start)})

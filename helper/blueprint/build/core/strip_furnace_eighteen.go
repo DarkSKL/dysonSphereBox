@@ -1,5 +1,7 @@
 package build
 
+// 文件职责：生成冶炼条带及其进出料连接。使用：按生产阶段逐排生成机器、带和分拣器。边界：实际喷涂设备与供给需求按阶段配置装配。
+
 import (
 	"context"
 	"math"
@@ -193,7 +195,7 @@ func (b *builder) buildStripFurnaceRows(ctx context.Context, stage stripSourceSt
 		l.all = local.all[begin:]
 		lines = append(lines, l)
 		unit.ports = append(unit.ports,
-			stripPort{owner: stage.owner, item: oreItem, input: true, coated: true, rate: stage.raw, tip: ore[0], inner: ore[1]},
+			stripPort{owner: stage.owner, item: oreItem, input: true, rate: stage.raw, tip: ore[0], inner: ore[1]},
 			stripPort{owner: stage.owner, item: productItem, rate: stage.outputs[0], tip: product[len(product)-1], inner: product[len(product)-2]})
 	}
 	local.owner = -1

@@ -14,12 +14,15 @@ import (
 	"DysonSphereBox/utils/exact"
 )
 
+// DefaultLabLayers 是常规布局的默认研究站层数，较低的存档科技上限仍优先。
+const DefaultLabLayers = 3
+
 // NormalizeSetting 让方案分享与生成入口共用设备默认值、等级限制和额定带宽；仅校验配置，不执行布局。
 func NormalizeSetting(s Setting) (Setting, error) { return normalizeSetting(s) }
 
 // normalizeSetting 职责：补齐参考默认值并限制生成规模；使用：布局前；边界：不截断请求机器总数。
 func normalizeSetting(s Setting) (Setting, error) {
-	defaults := Setting{MaxMachineInALine: 15, BeltLv: 1, InserterLv: 1, MaxLays: 3, SmelterMaxCount: 15, WorkbenchMaxCount: 15, RefineryMaxCount: 15, ChemicalMaxCount: 15, ColliderMaxCount: 15, MatrixMaxCount: 999, MergeType: 2, BlockWidthLimit: 50, LocalStationHitRadius: 7}
+	defaults := Setting{MaxMachineInALine: 15, BeltLv: 1, InserterLv: 1, MaxLays: DefaultLabLayers, SmelterMaxCount: 15, WorkbenchMaxCount: 15, RefineryMaxCount: 15, ChemicalMaxCount: 15, ColliderMaxCount: 15, MatrixMaxCount: 999, MergeType: 2, BlockWidthLimit: 50, LocalStationHitRadius: 7}
 	v, d := reflect.ValueOf(&s).Elem(), reflect.ValueOf(defaults)
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Field(i)
@@ -64,6 +67,82 @@ func normalizeSetting(s Setting) (Setting, error) {
 	return s, nil
 }
 
+// EstimateFactoryAccessories 按施工档位的机器行、底层机位和物料口估算分拣器及喷涂机数量。
+// 使用：多星分工初排电源。边界：布局可能拆成更多行、启用不同轨道或升档，最终功率始终按实物结算。
+func EstimateFactoryAccessories(data *quant.Dataset, rows []quant.Production, belt, inserter int) (arms, coaters int) {
+	return estimateFactoryRows(data, rows, belt, inserter, nil)
+}
+
+// EstimateFactoryGroundSpans 按普通机行的水平间距累计各工区所需的地面行长，以一个熔炉机位为单位。
+// 使用：大单初排时比较不同设备的占地；边界：整块未能估算时按原机器数分担，施工仍核验完整布局。
+func EstimateFactoryGroundSpans(data *quant.Dataset, rows []quant.Production, belt, inserter int) []float64 {
+	spans := make([]float64, len(rows))
+	for i, row := range rows {
+		spans[i] = float64(row.MachineCount)
+	}
+	estimateFactoryRows(data, rows, belt, inserter, spans)
+	return spans
+}
+
+// estimateFactoryRows 共用真实拆行、端口和堆叠规则。需要初排土地份额时才记录地面行长。
+func estimateFactoryRows(data *quant.Dataset, rows []quant.Production, belt, inserter int, spans []float64) (arms, coaters int) {
+	setting, err := normalizeSetting(Setting{BeltLv: belt, InserterLv: inserter})
+	if err != nil {
+		return 0, 0
+	}
+	facts, err := loadAssemblyFacts()
+	if err != nil {
+		return 0, 0
+	}
+	ordinary := stationRowPlans()[0]
+	for i, raw := range rows {
+		if raw.MachineType < 1 || raw.MachineType > 6 {
+			continue
+		}
+		row, recipe, err := validatedProductionRecipe(data, raw)
+		if err != nil {
+			continue
+		}
+		counts, err := lineCounts(row, recipe, setting)
+		if err != nil {
+			continue
+		}
+		// 同一带宽组可能拆成多行。每行分别配喷涂机，研究站按该行实际层数配底层分拣器。
+		span := ordinary.spec.MaxSpan
+		if recipeHasMachineRecycle(recipe) {
+			span = ordinary.recycleSpan
+		}
+		counts, err = singleRowCounts(row, recipe, setting, counts, span)
+		if err != nil {
+			continue
+		}
+		ground, measured := 0, 0
+		for _, count := range counts {
+			ports := planMachineInserters(row, recipe, setting, count)
+			if ports.capacityError != nil {
+				continue
+			}
+			bases := (count + ports.layers - 1) / ports.layers
+			ground += bases
+			measured += count
+			for _, p := range ports.inputs {
+				arms += bases * len(p.slots)
+			}
+			for _, p := range ports.outputs {
+				arms += bases * len(p.slots)
+			}
+			if productionSprayItem(row) != 0 {
+				coaters += len(recipe.Items)
+			}
+		}
+		if spans != nil && measured == row.MachineCount && ground > 0 {
+			pitch := machineSpacing(row.MachineType, facts.geometry[row.MachineType], setting.extraSpace(row.MachineType))
+			spans[i] = float64(ground) * pitch / facts.geometry[1].Space
+		}
+	}
+	return arms, coaters
+}
+
 // lineCounts 职责：按单机满负荷毛流、真实带宽和列上限均匀拆列；使用：每条量化产线；边界：不把期望速率均摊到整数机器当作已降速，不丢机器。
 func lineCounts(p productionLine, r quant.Recipe, s Setting) ([]int, error) {
 	return lineCountsWithStrategy(p, r, s, false)
@@ -89,18 +168,23 @@ func lineCountsWithinRows(p productionLine, r quant.Recipe, s Setting, capacityF
 	if err != nil {
 		return nil, err
 	}
-	lines := (p.MachineCount + limit - 1) / limit
-	balanced := (p.MachineCount + lines - 1) / lines
+	return splitMachineRows(p.MachineCount, limit, capacityFill), nil
+}
+
+// splitMachineRows 在正的单行容量内均分或先填满。总台数及单行上限在拆分前由物料和模板共同核定。
+func splitMachineRows(machineCount, limit int, capacityFill bool) []int {
+	lines := (machineCount + limit - 1) / limit
+	balanced := (machineCount + lines - 1) / lines
 	if capacityFill {
 		balanced = limit
 	}
 	result := make([]int, 0, lines)
-	for left := p.MachineCount; left > 0; {
+	for left := machineCount; left > 0; {
 		n := min(left, balanced)
 		result = append(result, n)
 		left -= n
 	}
-	return result, nil
+	return result
 }
 
 // productionBeltRowLimit 职责：求单行满负荷上限；使用：档位试算和真实拆行；边界：只核验能力，最小档位试算无需生成逐行数组。

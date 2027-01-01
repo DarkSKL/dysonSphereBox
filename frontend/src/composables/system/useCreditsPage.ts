@@ -29,7 +29,7 @@ export const MAX_ACK_MESSAGE_RUNES = 80
 const DEFAULT_PAGE_SIZE = 40
 
 /** 统计字符串的 Unicode 码点数，与 Go 侧 utf8.RuneCountInString 保持一致。 */
-export function countUnicodeCodePoints(value: string): number {
+function countUnicodeCodePoints(value: string): number {
   return Array.from(value).length
 }
 

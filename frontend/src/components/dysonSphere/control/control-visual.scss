@@ -1,12 +1,14 @@
-// 主控和设计器示例共享排版，按模块的实际宽高断行，避免预览与使用时的输入区错位。
+// 主控正式页和设计器静态预览共享尺寸与容器断点。
 .control-scene {
   --control-highlight: var(--ds-info);
   position: absolute;
   inset: 0;
-  // 聚焦多行输入框时 WebKit 会尝试滚动祖先容器，装饰光影超出画面也不能形成滚动范围。
   overflow: clip;
   container-type: size;
   isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: color-mix(in srgb, var(--ds-bg-shell) 36%, transparent);
 }
 
@@ -14,69 +16,283 @@
   --control-highlight: color-mix(in srgb, var(--ds-brand-hover), var(--ds-text-primary) 38%);
 }
 
-.dialogue {
+// =============== 顶部轻操作栏（与对话页 46px 顶栏严格对齐） ===============
+.home-topbar {
   position: absolute;
-  top: 50%;
-  left: 31%;
-  width: min(49%, 736px);
-  transform: translate(-50%, -50%);
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 46px;
+  padding: 0 14px;
+  pointer-events: none;
+
+  > button {
+    pointer-events: auto;
+  }
+}
+
+.topbar-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 100ms ease-out;
+
+  &:hover {
+    color: var(--ds-text-primary);
+    background: var(--ds-active-bg);
+  }
+
+  &:active {
+    transform: scale(0.95);
+  }
+}
+
+// =============== 中央焦点主轴 ===============
+.focal-column {
+  position: relative;
+  z-index: 1;
+  width: min(760px, 90cqw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 12px;
   color: var(--ds-text-primary);
 }
-.welcome { margin: 0 0 32px 4px; }
-h1, button, .suggestions { display: flex; align-items: center; }
-h1 { font-size: 44px; font-weight: 700; line-height: 1.35; margin: 0; }
-h1 span {
+
+.orb-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 34px;
+}
+
+.control-pet-dock {
+  --pet-size: clamp(104px, min(20cqw, 25cqh), 156px);
+  position: relative;
+  width: var(--pet-size);
+  height: var(--pet-size);
+}
+
+.projection {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.projection img {
+  width: 100%;
+  height: 100%;
+  opacity: 0.78;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .project-enter-active,
+  .project-leave-active {
+    transition: opacity 240ms ease-out, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .project-enter-from,
+  .project-leave-to {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+// 绝对定位脱离文档流，避免球体落位 settled 切换时把居中主轴和球体顶高 10px 产生落地抖动。
+.pet-hint {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translate3d(-50%, 4px, 0);
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+  pointer-events: none;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 200ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.is-visible {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.welcome {
+  text-align: center;
+  margin-bottom: 24px;
+}
+
+.welcome h1 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  margin: 0;
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.28;
+}
+
+.welcome h1 span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: linear-gradient(110deg, var(--control-highlight), var(--ds-brand));
   background-clip: text;
   color: transparent;
 }
-.spark { width: .98em; margin: -.15em 0 0 .28em; color: var(--control-highlight); }
-.spark path + path { color: var(--ds-brand); transform-origin: 39px 10px; animation: twinkle 4s ease-in-out infinite; }
-.welcome p { margin-top: 7px; font-size: 24px; line-height: 1.55; color: var(--ds-text-secondary); }
-button {
+
+.spark {
+  flex: none;
+  width: 0.82em;
+  margin: -0.1em 0 0 0.24em;
+  color: var(--control-highlight);
+}
+
+.spark path + path {
+  color: var(--ds-brand);
+  transform-origin: 39px 10px;
+  animation: twinkle 4.2s ease-in-out infinite;
+}
+
+.welcome p {
+  margin: 7px 0 0;
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ds-text-secondary);
+}
+
+.entry-anchor {
+  width: 100%;
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin-top: 16px;
+  width: 100%;
+}
+
+.suggestion-chip {
+  display: inline-flex;
+  align-items: center;
   gap: 7px;
   min-height: 34px;
   padding: 5px 13px;
   border: 1px solid var(--ds-border-subtle);
-  border-radius: 36px;
-  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 48%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ds-bg-panel-elevated) 62%, transparent);
+  backdrop-filter: blur(8px);
   color: var(--ds-text-secondary);
-  font-size: 13px;
-  transition: background-color .2s, border-color .2s, color .2s;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 110ms ease-out;
+
+  &:hover:enabled {
+    color: var(--ds-text-primary);
+    border-color: var(--ds-border-strong);
+    background: var(--ds-bg-panel-elevated);
+
+    .chip-arrow {
+      opacity: 0.9;
+      transform: translateX(3px);
+    }
+  }
+
+  &:active:enabled {
+    transform: scale(0.97);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
 }
-button:hover { color: var(--ds-text-primary); border-color: var(--ds-border-strong); background: var(--ds-active-bg); }
-.suggestions { flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-.suggestions svg { color: var(--control-highlight); }
-.suggestions button:nth-child(2) svg { color: var(--ds-brand); }
-@keyframes twinkle { 50% { transform: scale(.5) rotate(45deg); opacity: .65; } }
-@container (max-width: 1100px) {
-  h1 { font-size: 38px; }
-  .welcome p { font-size: 22px; }
+
+.chip-icon {
+  flex: none;
+  color: var(--control-highlight);
 }
-@container (max-width: 850px) {
-  .dialogue { left: 30%; width: 51%; }
-  h1 { font-size: 34px; }
-  .welcome { margin-bottom: 24px; }
-  .welcome p { font-size: 19px; }
-  .suggestions { gap: 6px; margin-top: 14px; }
-  .suggestions button { padding-inline: 9px; font-size: 12px; }
+
+.suggestion-chip:nth-child(2) .chip-icon {
+  color: var(--ds-brand);
 }
-@container (max-width: 620px) {
-  .dialogue { width: 53%; left: 30%; }
-  h1 { font-size: 28px; }
-  .welcome p { font-size: 16px; }
-  .suggestions { gap: 4px; }
-  .suggestions button { padding-inline: 5px; }
+
+.chip-arrow {
+  flex: none;
+  opacity: 0.35;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease-out;
 }
-@container (max-width: 460px) {
-  .dialogue { width: 58%; left: 33%; }
-  h1 { font-size: min(26px, 7cqw); }
+
+@keyframes twinkle {
+  50% {
+    transform: scale(0.55) rotate(45deg);
+    opacity: 0.65;
+  }
+}
+
+// =============== 响应式与宽屏容器适配 ===============
+@container (min-width: 1280px) {
+  .focal-column { width: clamp(820px, 62cqw, 1040px); }
+}
+
+@container (min-width: 1680px) {
+  .focal-column { width: clamp(960px, 58cqw, 1140px); }
+}
+
+@container (min-width: 1360px) and (min-height: 800px) {
+  .control-pet-dock { --pet-size: 164px; }
+  .welcome h1 { font-size: 40px; }
+  .welcome p { font-size: 18px; }
+  .suggestions { gap: 11px; margin-top: 18px; }
+}
+
+@container (max-width: 760px) {
+  .welcome h1 { font-size: 30px; }
+  .welcome p { font-size: 15px; }
+  .suggestions { gap: 7px; }
+  .suggestion-chip { padding: 4px 11px; font-size: 12px; }
+}
+
+@container (max-height: 600px) {
+  .orb-stage { margin-bottom: 24px; }
+  .control-pet-dock { --pet-size: clamp(84px, 19cqh, 124px); }
+  .welcome { margin-bottom: 16px; }
+  .welcome h1 { font-size: 28px; }
   .welcome p { font-size: 14px; }
+  .suggestions { margin-top: 12px; }
 }
-@container (max-height: 540px) {
-  .welcome { margin-bottom: 18px; }
+
+@container (max-width: 480px) {
+  .home-topbar { padding: 0 10px; }
+  .welcome h1 { font-size: 24px; }
+  .chip-arrow { display: none; }
 }
-:global(.ds-page-animations-off .dialogue *) { animation: none !important; transition: none !important; }
+
+:global(.ds-page-animations-off .control-scene *) {
+  animation: none !important;
+  transition: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .dialogue * { animation: none !important; transition: none !important; }
+  .control-scene * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

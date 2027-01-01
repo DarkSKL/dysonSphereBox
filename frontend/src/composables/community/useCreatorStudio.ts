@@ -13,7 +13,7 @@ import type {AuthorReviewFeedback} from '../../utils/moderation-feedback'
 
 export const MAX_CREATOR_STUDIO_TABS = 6
 
-export type CreatorStudioTabKind = 'post' | 'resource'
+type CreatorStudioTabKind = 'post' | 'resource'
 
 export interface CreatorStudioReceipt extends AuthorReviewFeedback {
   readonly kind: CreatorStudioTabKind
@@ -129,7 +129,7 @@ watch([accountSessionKey, serverEffectiveAddress], () => {
   activeTabId.value = 'home'
 }, {flush: 'sync'})
 
-export function openStudioHome(): void {
+function openStudioHome(): void {
   if (!ensureAuthenticated()) return
   activeTabId.value = 'home'
   void navigateToStudio()

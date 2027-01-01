@@ -111,6 +111,10 @@ func (t *toolset) PreparePacking(ctx context.Context, step *workflow.StepContext
 	if err != nil {
 		return err
 	}
+	// 跨星球首验已保留独立带基线及获准的单次共享精修，不能为每块工地再发起整轮选优。
+	if input.FirstVerifiedLayout() {
+		return workflow.Stage(step, t.keys.packingSpecs, []packingSpecArgs{})
+	}
 	if pass.TightenSupply || pass.FitStations {
 		if pass.ShortBelts {
 			return fmt.Errorf("一次精修只能选择一个阶段")
@@ -354,7 +358,7 @@ func (t *toolset) AssemblePacking(ctx context.Context, step *workflow.StepContex
 	}
 	ctx, err = core.WithCandidateObservation(ctx, step.Node(), step.Candidate())
 	if err != nil {
-		return err
+		return domainFailure(ctx, step, err)
 	}
 	spec := args.Specification
 	choice := selection{Family: spec.Family}

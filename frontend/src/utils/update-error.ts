@@ -2,7 +2,7 @@
 // 说明：把更新源返回的英文错误链归类为可展示的中文原因与处理建议，原始错误由调用方保留在“技术详情”中。
 // 使用：设置页应用更新区域在检查失败时按 summary/hint 渲染，未识别的错误给出通用重试建议。
 // 边界：只读映射，不修改原始错误；匹配顺序从具体到通用，避免限流被普通 403 或网络错误覆盖。
-export interface UpdateErrorDescription {
+interface UpdateErrorDescription {
   readonly summary: string
   readonly hint: string
 }

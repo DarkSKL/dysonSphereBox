@@ -1,7 +1,7 @@
 import {useMessage} from 'naive-ui'
 import {ref} from 'vue'
 
-export interface EnvTextDialogState {
+interface EnvTextDialogState {
   visible: boolean
   title: string
   label: string
@@ -12,7 +12,7 @@ export interface EnvTextDialogState {
   submit: ((value: string) => Promise<void>) | null
 }
 
-export interface EnvConfirmDialogState {
+interface EnvConfirmDialogState {
   visible: boolean
   title: string
   content: string
@@ -22,7 +22,7 @@ export interface EnvConfirmDialogState {
   submit: (() => Promise<void>) | null
 }
 
-export interface EnvQuickImportDialogState {
+interface EnvQuickImportDialogState {
   visible: boolean
   name: string
   code: string
@@ -30,8 +30,8 @@ export interface EnvQuickImportDialogState {
   submit: ((name: string, code: string) => Promise<void>) | null
 }
 
-export type EnvTextDialogConfig = Omit<EnvTextDialogState, 'visible' | 'isSubmitting'>
-export type EnvConfirmDialogConfig = Omit<EnvConfirmDialogState, 'visible' | 'isSubmitting'>
+type EnvTextDialogConfig = Omit<EnvTextDialogState, 'visible' | 'isSubmitting'>
+type EnvConfirmDialogConfig = Omit<EnvConfirmDialogState, 'visible' | 'isSubmitting'>
 
 // =============== 资源页弹窗状态 ===============
 // 说明：集中维护单字段输入、危险操作确认和蓝图快速导入三类弹窗。

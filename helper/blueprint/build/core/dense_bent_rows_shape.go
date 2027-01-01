@@ -23,7 +23,7 @@ type denseBentPlacement struct {
 
 // denseBentPacking 职责：建立只用于短run间净空的真实轮廓索引；使用：接角位置搜索；边界：使用同一dense冲突规则，不缩小原型或覆盖空矩形。
 func denseBentPacking(contours []packingContour) *packingIndex {
-	packing := &packingIndex{dense: true, cells: map[[3]int][]int{}}
+	packing := &packingIndex{dense: true}
 	for _, contour := range contours {
 		for _, shape := range contour.shapes {
 			packing.addShape(shape)

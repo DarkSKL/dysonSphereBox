@@ -7,6 +7,7 @@ import vue from '@vitejs/plugin-vue'
 import Components from 'unplugin-vue-components/vite'
 import {NaiveUiResolver} from 'unplugin-vue-components/resolvers'
 import {modelCompressionPlugin} from './tools/model-compression/vite-plugin.mjs'
+import {petOverlayWatchPlugin} from './tools/pet-overlay-watch.mjs'
 import {barrelImportOptimizerPlugin} from './tools/vite-barrel-optimizer/plugin.mjs'
 import {themePartsPlugin} from './tools/theme-parts.mjs'
 
@@ -100,6 +101,10 @@ export default defineConfig(({command}) => ({
     ],
   },
   server: {
+    // Wails 代理仅转发开发资源请求，热更新直接连接启动器分配的本地 Vite 端口。
+    ws: process.env.DSBOX_VITE_WS_PORT
+      ? {host: 'localhost', clientPort: Number(process.env.DSBOX_VITE_WS_PORT)}
+      : undefined,
     fs: {
       allow: [frontendDir, resourcesDir, resolve(frontendDir, '../helper/theme/spec'), resolve(frontendDir, '../guide/themes')],
     },
@@ -127,6 +132,7 @@ export default defineConfig(({command}) => ({
         return {code, map: {mappings: ''}}
       },
     },
+    petOverlayWatchPlugin(),
     modelCompressionPlugin(),
     ...vuePlugins(command),
     barrelImportOptimizerPlugin(),

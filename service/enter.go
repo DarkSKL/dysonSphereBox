@@ -5,6 +5,7 @@ package service
 // 边界：只负责服务实例注册，不执行业务流程、不访问数据库、不生成前端绑定文件。
 
 import (
+	"DysonSphereBox/service/agent"
 	"DysonSphereBox/service/cocreator"
 	"DysonSphereBox/service/community"
 	"DysonSphereBox/service/environment"
@@ -14,6 +15,7 @@ import (
 	"DysonSphereBox/service/market"
 	"DysonSphereBox/service/modDependence"
 	"DysonSphereBox/service/multiplayer"
+	"DysonSphereBox/service/seed"
 	"DysonSphereBox/service/sponsor"
 	"DysonSphereBox/service/system"
 	"DysonSphereBox/service/theme"
@@ -30,6 +32,8 @@ var ServiceGroupApp = new(ServiceGroup)
 // 使用：RegisterServices 按声明的注册顺序收集各组返回的绑定对象。
 // 边界：这里只组合服务组，不放业务流程或 helper 函数。
 type ServiceGroup struct {
+	// SeedServiceGroup 职责：注册原生种子服务。使用：页面与 Agent 共用。边界：注册时不启动任务。
+	SeedServiceGroup seed.ServiceGroup
 	// MarketServiceGroup 职责：聚合资源市场；使用：注册桌面绑定；边界：启动时不联网。
 	MarketServiceGroup market.ServiceGroup
 	// FactoryServiceGroup 职责：聚合本地量化与蓝图服务；使用：根注册器；边界：不在启动时执行计算或读写。
@@ -54,6 +58,8 @@ type ServiceGroup struct {
 	SponsorServiceGroup sponsor.ServiceGroup
 	// ThemeServiceGroup 职责：聚合个人主题能力；使用：主窗口和设计器；边界：注册时不接触任何作品。
 	ThemeServiceGroup theme.ServiceGroup
+	// AgentServiceGroup 职责：聚合主控服务；使用：注入共用业务实例；边界：注册时不访问数据库或挂载插件。
+	AgentServiceGroup agent.ServiceGroup
 }
 
 // RegisterServices 返回需要绑定到 Wails 的全部服务实例。
@@ -68,6 +74,7 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.EnvironmentServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.MultiplayerServiceGroup.RegisterServices()...)
 
+	services = append(services, ServiceGroupApp.SeedServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.FactoryServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.FeedbackServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.ForumServiceGroup.RegisterServices()...)
@@ -76,5 +83,21 @@ func RegisterServices() []interface{} {
 	services = append(services, ServiceGroupApp.CommunityServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.SponsorServiceGroup.RegisterServices()...)
 	services = append(services, ServiceGroupApp.ThemeServiceGroup.RegisterServices()...)
+	// 说明：AI 助手复用 Wails 绑定的同一批业务服务实例，保持 plan 快照与生成状态一致。
+	ServiceGroupApp.AgentServiceGroup.AgentService.Deps = agent.Dependencies{
+		Factory:           &ServiceGroupApp.FactoryServiceGroup.FactoryService,
+		Marketplace:       &ServiceGroupApp.ModDependenceServiceGroup.MarketplaceService,
+		Installer:         &ServiceGroupApp.ModDependenceServiceGroup.InstallerService,
+		Headless:          &ServiceGroupApp.ModDependenceServiceGroup.HeadlessService,
+		BepInEx:           &ServiceGroupApp.ModDependenceServiceGroup.BepInExService,
+		Environment:       &ServiceGroupApp.EnvironmentServiceGroup.EnvironmentManagerService,
+		Multiplayer:       &ServiceGroupApp.MultiplayerServiceGroup.MultiplayerService,
+		Logs:              &ServiceGroupApp.SystemServiceGroup.LogService,
+		SystemEnvironment: &ServiceGroupApp.SystemServiceGroup.EnvironmentService,
+		Forum:             &ServiceGroupApp.ForumServiceGroup.ForumService,
+		Market:            &ServiceGroupApp.MarketServiceGroup.MarketService,
+		Seed:              &ServiceGroupApp.SeedServiceGroup.SeedService,
+	}
+	services = append(services, ServiceGroupApp.AgentServiceGroup.RegisterServices()...)
 	return services
 }

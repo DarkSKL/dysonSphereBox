@@ -378,19 +378,13 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 	if g.data.proofIdentity == nil {
 		return RuleProof{}, ruleProofError("几何定稿缺少独立证明身份")
 	}
-	g.data.ruleInputCheck.Do(func() {
-		// Once 在异常退出时也会标记完成，确保后继规则仍能拒绝未完成的摘要核对。
-		completed := false
-		defer func() {
-			if !completed {
-				g.data.ruleInputError = ruleProofError("冻结实体摘要核对异常退出")
-			}
-		}()
-		g.data.ruleInputError = g.checkFingerprint()
-		completed = true
-	})
-	if g.data.ruleInputError != nil {
-		return RuleProof{}, g.data.ruleInputError
+	required := RuleDependencies(kind)
+	// 每次从根规则启动一轮验证都要核对正式摘要。同轮后续规则须有同一快照的有效前置证明，
+	// 不能把上次启动的成功结论缓存到下一轮。批准和编码仍分别重新核对完整内容。
+	if len(required) == 0 {
+		if err := g.checkFingerprint(); err != nil {
+			return RuleProof{}, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return RuleProof{}, err
@@ -399,7 +393,6 @@ func CheckRule(ctx context.Context, g GeometrySnapshot, kind RuleKind, deps ...R
 	if err != nil {
 		return RuleProof{}, &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 	}
-	required := RuleDependencies(kind)
 	if len(required) != len(deps) {
 		return RuleProof{}, ruleProofError("规则前置证明数量不匹配")
 	}

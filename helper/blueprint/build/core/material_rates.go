@@ -32,20 +32,39 @@ func validatedLines(ctx context.Context, plan quant.Result, dataset *quant.Datas
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		facts, err := quant.ValidatedProductionFacts(dataset, p)
+		line, err := validatedProductionLine(dataset, p)
 		if err != nil {
-			return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: err.Error()}
+			return nil, err
 		}
-		if strict && !facts.StrictExact {
+		if strict && !line.facts.StrictExact {
 			return nil, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: fmt.Sprintf("精确快照的第%d条产线缺少精确字段", i)}
 		}
-		// 既有 DTO 的能力字段只在原本存在时用已核验配置建立工作视图，源计划及精度身份保持独立。
-		if p.Capacity != nil {
-			p.Capacity = facts.Capacity
-		}
-		lines[i] = productionLine{Production: p, facts: facts, netInputs: facts.ExpectedNetInputs, netOutputs: facts.ExpectedNetOutputs}
+		lines[i] = line
 	}
 	return lines, nil
+}
+
+// validatedProductionLine 在工地估算、整星复核和正式生成时共用单条产线的可信毛流。原始快照不回写。
+func validatedProductionLine(dataset *quant.Dataset, p quant.Production) (productionLine, error) {
+	facts, err := quant.ValidatedProductionFacts(dataset, p)
+	if err != nil {
+		return productionLine{}, &blueprint.Error{Code: "GEN_E_PLAN_STALE", Message: err.Error()}
+	}
+	// 既有 DTO 的能力字段只在原本存在时用已核验配置建立工作视图，源计划及精度身份保持独立。
+	if p.Capacity != nil {
+		p.Capacity = facts.Capacity
+	}
+	return productionLine{Production: p, facts: facts, netInputs: facts.ExpectedNetInputs, netOutputs: facts.ExpectedNetOutputs}, nil
+}
+
+// validatedProductionRecipe 供跨星球单行估算及复核使用，额外出料口按已验证的配置补齐。
+func validatedProductionRecipe(dataset *quant.Dataset, raw quant.Production) (productionLine, quant.Recipe, error) {
+	p, err := validatedProductionLine(dataset, raw)
+	if err != nil {
+		return productionLine{}, quant.Recipe{}, err
+	}
+	r, err := datasetRecipeForProduction(dataset, p)
+	return p, r, err
 }
 
 // itemAmount 职责：读取已验证 DTO 的精确份额。使用：物料查表。边界：未经验证的输入须先调用返回错误的 quant.ItemRateExact。

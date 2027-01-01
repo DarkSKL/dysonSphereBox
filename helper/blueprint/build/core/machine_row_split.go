@@ -38,6 +38,78 @@ func splitCapacityGroups(counts []int, limitFor func(int) (int, error), whole bo
 	return result, nil
 }
 
+// alignLabRows 在划分物料边之前让同一工序优先使用完整堆叠。保持最少带路数、原设备数和逐行上限，
+// 只有减少地面列数时才改变均衡分组。余量先放入较短行，避免每行都多出一个未满的底座。
+func alignLabRows(counts []int, limit, layers int) []int {
+	if len(counts) < 2 || layers < 2 || limit <= layers {
+		return counts
+	}
+	total, columns := 0, 0
+	for _, n := range counts {
+		total += n
+		columns += (n + layers - 1) / layers
+	}
+	if columns == (total+layers-1)/layers {
+		return counts
+	}
+	rows := len(counts)
+	full := min(total/layers, rows*(limit/layers))
+	left := total - full*layers
+	aligned := make([]int, rows)
+	for i := rows - 1; i >= 0; i-- {
+		n := (full + rows - 1 - i) / rows * layers
+		extra := min(left, limit-n)
+		aligned[i] = n + extra
+		left -= extra
+		columns -= (aligned[i] + layers - 1) / layers
+	}
+	if left != 0 || columns <= 0 {
+		return counts
+	}
+	return aligned
+}
+
+// singleRowColumns 按真实中心节距计算单排地面列数，供容量规划和实际装配共用。
+func singleRowColumns(p productionLine, setting Setting, maxSpan float64) (int, error) {
+	facts, err := loadAssemblyFacts()
+	if err != nil {
+		return 0, err
+	}
+	geometry, ok := facts.geometry[p.MachineType]
+	if !ok {
+		return 0, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "普通行缺少机器几何事实"}
+	}
+	pitch := machineSpacing(p.MachineType, geometry, setting.extraSpace(p.MachineType))
+	return max(1, int(math.Floor(maxSpan/pitch))+1), nil
+}
+
+// singleRowCounts 只估算普通单排，保留各容量组边界。共带、双排和短轴模板由实物候选独立验证。
+func singleRowCounts(p productionLine, r quant.Recipe, setting Setting, counts []int, maxSpan float64) ([]int, error) {
+	return standardRowCounts(p, r, setting, counts, maxSpan, &assemblyPolicy{density: densityStandard, separateBelts: true})
+}
+
+// compactLineCounts 在分配物料边之前联合核定同一工序的带速、单排跨度和堆叠层数，不跨工序合并。
+func compactLineCounts(p productionLine, r quant.Recipe, s Setting, columns int) ([]int, error) {
+	if columns < 1 {
+		return nil, &blueprint.Error{Code: "GEN_E_LAYOUT", Message: "普通行缺少可用机器列"}
+	}
+	limit, err := productionBeltRowLimit(p, r, s, s.productionRowLimit(p.MachineType))
+	if err != nil {
+		return nil, err
+	}
+	layers := 1
+	if p.MachineType == 6 {
+		ports := planMachineInserters(p, r, s, p.MachineCount)
+		if ports.capacityError != nil {
+			return nil, ports.capacityError
+		}
+		layers = ports.layers
+	}
+	limit = min(limit, min(columns, p.MachineCount)*layers)
+	counts := splitMachineRows(p.MachineCount, limit, false)
+	return alignLabRows(counts, limit, layers), nil
+}
+
 // standardRowCounts 按普通布局可用的地面列数细分原容量组；双排只扩展可容纳机器的位置，单带承载和用户配置上限仍然有效。
 func standardRowCounts(p productionLine, r quant.Recipe, setting Setting, counts []int, maxSpan float64, policy *assemblyPolicy) ([]int, error) {
 	facts, err := loadAssemblyFacts()
@@ -93,7 +165,7 @@ func standardRowCounts(p productionLine, r quant.Recipe, setting Setting, counts
 
 // connectedCapacityGroups 用真实物理排数分配共带单元。单排替代和专用塔站仍有各自的分组，
 // 共轨的负载上限始终按原带级、各物料和满载机器复算。
-func (b *builder) connectedCapacityGroups(p productionLine, r quant.Recipe, density string, fill bool) ([]int, error) {
+func (b *builder) connectedCapacityGroups(p productionLine, r quant.Recipe, density string, fill, compact bool) ([]int, error) {
 	if _, ok := b.planStandardCompactPair(p, r); ok {
 		return lineCountsWithinRows(p, r, b.setting, fill, min(10000, 2*b.setting.productionRowLimit(p.MachineType)))
 	}
@@ -113,6 +185,13 @@ func (b *builder) connectedCapacityGroups(p productionLine, r quant.Recipe, dens
 		if hasRack && rack.paired || tracks && limit >= 3 {
 			return lineCountsWithinRows(p, r, b.setting, false, min(10000, 2*limit))
 		}
+	}
+	if compact && b.denseSpatial && b.denseMaxSpan > 0 && b.policy != nil && b.policy.density == densityStandard {
+		columns, err := singleRowColumns(p, b.setting, b.denseMaxSpan)
+		if err != nil {
+			return nil, err
+		}
+		return compactLineCounts(p, r, b.setting, columns)
 	}
 	return layoutLineCountsWithStrategy(p, r, b.setting, density, fill)
 }

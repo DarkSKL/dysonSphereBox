@@ -32,7 +32,7 @@ export const flushFrontendLogs = async (): Promise<void> => {
   } catch (error) { persistError = String(error) } finally { flushing = false }
 }
 
-export const recordFrontendLog = (entry: LogEntry): void => {
+const recordFrontendLog = (entry: LogEntry): void => {
   if (queue.length >= 100) { queue.shift(); dropped++ }
   queue.push(entry); persist()
   void flushFrontendLogs()

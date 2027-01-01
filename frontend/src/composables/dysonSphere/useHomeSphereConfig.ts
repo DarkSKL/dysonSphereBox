@@ -38,7 +38,7 @@ export interface HomeSphereConfig {
   readonly pointerAttract: boolean
 }
 
-export interface StarColorPreset {
+interface StarColorPreset {
   readonly label: string
   readonly color: string
 }
@@ -103,7 +103,7 @@ function isQuality(value: unknown): value is DysonQuality {
 }
 
 /** 按进度与画质档位计算自动太阳帆粒子数（10%~100%，按 1% 步进防抖重建）。 */
-export function resolveAutoParticleCount(progress: number, quality: DysonQuality): number {
+function resolveAutoParticleCount(progress: number, quality: DysonQuality): number {
   const maxCount = QUALITY_PRESETS[quality].particleCount
   const clamped = Math.min(Math.max(progress, 0), 1)
   const ratio = MIN_PARTICLE_RATIO + (1 - MIN_PARTICLE_RATIO) * clamped

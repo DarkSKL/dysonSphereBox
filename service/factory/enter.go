@@ -1,6 +1,9 @@
 package factory
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // 文件职责：注册本地工厂服务；使用：根服务聚合；边界：构造阶段不访问数据库或文件。
 
@@ -13,10 +16,10 @@ type ServiceGroup struct {
 // RegisterServices 职责：返回 Wails 绑定对象；使用：应用启动；边界：不初始化业务依赖。
 func (g *ServiceGroup) RegisterServices() []interface{} { return []interface{}{&g.FactoryService} }
 
-// ReleaseResources 职责：关闭工厂服务临时过程日志；使用：应用退出；边界：未启动生成时安全空转。
+// ReleaseResources 职责：关闭过程日志并删除本实例的蓝图分片。使用：应用退出。边界：等待生成超时也要清理已登记的文件。
 func (g *ServiceGroup) ReleaseResources(ctx context.Context) error {
 	err := g.FactoryService.generation.Shutdown(ctx)
 	g.FactoryService.progress.Close()
 	g.FactoryService.workflow.Close()
-	return err
+	return errors.Join(err, g.FactoryService.artifacts.Close())
 }

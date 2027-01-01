@@ -6,7 +6,7 @@ import ForumEmbedNodeView from './forum-embed-node-view.vue'
 
 // =============== 内联网页块级原子节点 ===============
 // 节点只承载槽位，业务配置通过编辑会话绑定读取。
-export interface ForumEmbedNodeOptions {
+interface ForumEmbedNodeOptions {
   getBindings: () => ForumDraftBindings
   onEditSlot?: (slot: string) => void
 }

@@ -7,11 +7,11 @@ type Data<T> = {
 
 export type ExactRationalData = Data<exact.Rational>
 
-export type FactoryPowerStatistics = Omit<Data<statistics.Power>, 'expectedMw' | 'expectedMwExact'> & {
+type FactoryPowerStatistics = Omit<Data<statistics.Power>, 'expectedMw' | 'expectedMwExact'> & {
   expectedMw?: number | null
   expectedMwExact?: ExactRationalData | null
 }
-export type FactoryThermalStatistics = Omit<Data<statistics.Thermal>, 'dissipationMw'> & {
+type FactoryThermalStatistics = Omit<Data<statistics.Thermal>, 'dissipationMw'> & {
   dissipationMw?: number | null
 }
 export type FactoryBuildingStatistics = Omit<Data<statistics.BuildingGroup>, 'power' | 'thermal' | 'utilization' | 'utilizationExact'> & {
@@ -28,7 +28,7 @@ export type FactoryMaterialStatistics = Omit<Data<statistics.Material>, 'heatVal
   heatValueMj?: number | null
   heatValueMjExact?: ExactRationalData | null
 }
-export type FactoryHeatmapEntry = Omit<Data<statistics.HeatmapEntry>, 'thermal' | 'utilization' | 'utilizationExact' | 'expectedMw' | 'expectedMwExact'> & {
+type FactoryHeatmapEntry = Omit<Data<statistics.HeatmapEntry>, 'thermal' | 'utilization' | 'utilizationExact' | 'expectedMw' | 'expectedMwExact'> & {
   thermal: FactoryThermalStatistics
   utilization?: number | null
   utilizationExact?: ExactRationalData | null

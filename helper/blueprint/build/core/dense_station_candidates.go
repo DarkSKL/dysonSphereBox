@@ -11,6 +11,9 @@ import (
 	"DysonSphereBox/helper/quant"
 )
 
+// bufferedStationSpan 启用中间缓存时普通物流塔采用的行跨度，供预估和实际候选共用。
+const bufferedStationSpan = 32
+
 // StationFrameRefinements 职责：从实际球面窗口派生边缘回填与全宽机排候选。
 // 使用：全厂接线前重新摆放相同的生产单元；边界：沿用原选区和塔口，成品仍与已通过终检的基线比较。
 func (snapshot VerifiedSnapshot) StationFrameRefinements(spec StationCandidateSpec) []StationCandidateSpec {
@@ -48,7 +51,7 @@ func (b *builder) resolveStationPlan(ctx context.Context, req Request, plan stat
 		}
 	}
 	if b.setting.EnableIntermediateBuffer && !spec.MaterialOrder {
-		spec.MaxSpan = 32
+		spec.MaxSpan = bufferedStationSpan
 	}
 	// 街道资格依赖当前策略上下文；共用请求配方，但不能复用其它候选的资格结果。
 	probe := &builder{setting: b.setting, policy: b.policy, generationCtx: ctx}

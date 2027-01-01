@@ -30,6 +30,20 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/agent/chat': RouteRecordInfo<
+      '/agent/chat',
+      '/agent/chat',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/agent/MarkdownContent': RouteRecordInfo<
+      '/agent/MarkdownContent',
+      '/agent/MarkdownContent',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/community/': RouteRecordInfo<
       '/community/',
       '/community',
@@ -135,6 +149,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/dysonSphere/industry-planner': RouteRecordInfo<
+      '/dysonSphere/industry-planner',
+      '/dysonSphere/industry-planner',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/dysonSphere/mod': RouteRecordInfo<
       '/dysonSphere/mod',
       '/dysonSphere/mod',
@@ -145,6 +166,20 @@ declare module 'vue-router/auto-routes' {
     '/dysonSphere/multiplayer': RouteRecordInfo<
       '/dysonSphere/multiplayer',
       '/dysonSphere/multiplayer',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/dysonSphere/pet-preview': RouteRecordInfo<
+      '/dysonSphere/pet-preview',
+      '/dysonSphere/pet-preview',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/dysonSphere/seed': RouteRecordInfo<
+      '/dysonSphere/seed',
+      '/dysonSphere/seed',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -207,6 +242,18 @@ declare module 'vue-router/auto-routes' {
     'src/pages/index.vue': {
       routes:
         | '/'
+      views:
+        | never
+    }
+    'src/pages/agent/chat.vue': {
+      routes:
+        | '/agent/chat'
+      views:
+        | never
+    }
+    'src/pages/agent/MarkdownContent.vue': {
+      routes:
+        | '/agent/MarkdownContent'
       views:
         | never
     }
@@ -300,6 +347,12 @@ declare module 'vue-router/auto-routes' {
       views:
         | never
     }
+    'src/pages/dysonSphere/industry-planner.vue': {
+      routes:
+        | '/dysonSphere/industry-planner'
+      views:
+        | never
+    }
     'src/pages/dysonSphere/mod.vue': {
       routes:
         | '/dysonSphere/mod'
@@ -309,6 +362,18 @@ declare module 'vue-router/auto-routes' {
     'src/pages/dysonSphere/multiplayer.vue': {
       routes:
         | '/dysonSphere/multiplayer'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/pet-preview.vue': {
+      routes:
+        | '/dysonSphere/pet-preview'
+      views:
+        | never
+    }
+    'src/pages/dysonSphere/seed.vue': {
+      routes:
+        | '/dysonSphere/seed'
       views:
         | never
     }

@@ -57,9 +57,14 @@ export function createRegionReporter(
   for (const event of events) field.addEventListener(event, onTransition)
   return {
     queue,
-    // 轮盘本身已经在动画帧内绘制，直接提交这一帧的外沿，避免再等下一帧。
+    // 拖动和轮盘在动画帧内直接提交，合并尚未执行的单次测量。
     sample() {
-      if (enabled) publish()
+      if (!enabled) return
+      if (frame && !transitions.size) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+      publish()
     },
     refresh() {
       last = ''

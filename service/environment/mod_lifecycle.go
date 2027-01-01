@@ -23,6 +23,19 @@ import (
 // 职责：创建环境操作记录，并把 AppData/plugins 下的 Mod 镜像同步到游戏 BepInEx/plugins。
 // 使用：环境页 Mod 卡片左键启用时调用。
 // 边界：目标文件存在且 hash 不同时返回冲突错误，不静默覆盖未知文件。
+// @MCP:tool
+// @MCP:name enable_mod
+// @MCP:group mod
+// @MCP:description 启用本地资源库中的 Mod 并同步到游戏目录
+// @MCP:displayName 启用模组
+// @MCP:prompt 适用场景：当用户需要「启用模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolEnableMod
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) EnableMod(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedLocalResourceOperation("enable", "mod", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -125,6 +138,19 @@ func (service *EnvironmentManagerService) planModEnable(id, source, root string)
 // 职责：创建环境操作记录，只删除本系统登记且 hash 未变化的目标文件。
 // 使用：环境页 Mod 卡片左键禁用时调用。
 // 边界：目标文件被外部修改时拒绝删除并返回错误，避免误删用户文件。
+// @MCP:tool
+// @MCP:name disable_mod
+// @MCP:group mod
+// @MCP:description 禁用本地资源库中的 Mod
+// @MCP:displayName 禁用模组
+// @MCP:prompt 适用场景：当用户需要「禁用模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolDisableMod
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) DisableMod(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedLocalResourceOperation("disable", "mod", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -153,6 +179,19 @@ func (service *EnvironmentManagerService) disableModWithoutOperation(itemId stri
 // 职责：记录操作，按归属移除未改动的独占文件，再删除客户端镜像和数据库记录。
 // 使用：环境页 Mod 删除操作调用。
 // 边界：禁用失败时停止删除，避免同时丢失游戏侧和客户端侧文件。
+// @MCP:tool
+// @MCP:name delete_mod
+// @MCP:group mod
+// @MCP:description 删除本地资源库中的指定 Mod；已启用时先安全禁用并移除同步文件，删除后不可恢复
+// @MCP:displayName 删除模组
+// @MCP:prompt 适用场景：当用户需要「删除模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标 Mod；删除后不可恢复，必须先根据真实回执确认结果。
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolDeleteMod
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) DeleteMod(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedLocalResourceOperation("delete", "mod", itemId, map[string]interface{}{
 		"itemId": itemId,

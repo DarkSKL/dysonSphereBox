@@ -146,79 +146,7 @@ $ds-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
     }
   }
 
-  // =============== 顶栏平铺文字标签（与左侧目录栏 16px 轴线及底部细线完全对称） ===============
-  .inspector-tabs {
-    display: flex;
-    align-items: stretch;
-    gap: 20px;
-    height: 100%;
-    min-width: 0;
-  }
-
-  .inspector-tab {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: var(--ds-text-muted);
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-    user-select: none;
-    transition: color 140ms ease;
-
-    &:hover {
-      color: var(--ds-text-primary);
-    }
-
-    &:focus-visible {
-      outline: 1.5px solid var(--ds-brand);
-      outline-offset: -3px;
-      border-radius: 3px;
-    }
-
-    &.is-active {
-      color: var(--ds-text-primary);
-      font-weight: 600;
-    }
-
-    &::after {
-      content: '';
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      height: 1.5px;
-      background: var(--ds-text-primary);
-      opacity: 0;
-      transform: scaleX(0.45);
-      transition: opacity 160ms $ds-ease-out, transform 180ms $ds-ease-out;
-    }
-
-    &.is-active::after {
-      opacity: 1;
-      transform: scaleX(1);
-    }
-  }
-
-  // =============== 分页内容切换与槽位状态过渡 ===============
-  .inspector-pane-enter-active {
-    transition: opacity 180ms $ds-ease-out, transform 180ms $ds-ease-out;
-  }
-
-  .inspector-pane-leave-active {
-    display: none;
-  }
-
-  .inspector-pane-enter-from {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-
+  // =============== 媒体槽位切换 ===============
   .inspector-swap-enter-active {
     transition: opacity 160ms $ds-ease-out, transform 160ms $ds-ease-out;
   }
@@ -231,25 +159,6 @@ $ds-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   .inspector-swap-leave-to {
     opacity: 0;
     transform: scale(0.985);
-  }
-
-  .inspector-notice-fade-enter-active,
-  .inspector-notice-fade-leave-active {
-    transition: opacity 170ms $ds-ease-out, transform 170ms $ds-ease-out;
-  }
-
-  .inspector-notice-fade-enter-from,
-  .inspector-notice-fade-leave-to {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-
-  .inspector-tab-error-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--ds-error);
-    flex-shrink: 0;
   }
 
   // =============== 中部滚动与分区规范 ===============
@@ -320,98 +229,6 @@ $ds-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
     }
   }
 
-  // =============== 上下文轻提示（不挤压正文画布） ===============
-  .inspector-notices {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--ds-border-subtle);
-  }
-
-  .inspector-notice {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    padding: 9px 10px;
-    border-radius: 4px;
-    border: 1px solid var(--ds-border-subtle);
-    background: var(--ds-bg-panel-elevated);
-    font-size: 11.5px;
-    line-height: 1.5;
-
-    p {
-      margin: 0;
-      color: var(--ds-text-secondary);
-      word-break: break-word;
-    }
-
-    &.is-brand {
-      border-color: var(--ds-border-strong);
-      background: var(--ds-active-bg);
-      .notice-icon { color: var(--ds-brand); }
-    }
-
-    &.is-warn {
-      border-color: var(--ds-warning-border);
-      background: var(--ds-warning-bg);
-      .notice-icon { color: var(--ds-warning); }
-    }
-
-    &.is-error {
-      border-color: var(--ds-error-border);
-      background: var(--ds-error-bg);
-      .notice-icon { color: var(--ds-error); }
-    }
-
-    &.is-muted {
-      .notice-icon { color: var(--ds-text-muted); }
-    }
-  }
-
-  .notice-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-
-    strong {
-      flex: 1;
-      min-width: 0;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--ds-text-primary);
-    }
-  }
-
-  .notice-icon {
-    flex-shrink: 0;
-  }
-
-  .notice-close {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border: none;
-    border-radius: 3px;
-    background: transparent;
-    color: var(--ds-text-muted);
-    cursor: pointer;
-
-    &:hover {
-      background: var(--ds-hover-bg);
-      color: var(--ds-text-primary);
-    }
-  }
-
-  .notice-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-top: 2px;
-  }
-
   // =============== 统一拖放槽与媒体预览卡片 ===============
   .upload-slot-stack {
     display: flex;
@@ -476,13 +293,6 @@ $ds-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
     &.is-over { border-color: var(--ds-brand); }
     &.is-error { border-color: var(--ds-error); }
-  }
-
-  .inspector-cover-stage {
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    overflow: hidden;
-    background: var(--ds-bg-panel);
   }
 
   .inspector-mini-bar {
@@ -718,21 +528,14 @@ $ds-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .inspector-tab::after,
-    .inspector-pane-enter-active,
     .inspector-swap-enter-active,
     .inspector-swap-leave-active,
-    .inspector-notice-fade-enter-active,
-    .inspector-notice-fade-leave-active,
     .check-tray {
       transition: opacity 120ms ease;
     }
 
-    .inspector-pane-enter-from,
     .inspector-swap-enter-from,
     .inspector-swap-leave-to,
-    .inspector-notice-fade-enter-from,
-    .inspector-notice-fade-leave-to,
     .check-tray {
       transform: none;
     }
@@ -747,12 +550,8 @@ $ds-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
     }
   }
 
-  :global(.ds-page-animations-off) .inspector-tab::after,
-  :global(.ds-page-animations-off) .inspector-pane-enter-active,
   :global(.ds-page-animations-off) .inspector-swap-enter-active,
   :global(.ds-page-animations-off) .inspector-swap-leave-active,
-  :global(.ds-page-animations-off) .inspector-notice-fade-enter-active,
-  :global(.ds-page-animations-off) .inspector-notice-fade-leave-active,
   :global(.ds-page-animations-off) .check-tray-collapse,
   :global(.ds-page-animations-off) .check-tray,
   :global(.ds-page-animations-off) .check-footer-arrow {

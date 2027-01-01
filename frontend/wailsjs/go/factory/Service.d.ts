@@ -3,6 +3,7 @@
 import {factorycontract} from '../models';
 import {workflowjournal} from '../models';
 import {build} from '../models';
+import {context} from '../models';
 import {sphereblueprint} from '../models';
 import {progressjournal} from '../models';
 import {quant} from '../models';
@@ -35,11 +36,15 @@ export function FinishReportStitch(arg1:string):Promise<string>;
 
 export function Generate(arg1:build.Request):Promise<factorycontract.GenerateResponse>;
 
+export function GenerateObserved(arg1:context.Context,arg2:build.Request,arg3:string,arg4:any):Promise<factorycontract.GenerateResponse>;
+
 export function GetWorkflowTask(arg1:string):Promise<workflowjournal.Snapshot>;
 
 export function Inspect(arg1:factorycontract.InspectRequest):Promise<factorycontract.InspectResponse>;
 
 export function ListDatasets():Promise<factorycontract.DatasetResponse>;
+
+export function PrepareBlueprintPreview(arg1:string):Promise<factorycontract.EncodeResponse>;
 
 export function PreviewSphereBlueprint(arg1:string):Promise<sphereblueprint.Blueprint>;
 
@@ -48,5 +53,7 @@ export function ReadBlueprintChunk(arg1:factorycontract.ChunkRequest):Promise<fa
 export function ReadGenerationProgress(arg1:string,arg2:number):Promise<progressjournal.Page>;
 
 export function ReadWorkflowEvents(arg1:string,arg2:number,arg3:number):Promise<workflowjournal.Page>;
+
+export function RenameBlueprint(arg1:string,arg2:string):Promise<factorycontract.EncodeResponse>;
 
 export function Solve(arg1:quant.Request):Promise<factorycontract.QuantResponse>;

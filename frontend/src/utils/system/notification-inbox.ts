@@ -6,7 +6,7 @@ import {isForumPublicationReview, isMarketReviewNotification, type InboxEntry} f
 // 说明：集中维护模板编码、业务类型、语义色系与「节点星轨」展开态的结构化投影，
 //       确保共用 bizType 的多模板消息不串类，并兼容无结构化明细的历史纯文本消息。
 
-export type InboxEntryTone = 'rejected' | 'revision' | 'approved' | 'pending' | 'feedback' | 'neutral'
+export type InboxEntryTone = 'rejected' | 'revision' | 'approved' | 'pending' | 'feedback' | 'gift' | 'neutral'
 
 // 星与发言均为正 uint64 字符串，避免 Number 溢出或把非法复合键降级到另一颗星。
 export function parseFeedbackBizTarget(bizId: string): {starId: string; entryId?: string} | null {
@@ -31,18 +31,18 @@ export interface InboxActorStamp {
   readonly roleCaption: string
 }
 
-export interface InboxStatusBadge {
+interface InboxStatusBadge {
   readonly label: string
   readonly title?: string
   readonly emphasis: 'accent' | 'danger' | 'tabular'
 }
 
-export interface InboxTargetMeta {
+interface InboxTargetMeta {
   readonly label: string
   readonly value: string
 }
 
-export interface InboxReasonMeta {
+interface InboxReasonMeta {
   readonly label: string
   readonly value: string
 }
@@ -121,11 +121,33 @@ export function isSponsorWelcomeEntry(entry: Pick<InboxEntry, 'templateCode' | '
   return entry.templateCode === 'box_sponsor_welcome' || entry.bizType === 'sponsor.membership'
 }
 
+// 识别是否为赞助订单同步 AI 额度（发放或退款回收）站内信。
+export function isSponsorTokenEntry(entry: Pick<InboxEntry, 'templateCode' | 'bizType'>): boolean {
+  return entry.templateCode === 'box_sponsor_token' || entry.bizType === 'sponsor.token_recharge'
+}
+
+// 识别是否为运营站内信或附带 Token 礼包的官方消息。
+export function isOpsGiftEntry(entry: Pick<InboxEntry, 'templateCode' | 'bizType'>): boolean {
+  return entry.templateCode === 'box_ops_gift' || entry.bizType === 'ops.gift' || entry.bizType === 'ops.notice'
+}
+
+// 判断该站内信展开时是否需要异步加载并渲染 Token 礼包卡片。
+export function hasOpsGiftCard(entry: Pick<InboxEntry, 'recalledAt' | 'bizType' | 'bizID'>): boolean {
+  return !entry.recalledAt && entry.bizType === 'ops.gift' && /^[1-9]\d*$/.test(entry.bizID)
+}
+
 // 优先按模板编码映射精准的场景标签，避免共享 bizType 或共享模板的不同业务误标类别。
 export function resolveInboxCategoryLabel(entry: InboxEntry): string {
   if (entry.templateCode === 'box_profile_review' || entry.bizType === 'profile.avatar') return '资料审核'
   if (isMarketReviewNotification(entry)) return '市场审核'
   if (isSponsorWelcomeEntry(entry)) return '赞助致谢'
+  if (isSponsorTokenEntry(entry)) {
+    return entry.detail?.action === 'revoke' ? '额度回收' : '赞助额度'
+  }
+  if (entry.templateCode === 'box_ops_gift') {
+    if (entry.detail?.action === 'revoke') return '安全提醒'
+    return entry.bizType === 'ops.gift' || entry.detail?.action === 'grant' ? '官方礼包' : '官方消息'
+  }
   switch (entry.templateCode) {
     case 'box_cocreator_status_changed':
     case 'box_cocreator_privileges_updated':
@@ -165,6 +187,8 @@ export function resolveInboxCategoryLabel(entry: InboxEntry): string {
   if (entry.bizType === 'forum.reply.mention') return '回复提及'
   if (entry.bizType === 'forum.reply') return '论坛回复'
   if (entry.bizType === 'forum.post') return '帖子回复'
+  if (entry.bizType === 'ops.gift') return '官方礼包'
+  if (entry.bizType === 'ops.notice') return '官方消息'
   if (entry.bizType === 'feedback') return feedbackActions[entry.detail?.action ?? '']?.label ?? '反馈星系'
   return '站内信'
 }
@@ -173,6 +197,13 @@ export function resolveInboxCategoryLabel(entry: InboxEntry): string {
 export function resolveInboxTone(entry: InboxEntry, liveReviewStatus?: string): InboxEntryTone {
   if (entry.recalledAt) return 'neutral'
   if (isSponsorWelcomeEntry(entry)) return 'approved'
+  if (isSponsorTokenEntry(entry)) {
+    return entry.detail?.action === 'revoke' ? 'rejected' : 'gift'
+  }
+  if (isOpsGiftEntry(entry)) {
+    if (entry.detail?.action === 'revoke') return 'rejected'
+    return entry.bizType === 'ops.gift' || entry.detail?.action === 'grant' ? 'gift' : 'feedback'
+  }
   const action = entry.detail?.action
   const revision = action === 'revise' || (action !== 'approve' && entry.detail?.rejectKind === 'quality')
   if (isForumPublicationReview(entry) || isMarketReviewNotification(entry)) {
@@ -227,15 +258,19 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
   const isForumReview = isForumPublicationReview(entry)
   const isMarketReview = isMarketReviewNotification(entry)
   const isSponsorWelcome = isSponsorWelcomeEntry(entry)
+  const isSponsorToken = isSponsorTokenEntry(entry)
   const isReviewTemplate = isForumReview || isMarketReview || REVIEW_TEMPLATES.has(templateCode) || entry.bizType === 'profile.avatar'
   const isFeedback = entry.bizType === 'feedback' || templateCode.startsWith('box_feedback_')
   const interaction = isFeedback ? feedbackActions[detail?.action ?? ''] : undefined
   const isReportTemplate = templateCode === 'box_forum_report_handled' || entry.bizType === 'forum.report'
 
   let target: InboxTargetMeta | null = null
-  if (detail?.targetTitle?.trim()) {
+  const skipGiftTarget = hasOpsGiftCard(entry)
+  if (detail?.targetTitle?.trim() && !skipGiftTarget) {
     let label = '关联内容'
     if (isSponsorWelcome) label = '解锁档位'
+    else if (isSponsorToken) label = detail?.action === 'revoke' ? '回收额度' : '获赠额度'
+    else if (isOpsGiftEntry(entry)) label = detail?.action === 'revoke' ? '关联密钥' : '附赠额度'
     else if (isFeedback) label = '关联反馈'
     else if (templateCode === 'box_forum_title_changed' || entry.bizType === 'forum.title') label = '头衔名称'
     else if (templateCode === 'box_forum_post_featured' || templateCode === 'box_forum_content_moderated') label = '关联帖子'
@@ -275,7 +310,11 @@ export function buildInboxOrbitView(entry: InboxEntry, review?: {reason?: string
     }
   } else if (interaction) {
     badge = {label: interaction.label, emphasis: 'accent'}
-  } else if ((!review || detail?.action === 'revise') && detail?.action?.trim() && ACTION_BADGE_LABELS[detail.action.trim()]) {
+  } else if (isSponsorToken) {
+    badge = detail?.action === 'revoke'
+      ? {label: '已回收', emphasis: 'danger'}
+      : {label: '已到账', emphasis: 'accent'}
+  } else if (!skipGiftTarget && (!review || detail?.action === 'revise') && detail?.action?.trim() && ACTION_BADGE_LABELS[detail.action.trim()]) {
     badge = {
       label: ACTION_BADGE_LABELS[detail.action.trim()],
       emphasis: 'accent',

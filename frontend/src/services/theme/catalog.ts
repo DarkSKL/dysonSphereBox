@@ -17,11 +17,13 @@ export const actionLabels: Record<Action, string> = {
   themes: '我的主题', account: '账号信息', sponsor: '赞助中心', toggleMode: '切换日夜模式',
   notifications: '通知中心', settings: '全局设置', logs: '操作日志', home: '游戏首页', community: '社区首页',
   encyclopedia: '游戏图鉴', headless: '开服管理', blueprints: '蓝图库', mods: '模组库',
+  industry: '特殊蓝图（跨星球产业线）', seed: '地图种子',
   tools: '量化与蓝图', resources: '本地资源',
 }
 export const routeActions: Partial<Record<Action, string>> = {
   settings: 'system.settings', logs: 'system.log', home: 'game.home', community: 'community.home',
   encyclopedia: 'encyclopedia', headless: 'game.headless', blueprints: 'game.resources', mods: 'game.resources',
+  industry: 'game.industry', seed: 'game.seed',
   tools: 'game.blueprint', resources: 'game.resources',
 }
 export const typeTitle = (type: string) => basic[type] ?? byType.get(type)?.part.name ?? type
@@ -67,6 +69,13 @@ const controlSize: Record<string, [number, number]> = {
   'game.headless.network': [560, 390], 'game.headless.logs': [600, 446],
   'game.headless.dependency': [520, 242],
   'game.headless.configPanel': [410, 290], 'game.headless.archive': [320, 40],
+  'game.industry.title': [268, 44], 'game.industry.saves': [426, 44], 'game.industry.settings': [332, 580],
+  'game.industry.goals': [334, 208], 'game.industry.byproducts': [334, 182], 'game.industry.conditions': [334, 348],
+  'game.industry.energy': [334, 220], 'game.industry.photons': [334, 168], 'game.industry.mining': [334, 320],
+  'game.industry.recipes': [334, 168], 'game.industry.logistics': [334, 222], 'game.industry.compute': [334, 186],
+  'game.industry.run': [632, 84], 'game.industry.views': [500, 50], 'game.industry.results': [1024, 630],
+  'game.seed.toolbar': [960, 68], 'game.seed.scanner': [360, 542], 'game.seed.inspector': [320, 542],
+  'game.seed.results': [1024, 630],
   'game.blueprint.palette': [280, 480], 'game.blueprint.canvasTools': [680, 62],
   'game.blueprint.cascadePanel': [520, 360], 'game.chat.history': [268, 490],
   'system.log.advanced': [730, 335], 'system.log.dates': [400, 40],

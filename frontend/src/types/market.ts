@@ -6,7 +6,7 @@ type DTO<T> = Omit<T, 'convertValues'>
 export type ResourceType = 'mod' | 'blueprint' | 'save' | 'mecha' | 'shell'
 export type ResourceMarketMode = 'all' | 'resource' | 'community' | 'creator'
 export type AllResourceFilter = ResourceType | ''
-export type ResourceSource = 'inline' | 'upload'
+type ResourceSource = 'inline' | 'upload'
 export type ResourceState = 'pending' | 'manual' | 'visible' | 'rejected' | 'withdrawn' | 'takenDown'
 export type ReviewState = 'pending' | 'manual' | 'visible' | 'rejected' | 'hidden'
 export type MarketModerationReviewTarget = 'review' | 'reply'
@@ -19,7 +19,6 @@ export type ModSort = Exclude<ResourceSort, 'rating'>
 export type ReviewSort = 'latest' | 'ratingDesc' | 'ratingAsc'
 export type MarketTab = 'thunderstore' | 'community'
 export type MarketCategory = DTO<market.CategoryDTO>
-export type MarketPrecheck = DTO<market.MarketPrecheck>
 export type MarketLimits = DTO<market.LimitsDTO>
 export type MarketMediaDTO = DTO<market.MediaDTO>
 export interface MarketExistingImage {
@@ -70,7 +69,6 @@ export type ResourceSummary = DTO<market.ResourceSummaryDTO> & {
 export type MarketOverview = Omit<DTO<market.Overview>, 'withdrawnCount'> & {
   withdrawnCount?: number
 }
-export type ModPackageDTO = DTO<market.ModPackageDTO>
 export type ResourceReviewDTO = Omit<DTO<market.ResourceReviewDTO>, 'state' | 'authorReplyState' | 'images'> & {
   images: MarketMediaDTO[]
   state?: ReviewState
@@ -78,7 +76,7 @@ export type ResourceReviewDTO = Omit<DTO<market.ResourceReviewDTO>, 'state' | 'a
   authorReplyState?: Exclude<ReviewState, 'hidden'> | ''
   authorReplyReviewReason?: string
 }
-export type MarketRevisionStatus = DTO<market.RevisionStatusDTO>
+type MarketRevisionStatus = DTO<market.RevisionStatusDTO>
 export type ResourceVersionDTO = DTO<market.ResourceVersionDTO>
 export type ResourceDetail = ResourceSummary & Omit<DTO<market.ResourceDetailDTO>, 'myReview' | 'pendingRevision' | 'descriptionImages' | 'versions'> & {
   versions?: ResourceVersionDTO[]

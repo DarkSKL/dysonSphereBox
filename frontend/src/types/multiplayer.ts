@@ -16,7 +16,6 @@ export type ClassifiedAddr = p2p.ClassifiedAddr
 
 export type PortProto = 'tcp' | 'udp' | 'both'
 export type GamePortPreset = multiplayer.GamePortPreset
-export type GamePortDeclaration = multiplayer.GamePortDeclaration
 
 export interface RoomResolveResult {
   readonly room: RoomSummary

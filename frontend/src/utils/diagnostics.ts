@@ -2,7 +2,7 @@ import type { LogEntry, LogHandler, LogLevel } from '../types/logging'
 
 // =============== 前端证据清洗 ===============
 // 说明：在桥接不可用时也先脱敏，再进入本机有界缓存；后端仍会再次清洗。
-export const cleanLogText = (value: string): string => value
+const cleanLogText = (value: string): string => value
   .replace(/https?:\/\/[^\s"'<>\uFF1A\uFF0C\uFF08\uFF09\u3002]+/g, (raw) => {
     try {
       const url = new URL(raw)
@@ -15,7 +15,7 @@ export const cleanLogText = (value: string): string => value
   .replace(/((?:password|passwd|token|secret|authorization|cookie|api[_-]?key)\s*[=:]\s*)[^\s&,;"']+/gi, '$1[redacted]')
   .slice(0, 16384)
 
-export const cleanLogValue = (value: unknown, depth = 0): unknown => {
+const cleanLogValue = (value: unknown, depth = 0): unknown => {
   if (depth > 8) return '[depth-limit]'
   if (typeof value === 'string') return cleanLogText(value)
   if (Array.isArray(value)) return value.slice(0, 100).map((item: unknown) => cleanLogValue(item, depth + 1))

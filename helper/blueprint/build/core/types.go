@@ -71,6 +71,14 @@ type Setting struct {
 
 // Request 职责：承载生成边界数据；使用：服务与预览联动；边界：不承诺游戏实际验收。
 type Request struct {
+	// FirstVerifiedLayout 供跨星初次装配选择第一个完整通过规则的制造模板；不从界面请求解码。
+	FirstVerifiedLayout bool `json:"-"`
+	// SettleVerifiedLayout 在已验证的工区候选之间按有效计算时间选优，供有完整后备的独立试摆使用。
+	SettleVerifiedLayout bool `json:"-"`
+	// CompactMachineRows 仅供跨星施工按候选真实跨度预分制造行，不改变工作台的独立布局设置。
+	CompactMachineRows bool `json:"-"`
+	// AllowStationPair 由跨星球规划器核对存档的分流器解锁状态后设置。
+	AllowStationPair bool `json:"-"`
 	// productions 职责：保存同索引的已验证产线事实。使用：候选规划。边界：不参与请求 JSON 或摘要。
 	productions []productionLine
 	// warperStock 由获选的塔候选冻结，用于最终蓝图参数校验。

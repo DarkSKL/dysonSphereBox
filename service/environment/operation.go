@@ -94,6 +94,18 @@ type environmentOperationEventPayload struct {
 // 职责：按 ID 返回 operation 表中的状态、消息和 detail_json。
 // 使用：前端在收到 operationId 或事件后查询完整证据。
 // 边界：数据库未初始化或记录不存在时返回错误，不扫描文件系统。
+// @MCP:tool
+// @MCP:name get_environment_operation
+// @MCP:group system
+// @MCP:description 按操作 ID 查询环境管理操作的状态、消息与结果摘要；detail 过长时截断
+// @MCP:displayName 查询环境操作
+// @MCP:prompt 适用场景：当用户需要「查询环境操作」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolGetEnvironmentOperation
+// @MCP:param id {"minimum":1,"type":"integer"}
+// @MCP:required id
 func (service *EnvironmentManagerService) GetOperation(id uint) (EnvironmentOperation, error) {
 	if id == 0 {
 		return EnvironmentOperation{}, fmt.Errorf("操作 ID 不能为空")

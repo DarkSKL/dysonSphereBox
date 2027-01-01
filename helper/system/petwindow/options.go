@@ -117,7 +117,7 @@ func validPageAction(action, value string) bool {
 	case "snapshot":
 		return validSnapshot(value)
 	default:
-		return false
+		return ValidSurfaceAction(action, value)
 	}
 }
 

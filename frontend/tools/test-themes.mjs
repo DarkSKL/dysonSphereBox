@@ -170,7 +170,16 @@ try {
   model.reset(box)
   const clean = model.json
   keep('盒子原版布局', box)
-  assert.equal(box.pages.length,19)
+  const direct = catalog.filter(m => !['game.chat','community.activity'].includes(m.id))
+  assert.deepEqual(box.pages.map(page => box.instances[page.children[0].instance]).sort(), direct.map(m => m.id).sort())
+  for (const [action, route] of [['industry', 'industry-planner'], ['seed', 'seed']]) {
+    const module = previewModule({action})
+    assert.equal(module.id, 'game.' + action)
+    assert.equal(c.pagePath(module.id), '/dysonSphere/' + route)
+    const target = box.pages.find(page => page.children[0].type === module.id + '.results')
+    assert.ok(box.navigation.items.some(item => item.page === target.id))
+    assert.ok(guideSchema.action.enum.includes(action))
+  }
   assert.equal(quick.sole.type,'game.home.results')
   assert.equal(c.allLayers(box).length,box.pages.length)
   assert.deepEqual(pageLinks(box.navigation.items).map(l=>l.item.page),box.pages.map(p=>p.id))
@@ -240,7 +249,7 @@ try {
   assert.equal(quick.label(home),'游戏首页')
   assert.equal(quick.label(model.primary),'游戏首页 2')
   assert.equal(model.page.children.length,2)
-  assert.equal(model.doc.pages.length,19)
+  assert.equal(model.doc.pages.length,direct.length)
   quick.arrange('row')
   assert.equal(model.page.layout.type,'row')
   assert.equal(frameStyle(home,model.page.layout).flexBasis,'0px')

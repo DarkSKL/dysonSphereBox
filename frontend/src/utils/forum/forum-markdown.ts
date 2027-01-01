@@ -17,8 +17,6 @@ import type {
 } from '../../types/forum'
 import {
   FORUM_EMOJI_UNKNOWN_FALLBACK,
-  FORUM_POST_MAX_EMOJIS,
-  FORUM_REPLY_MAX_EMOJIS,
   formatForumEmojiToken,
   getForumEmojiByKey,
   isValidForumEmojiKey,
@@ -74,7 +72,7 @@ const EMBED_PRIVATE_SUFFIXES = ['.localhost', '.local', '.internal', '.localdoma
 const GO_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu
 const embedURLBytes = new TextEncoder()
 
-export type ForumRichBlockKind = keyof typeof RICH_BLOCK_PATTERNS
+type ForumRichBlockKind = keyof typeof RICH_BLOCK_PATTERNS
 
 export function isForumRichSlot(kind: ForumRichBlockKind, slot: string): boolean {
   return RICH_BLOCK_PATTERNS[kind].test(slot)
@@ -114,7 +112,6 @@ export function validateForumEmbedUrl(rawUrl: string): boolean {
   }
 }
 
-export {FORUM_POST_MAX_EMOJIS, FORUM_REPLY_MAX_EMOJIS}
 
 interface ForumMentionRenderEnv {
   mode: 'reading' | 'preview' | 'tiptap'
@@ -124,7 +121,7 @@ interface ForumMentionRenderEnv {
 
 // =============== @ 提及标记编解码辅助 ===============
 // 说明：昵称快照不允许包含字面右方括号或换行；编码转义 %、[、]、\r、\n，解码沿用 URL 路径解码语义（与服务端一致）。
-export function encodeMentionSnapshot(nickName: string): string {
+function encodeMentionSnapshot(nickName: string): string {
   return String(nickName ?? '').replace(/[%[\]\r\n]/g, (ch) => {
     if (ch === '%') return '%25'
     if (ch === '[') return '%5B'
@@ -135,7 +132,7 @@ export function encodeMentionSnapshot(nickName: string): string {
   })
 }
 
-export function decodeMentionSnapshot(raw: string): string {
+function decodeMentionSnapshot(raw: string): string {
   const input = String(raw ?? '')
   if (!input.includes('%')) return input
   try {
@@ -152,7 +149,7 @@ export function decodeMentionSnapshot(raw: string): string {
   }
 }
 
-export function formatForumMentionToken(userId: number, nickName?: string): string {
+function formatForumMentionToken(userId: number, nickName?: string): string {
   if (!Number.isSafeInteger(userId) || userId <= 0) return ''
   const snapshot = encodeMentionSnapshot(String(nickName ?? '').trim())
   return snapshot ? `[[mention:${userId}|${snapshot}]]` : `[[mention:${userId}]]`
@@ -572,13 +569,13 @@ function sanitizeTiptapHtml(rawHtml: string): string {
 
 // =============== 阅读模式：全文解析并按 bodyBlocks 确认插入点 ===============
 
-export type ForumReadingLeafSegment =
+type ForumReadingLeafSegment =
   | {kind: 'html'; html: string}
   | {kind: 'resource'; resourceId: number; state: ForumBlockState; resource?: ForumResource}
   | {kind: 'embed'; slot: string; embedId: number; state: ForumBlockState; embed?: ForumPostEmbed}
   | {kind: 'survey'; slot: string; surveyId: number; state: ForumBlockState; survey?: ForumPostSurvey}
 
-export type ForumReadingSegment =
+type ForumReadingSegment =
   | ForumReadingLeafSegment
   | {kind: 'columns'; leftRatio: number; columns: [ForumReadingLeafSegment[], ForumReadingLeafSegment[]]}
 
@@ -738,13 +735,13 @@ function normalizeBlockState(raw?: string): ForumBlockState {
 
 // =============== 编辑实时预览：按完整文档解析并映射草稿绑定 ===============
 
-export type ForumPreviewLeafSegment =
+type ForumPreviewLeafSegment =
   | {kind: 'html'; html: string}
   | {kind: 'slot'; slot: string; bound: boolean}
   | {kind: 'embed'; slot: string; embed?: ForumEmbedDraft}
   | {kind: 'survey'; slot: string; survey?: ForumSurveyDraft; update?: ForumUpdateSurveyInput}
 
-export type ForumPreviewSegment =
+type ForumPreviewSegment =
   | ForumPreviewLeafSegment
   | {kind: 'columns'; leftRatio: number; columns: [ForumPreviewLeafSegment[], ForumPreviewLeafSegment[]]}
 
@@ -931,11 +928,11 @@ export function countCodexRefs(body: string): number {
   return inspectForumRichMarkdown(body).codexRefs
 }
 
-export function extractEmbedSlots(body: string): string[] {
+function extractEmbedSlots(body: string): string[] {
   return inspectForumRichMarkdown(body).embeds
 }
 
-export function extractSurveySlots(body: string): string[] {
+function extractSurveySlots(body: string): string[] {
   return inspectForumRichMarkdown(body).surveys
 }
 

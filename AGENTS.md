@@ -4,7 +4,7 @@
 
 This directory is the Go module and Wails application root (`develop/client` in the surrounding workspace). Run root commands here, not in a parent DysonSphereBox directory. The application is a Windows desktop companion for Dyson Sphere Program: BepInEx/mod installation, Nebula headless servers, blueprint tools, local resource management, configuration, logs, and self-updates.
 
-Read [.codex/skills/dyson-sphere-box-project/SKILL.md](.codex/skills/dyson-sphere-box-project/SKILL.md) before changing code; its [project standards](.codex/skills/dyson-sphere-box-project/references/project-standards.md) contain detailed architecture and UI policy. Their absolute workspace paths and some early inventory descriptions are stale. In particular, business bindings now live in registered service structs, not primarily on `App`. Use current source/configuration to establish implementation details.
+Read [.codex/skills/dyson-sphere-box-project/SKILL.md](.codex/skills/dyson-sphere-box-project/SKILL.md) before changing code; its [project standards](.codex/skills/dyson-sphere-box-project/references/project-standards.md) and [Agent & game bridge architecture standard](.codex/skills/dyson-sphere-box-project/references/agent-architecture.md) contain detailed architecture, directory DAG, and UI policy. Use current source/configuration to establish implementation details.
 
 ## Commands and verification
 
@@ -17,14 +17,17 @@ The current `go.mod` declares **Go 1.25.0** and **Wails v2.17.0**. Development r
 | Application root | `wails dev` | Run the desktop host and Vite watcher together |
 | `frontend` | `npm run dev` | Run Vite alone; does not supply the desktop Go/runtime bridge |
 | `frontend` | `npm run build` | Build the main window and embedded pet page, then run `vue-tsc --noEmit` with fresh declarations |
-| Application root | `go build ./...` | Compile backend packages |
+| Application root | `go generate ./agent/tools` | Regenerate `agent/tools/zz_tools.gen.go` after `@MCP:*` or adapter changes |
 | Application root | `wails generate module` | Regenerate bindings after bound method/signature changes |
+| Application root | `go mod tidy -diff` | Verify `go.mod` / `go.sum` have zero unused dependencies |
+| Application root | `go vet ./...` | Run static analysis across all backend packages |
+| Application root | `go build ./...` | Compile backend packages |
 | Application root | `wails build` | Build packaged desktop application; build assets live under `build/` |
 | `frontend` | `npm run preview` | Preview built frontend assets |
 
 `assets_embed.go` embeds `all:frontend/dist`. `app.go` embeds `app.db`. On a clean checkout, build the frontend before a standalone Go build; `frontend/dist` is ignored and must exist for Go embedding. For binding changes, regenerate the bridge and run the frontend build against the new types as well as the Go build.
 
-The existing display tests run with `go test ./helper/system/display`. Use `go test ./...`, `go vet ./...`, frontend typecheck/build, Go compilation, and relevant desktop verification through `wails dev`. Do not report builds as automated behavioral tests. No Markdown validation command is configured.
+Verify changes with `go generate ./agent/tools` (when tools/annotations change), `wails generate module` (when bindings change), `go mod tidy -diff`, `go vet ./...`, `go build ./...`, frontend typecheck/build (`npm run build`), and desktop verification via `wails dev` when needed. During major refactors, targeted unit/race tests may be used for phase verification and then cleaned up once the phase passes so the repository retains zero stale `*_test` files, unused fixtures, or test-only production hooks. Do not report builds as automated behavioral tests. No Markdown validation command is configured.
 
 Windows release scripts live in `deploy/build.bat` and `deploy/package-release.ps1`. `core.Version` is the build-time version injection target (`-X DysonSphereBox/core.Version=...`) and defaults to `v0.0.0`. See the README for release assets and `checksums.txt`.
 
@@ -39,23 +42,24 @@ Go progress event -> Wails runtime listener -> Vue state
 ```
 
 - `main.go` configures the frameless desktop window, assets and file drops. `enter.go` supplies the same `App` and registered services to the desktop and binding entry points.
-- `app.go` owns Wails lifecycle/runtime glue and the game directory dialog. Startup sets the runtime context, loads the request catalog, initializes the database and clients, starts display and pet services, then coordinates notifications, diagnostics, recovery and local resource sync. Shutdown stops the pet host before closing the database. Preserve this initialization order.
+- `app.go` owns Wails lifecycle/runtime glue and the game directory dialog. Startup sets the runtime context, loads the request catalog, initializes the database and clients, starts display, persistent `gamebridge.DefaultManager()`, pet overlay/surface wiring, and Agent runtime, then coordinates notifications, diagnostics, recovery and local resource sync. Shutdown stops Agent/write-behind producers, stops the game bridge and pet host before closing the database. Preserve this initialization and teardown order.
 - `service/enter.go` aggregates the registered domain service groups. A new bound service needs registration in its domain's `enter.go` and aggregation here if it introduces a domain. Constructors/registration must not require the database before startup.
-- `model/enter.go` similarly aggregates domain models for `AutoMigrate`. New persistence models must be registered in their domain and, for new domains, the root registry. Merely declaring a model does not migrate it.
+- `model/enter.go` similarly aggregates domain models (including `agent/model.ModelGroup`) for `AutoMigrate`. New persistence models must be registered in their domain and, for new domains, the root registry. Merely declaring a model does not migrate it.
 
 ### Responsibility boundaries
 
 | Directory | Responsibility |
 | --- | --- |
-| `service/` | Public business API, input validation, workflow/transaction decisions, audit decisions |
-| `helper/` | Domain implementation details: queries, conversion, filesystem/archive operations, progress, logging builders |
+| `agent/` | Cohesive top-level AI Agent subsystem (`constant`, `model`, `api`, `harness`, `plugins`, `toolkit`, `tools/<domain>`, `llm`, `runtime`, `store`, `settings`, `tasks`, `audit`, `accountai`, `dsh`, `localmodel`) |
+| `service/` | Public Wails-bound business API, input validation, workflow/transaction decisions, audit decisions (`service/agent/` stays a thin Wails facade over `agent/`) |
+| `helper/` | Domain implementation details and cross-service infrastructure (`helper/gamebridge/`, `helper/system/petwindow/`, queries, conversion, filesystem/archive ops, progress, logging builders) |
 | `core/` | Database lifecycle, configuration accessors, shared HTTP clients, runtime context, version |
-| `model/` | GORM persistence schema and registration |
+| `model/` | GORM persistence schema and global `AutoMigrate` aggregation (`model/enter.go`) |
 | `apiDefinition/` | External request/response contracts, relative API paths, URL construction |
 | `constant/` | Shared states, source names, stages, event names and other stable values |
-| `utils/` | Reusable low-dependency utilities; no imports from core/model/service/helper |
+| `utils/` | Reusable low-dependency utilities; no imports from `core`/`model`/`service`/`helper`/`agent` |
 
-Project policy keeps new service files focused on structs and methods; reusable free functions belong in an existing suitable helper or utility package. Search those packages before creating parallel helpers. Split growing backend concerns into focused subpackages. For installation flow, inspect `helper/modDependence/engine/` and the shared contracts, layout and migration helpers under `helper/modDependence/installer/`. DTOs currently occur in service, helper/contract, and API packages; persistence models should not become a dumping ground for frontend or external DTOs.
+Project policy keeps new service files focused on structs and methods; reusable free functions belong in an existing suitable helper or utility package. Keep newly written or refactored production Go files at **≤ 350 lines** (core state machines ≤ 450 lines), and keep zero dead code, zero empty directories, and zero test-only fields or hooks in production structs. Search existing packages before creating parallel helpers. Split growing backend concerns into focused subpackages. For installation flow, inspect `helper/modDependence/engine/` and the shared contracts, layout and migration helpers under `helper/modDependence/installer/`. DTOs currently occur in service, helper/contract, and API packages; persistence models should not become a dumping ground for frontend or external DTOs.
 
 External path templates belong in `apiDefinition/`; dynamic placeholders such as `{{UserID}}` are resolved with `utils.ResolveAPIPath` using matching exported struct fields. Keep HTTP execution and query/error policy in the calling workflow.
 
@@ -77,6 +81,16 @@ External path templates belong in `apiDefinition/`; dynamic placeholders such as
 Installation uses source-aware package keys (`<source>:...`) across DTOs, installed-state lookups, UI maps, and uninstall calls; the numeric-ID legacy installer and the private-server `official` market have been removed. Supported source values are `thunderstore` (fetched directly from thunderstore.io, never through `GLOBAL.ServerClient`) and `manual`; the manual entry is not ordinary remote pagination.
 
 The installer progress event is `modDependence:installProgress` (defined under `constant/modDependence/install/`). `mod-operation-repository.ts` coordinates progress, snapshots and listener lifetime. The application and active pages retain their own subscriptions. Snapshots recover visible state after navigation/reload; they do not automatically restart an install. Cancellation and conflicts are special states, not ordinary failed installations. Uninstall behavior relies on tracked files and shared dependency ownership, not indiscriminate deletion of plugin directories.
+
+## Agent subsystem, game bridge, and dual-view surfaces
+
+All Agent internals live under the unified top-level `agent/` directory so engineers can read and extend the subsystem in one place; see [.codex/skills/dyson-sphere-box-project/references/agent-architecture.md](.codex/skills/dyson-sphere-box-project/references/agent-architecture.md) for full rules:
+
+- **Strict internal DAG**: `agent/harness/` imports ONLY stdlib + `agent/constant` + `jsonschema/v6`. `agent/toolkit/` imports ONLY stdlib + `agent/harness`. Plugins (`agent/plugins/{boxtools,gamebridge,coordinator,companion}/`) each expose `ID`, `Deps`, `New`, `Manifest`, `Mount`, `Unmount`, are assembled exclusively in `agent/plugins/enter.go`, and NEVER import `service/`, `agent/tools/`, or sibling plugins. `agent/tools/<domain>/` adapts business services via `toolkit.Adapt`/`AdaptEmpty` and NEVER imports `service/agent/`.
+- **Single-source box tool generation**: `@MCP:*` annotations live ONLY on owning business functions in `service/*` (never in `agent/tools/` or `service/agent/`). Run `go generate ./agent/tools` to regenerate `agent/tools/zz_tools.gen.go`, which `cmd/mcpgen` binds 1:1 at compile time to `agent/tools/<domain>` methods.
+- **Persistent game bridge integration**: The entire application shares one `helper/gamebridge.DefaultManager()` reverse WebSocket connection. Capabilities are discovered dynamically through `opcode 2` reflection and Hello `features` negotiation (`catalog_metadata_v1`, `runtime_telemetry_v1`), receiving protocol-level `opcode 9` telemetry pushes (threat/summary/events) and degrading gracefully without background polling when optional features are not negotiated. Client code must never hardcode game capability names or patch omitted optional arrays in business payloads. Four game permission tiers (`readonly` default, `approval`, `auto`, `forbidden`) govern only game actions and never grant box write domains; pre-submit preview, `ControlEpoch`, incomplete-threat blocking, and synchronous `SubmitGameAction` persistence are unbypassable.
+- **Memory-first hot sessions, coordinator & companion**: Active chat sessions and blackboards are memory-authoritative, streaming versioned `agent:sessionDelta` updates while `agent/store/writer.go` coalesces SQLite persistence asynchronously (only `SubmitGameAction` stays synchronous). `coordinator` (Fast / Global / ≤3 read-only Workers) is strictly session-scoped and stops on session switch/delete. `companion` defaults to 0-token deterministic rules and only runs optional lightweight predictions when an explicit non-managed `CompanionModel` slot is configured (never silently falls back to the main chat model).
+- **Dual-view `SurfaceHub`**: Main window (Wails events) and floating pet overlay (`service/system/petoverlay/` → `helper/system/petwindow/`) share the single `AgentService` and `GameBridgeManager`. Real-time updates travel through a dedicated bounded `SurfaceQueue` (never through initial-mount `Options.Snapshot`), emit zero IPC when hidden, and enforce an action whitelist with shared backend CAS for approvals.
 
 ## Frontend contracts
 

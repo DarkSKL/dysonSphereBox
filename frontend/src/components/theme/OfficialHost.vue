@@ -78,6 +78,18 @@ onErrorCaptured((err, _instance, info) => {
   --ds-page-padding-top: 12px; --ds-page-padding-bottom: 12px; --ds-page-padding-x: 12px;
 }
 .theme-official { overflow: auto; overscroll-behavior: contain; }
+.theme-official[data-business="game.industry"] {
+  container: industry-host / size;
+}
+@container industry-host (max-width: 800px) {
+  .theme-official :deep(.industry-page) { overflow: auto; }
+  .theme-official :deep(.workbench) { display: flex; flex: 1 0 auto; flex-direction: column; }
+  .theme-official :deep(.controls) { max-height: 38cqh; border-right: 0; }
+  .theme-official :deep(.visual-workspace) { min-height: 400px; }
+  .theme-official :deep(.save-toolbar) { width: 100%; min-width: 0; flex-wrap: wrap; }
+  .theme-official :deep(.directory-mode) { display: none; }
+  .theme-official :deep(.save-select) { flex: 1; min-width: 0; }
+}
 .theme-official :deep(.encyclopedia-header:empty), .theme-official :deep(.mod-toolbar-actions:empty) { display: none; }
 .theme-official :deep(.encyclopedia-header) { background: var(--ds-bg-panel); }
 @container mod-market (max-width: 780px) {

@@ -165,9 +165,8 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 	// 均衡原生方案也须保留这个起点，不能无条件丢弃第一次装箱结果，重复从零压缩整个工厂。
 	localFlyCells := b.denseFlyBlackbox != nil && b.denseFlyBlackbox.localSupplyCells && !b.denseFlyBlackbox.placedSupplyCells
 	seedFirst := flexibleLatitude && (len(units) >= 64 || localFlyCells) && b.policy != nil && b.polarFrame.position != ""
-	makePart := func(unit denseSpatialUnit, dynamic bool) (polarUnitOccupancy, error) {
-		part := polarUnitOccupancy{unit: unit}
-		part.low, part.high = bounds(unit.entities)
+	makePart := func(unit denseSpatialUnit, dynamic bool, local *nativeUnitBelts, low, high vector) (polarUnitOccupancy, error) {
+		part := polarUnitOccupancy{unit: unit, low: low, high: high}
 		if fixedPositions {
 			if err := ctx.Err(); err != nil {
 				return part, err
@@ -178,8 +177,14 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				return part, &blueprint.Error{Code: "GEN_E_DENSITY_LAYOUT", Message: "固定落点的球面单元超出原生经纬窗口"}
 			}
 		}
-		members := make(map[*placed]bool, len(unit.entities))
-		if preciseNodes || strictBelts || hasSelections {
+		if local != nil {
+			if err := local.project(ctx, b.polarFrame); err != nil {
+				return part, err
+			}
+		}
+		var members map[*placed]bool
+		if preciseNodes || local == nil && (strictBelts || hasSelections) {
+			members = make(map[*placed]bool, len(unit.entities))
 			for _, entity := range unit.entities {
 				members[entity] = true
 			}
@@ -189,11 +194,21 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				if !surfaceIsBelt(p.record.ItemID) {
 					continue
 				}
-				next := p
-				if p.output != nil && members[p.output] && surfaceIsBelt(p.output.record.ItemID) {
-					next = p.output
+				var span surfaceBeltSpan
+				if local != nil {
+					i := local.indices[p]
+					next := local.records[i].OutputObjIdx
+					if next < 0 || !surfaceIsBelt(local.records[next].ItemID) {
+						next = i
+					}
+					span.ends = [2]placement.Vector{local.lifted[i], local.lifted[next]}
+				} else {
+					next := p
+					if p.output != nil && members[p.output] && surfaceIsBelt(p.output.record.ItemID) {
+						next = p.output
+					}
+					span.ends = [2]placement.Vector{b.polarFrame.world(p.a, .2), b.polarFrame.world(next.a, .2)}
 				}
-				span := surfaceBeltSpan{ends: [2]placement.Vector{b.polarFrame.world(p.a, .2), b.polarFrame.world(next.a, .2)}}
 				if strictBelts {
 					part.belts = append(part.belts, span)
 				}
@@ -202,25 +217,38 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				}
 			}
 		}
+		world := func(p *placed) placement.Vector {
+			if local == nil {
+				return b.polarFrame.world(p.a, 0)
+			}
+			v := local.positions[local.indices[p]]
+			return placement.Vector{v.x, v.y, v.z}
+		}
 		for _, p := range unit.entities {
 			if surfaceIsBelt(p.record.ItemID) {
 				if !preciseNodes {
-					part.nodes = append(part.nodes, surfaceBeltNodeProbe{center: b.polarFrame.world(p.a, .2)})
+					var center placement.Vector
+					if local != nil {
+						center = local.lifted[local.indices[p]]
+					} else {
+						center = b.polarFrame.world(p.a, .2)
+					}
+					part.nodes = append(part.nodes, surfaceBeltNodeProbe{center: center})
 					continue
 				}
-				point := b.polarFrame.world(p.a, 0)
+				point := world(p)
 				before, after := point, point
 				input, output := previous[p], p.output
 				// 只使用同一刚性单元内已存在的邻居；跨单元路线尚未装配时不推测胶囊方向。
 				through := input != nil && output != nil && members[input] && members[output] && surfaceIsBelt(output.record.ItemID)
 				if through {
-					before, after = b.polarFrame.world(input.a, 0), b.polarFrame.world(output.a, 0)
+					before, after = world(input), world(output)
 				}
 				part.nodes = append(part.nodes, encoding.beltNodeProbe(point, before, after, through))
 				continue
 			}
 			if p.record.ItemID >= 2011 && p.record.ItemID <= 2014 {
-				part.arms = append(part.arms, surfaceBeltSpan{ends: [2]placement.Vector{b.polarFrame.world(p.a, 0), b.polarFrame.world(p.b, 0)}})
+				part.arms = append(part.arms, surfaceBeltSpan{ends: [2]placement.Vector{world(p), b.polarFrame.world(p.b, 0)}})
 				continue
 			}
 			// 原生装箱与路由共用分流器完整选择体积，只检查跨单元净空，保留同单元真实槽口短接。
@@ -228,7 +256,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 			if err != nil {
 				return part, err
 			}
-			point := b.polarFrame.world(p.a, 0)
+			point := world(p)
 			if surfaceIsStation(p.record.ItemID) || surfaceIsPowerNode(p.record.ItemID) {
 				part.stations = append(part.stations, polarStationOccupancy{point, p.record.ItemID})
 			}
@@ -251,8 +279,8 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				return part, err
 			}
 		}
-		if dynamic && b.policy != nil && b.policy.density == densityStandard {
-			if err := b.validateNativeUnitBelts(ctx, unit); err != nil {
+		if dynamic && strictBelts {
+			if err := local.validate(ctx); err != nil {
 				return part, err
 			}
 		}
@@ -276,7 +304,12 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 		if fixedPositions && len(unit.entities) == 0 {
 			continue
 		}
-		part, err := makePart(unit, fixedPositions)
+		low, high := bounds(unit.entities)
+		var local *nativeUnitBelts
+		if fixedPositions && strictBelts {
+			local = newNativeUnitBelts(unit)
+		}
+		part, err := makePart(unit, fixedPositions, local, low, high)
 		if err != nil {
 			return nil, err
 		}
@@ -291,7 +324,11 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 				dx = limit - part.high.x - .001
 			}
 			shift(unit.entities, dx, 0, 0)
-			part, err = makePart(unit, true)
+			if strictBelts {
+				local = newNativeUnitBelts(unit)
+			}
+			low, high = bounds(unit.entities)
+			part, err = makePart(unit, true, local, low, high)
 			if err != nil {
 				return &unit, err
 			}
@@ -384,6 +421,7 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 			}
 
 		}
+		var local *nativeUnitBelts
 		for latitude := 0; latitude < latitudeCount && !found; latitude++ {
 			part := seed
 			seedAttempt := tryPlanarSeed && latitude == 0 && !fixedPositions
@@ -434,7 +472,18 @@ func (b *builder) packPolarUnitGeometry(ctx context.Context, units []denseSpatia
 					continue
 				}
 				shift(seed.unit.entities, -low.x, 0, 0)
-				part, err = makePart(seed.unit, true)
+				low, high = bounds(seed.unit.entities)
+				// 平移后按实际包络与下方经向循环的首步比较。非种子试探只向右，若零位已不能改善，整行都不会进入碰撞搜索。
+				if !seedAttempt && (high.x >= longitudeLimit || high.x >= bestRight) {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				if strictBelts && local == nil {
+					local = newNativeUnitBelts(seed.unit)
+				}
+				part, err = makePart(seed.unit, true, local, low, high)
 				if err != nil {
 					if ctx.Err() == nil && denseNativeGeometryFailure(err) {
 						continue

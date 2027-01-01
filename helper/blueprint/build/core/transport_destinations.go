@@ -137,11 +137,11 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		return index, exists
 	}
 	// 去重后的目标及获选后缀在本次搜索内固定；按原目标顺序预取，避免每个节点重复哈希同一组浮点坐标。
-	goalSuffixes := make([]transportDestination, len(goals))
+	goalSuffixes := make([]transportGoalBound, len(goals))
 	for i, goal := range goals {
-		goalSuffixes[i] = candidates[goalSet[goal]]
+		suffix := &candidates[goalSet[goal]]
+		goalSuffixes[i] = transportGoalBound{point: suffix.point, cost: suffix.cost, length: suffix.length}
 	}
-	heuristicGoals := transportHeuristicGoals(goalSuffixes)
 	allowed := func(v vector) bool {
 		if !insideBounds(v) {
 			return false
@@ -160,38 +160,12 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 	env.prepareTransportHeuristic(ctx, goals[0])
 	// 相邻目标共用势场；预取目标势能，避免每个三维节点重复查询五次目标。
 	field := env.corridorPotential
-	goalPotentials := make([]float64, len(goals))
-	goalHasPotential := make([]bool, len(goals))
-	if field != nil && field.version == env.version {
-		for _, i := range heuristicGoals {
-			goal := goals[i]
-			goalPotentials[i], goalHasPotential[i] = field.distanceAt(goal)
-		}
-	} else {
+	if field != nil && field.version != env.version {
 		field = nil
 	}
+	bounds := transportGoalBounds(goalSuffixes, field)
 	heuristic := func(point vector) (float64, int) {
-		cost, length := math.Inf(1), math.MaxInt
-		potential, hasPotential := 0., false
-		if field != nil {
-			potential, hasPotential = field.distanceAt(point)
-		}
-		for _, i := range heuristicGoals {
-			goal := goals[i]
-			suffix := goalSuffixes[i]
-			horizontal := math.Abs(point.x-goal.x) + math.Abs(point.y-goal.y)
-			vertical := math.Abs(point.z - goal.z)
-			length = min(length, int(math.Ceil(horizontal+vertical))+suffix.length)
-			elevation := vertical * 1.5
-			if denseCost {
-				elevation = min(elevation+denseRouteHeightPenalty*horizontal*min(point.z, goal.z), (point.z+goal.z)*1.5)
-			}
-			if hasPotential && goalHasPotential[i] {
-				horizontal = max(horizontal, math.Abs(potential-goalPotentials[i]))
-			}
-			cost = min(cost, horizontal+elevation+suffix.cost)
-		}
-		return cost, length
+		return transportGoalEstimate(point, bounds, field, denseCost)
 	}
 	cost, length := heuristic(start)
 	arena := &env.searchArena
@@ -254,14 +228,7 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 				continue
 			}
 			if old != nil {
-				old.parent, old.distance, old.length = current, distance, length
-				old.score, old.lengthEstimate = distance+weight*old.heuristicCost, length+old.heuristicLength
-				if old.closed {
-					old.closed = false
-					queue.pushDestination(old)
-				} else {
-					queue.fixDestination(old.index)
-				}
+				queue.relaxDestination(arena, seen, old, current, distance, length, weight)
 				continue
 			}
 			distance = current.distance + env.destinationStepCost(current.point, point, integerStart, denseCost)
@@ -283,37 +250,6 @@ func (env *transportEnvironment) findTransportDestinationPathWeighted(ctx contex
 		path[i] = node.point
 	}
 	return path, bestGoal, steps
-}
-
-// transportHeuristicGoals 职责：保留足以计算相同代价及长度下界的目标下标；使用：大量不同高度接驳点共享平面坐标时；边界：同一平面格的势能相同，垂直松弛距离为 1.5 倍高度差，严格比较不添加容差。
-func transportHeuristicGoals(goals []transportDestination) []int {
-	indices := make([]int, 0, len(goals))
-	columns := make(map[[2]float64][]int)
-	for i, goal := range goals {
-		column := [2]float64{goal.point.x, goal.point.y}
-		columns[column] = append(columns[column], i)
-	}
-	for i, candidate := range goals {
-		dominated := false
-		for _, j := range columns[[2]float64{candidate.point.x, candidate.point.y}] {
-			if i == j {
-				continue
-			}
-			other := goals[j]
-			height := math.Abs(candidate.point.z - other.point.z)
-			if other.cost+1.5*height <= candidate.cost && other.length <= candidate.length-int(math.Ceil(height)) {
-				// 完全相等时保留原来的第一项，避免相互支配导致集合为空。
-				if height != 0 || other.cost < candidate.cost || other.length < candidate.length || j < i {
-					dominated = true
-					break
-				}
-			}
-		}
-		if !dominated {
-			indices = append(indices, i)
-		}
-	}
-	return indices
 }
 
 // integerTransportCell 职责：复用已为整数的原始坐标；使用：整数 A* 的邻格占位；边界：不用于任意候选端口。

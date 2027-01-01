@@ -19,8 +19,6 @@ const (
 	denseLocalPortalFrontier = 64
 	// denseLocalPortalPending 职责：限制待排序状态；使用：构造下一层前沿；边界：不按出口合并身份。
 	denseLocalPortalPending = 512
-	// denseLocalPortalCandidates 职责：限制每端输出候选；使用：主路交接；边界：不同前缀分别占用候选名额。
-	denseLocalPortalCandidates = 64
 	// denseLocalPortalPerHeight 职责：给四个相对高度组保留机会；使用：候选调度；边界：排序不是可达证明。
 	denseLocalPortalPerHeight = 16
 	// denseLocalPortalTrials 职责：限制完整前缀试探数；使用：共用备用出口；边界：每次仍走原A*预算。

@@ -8,6 +8,8 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"sync"
 )
@@ -71,6 +73,8 @@ type catalogModel struct {
 	Items           []int      `json:"items"`
 	MappingVerified bool       `json:"mappingVerified"`
 	Colliders       []Collider `json:"buildColliders"`
+	// 由本模型的原始建造盒计算一次，供行星选址与每个落点的终检共用。
+	spaceRadius, groundRadius float64
 	// BuildEnvelope 职责：保存整体建造包络；使用：分流器形态说明；边界：不能替代细分建造盒或选择体积。
 	BuildEnvelope Collider `json:"buildCollider"`
 	// Geometry 职责：绑定 PrefabDesc 端口数据；使用：动态对象验证；边界：空值表示当前原型未提取端口数据。
@@ -111,6 +115,13 @@ func LoadCatalog() (*Catalog, error) {
 				catalogError = fmt.Errorf("模型 %s 的物品映射无效", key)
 				return
 			}
+			for _, box := range model.Colliders {
+				length := func(v [3]float32) float64 {
+					return math.Sqrt(float64(v[0])*float64(v[0]) + float64(v[1])*float64(v[1]) + float64(v[2])*float64(v[2]))
+				}
+				model.spaceRadius = max(model.spaceRadius, length(box.Position)+length(box.Extents))
+				model.groundRadius = max(model.groundRadius, math.Hypot(float64(box.Position[0]), float64(box.Position[2]))+math.Hypot(float64(box.Extents[0]), float64(box.Extents[2])))
+			}
 			catalog.models[index] = model
 		}
 		loadedCatalog = catalog
@@ -118,8 +129,35 @@ func LoadCatalog() (*Catalog, error) {
 	return loadedCatalog, catalogError
 }
 
+// ColliderRadii 返回该物品及模型各建造盒的三维与水平包围半径；无匹配时返回零，由调用处决定预留距离。
+func (catalog *Catalog) ColliderRadii(item, model int16) (space, ground float64) {
+	entry := catalog.models[int(model)]
+	if !slices.Contains(entry.Items, int(item)) {
+		return 0, 0
+	}
+	return entry.spaceRadius, entry.groundRadius
+}
+
 // Version 职责：返回目录覆盖的游戏版本；使用：结果诊断；边界：不代表用户当前运行中的游戏版本。
 func (catalog *Catalog) Version() string { return catalog.version }
+
+// BuildEnvelope 返回当前物品和模型的整体建造盒，原版用它的水平半对角线核对母星太空舱净距。
+func (catalog *Catalog) BuildEnvelope(item, model int16) (Collider, bool) {
+	entry, ok := catalog.models[int(model)]
+	return entry.BuildEnvelope, ok && slices.Contains(entry.Items, int(item))
+}
+
+// ModelsForItem 职责：查询物品的可用模型；使用：为缺少模型号的存量估算占位；边界：按模型编号升序。
+func (catalog *Catalog) ModelsForItem(item int16) []int16 {
+	var models []int16
+	for id, model := range catalog.models {
+		if slices.Contains(model.Items, int(item)) {
+			models = append(models, int16(id))
+		}
+	}
+	slices.Sort(models)
+	return models
+}
 
 // Shapes 职责：查询并复制已核对的建造盒；使用：生成最终占位；边界：无盒、未知模型或物品映射不匹配返回错误。
 func (catalog *Catalog) Shapes(item, model int16) ([]Collider, error) {

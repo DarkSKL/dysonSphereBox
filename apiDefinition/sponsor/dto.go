@@ -37,10 +37,52 @@ type ClaimRequest struct {
 	OutTradeNo string `json:"outTradeNo"`
 }
 
+// TokenRechargeTier 描述赞助同步 Token 的单条阶梯加赠条件。
+// 职责：承载加赠门槛、计算模式及其参数。
+// 使用：TokenRechargeRule.BonusTiers 供客户端展示阶梯和金额估算。
+// 边界：每条阶梯只使用 Mode 对应的参数，实际发放以服务端账本为准。
+type TokenRechargeTier struct {
+	// Label 职责：承载阶梯文案；使用：展示加赠条件；边界：可为空。
+	Label string `json:"label"`
+	// MinAmountCents 职责：承载加赠起点；使用：比较订单金额；边界：单位为人民币分。
+	MinAmountCents int64 `json:"minAmountCents"`
+	// Mode 职责：指定阶梯的计算方式；使用：选择对应的金额估算参数；边界：服务端约定 extra_tokens、bonus_percent 或 fixed_tokens。
+	Mode string `json:"mode"`
+	// ExtraTokens 职责：承载额外加赠数量；使用：extra_tokens 模式下加到基础数量；边界：单位为 Token。
+	ExtraTokens int64 `json:"extraTokens"`
+	// BonusPercent 职责：承载加赠百分比；使用：bonus_percent 模式下按基础数量估算加赠；边界：10 表示 10%。
+	BonusPercent float64 `json:"bonusPercent"`
+	// FixedTokens 职责：承载固定发放数量；使用：fixed_tokens 模式下作为总量；边界：单位为 Token。
+	FixedTokens int64 `json:"fixedTokens"`
+}
+
+// TokenRechargeRule 描述服务端当前公开的赞助同步 Token 规则。
+// 职责：承载基础换算、订单限制、有效期、适用方案及阶梯加赠配置。
+// 使用：公开目录、核验和认领的响应提供给客户端展示和估算。
+// 边界：规则发布与实际发放均由服务端决定。
+type TokenRechargeRule struct {
+	// Enabled 职责：标记规则是否启用；使用：客户端判断规则是否可展示；边界：关闭时由 helper 层省略整个规则。
+	Enabled bool `json:"enabled"`
+	// TokensPerYuan 职责：承载每元基础换算值；使用：估算基础赠送量；边界：单位为 Token/人民币元。
+	TokensPerYuan int64 `json:"tokensPerYuan"`
+	// MinAmountCents 职责：承载订单起赠金额；使用：判断金额是否满足基础门槛；边界：单位为人民币分。
+	MinAmountCents int64 `json:"minAmountCents"`
+	// MaxGrantTokensPerOrder 职责：承载单笔发放上限；使用：为预计发放量封顶；边界：0 表示无上限。
+	MaxGrantTokensPerOrder int64 `json:"maxGrantTokensPerOrder"`
+	// ValidDays 职责：承载有效天数；使用：展示预计有效期；边界：0 表示永久有效。
+	ValidDays int `json:"validDays"`
+	// AllowedPlanIDs 职责：承载可参与的爱发电方案 ID；使用：判断适用方案；边界：空数组表示不限制方案。
+	AllowedPlanIDs []string `json:"allowedPlanIds"`
+	// NoticeText 职责：承载公开的规则说明；使用：客户端按纯文本展示；边界：可为空。
+	NoticeText string `json:"noticeText"`
+	// BonusTiers 职责：承载阶梯加赠明细；使用：展示阶梯及估算预计发放；边界：无阶梯时归一化为空数组。
+	BonusTiers []TokenRechargeTier `json:"bonusTiers"`
+}
+
 // CatalogLevel 描述匿名公开目录接口返回的单条启用赞助档位。
 // 职责：向未登录或未验证账号的客户端展示实时档位名称、说明、门槛价与可直购状态。
 // 使用：CatalogResult.Levels 承载该切片，供前端游客预览与选档记录使用。
-// 边界：仅包含服务端公开约定的六个字段，不含 planId、entitlements 或创作者外链。
+// 边界：仅包含服务端公开字段，不含 planId、entitlements 或创作者外链。
 type CatalogLevel struct {
 	// Level 职责：档位稳定编号；使用：列表键与登录后核对续接选档；边界：正整数，可不连续。
 	Level int64 `json:"level"`
@@ -54,6 +96,8 @@ type CatalogLevel struct {
 	MinAmountCents int64 `json:"minAmountCents"`
 	// HasPlanID 职责：标识该档位是否可发起固定档爱发电跳转；使用：控制游客态固定档是否可选；边界：布尔值。
 	HasPlanID bool `json:"hasPlanId"`
+	// EstimatedTokens 职责：承载按档位门槛估算的发放量；使用：展示预计获赠 Token；边界：0 时省略。
+	EstimatedTokens int64 `json:"estimatedTokens,omitempty"`
 }
 
 // CatalogResult 描述 GET /open/sponsor/catalog 返回的匿名公开档位目录。
@@ -63,6 +107,8 @@ type CatalogLevel struct {
 type CatalogResult struct {
 	// Levels 职责：服务端当前启用的公开赞助档位列表；使用：游客选档展示；边界：始终初始化为非 nil 切片。
 	Levels []CatalogLevel `json:"levels"`
+	// TokenRecharge 职责：承载公开充值规则；使用：游客查看规则与估算金额；边界：服务端省略或关闭时为 nil。
+	TokenRecharge *TokenRechargeRule `json:"tokenRecharge,omitempty"`
 }
 
 // PublicLevel 描述服务端启用的单个公开赞助档位。
@@ -86,6 +132,8 @@ type PublicLevel struct {
 	HasPlanID bool `json:"hasPlanId"`
 	// Entitlements 职责：该档位配置的权益编码列表；使用：展示与能力参考；边界：无配置时保证归一化为空数组而非 null。
 	Entitlements []string `json:"entitlements"`
+	// EstimatedTokens 职责：承载按档位门槛估算的发放量；使用：展示预计获赠 Token；边界：0 时省略。
+	EstimatedTokens int64 `json:"estimatedTokens,omitempty"`
 }
 
 // Binding 描述当前盒子账号与赞助平台的绑定状态。
@@ -151,6 +199,8 @@ type VerificationResult struct {
 	Membership Membership `json:"membership"`
 	// Levels 职责：当前启用的公开赞助档位列表；使用：渲染可选赞助方案；边界：始终初始化为非 nil 切片。
 	Levels []PublicLevel `json:"levels"`
+	// TokenRecharge 职责：承载公开充值规则；使用：核验或认领后更新规则展示与金额估算；边界：服务端省略或关闭时为 nil。
+	TokenRecharge *TokenRechargeRule `json:"tokenRecharge,omitempty"`
 }
 
 // CheckoutResult 描述创建爱发电支付跳链的响应结果。

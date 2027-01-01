@@ -32,7 +32,7 @@ type Lifecycle struct {
 
 // Start 职责：在数据库就绪后注册事件并启动协调；使用：App.startup 传入运行上下文和内嵌资源。
 // 边界：按需启动宿主，不新增 Wails 绑定。
-func (p *Lifecycle) Start(ctx context.Context, assets fs.ReadFileFS) {
+func (p *Lifecycle) Start(ctx context.Context, assets fs.ReadFileFS, surface *SurfaceHub) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.stopping || p.controller != nil || ctx == nil || ctx.Err() != nil {
@@ -42,7 +42,7 @@ func (p *Lifecycle) Start(ctx context.Context, assets fs.ReadFileFS) {
 	c := &petOverlayController{
 		ctx: lifetime, cancel: cancel, done: make(chan struct{}),
 		wake: make(chan struct{}, 1), configDB: core.GLOBAL.DB,
-		assets: assets,
+		assets: assets, surface: surface,
 	}
 	c.stopEvents = runtime.EventsOn(ctx, systemConstant.PetCommandEvent, c.onCommand)
 	p.controller = c
@@ -71,6 +71,7 @@ func (p *Lifecycle) Stop() {
 
 // petOverlayController 职责：在单一协程持有协调状态；使用：App 管理生命周期；边界：外部回调只使用收件队列。
 type petOverlayController struct {
+	surface    *SurfaceHub // 应用持有的独立业务通道。
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
@@ -79,6 +80,8 @@ type petOverlayController struct {
 	configDB *gorm.DB
 	// assets 仅供生产宿主读取内置页面，开发构建使用本地构建结果。
 	assets fs.ReadFileFS
+	// page 仅在开发构建缓存悬浮页面，与当前显隐和布局快照相互独立。
+	page petOverlayPage
 
 	// inboxMu 只保护收件队列和合并后的快照，不覆盖数据库或 UI 调用。
 	inboxMu         sync.Mutex
@@ -153,6 +156,7 @@ func (c *petOverlayController) run() {
 		}
 		forceState := c.handlePending(now)
 		c.updateNative(now)
+		c.surface.Visible(c.updates != nil && c.policy.Visible && c.policy.wantVisible() && !c.policy.Passthrough)
 		if !now.Before(c.saveRetryAt) {
 			c.flushSettings(c.ctx)
 		}
@@ -211,8 +215,8 @@ func (c *petOverlayController) updateNative(now time.Time) {
 		return
 	}
 	p := &c.policy
-	if !p.Enabled {
-		// 真正停用时释放原生资源，等待旧 Run 退出后才允许新一轮启动。
+	if !p.Enabled || (c.updates != nil && !c.awaitingFirstFrame && c.petOverlayHTMLChanged(now)) {
+		// 停用或开发页面更新时走正常关闭路径，等 nativeExited 回收旧 Run 后再按当前偏好启动。
 		if c.updates != nil {
 			close(c.updates)
 			c.updates = nil
@@ -226,7 +230,14 @@ func (c *petOverlayController) updateNative(now time.Time) {
 		Passthrough: p.Passthrough, Size: p.Size, Motion: c.motion,
 	}
 	if c.nativeExit == nil {
-		if !options.Enabled || c.nativeFailures > maxNativeRetries || now.Before(c.nativeRetryAt) {
+		if !options.Enabled {
+			return
+		}
+		// 首次放出时开发页面可能还没生成，新产物就绪后允许重新启动。
+		if c.nativeFailures > 0 && c.petOverlayHTMLChanged(now) {
+			c.resetNativeRetry()
+		}
+		if c.nativeFailures > maxNativeRetries || now.Before(c.nativeRetryAt) {
 			return
 		}
 		updates, exited := make(chan petwindow.Options, 1), make(chan error, 1)
@@ -234,7 +245,7 @@ func (c *petOverlayController) updateNative(now time.Time) {
 		c.awaitingFirstFrame = true
 		c.sendNativeOptions(options)
 		go func() {
-			exited <- petwindow.Run(c.ctx, c.loadPetOverlayHTML, updates, c.onNative)
+			exited <- petwindow.Run(c.ctx, c.loadPetOverlayHTML, updates, c.surface.out, c.onNative)
 		}()
 		return
 	}
@@ -261,6 +272,7 @@ func (c *petOverlayController) sendNativeOptions(options petwindow.Options) {
 // 边界：宿主与数据库分别限时清理，退出时不访问 Wails 窗口，不依赖即将关闭的全局数据库指针。
 // 逻辑流：1. 取消订阅和宿主 => 2. 等待最后的快照回调 => 3. 按独立时限补写未保存内容。
 func (c *petOverlayController) finish() {
+	c.surface.Visible(false)
 	c.cancel()
 	if c.stopEvents != nil {
 		c.stopEvents()

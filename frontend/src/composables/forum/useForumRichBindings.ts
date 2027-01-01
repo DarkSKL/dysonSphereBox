@@ -19,7 +19,7 @@ function equalOptions(left: ForumSurveyDraft['options'], right: ForumSurveyDraft
 }
 
 /** 比较实际变化，确保 false、零选择上限和 null 日期进入更新载荷。 */
-export function diffForumSurvey(original: ForumPostSurvey, draft: ForumUpdateSurveyInput): ForumUpdateSurveyInput {
+function diffForumSurvey(original: ForumPostSurvey, draft: ForumUpdateSurveyInput): ForumUpdateSurveyInput {
   const update: ForumUpdateSurveyInput = {id: original.id}
   if (draft.title !== undefined && draft.title.trim() !== original.title) update.title = draft.title
   if (draft.description !== undefined && draft.description.trim() !== original.description) update.description = draft.description

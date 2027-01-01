@@ -97,9 +97,9 @@ type transportEnvironment struct {
 	marginalBelts bool
 	compactSteps  []vector
 	// reservedSpans及索引保护未来接口的连续短段，生命周期限定当前候选。
-	reservedSpans     []transportReservedSpan
-	reservedSpanCells map[[3]int][]int
-	reservedSpanQuery collisionQueryMarks
+	reservedSpans      []transportReservedSpan
+	reservedSpanBounds transportReservedBounds
+	reservedSpanIndex  worldSpatialIndex
 	// reservedEdgeCache 按预留通道的版本共享有向整数边的几何交集，访问权限由每次查询独立判断。
 	reservedEdgeCache *transportReservedEdgeCache
 	// searchQueue 职责：复用本环境串行搜索的堆容量；使用：每轮先清空长度；边界：只保存同一节点工作区的指针，不跨候选共享。

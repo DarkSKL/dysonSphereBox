@@ -17,6 +17,20 @@ import (
 // 职责：创建环境操作记录，并在客户端镜像资源库中执行安全重命名；已启用蓝图同步迁移游戏侧文件和同步记录。
 // 使用：蓝图右键或内联重命名时调用。
 // 边界：目标名称冲突、真实目录未确认或旧目标被外部修改时返回错误，不要求用户先禁用。
+// @MCP:tool
+// @MCP:name rename_blueprint_item
+// @MCP:group blueprint
+// @MCP:description 重命名本地蓝图资源库中的蓝图或文件夹；已启用蓝图会同步迁移游戏侧文件
+// @MCP:displayName 重命名蓝图
+// @MCP:prompt 适用场景：当用户需要「重命名蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolRenameBlueprintItem
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:param name {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:required itemId,name
 func (service *EnvironmentManagerService) RenameBlueprintItem(itemId string, name string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("rename", "blueprint", itemId, map[string]interface{}{
 		"itemId": itemId,
@@ -56,6 +70,20 @@ func (service *EnvironmentManagerService) renameBlueprintLibraryNode(itemId stri
 // 职责：创建环境操作记录，并在 AppData/blueprints 镜像目录内移动蓝图节点；已启用蓝图会同步迁移游戏侧文件和同步记录。
 // 使用：环境页蓝图拖拽移动或移动命令调用。
 // 边界：不弹出确认流程；目标冲突、复制失败、旧目标删除失败或数据库失败时返回错误并阻止本次移动。
+// @MCP:tool
+// @MCP:name move_blueprint_item
+// @MCP:group blueprint
+// @MCP:description 移动本地蓝图资源库中的蓝图或文件夹到目标文件夹；已启用蓝图会同步迁移，不能移动到自身子目录
+// @MCP:displayName 移动蓝图
+// @MCP:prompt 适用场景：当用户需要「移动蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolMoveBlueprintItem
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:param targetParentId {"default":"","maxLength":120,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) MoveBlueprintItem(itemId string, targetParentId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("move", "blueprint", itemId, map[string]interface{}{
 		"itemId":         itemId,
@@ -105,6 +133,19 @@ func (service *EnvironmentManagerService) moveBlueprintLibraryNode(itemId string
 // 职责：创建环境操作记录，已启用蓝图先安全禁用，再删除客户端镜像节点。
 // 使用：环境页蓝图删除操作调用。
 // 边界：文件夹内存在已启用蓝图时逐个禁用，任一失败则停止删除。
+// @MCP:tool
+// @MCP:name delete_blueprint_item
+// @MCP:group blueprint
+// @MCP:description 删除本地蓝图资源库中的蓝图或文件夹；已启用蓝图会先安全禁用，删除后不可恢复
+// @MCP:displayName 删除蓝图
+// @MCP:prompt 适用场景：当用户需要「删除蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标蓝图或文件夹；删除后不可恢复，必须先根据真实回执确认结果。
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolDeleteBlueprintItem
+// @MCP:param itemId {"maxLength":200,"minLength":1,"type":"string"}
+// @MCP:required itemId
 func (service *EnvironmentManagerService) DeleteBlueprintItem(itemId string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("delete", "blueprint", itemId, map[string]interface{}{
 		"itemId": itemId,

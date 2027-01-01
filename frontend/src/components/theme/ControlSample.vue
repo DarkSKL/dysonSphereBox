@@ -5,6 +5,7 @@ import {businessKey, byType} from '../../services/theme/catalog'
 import {itemTypes, useItemEditor} from '../../services/theme/items'
 import HomeSample from './HomeSample.vue'
 import ItemSamples from './ItemSamples.vue'
+import ControlComposerSample from './ControlComposerSample.vue'
 import WorkspaceSample from './WorkspaceSample.vue'
 import {useSurface} from '../../services/theme/surface'
 import type {Layer} from '../../services/theme/types'
@@ -12,6 +13,7 @@ import type {BackgroundLevel} from '../../services/theme/background'
 
 // =============== 无副作用的样例数据 ===============
 // 说明：设计和预览不挂载真实页面、不订阅通知、不提交任务。查询、分页与详情按实例隔离。
+const PlanningSample = defineAsyncComponent(() => import('./PlanningSample.vue'))
 const AtlasSample = defineAsyncComponent(() => import('./AtlasSample.vue'))
 const CatalogSample = defineAsyncComponent(() => import('./CatalogSample.vue'))
 const CommunitySample = defineAsyncComponent(() => import('./CommunitySample.vue'))
@@ -24,7 +26,7 @@ const official = computed(() => byType.get(props.node.type)!)
 const part = computed(() => official.value.part)
 const module = computed(() => official.value.module)
 const list = computed(() => itemTypes.get(props.node.type))
-const visual = new Set(['game.control','game.blueprint','game.settings','system.settings','system.about','community.feedback','community.activity'])
+const visual = new Set(['game.control','game.chat','game.blueprint','game.settings','system.settings','system.about','community.feedback','community.activity'])
 const whole = computed(() => part.value.kind === 'results')
 const original = computed(() => whole.value && !props.node.items && editor?.id !== props.node.id &&
   (!props.node.instance || (surface.parts.get(props.node.instance)?.size ?? 0) <= 1))
@@ -101,7 +103,10 @@ function hint() {
   <CommunitySample v-else-if="original && social.has(module.id)" :module="module.id" />
   <ConsoleSample v-else-if="original && (module.id==='game.headless' || module.id==='system.log')" :module="module.id" />
   <ChronicleSample v-else-if="original && module.id==='system.about'" />
-  <WorkspaceSample v-else-if="original && module.id==='game.chat'" :node="node" :module="module.id" />
+  <PlanningSample v-else-if="module.id==='game.industry' || module.id==='game.seed'"
+    :module="module" :node="node" :part="part.key" @hint="hint" />
+  <ControlComposerSample v-else-if="(module.id==='game.control' || module.id==='game.chat') && part.key==='composer'"
+    :initial="module.id==='game.control'" :own="key => !node.instance || !surface.parts.get(node.instance)?.has(module.id+'.'+key)" @click="hint" />
   <WorkspaceSample v-else-if="whole && visual.has(module.id)" :node="node" :module="module.id" />
   <label v-else-if="part.kind === 'input'" class="sample-search">
     <input :placeholder="node.props?.placeholder || part.name" :aria-label="part.name" />

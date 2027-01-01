@@ -43,7 +43,7 @@ func beltPackingShape(first, second placement.Vector) packingShape {
 	return packingShape{kind: "belt", span: surfaceBeltSpan{ends: [2]placement.Vector{first, second}}, low: low, high: high}
 }
 
-// beltPackingBounds 计算真实半径的三轴外框；带索引只需外框和端点，无须复制机器定向盒。
+// beltPackingBounds 职责：按原带半径生成世界包围盒；使用：轮廓和预约通道共享宽相位；边界：保留两端最值及加减顺序。
 func beltPackingBounds(first, second placement.Vector) (placement.Vector, placement.Vector) {
 	low, high := first, first
 	for i := range low {

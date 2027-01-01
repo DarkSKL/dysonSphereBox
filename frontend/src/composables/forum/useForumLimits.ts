@@ -10,7 +10,7 @@ import {DEFAULT_FORUM_PRECHECK, resolveModerationThresholds} from '../../utils/m
 //       在整应用生命周期内维护一份共享响应式配置供编辑器、拖拽上传、弹窗与提交校验实时读取。
 // 边界：连接旧版服务端或尚未拉取完成时平稳回退内置默认值；切号或切服后自动同步目标服务器配置。
 
-export const DEFAULT_FORUM_LIMITS: ForumLimits = {
+const DEFAULT_FORUM_LIMITS: ForumLimits = {
   precheck: DEFAULT_FORUM_PRECHECK,
   post: {
     unlimitedResources: false,
@@ -79,7 +79,7 @@ function normalizeRichLimit(value?: number): number {
 }
 
 /** 归一化服务端返回的论坛限制配置，缺省或非法字段回退默认值并应用安全上限。 */
-export function normalizeForumLimits(raw?: Partial<ForumLimits> | null): ForumLimits {
+function normalizeForumLimits(raw?: Partial<ForumLimits> | null): ForumLimits {
   const post = raw?.post
   const reply = raw?.reply
   const files = raw?.files
@@ -154,7 +154,7 @@ export async function refreshForumQuota(): Promise<void> {
 const limitsScope = effectScope(true)
 let installed = false
 
-export async function syncForumLimits(force = false): Promise<ForumLimits> {
+async function syncForumLimits(force = false): Promise<ForumLimits> {
   const key = accountSessionKey.value
   if (!key) return activeLimits.value
   try {

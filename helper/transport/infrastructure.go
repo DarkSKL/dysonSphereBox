@@ -153,3 +153,12 @@ func StationPortCount(itemID int) (int, error) {
 	fact, err := stationFact(itemID)
 	return fact.PortCount, err
 }
+
+// WarehouseTowerCount 职责：计算不同余料分槽后的最少塔数；使用：自动进口仓装配与待机预估；
+// 边界：最大单品槽数和全部货槽数同时满足，调用方须预留补给槽。
+func WarehouseTowerCount(totalSlots, peakSlots, usableSlots int) int {
+	if totalSlots <= 0 {
+		return 0
+	}
+	return max(peakSlots, 1+(totalSlots-1)/max(1, usableSlots))
+}

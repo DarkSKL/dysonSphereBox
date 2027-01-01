@@ -1,7 +1,7 @@
 package generator
 
 // 文件职责：装配生产方案族、唯一任务实例和反射工具执行入口。
-// 使用：build公开门面及真实回归；边界：不包含模式候选算法，不调用旧Generate，不提交未校验结果。
+// 使用：build 公开门面；边界：不包含模式候选算法，不调用旧Generate，不提交未校验结果。
 
 import (
 	"context"
@@ -12,9 +12,10 @@ import (
 	"DysonSphereBox/helper/blueprint"
 	core "DysonSphereBox/helper/blueprint/build/core"
 	"DysonSphereBox/helper/blueprint/build/workflow"
+	"DysonSphereBox/helper/industryplan/search"
 )
 
-// runtime 职责：只读保存工具及冻结执行计划；使用：任务共享；边界：不保存进行中的任务状态。
+// runtime 职责：只读保存产物键与冻结执行计划；使用：任务共享；边界：不保存进行中的任务状态。
 type runtime struct {
 	// execution 与编译计划来自同一次文件装载。
 	execution    executionPolicy
@@ -22,7 +23,6 @@ type runtime struct {
 	packingGoals packingGoals
 	keys         artifacts
 	plan         *workflow.Plan
-	registry     *workflow.Registry
 }
 
 // layoutComparison 职责：应用各领域真实的双方比较规则；使用：引擎稳定归约；边界：只消费已验证快照，同分保留原序。
@@ -129,6 +129,17 @@ func Generate(parent context.Context, req core.Request) (result core.Result, err
 
 // GenerateDetailed 职责：执行并返回完整工具轨迹；使用：生成门面和架构回归；边界：轨迹不进入产品界面，不替代真实实体校验。
 func GenerateDetailed(parent context.Context, req core.Request) (result core.Result, trace *workflow.RunResult, err error) {
+	return generateDetailed(parent, req, nil)
+}
+
+// GenerateWithStationAlternative 供整星直连施工保留一份不同外形的已验证塔布局；沿用同轮候选与计时。
+func GenerateWithStationAlternative(parent context.Context, req core.Request) (core.Result, *core.VerifiedSnapshot, error) {
+	var placements core.StationPlacementOptions
+	result, _, err := generateDetailed(parent, req, &placements)
+	return result, placements.Alternative(result.SurfacePlan), err
+}
+
+func generateDetailed(parent context.Context, req core.Request, placements *core.StationPlacementOptions) (result core.Result, trace *workflow.RunResult, err error) {
 	defer func() { FinishWorkflowTracking(parent, trace, err) }()
 	if req.CandidateConcurrency < 0 || req.CandidateConcurrency > 10 {
 		return result, nil, &blueprint.Error{Code: "GEN_E_CONCURRENCY", Message: "候选并发上限必须为自动或一到十"}
@@ -143,7 +154,13 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 		}
 	}
 	workBudget := r.execution.workBudget(req.Plan.MachineCount)
-	ctx, cancel := context.WithTimeout(parent, workBudget)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if search.Controlled(parent) {
+		ctx, cancel = context.WithCancel(parent)
+	} else {
+		ctx, cancel = context.WithTimeout(parent, workBudget)
+	}
 	defer cancel()
 	ctx, observer := core.BeginObservation(ctx, req)
 	var surfaceAttempts *surfaceExhaustion
@@ -168,13 +185,15 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 	}
 	// 自动模式为大型计划保留内存余量；显式并发选择仍由请求决定，不改变全局GOMAXPROCS。
 	parallel := r.execution.parallel(req.CandidateConcurrency, req.Plan.MachineCount)
-	trace, err = workflow.Run(ctx, r.plan, instance, workflow.RunOptions{
-		Timeout:          workBudget,
-		ObserveExecution: WorkflowExecutionObserver(ctx),
-		Parallel:         observer.CandidateSlots(parallel),
-		Score:            func(*workflow.FrozenSnapshot) ([]float64, error) { return []float64{0}, nil },
-		Comparators:      map[string]workflow.Comparator{"layout": r.layoutComparison, "short-belts": r.shortBeltComparison, "station-refinement": r.refinementComparison},
-		StopConditions:   map[string]func(*workflow.FrozenSnapshot, *workflow.FrozenSnapshot) (bool, error){"packing-targets": r.packingTargetsReached},
+	runOptions := workflow.RunOptions{
+		FirstVerifiedLayout: req.FirstVerifiedLayout,
+		Timeout:             workBudget,
+		UseParentDeadline:   search.Controlled(parent),
+		ObserveExecution:    WorkflowExecutionObserver(ctx),
+		Parallel:            observer.CandidateSlots(parallel),
+		Score:               func(*workflow.FrozenSnapshot) ([]float64, error) { return []float64{0}, nil },
+		Comparators:         map[string]workflow.Comparator{"layout": r.layoutComparison, "short-belts": r.shortBeltComparison, "station-refinement": r.refinementComparison},
+		StopConditions:      map[string]func(*workflow.FrozenSnapshot, *workflow.FrozenSnapshot) (bool, error){"packing-targets": r.packingTargetsReached},
 		Observe: func(event workflow.CandidateEvent) error {
 			if surfaceAttempts != nil {
 				surfaceAttempts.observe(event)
@@ -187,6 +206,9 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 					return readErr
 				}
 				verified = &value
+				if placements != nil && event.Kind == "succeeded" {
+					placements.Offer(value, event.Path)
+				}
 			}
 			if err := core.ObserveCandidate(ctx, event.Kind, event.Path, event.Ordinal, verified, event.Failure); err != nil {
 				return err
@@ -196,7 +218,15 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 			}
 			return nil
 		},
-	})
+	}
+	if req.Mode == 4 && req.CompactMachineRows && req.AllowStationPair && req.FirstVerifiedLayout {
+		// 限制每个已有独立带基线的模板最多一次短试装，沿用可暂停任务的有效计时。
+		runOptions.FirstStationRefinementMS = 300
+	}
+	if req.SettleVerifiedLayout || runOptions.FirstStationRefinementMS > 0 {
+		runOptions.ActiveTimeout = search.WithActiveTimeout
+	}
+	trace, err = workflow.Run(ctx, r.plan, instance, runOptions)
 	if err != nil {
 		return core.Result{}, trace, publicError(ctx, err)
 	}
@@ -221,7 +251,7 @@ func GenerateDetailed(parent context.Context, req core.Request) (result core.Res
 // publicError 职责：保留既有公开错误类别；使用：服务边界；边界：不把内核失败当作布局无解。
 func publicError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
+		if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return &blueprint.Error{Code: "GEN_E_CANCELED", Message: "蓝图生成已取消"}
 		}
 		return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "蓝图生成超过总截止时间"}

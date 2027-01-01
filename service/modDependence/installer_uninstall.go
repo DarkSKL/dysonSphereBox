@@ -26,6 +26,19 @@ import (
 
 // UninstallRemotePackage 职责：按稳定包登记卸载并同步进度；使用：市场与资源页的卸载入口；边界：共享文件和外部修改不得删除。
 // 逻辑流：取得写入许可 => 核对登记与归属 => 执行文件计划和提交 => 返回逐文件处理结果。
+// @MCP:tool
+// @MCP:name uninstall_mod
+// @MCP:group mod
+// @MCP:description 卸载已安装的 Mod
+// @MCP:displayName 卸载模组
+// @MCP:prompt 适用场景：当用户需要「卸载模组」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认目标 Mod 与卸载范围；按真实返回说明是否成功，不影响未确认的文件。
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolUninstallMod
+// @MCP:param packageKey {"maxLength":300,"minLength":1,"type":"string"}
+// @MCP:required packageKey
 func (service *InstallerService) UninstallRemotePackage(packageKey string) (result *contract.PackageInstallResult, err error) {
 	key := strings.TrimSpace(packageKey)
 	run, err := task.Begin(key, "卸载 Mod 包", false)

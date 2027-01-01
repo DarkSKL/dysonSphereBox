@@ -1,56 +1,85 @@
 <script setup lang="ts">
-import {ArrowUp, ChevronDown, LoaderCircle, MessageCircle, Blocks} from '@lucide/vue'
-import type {InputInst} from 'naive-ui'
-import {h, nextTick, onDeactivated, reactive, ref, toRefs} from 'vue'
-import {examples, type ExampleKey} from './examples'
+import {ArrowUp, ChevronDown, Cpu, LoaderCircle, Square} from '@lucide/vue'
+import ModelPanel from './model-panel.vue'
+import AccountQuotaPopover from './account-quota-popover.vue'
+import {accountIsAuthenticated} from '../../../services/system/account'
+import {accountProviderId, findAgentProvider} from '../../../services/agent-providers'
+import {effortLabel} from '../../../composables/agent/model-effort'
+import {computed, onActivated, onDeactivated, onMounted, reactive, ref, toRefs, watch} from 'vue'
+import {preferences} from '../../../composables/useControlChat'
+import {modelCatalogKey, useModelCatalog} from '../../../composables/agent/useModelCatalog'
+import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
+import {openSponsorModal} from '../../../composables/system/useSponsorModal'
 
-// =============== 对话输入与工具选择 ===============
-// 说明：工具菜单仅切换预设演示，缓存页保留未发送的草稿。中文输入法确认候选项时不触发发送。
-const props = defineProps<{busy: boolean; initial: boolean; buffer?: {draft: string; tool: ExampleKey | undefined}}>()
-const emit = defineEmits<{focus: []; typing: []; send: [question: string, tool?: ExampleKey]}>()
-const input = ref<InputInst>()
-const {draft, tool} = toRefs(props.buffer ?? reactive({draft: '', tool: undefined as ExampleKey | undefined}))
+// =============== 对话输入与模型选择 ===============
+// 说明：主控与对话页共用同一输入栏；左下角承载模型选择、思考等级面板与账号 AI 额度弹层，右下角承载三态形变发送/停止键。
+const props = defineProps<{busy: boolean; running?: boolean; initial: boolean; buffer?: {draft: string}}>()
+const emit = defineEmits<{stop: []; focus: []; typing: []; send: [question: string]}>()
+const {draft} = toRefs(props.buffer ?? reactive({draft: ''}))
+const {active, profiles, switching, refreshActiveConnection} = useModelCatalog()
+const {accountModels, isExhaustedQuota, findAccountModel, ensureAccountAIReady} = useAccountAIQuota()
 const open = ref(false)
-const options = [
-  {key: 'chat', label: '普通对话', icon: () => h(MessageCircle, {size: 15})},
-  ...Object.entries(examples).map(([key, item]) => ({key, label: item.label, icon: () => h(item.icon, {size: 15})})),
-]
-
-function selectTool(value: ExampleKey | 'chat'): void {
-  const useExample = !draft.value || (tool.value && draft.value === examples[tool.value].question)
-  tool.value = value === 'chat' ? undefined : value
-  if (useExample) draft.value = tool.value ? examples[tool.value].question : ''
-  nextTick(() => input.value?.focus())
-}
+const builtin = computed(() => active.provider === accountProviderId)
+const showExhaustedHint = computed(() => builtin.value && isExhaustedQuota.value)
+const profile = computed(() => profiles.value.find(p => modelCatalogKey(p.provider, p.baseUrl) === modelCatalogKey(active.provider, active.provider === accountProviderId ? '' : active.baseUrl)))
+const accountMeta = computed(() => builtin.value ? findAccountModel(active.model) : undefined)
+const providerLabel = computed(() => profile.value?.label || findAgentProvider(active.provider).label)
+const displayName = computed(() => accountMeta.value?.name || profile.value?.models?.find(m => m.id === active.model)?.label || active.model)
+const level = computed(() => {
+  if (builtin.value) {
+    if (accountMeta.value) return effortLabel(active.accountEffort || profile.value?.efforts?.[active.model])
+    if (active.accountEffort) return effortLabel(active.accountEffort)
+    return accountModels.loaded && accountModels.models.length > 0 ? '' : 'Auto'
+  }
+  return effortLabel(profile.value?.efforts?.[active.model])
+})
+const sendVisualState = computed<'running' | 'busy' | 'ready' | 'idle'>(() => {
+  if (props.running) return 'running'
+  if (props.busy) return 'busy'
+  return draft.value.trim() ? 'ready' : 'idle'
+})
 
 function submit(): void {
   const question = draft.value.trim()
   if (!question || props.busy) return
-  emit('send', question, tool.value)
-  draft.value = ''
-  selectTool('chat')
+  emit('send', question)
+  if (!props.buffer) draft.value = ''
 }
 
 function handleKey(event: KeyboardEvent): void {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
+  if (preferences.value.ctrlEnter && !event.ctrlKey && !event.metaKey) return
   event.preventDefault()
   if (!event.repeat) submit()
 }
 
-// 历史栏选取工具与输入框菜单共用同一套草稿保护规则。
-defineExpose({selectTool})
+function syncAccountQuotaIfNeeded(): void {
+  if (builtin.value && accountIsAuthenticated.value) {
+    void ensureAccountAIReady(false)
+  }
+}
+
+watch([builtin, accountIsAuthenticated], syncAccountQuotaIfNeeded)
+
+onMounted(() => {
+  void refreshActiveConnection()
+  syncAccountQuotaIfNeeded()
+})
+onActivated(() => {
+  void refreshActiveConnection()
+  syncAccountQuotaIfNeeded()
+})
 onDeactivated(() => { open.value = false })
 </script>
 
 <template>
   <!-- ~ 对话输入栏 -->
-  <!-- * 说明：文字输入和工具演示共用一条操作栏 -->
-  <!-- * 交互：回车发送，Shift + 回车换行。选择示例时不覆盖手写内容 -->
-  <!-- * 依赖：父级持有会话与演示进度 -->
-  <!-- * 边界：演示中允许继续编辑草稿，空白或重复提交不会发送 -->
+  <!-- * 说明：克制磨砂平层卡片承载文字输入、模型切换和三态发送控制 -->
+  <!-- * 交互：聚焦细边提亮、模型按钮箭头平滑旋转、发送键在空态/就绪/生成中顺滑形变 -->
+  <!-- * 依赖：父级持有会话与提问进度，模型目录状态来自 useModelCatalog -->
+  <!-- * 边界：中文输入法选词期间回车不提交，空白或忙碌态防重复触发 -->
   <form class="composer" @submit.prevent="submit">
     <n-input
-      ref="input"
       v-model:value="draft"
       type="textarea"
       :bordered="false"
@@ -61,113 +90,81 @@ onDeactivated(() => { open.value = false })
       @input="emit('typing')"
       @keydown="handleKey"
     />
+
     <div class="composer-actions">
-      <n-dropdown
-        v-model:show="open" trigger="click" placement="top-start" :options="options"
-        :value="tool ?? 'chat'" keyboard @select="selectTool"
+      <!-- ~ 模型选择：锚定左下角弹出本地模型目录与思考等级滑动条 -->
+      <n-popover
+        v-model:show="open"
+        trigger="click"
+        placement="top-start"
+        :show-arrow="false"
+        :style="{padding: 0}"
+        @update:show="show => show && refreshActiveConnection()"
       >
-        <button type="button" class="tool" :class="{'is-selected': tool}" aria-haspopup="menu" :aria-expanded="open">
-          <Blocks :size="15" />{{ tool ? examples[tool].label : '工具' }}<ChevronDown :size="13" />
-        </button>
-      </n-dropdown>
-      <span class="demo">演示模式</span>
-      <span class="key-hint">Shift + Enter 换行</span>
-      <!-- * 发送按钮可能被放在独立图层，通过当前组件提交，和回车共用同一校验。 -->
-      <button type="button" class="send" :disabled="!draft.trim() || busy" aria-label="发送" title="发送（Enter）" @click="submit">
-        <LoaderCircle v-if="busy" :size="17" />
-        <ArrowUp v-else :size="21" :stroke-width="2.3" />
+        <template #trigger>
+          <button
+            type="button"
+            class="model"
+            aria-haspopup="dialog"
+            :aria-expanded="open"
+            :title="active.model ? [builtin ? '' : providerLabel, active.model, level].filter(Boolean).join(' / ') : '选择模型'"
+          >
+            <LoaderCircle v-if="switching" class="spin" :size="14" />
+            <Cpu v-else :size="14" />
+            <span v-if="active.model && !builtin" class="provider">{{ providerLabel }} /</span>
+            <span class="model-name">{{ displayName || (active.loaded ? '选择模型' : '加载模型…') }}</span>
+            <span v-if="level" class="level">{{ level }}</span>
+            <ChevronDown class="chev" :class="{'is-open': open}" :size="13" />
+          </button>
+        </template>
+        <ModelPanel v-if="open" @close="open = false" />
+      </n-popover>
+
+      <!-- ~ 账号 AI Token 额度环形指示器：仅在选中官方账号模型时展示，悬停展开额度与流水详情 -->
+      <AccountQuotaPopover v-if="builtin" compact trigger="hover" show-switch-action @switch-model="open = true" />
+
+      <button
+        v-if="showExhaustedHint"
+        type="button"
+        class="assistant-label is-exhausted"
+        title="额度耗尽，点击前往赞助"
+        aria-label="额度耗尽，点击前往赞助"
+        @click="openSponsorModal()"
+      >
+        <span class="assistant-label-text">额度耗尽，点击前往赞助</span>
+      </button>
+      <span v-else class="assistant-label">{{ preferences.assistant.trim() || 'AI 助手' }}</span>
+      <span class="key-hint">{{ preferences.ctrlEnter ? 'Ctrl + Enter 发送' : 'Enter 发送' }}</span>
+
+      <button
+        v-if="running"
+        type="button"
+        class="send is-running"
+        aria-label="停止生成"
+        title="停止生成"
+        @click="emit('stop')"
+      >
+        <Transition name="send-glyph" mode="out-in">
+          <Square key="stop" :size="13" fill="currentColor" />
+        </Transition>
+      </button>
+      <button
+        v-else
+        type="button"
+        @click="submit"
+        class="send"
+        :class="`is-${sendVisualState}`"
+        :disabled="!draft.trim() || busy"
+        aria-label="发送"
+        :title="preferences.ctrlEnter ? '发送（Ctrl + Enter）' : '发送（Enter）'"
+      >
+        <Transition name="send-glyph" mode="out-in">
+          <LoaderCircle v-if="busy" key="busy" class="spin" :size="16" />
+          <ArrowUp v-else key="go" :size="18" :stroke-width="2.3" />
+        </Transition>
       </button>
     </div>
   </form>
 </template>
 
-<style scoped lang="scss">
-.composer {
-  position: relative;
-  padding: 20px 16px 15px;
-  border-radius: 22px;
-  background: linear-gradient(120deg, var(--ds-acrylic-edge), transparent),
-    color-mix(in srgb, var(--ds-bg-panel-elevated) 67%, transparent);
-  backdrop-filter: blur(24px) saturate(130%);
-  box-shadow: 0 16px 58px -24px var(--ds-border-default), inset 0 1px var(--ds-acrylic-edge);
-  transition: box-shadow .32s;
-}
-// 说明：玻璃边缘的反光只保留在细描边上，避免文字区域随背景闪动。
-.composer::before {
-  position: absolute;
-  inset: 0;
-  padding: 1px;
-  border-radius: inherit;
-  background: linear-gradient(128deg, var(--control-highlight), var(--ds-border-default) 36%, var(--ds-border-default) 66%, var(--ds-brand));
-  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
-  mask-composite: exclude;
-  opacity: .56;
-  content: '';
-  pointer-events: none;
-  transition: opacity .25s;
-}
-.composer:focus-within::before { opacity: 1; }
-.composer:focus-within { box-shadow: 0 12px 56px -24px var(--ds-brand-glow), inset 0 1px var(--ds-acrylic-edge); }
-.composer :deep(.n-input) { background: transparent; box-shadow: none; font-size: 16px; line-height: 1.7; }
-.composer :deep(.n-input-wrapper) { padding: 0 7px; }
-.composer :deep(.n-input__textarea-el), .composer :deep(.n-input__textarea-mirror) { padding-block: 0; }
-.composer :deep(.n-input__placeholder) { padding-block: 0; color: var(--ds-text-secondary); }
-.composer-actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 30px;
-  cursor: pointer;
-  transition: color .2s, background-color .2s, transform .2s, box-shadow .2s;
-}
-.tool {
-  height: 34px;
-  padding: 0 13px;
-  gap: 7px;
-  color: var(--ds-text-primary);
-  border: 1px solid var(--ds-border-default);
-  background: var(--ds-hover-bg);
-  font-size: 13px;
-}
-.tool:hover, .tool[aria-expanded='true'], .tool.is-selected { color: var(--ds-brand); background: var(--ds-active-bg); }
-.demo, .key-hint { font-size: 12px; color: var(--ds-text-secondary); }
-.demo { margin-right: auto; }
-.composer:not(:focus-within) .key-hint { display: none; }
-.send {
-  width: 38px;
-  height: 38px;
-  color: var(--ds-brand-contrast-text);
-  background: linear-gradient(125deg, var(--control-highlight), var(--ds-brand));
-  box-shadow: 0 3px 18px -4px var(--ds-brand-glow);
-}
-.send:hover:enabled { transform: translateY(-2px); box-shadow: 0 3px 24px -3px var(--ds-brand-glow); }
-.send:active:enabled { transform: scale(.94); }
-.send:disabled { cursor: default; opacity: .72; box-shadow: none; }
-@container (max-width: 850px) {
-  .composer { padding: 16px 13px 13px; border-radius: 18px; }
-  .composer-actions { margin-top: 10px; }
-  .key-hint { display: none; }
-}
-@container (max-width: 600px) {
-  .composer { padding: 13px 10px 10px; }
-  .composer :deep(.n-input) { font-size: 14px; }
-  .composer-actions { gap: 8px; margin-top: 6px; }
-  .tool { padding-inline: 10px; }
-  .send { width: 32px; height: 32px; }
-}
-@container (max-width: 460px) {
-  .composer-actions { gap: 5px; }
-  .tool { gap: 4px; padding-inline: 7px; font-size: 12px; }
-  .tool svg:first-child { display: none; }
-}
-@container (max-width: 340px) {
-  .composer-actions { display: grid; grid-template-columns: 1fr auto; }
-  .demo { grid-column: 1 / -1; grid-row: 1; margin-left: 6px; }
-  .tool { justify-self: start; }
-}
-:global(.ds-page-animations-off .composer::before) { transition: none; }
-@media (prefers-reduced-motion: reduce) {
-  button, .composer, .composer::before { transition: none; }
-}
-</style>
+<style scoped lang="scss" src="./composer-visual.scss"></style>

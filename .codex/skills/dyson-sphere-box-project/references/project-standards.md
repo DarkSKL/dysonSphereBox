@@ -4,14 +4,15 @@
 
 Backend:
 
-- Wails v2 desktop application.
-- Go module root contains `main.go`, `app.go`, `go.mod`, `go.sum`, and `wails.json`.
-- Bound backend methods currently live on `App` and are exposed through generated frontend bindings in `frontend/wailsjs`.
+- Wails v2 desktop application (`develop/client` Go module root).
+- Go module root contains `main.go`, `app.go`, `enter.go`, `go.mod`, `go.sum`, and `wails.json`.
+- Bound backend methods live on registered service structs aggregated in `service/enter.go` (plus desktop lifecycle glue on `App` in `app.go`) and are exposed through generated frontend bindings in `frontend/wailsjs`.
+- The AI Agent subsystem is unified under the top-level `agent/` directory; see [Agent 与游戏桥架构规范](agent-architecture.md) for its full directory layout, Harness microkernel, plugin entry contract, `agent/toolkit` adapters, game bridge integration and permission rules, and dual-view `SurfaceHub` protocol.
 
 Frontend:
 
 - Vue 3 Composition API with TypeScript.
-- Vite 3.
+- Vite 8.
 - Naive UI, used through `unplugin-vue-components` and `NaiveUiResolver`.
 - Vue Router 4 with `unplugin-vue-router`.
 - Tailwind CSS 3 with `tailwind.config.cjs`.
@@ -200,10 +201,11 @@ Backend service packages are the core business layer:
 
 All backend package directories should remain single-responsibility:
 
-- Apply directory-level single responsibility across `apiDefinition/`, `constant/`, `core/`, `model/`, `service/`, `helper/`, and `utils/`, not only inside helpers.
+- Apply directory-level single responsibility across `agent/`, `apiDefinition/`, `constant/`, `core/`, `model/`, `service/`, `helper/`, and `utils/`, not only inside helpers.
 - When any backend directory accumulates many files or clearly contains multiple concerns, split it into concern subdirectories instead of leaving a wide flat folder.
-- Examples: `helper/modDependence/audit/` for log/audit helpers, `helper/modDependence/installer/` for installer implementation details, `service/modDependence/marketplace/` for marketplace service workflows, `apiDefinition/modDependence/thunderstore/` for Thunderstore contracts, `model/modDependence/installed/` for installed-record models, `constant/modDependence/install/` for install state/stage constants, or `utils/path/` when generic path utilities grow into multiple files.
+- Examples: `agent/plugins/<name>/` for isolated plugins, `agent/tools/<domain>/` for domain-partitioned box tool adapters, `helper/modDependence/audit/` for log/audit helpers, `helper/modDependence/installer/` for installer implementation details, `service/modDependence/marketplace/` for marketplace service workflows, `apiDefinition/modDependence/thunderstore/` for Thunderstore contracts, `model/modDependence/installed/` for installed-record models, `constant/modDependence/install/` for install state/stage constants, or `utils/path/` when generic path utilities grow into multiple files.
 - A subdirectory must have one responsibility and one reason to change. If it grows into multiple concerns, split it one level deeper rather than adding broad catch-all files.
+- Keep newly written or refactored production Go files at **≤ 350 lines** (core state machines ≤ 450 lines). Maintain zero dead code, zero empty directories, and zero test-only struct fields or private test hooks in production code.
 
 API definitions:
 
@@ -269,11 +271,19 @@ package modDependence
 // 逻辑流：1. 读取安装清单 => 2. 定位已写入文件 => 3. 按备份状态恢复或删除 => 4. 更新清单并交给上层记录结果。
 ```
 
+## AI-Operable Features and MCP Tool Annotations
+
+Declare each box tool directly on its business function using `@MCP:*` annotations. The complete tag and input Schema rules live in [the registration guide](../../../../docs/添加MCP工具说明.md), and the full subsystem architecture lives in [Agent 与游戏桥架构规范](agent-architecture.md).
+
+- Bind `@MCP:handler toolXxx` to exactly one `func (s Tools) ToolXxx() toolkit.Handler` in `agent/tools/<domain>`. Use `agent/toolkit` (`Adapt` / `AdaptEmpty`, `validate.go`, `projection.go`, `Require`, `Authorized`) for validation, permission checks, and bounded output. Simple read-only zero-input queries support direct generation.
+- Keep adapters independent of `service/agent`. They receive business services and narrow host callbacks through `agent/tools/enter.go`. Game capabilities are discovered dynamically from the live bridge catalog without hardcoding capability names in client code.
+- Run `go generate ./agent/tools`, `go vet ./...`, and `go build ./...`. Never edit `agent/tools/zz_tools.gen.go` by hand.
+
 ## Verification Checklist
 
 Before finishing frontend work:
 
-- `npm run build` passes in `frontend`.
+- `npm run build` passes in `frontend` (including `pet-overlay.html` and `vue-tsc --noEmit`).
 - Tailwind utilities used in templates are visible in output or runtime.
 - Auto-generated `components.d.ts` and `typed-router.d.ts` are refreshed when relevant.
 - New pages are under `src/pages` and include appropriate route meta.
@@ -284,3 +294,6 @@ Before finishing backend/Wails work:
 - Exposed methods are exported and attached to a bound struct.
 - `wails generate module` is run when bindings change.
 - Frontend calls generated bindings through a service wrapper when reused.
+- Box tool contracts are on the owning business functions and complex handlers use domain adapters under `agent/tools/<domain>` with `agent/toolkit` strict input checks.
+- `go generate ./agent/tools`, `go mod tidy -diff`, `go vet ./...`, and `go build ./...` all pass, with `agent/tools/zz_tools.gen.go` regenerated cleanly.
+- Production Go files follow the ≤ 350 LOC guideline, no dead code / empty directories / test-only production hooks remain, and temporary verification test files are cleaned up after phase sign-off.

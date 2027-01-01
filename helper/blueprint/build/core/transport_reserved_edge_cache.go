@@ -92,7 +92,7 @@ func (cache *transportReservedEdgeCache) page(id, revision uint32) *transportRes
 
 // reservedOwners 只需分清零、一、二或更多所有者。同一端口的多条预留段仍是一个所有者。
 func (env *transportEnvironment) reservedOwners(first, second vector) (owners reservedOwnerPair) {
-	env.visitReservedIntersections(first, second, func(number int) bool {
+	env.visitReservedIntersections(env.densePorts.world(first), env.densePorts.world(second), func(number int) bool {
 		owner := env.reservedSpans[number].owner
 		if owners.first == 0 {
 			owners.first = uint32(number + 1)

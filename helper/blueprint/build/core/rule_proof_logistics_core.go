@@ -13,6 +13,65 @@ import (
 	"DysonSphereBox/utils/exact"
 )
 
+// stationRowPort 标识一座直连塔实际服务的机器行及用途，同一行拆出的多条运输边共用一份充电余量。
+type stationRowPort struct {
+	row   *transportRow
+	tower *placed
+	item  int
+	input bool
+	role  productionInputRole
+}
+
+// stationChargeMargin 只给接塔的机器行预留从合同负荷增加到额定负荷的差值。
+// 整行的合同流量已经包含内部直连，不能再把这部分算作派机。每座实接塔独立验峰值，不改运量。
+func stationChargeMargin(route *transportRoute, seen map[stationRowPort]bool) (materialRate, error) {
+	row, input := route.from, route.from == nil
+	if input {
+		row = route.to
+	}
+	if row == nil || route.from != nil && route.to != nil || route.edge.FlowKind == "internal" {
+		return exact.Zero(), nil
+	}
+	p, item := row.info, route.edge.ItemID
+	c := p.Capacity
+	if c == nil || c.Basis != quant.ProductionCapacityBasisConfiguredFullLoad || p.MachineCount <= 0 || row.count <= 0 || row.count > p.MachineCount {
+		return exact.Zero(), nil
+	}
+	key := stationRowPort{row: row, tower: route.boundary, item: item, input: input}
+	if input {
+		key.role = route.inputRole
+	}
+	if seen[key] {
+		return exact.Zero(), nil
+	}
+	if p.facts == nil {
+		return nil, machineMaterialFlowError(row.recipe.ID, "直连塔充电复核缺少已验证产线事实")
+	}
+	planned, rated := p.netOutputs[item], p.facts.ConfiguredNetOutputs[item]
+	if input {
+		// 同一货物既作原料又作喷涂剂时，两个端口只取各自用途的净需求。
+		var err error
+		planned, err = productionRoleInputRate(p, row.recipe, item, key.role)
+		if err != nil {
+			return nil, err
+		}
+		rated = p.facts.ConfiguredNetInputs[item]
+		if item == p.facts.SprayItemID {
+			recipe := exact.Min(rated, p.facts.ConfiguredRecipeInputs[item])
+			if key.role == sprayInputRole {
+				rated = exact.Sub(rated, recipe)
+			} else {
+				rated = recipe
+			}
+		} else if key.role != recipeInputRole {
+			rated = exact.Zero()
+		}
+	}
+	seen[key] = true
+	margin := exact.Max(exact.Zero(), exact.Sub(rated, planned))
+	return exact.Mul(margin, exact.Frac(int64(row.count), int64(p.MachineCount))), nil
+}
+
 // checkLogisticsRoutes 职责：核对真实路线并输出实体负载与边份额；使用：路线规则；边界：不执行缓存、回流、总量守恒或指标度量。
 func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof stationStackProof) (map[*placed]materialRate, map[string]materialRate, error) {
 	summary := b.logistics
@@ -44,6 +103,7 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof statio
 			Message: "沿真实地面带核算每台炉与组装设备的逐段毛流，余量只在主排全部取料后继续出货"})
 	}
 	externalInputs := map[*placed]bool{}
+	charged := map[stationRowPort]bool{}
 	// mode3/4 在塔端核验阶段已经按具体 stationLink 写入 lanes/边界；
 	// finish 这里只补空间与索引指标，不能把已核验的实体 lane 清空。
 	if !policy.preserveStationLanes {
@@ -168,7 +228,7 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof statio
 				lane.BuildingIndices = append(lane.BuildingIndices, belt.index)
 			}
 		}
-		if route.machineEnds != [2]*placed{} || policy.reportSharedPath || b.denseProducerLeafFor(route) != nil || route.priorityInput != nil || route.from != nil && route.from.buffers[route.edge.ItemID] != nil {
+		if b.stationPairMember(route) != nil || route.machineEnds != [2]*placed{} || policy.reportSharedPath || b.denseProducerLeafFor(route) != nil || route.priorityInput != nil || route.from != nil && route.from.buffers[route.edge.ItemID] != nil {
 			seen := map[int]bool{}
 			for _, index := range lane.BuildingIndices {
 				seen[index] = true
@@ -224,7 +284,17 @@ func checkLogisticsRoutes(b *builder, policy logisticsFinalization, proof statio
 				return nil, nil, transportAllocationError(route.edge, route.rate, "外部接口引用了蓝图外建筑")
 			}
 			point := route.boundary.a
-			summary.ExternalPorts = append(summary.ExternalPorts, BoundaryPort{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, Kind: route.edge.FlowKind, rate: route.rate, BuildingIndex: index, X: point.x, Y: point.y, Z: point.z})
+			port := BoundaryPort{EdgeID: route.edge.ID, ItemID: route.edge.ItemID, Kind: route.edge.FlowKind, rate: route.rate, BuildingIndex: index, X: point.x, Y: point.y, Z: point.z}
+			if b.directBoundaryUnits != nil && route.boundary.record.ItemID == 2104 {
+				extra, err := stationChargeMargin(route, charged)
+				if err != nil {
+					return nil, nil, err
+				}
+				if exact.IsPositive(extra) {
+					port.RatedPerMinute = exact.Float64(exact.Add(route.rate, extra))
+				}
+			}
+			summary.ExternalPorts = append(summary.ExternalPorts, port)
 			if route.from == nil && !externalInputs[route.boundary] {
 				summary.Metrics.ExternalInputCount++
 				externalInputs[route.boundary] = true

@@ -32,7 +32,7 @@ func (b *builder) assembleFlyLayout(ctx context.Context, req Request, dataset *q
 		sort.SliceStable(zone.ProductionIndices, func(i, j int) bool { return rank[zone.ProductionIndices[i]] < rank[zone.ProductionIndices[j]] })
 		zoneBegin := len(b.all)
 		nextX, nextY, columnWidth := zoneX, 0., 0.
-		packing := &packingIndex{cells: map[[3]int][]int{}}
+		packing := &packingIndex{}
 		for _, owner := range zone.ProductionIndices {
 			if err := b.checkGeneration("配送机器行规划"); err != nil {
 				return err
@@ -102,7 +102,7 @@ func (b *builder) assembleFlyLayout(ctx context.Context, req Request, dataset *q
 			_, high := bounds(b.all[zoneBegin:])
 			zoneX = math.Ceil(high.x) + 1 + gap
 		}
-		b.zoneRanges = append(b.zoneRanges, zoneRange{zone: zoneIndex, begin: zoneBegin, end: len(b.all)})
+		b.zoneRanges = append(b.zoneRanges, zoneRange{begin: zoneBegin, end: len(b.all)})
 	}
 	if len(zones) > 1 {
 		b.warnings = append(b.warnings, fmt.Sprintf("多目标保留%d个分区；共享中间产物只生成一份，配送边按规范逐边分配；外部输入和副产物接口见物流诊断", len(zones)))

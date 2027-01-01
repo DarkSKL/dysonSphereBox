@@ -148,6 +148,17 @@ func (service *HeadlessService) prepareEnvironment() (*headlessContract.Headless
 // 使用：开服页四宫格“启动”按钮调用；会先准备基础环境，再在完整就绪时启动 DSPGAME.exe 无头进程。
 // 边界：该方法不会自动下载 Nebula 依赖；依赖缺失时返回阻塞状态而不是强行启动。
 // 逻辑流：1. 调用 PrepareEnvironment => 2. 未就绪则返回 skipped 结果 => 3. 就绪后启动进程 => 4. 记录启动结果和状态观察。
+// @MCP:tool
+// @MCP:name start_headless
+// @MCP:group multiplayer
+// @MCP:description 启动 Nebula 无头服务器，前置条件不满足时返回现有错误
+// @MCP:displayName 启动无头服务器
+// @MCP:prompt 适用场景：当用户需要「启动无头服务器」相关能力时使用。
+// @MCP:prompt 使用规则：启动前确认前置条件；条件不满足时按返回错误说明原因，不得声称服务器已启动。
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolStartHeadless
 func (service *HeadlessService) StartEnvironment() (*headlessContract.HeadlessStartResult, error) {
 	service.operationMutex.Lock()
 	defer service.operationMutex.Unlock()
@@ -206,6 +217,17 @@ func (service *HeadlessService) StartEnvironment() (*headlessContract.HeadlessSt
 // 职责：停止当前游戏目录下的 Nebula 无头服务器进程。
 // 使用：开服页四宫格“停止”按钮调用；只停止当前游戏目录下确认带有 -nebula-server 参数的无头服务器进程。
 // 边界：未找到可安全停止的进程时返回跳过结果，不会误关普通游戏进程。
+// @MCP:tool
+// @MCP:name stop_headless
+// @MCP:group multiplayer
+// @MCP:description 停止 Nebula 无头服务器
+// @MCP:displayName 停止无头服务器
+// @MCP:prompt 适用场景：当用户需要「停止无头服务器」相关能力时使用。
+// @MCP:prompt 使用规则：停止前确认用户意图；按真实返回说明服务器状态。
+// @MCP:domain mod
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolStopHeadless
 func (service *HeadlessService) StopEnvironment() (*headlessContract.HeadlessStopResult, error) {
 	service.operationMutex.Lock()
 	defer service.operationMutex.Unlock()

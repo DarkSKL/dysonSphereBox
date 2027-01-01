@@ -30,10 +30,10 @@ export interface FactoryGenerationProgress {
 }
 
 /** 职责：标明传送带边界图标的角色；使用：实时预览流与平面渲染区分入口与出口；边界：内部带、歧义带和未确定临时端口不下发。 */
-export type FactoryPreviewIconRole = 'input' | 'output'
+type FactoryPreviewIconRole = 'input' | 'output'
 
 /** 职责：提供动画所需的建筑姿态；使用：临时和最终场景共用；边界：不含蓝图串、参数大数组或算法失败原因。 */
-export interface FactoryPreviewBuilding extends Readonly<Pick<blueprint.Building,
+interface FactoryPreviewBuilding extends Readonly<Pick<blueprint.Building,
   'index' | 'itemId' | 'modelIndex' | 'areaIndex' | 'localOffset' | 'localOffset2'
   | 'yaw' | 'yaw2' | 'tilt' | 'tilt2' | 'pitch' | 'pitch2' | 'inputFromSlot' | 'outputToSlot'>> {
   readonly inputObjectId?: string
@@ -69,7 +69,7 @@ export type FactoryPreviewOperation = {
 }
 
 /** 职责：描述被增量渲染的生产模块；使用：预览动画按模块归类建筑；边界：id 只在单次请求内稳定。 */
-export interface FactoryPreviewModule {
+interface FactoryPreviewModule {
   readonly id: string
   readonly name: string
   readonly productionIndex: number
@@ -80,7 +80,7 @@ export interface FactoryPreviewModule {
 }
 
 /** 职责：描述最终蓝图中的一批建筑记录；使用：动画预览按 sequence 增量应用；边界：坐标属于 Area 局部坐标，不是行星世界坐标。 */
-export interface FactoryBuildingBatch {
+interface FactoryBuildingBatch {
   readonly module: FactoryPreviewModule
   readonly batchIndex: number
   readonly batchCount: number
@@ -89,7 +89,7 @@ export interface FactoryBuildingBatch {
 }
 
 /** 职责：描述最终蓝图建筑记录及其预览生命周期；使用：最终建筑分块；边界：isTemporary 固定为 false，不修改蓝图记录。 */
-export type FactoryPreviewBuildingRecord = Readonly<blueprint.Building & {isTemporary: false}>
+type FactoryPreviewBuildingRecord = Readonly<blueprint.Building & {isTemporary: false}>
 
 /** 职责：关联运行时事件与请求；使用：过滤迟到消息；边界：同一方案每次生成也必须使用不同标识。 */
 export interface FactoryGenerationProgressEvent extends FactoryGenerationProgress {

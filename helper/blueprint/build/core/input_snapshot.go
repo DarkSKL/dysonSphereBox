@@ -83,6 +83,10 @@ func cloneInputRequest(request Request) (Request, error) {
 		return Request{}, err
 	}
 	clone.shape, clone.search = request.shape, request.search
+	clone.FirstVerifiedLayout = request.FirstVerifiedLayout
+	clone.SettleVerifiedLayout = request.SettleVerifiedLayout
+	clone.CompactMachineRows = request.CompactMachineRows
+	clone.AllowStationPair = request.AllowStationPair
 	clone.productions = newFinalizationCloner().cloneProductionLines(request.productions)
 	clone.warperStock = request.warperStock
 	if request.SurfaceLayout != nil {
@@ -113,6 +117,9 @@ func (input *PreparedInput) EstimatedBytes() int64 { return input.bytes }
 
 // Mode 职责：返回可信拓扑编号；使用：方案族选择；边界：不运行模式分支。
 func (input *PreparedInput) Mode() int { return input.request.Mode }
+
+// FirstVerifiedLayout 仅供跨星球初次试摆在完整验收后结束可选精修，失败时仍可走完整备用。
+func (input *PreparedInput) FirstVerifiedLayout() bool { return input.request.FirstVerifiedLayout }
 
 // Density 职责：返回已验证密度；使用：显式流程条件；边界：不授予参数修改设备事实的权限。
 func (input *PreparedInput) Density() string { return input.request.Density }

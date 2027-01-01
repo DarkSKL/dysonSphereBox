@@ -48,6 +48,19 @@ func (s *Service) ListDatasets() contract.DatasetResponse {
 }
 
 // DescribeDataset 职责：返回当前物品与配方选项；使用：目标及人工方案控件；边界：前端不执行配方计算。
+// @MCP:tool
+// @MCP:name describe_dataset
+// @MCP:group encyclopedia
+// @MCP:description 查询数据集摘要与匹配物品列表，不返回全量配方
+// @MCP:displayName 查询数据集摘要
+// @MCP:prompt 适用场景：当用户需要「查询数据集摘要」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolDescribeDataset
+// @MCP:param key {"default":"","maxLength":64,"type":"string"}
+// @MCP:param limit {"default":20,"maximum":50,"minimum":1,"type":"integer"}
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 	d, err := quant.LoadVanillaDataset(key)
 	if err != nil {
@@ -57,6 +70,27 @@ func (s *Service) DescribeDataset(key string) contract.DatasetDetailResponse {
 }
 
 // Solve 职责：校验并执行量化，保存可信快照；使用：工作区量化按钮；边界：失败不缓存部分结果，不修改数据集。
+// @MCP:tool
+// @MCP:name solve_production
+// @MCP:group blueprint
+// @MCP:description 按物品名称或常见别名与每分钟产量求解量化方案，返回 planId 与生产摘要；方案缓存用于后续蓝图生成
+// @MCP:displayName 生产量化求解
+// @MCP:prompt 适用场景：当用户需要「生产量化求解」相关能力时使用。
+// @MCP:prompt 使用规则：先确认目标物品与每分钟产量，物品歧义时列出候选继续澄清；结果中的 planId 仅用于后续蓝图生成，不得编造生产方案。建筑等级、喷涂模式/点数和研究站层数必须在此工具传入，修改后需重新求解；用户未指定时使用默认值。
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolSolveProduction
+// @MCP:param dataset {"default":"Vanilla","enum":["Vanilla"],"type":"string"}
+// @MCP:param targets {"items":{"additionalProperties":false,"properties":{"item":{"maxLength":60,"type":"string"},"itemId":{"minimum":0,"type":"integer"},"rateExact":{"maxLength":256,"type":"string"},"ratePerMinute":{"exclusiveMinimum":0,"type":"number"}},"type":"object"},"maxItems":20,"minItems":1,"type":"array"}
+// @MCP:param smelterLevel {"type":"integer","minimum":1,"maximum":3,"description":"熔炉档位：1 电弧熔炉、2 位面熔炉、3 负熵熔炉","default":1}
+// @MCP:param assemblerLevel {"type":"integer","minimum":1,"maximum":4,"description":"工作台档位：1 制造台 Mk.I、2 Mk.II、3 Mk.III、4 重组式制造台","default":1}
+// @MCP:param labLevel {"type":"integer","minimum":1,"maximum":2,"description":"研究站档位：1 矩阵研究站、2 自演化研究站","default":1}
+// @MCP:param chemicalLevel {"type":"integer","minimum":1,"maximum":2,"description":"化工厂档位：1 化工厂、2 量子化工厂","default":1}
+// @MCP:param productionMode {"type":"integer","minimum":0,"maximum":2,"description":"全局喷涂模式：0 不喷、1 加速、2 额外产出；仅对支持相应模式的配方生效","default":0}
+// @MCP:param maxLays {"type":"integer","minimum":1,"maximum":15,"description":"研究站堆叠层数，同时用于后续蓝图生成，默认 3","default":3}
+// @MCP:param increasePoints {"type":"integer","enum":[0,1,2,4],"description":"增产剂点数：0 不喷涂、1 Mk.I、2 Mk.II、4 Mk.III；加速/额外产出时省略默认 4，不喷涂时必须为 0"}
+// @MCP:required targets
 func (s *Service) Solve(req quant.Request) contract.QuantResponse {
 	if !quant.IsVanillaDatasetKey(req.Dataset) {
 		err := &blueprint.Error{Code: "Q_E_DATASET_MOD_UNSUPPORTED", Message: "蓝图生成仅支持原版游戏数据集"}
@@ -141,7 +175,11 @@ func (s *Service) Encode(req contract.EncodeRequest) contract.EncodeResponse {
 	if req.Envelope != nil {
 		envelope = *req.Envelope
 	}
-	data, err := blueprint.Encode(req.Document, envelope)
+	return s.encodeResponse(blueprint.Encode(req.Document, envelope))
+}
+
+// encodeResponse 职责：统一已核验蓝图的分片与错误处理。使用：编码和信封改名共用。边界：分片失败不返回半成品，不重新编码。
+func (s *Service) encodeResponse(data blueprint.EncodeResult, err error) contract.EncodeResponse {
 	if err != nil {
 		return contract.EncodeResponse{Status: factoryHelper.Status(err)}
 	}
@@ -156,8 +194,81 @@ func (s *Service) Encode(req contract.EncodeRequest) contract.EncodeResponse {
 	return contract.EncodeResponse{Status: factoryHelper.Status(nil), Data: &data}
 }
 
+// RenameBlueprint 职责：只改已核验信封的标题和校验值。使用：量化工作区导出前改名。
+// 边界：同名仍严格校验但不回传副本，保留旧建筑文本的长度写法、压缩数据及未知信封字段。
+func (s *Service) RenameBlueprint(text, name string) contract.EncodeResponse {
+	doc, envelope, err := blueprint.ReadVerifiedEnvelope(text)
+	if err != nil {
+		systemHelper.RecordFailure("factory", "blueprint", "decode", "蓝图解码失败", err, map[string]interface{}{"length": len(text)})
+		return contract.EncodeResponse{Status: factoryHelper.Status(err)}
+	}
+	if doc.Name == name {
+		return contract.EncodeResponse{Status: factoryHelper.Status(nil)}
+	}
+	return s.encodeResponse(envelope.Rewrite(name, doc.Description))
+}
+
+// PrepareBlueprintPreview 职责：按整图版本和逐建筑布局适配预览库。使用：所有信封预览前严格校验，成功且无 Data 表示沿用原串。
+// 边界：只在本次独立解码的副本上转换，不改导入、改名或导出使用的原图。
+func (s *Service) PrepareBlueprintPreview(text string) contract.EncodeResponse {
+	decoded := s.Decode(contract.DecodeRequest{Blueprint: text})
+	if decoded.Data == nil {
+		return contract.EncodeResponse{Status: decoded.Status}
+	}
+	changed, err := decoded.Data.AdaptPreviewLayout()
+	if err != nil || !changed {
+		return contract.EncodeResponse{Status: factoryHelper.Status(err)}
+	}
+	return s.Encode(contract.EncodeRequest{Document: *decoded.Data})
+}
+
 // Generate 职责：复核方案后取消旧生成并串行接替、自检；使用：生成按钮；边界：只接受可信方案，被替代任务不返回成功结果。
 func (s *Service) Generate(req build.Request) (response contract.GenerateResponse) {
+	return s.generate(context.Background(), req, "", nil)
+}
+
+// GenerateObserved 职责：在现有生成流程上追加请求级阶段观察者；使用：agent 异步蓝图任务；边界：观察者回调同步执行且不应阻塞，原 Generate 行为保持不变。
+// @MCP:tool
+// @MCP:name start_blueprint_generation
+// @MCP:group blueprint
+// @MCP:description 启动异步蓝图生成任务并立即返回任务句柄；任务完成后会自动收到系统任务通知，无需反复查询进度；需要人工复查时可用 get_blueprint_generation，保存或重试保存使用 save_generated_blueprint
+// @MCP:displayName 启动蓝图生成
+// @MCP:prompt 适用场景：当用户需要「启动蓝图生成」相关能力时使用。
+// @MCP:prompt 使用规则：必须先完成量化求解并取得有效 planId（建筑、喷涂、研究站层数继承求解方案）；根据用户要求传入物流模式、密度、传送带/分拣器等级、生成设施和地理布局参数，未指定项采用默认值。普通旧平面模式才能设置单列机器、宽度和排列方式；启动后等待系统任务通知，不要反复轮询进度；未收到成功回执不得宣称蓝图已生成。
+// @MCP:depends solve_production
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolStartBlueprintGeneration
+// @MCP:param density {"default":"standard","enum":["standard","dense"],"type":"string","description":"布局密度：standard 普通，dense 超密度"}
+// @MCP:param mode {"default":1,"maximum":4,"minimum":1,"type":"integer","description":"物流模式：1 机器直连带，2 物流配送器，3 行星内物流塔，4 星际物流塔"}
+// @MCP:param name {"default":"","maxLength":60,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":200,"type":"string"}
+// @MCP:param planId {"maxLength":120,"minLength":1,"type":"string"}
+// @MCP:param saveName {"default":"","maxLength":100,"type":"string"}
+// @MCP:param beltLv {"type":"integer","minimum":1,"maximum":3,"description":"传送带等级：1 普通、2 高速、3 极速","default":1}
+// @MCP:param inserterLv {"type":"integer","minimum":1,"maximum":4,"description":"分拣器等级：1 普通、2 高速、3 极速、4 集装分拣器","default":1}
+// @MCP:param stationInputPilerLevel {"type":"integer","minimum":1,"maximum":4,"description":"物流站输出集装层数，仅行星内/星际物流塔；1 未升级，2～4 对应科技 1～3 级","default":1}
+// @MCP:param maxMachineInALine {"type":"integer","minimum":1,"maximum":200,"description":"单列机器上限，仅普通旧平面模式","default":15}
+// @MCP:param blockWidthLimit {"type":"integer","minimum":10,"maximum":500,"description":"街区宽度，仅普通旧平面模式","default":50}
+// @MCP:param mergeType {"type":"integer","minimum":1,"maximum":2,"description":"排列方式：1 纵向单列，2 按宽度换列，仅普通旧平面模式","default":2}
+// @MCP:param surfaceMode {"type":"string","enum":["autoTropic","planar","explicitTropic"],"description":"普通密度默认 autoTropic 自动球面，可选 planar 旧平面；超密度固定 explicitTropic"}
+// @MCP:param latitudeZone {"type":"string","enum":["equator","equator-south","equator-north","ring2-north-center","ring2-north-south","north-mid","ring2-south-center","south-mid","ring2-south-north","ring3-north-center","ring3-north-south","north-high","ring3-south-center","south-high","ring3-south-north","ring4-north-center","ring4-north-south","ring4-north-north","ring4-south-center","ring4-south-south","ring4-south-north","ring5-north-center","ring5-north-south","ring5-north-north","ring5-south-center","ring5-south-south","ring5-south-north"],"description":"超密度建造纬带：equator 赤道中心；南北边缘 equator-south/equator-north；ring2～5 为第2～5档纬带，north/south 表示半球，center/south/north 表示中心/南边缘/北边缘；north-mid/south-mid 第2档外侧边缘，north-high/south-high 第3档外侧边缘，默认赤道"}
+// @MCP:param needPower {"type":"boolean","description":"生成供电设施","default":true}
+// @MCP:param enableFlowMonitor {"type":"boolean","description":"独立物料带流速监测器","default":false}
+// @MCP:param enableIntermediateBuffer {"type":"boolean","description":"产物带中转缓存箱或储液罐","default":false}
+// @MCP:param requestStationWarpers {"type":"boolean","description":"仅星际塔模式可请求翘曲器","default":false}
+// @MCP:param expandAdjacent {"type":"boolean","description":"允许向相邻纬带扩展，默认开启","default":true}
+// @MCP:required planId
+func (s *Service) GenerateObserved(parent context.Context, req build.Request, taskID string, observer func(build.Progress)) (response contract.GenerateResponse) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return s.generate(parent, req, taskID, observer)
+}
+
+// generate 职责：共享生成实现，接受父上下文与可选观察者；使用：Generate/GenerateObserved；边界：不改变原生成校验、串行接替与大蓝图分片逻辑。
+func (s *Service) generate(parent context.Context, req build.Request, observedTaskID string, observer func(build.Progress)) (response contract.GenerateResponse) {
 	// 先原子占用任务身份再做输入校验或取消旧请求，避免重复 ID 把旧任务的预览与轨迹混到新任务。
 	var writer *workflowjournal.Writer
 	var engineLost uint64
@@ -225,18 +336,22 @@ func (s *Service) Generate(req build.Request) (response contract.GenerateRespons
 	if err != nil {
 		return contract.GenerateResponse{Status: factoryHelper.Status(err)}
 	}
-	ctx, finish := s.generation.Begin(context.Background())
+	ctx, finish := s.generation.Begin(parent)
 	defer finish()
 	if ctx.Err() != nil {
 		return contract.GenerateResponse{Status: contract.Status{Code: "GEN_E_CANCELED", Message: "已中止旧任务，改为执行新的生成请求"}}
+	}
+	baseContext := ctx
+	if observedTaskID != "" && observer != nil {
+		baseContext = factoryHelper.ObservedGenerationContext(baseContext, observedTaskID, observer)
 	}
 	var generationContext context.Context
 	if req.PreviewProtocolVersion == 4 && req.EmitPreviewDeltas && req.TaskID != "" {
 		s.progress.Begin(req.TaskID)
 		defer s.progress.Finish(req.TaskID)
-		generationContext = factoryHelper.GenerationContext(ctx, req.TaskID, s.progress.Append)
+		generationContext = factoryHelper.GenerationContext(baseContext, req.TaskID, s.progress.Append)
 	} else {
-		generationContext = factoryHelper.GenerationContext(ctx, req.TaskID)
+		generationContext = factoryHelper.GenerationContext(baseContext, req.TaskID)
 	}
 	if writer != nil {
 		generationContext = build.WithWorkflowStart(generationContext, func(graph workflow.PlanDescription) error {

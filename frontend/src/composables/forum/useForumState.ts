@@ -70,10 +70,10 @@ import {closeStudioTabByTarget} from '../community/useCreatorStudio'
 // 说明：集中维护论坛广场、帖子详情/回复、作者主页、我的帖子与草稿箱、发帖/编辑重提、举报和资源导入等完整状态流。
 // 边界：所有远端请求与本地草稿读写均绑定当前已验证账号会话；账号切换或注销时自动清理全部状态并释放本地预览令牌。
 
-export type ForumViewMode = 'list' | 'detail' | 'compose' | 'author'
+type ForumViewMode = 'list' | 'detail' | 'compose' | 'author'
 export type ForumEntryMode = 'forum' | 'profile'
 
-export interface ForumDetailPrivateMeta {
+interface ForumDetailPrivateMeta {
   status: ForumPostStatus
   reviewReason?: string
   moderationReason?: string
@@ -84,7 +84,7 @@ export interface ForumDetailPrivateMeta {
   storageBytes: number
 }
 
-export interface ForumDetailReviewWaiting {
+interface ForumDetailReviewWaiting {
   readonly postId: number
   readonly phase: 'polling' | 'timeout'
   readonly attempt: number
@@ -92,7 +92,7 @@ export interface ForumDetailReviewWaiting {
   readonly postTitle: string
 }
 
-export interface ForumChildThreadState {
+interface ForumChildThreadState {
   expanded: boolean
   page: number
   pageSize: number

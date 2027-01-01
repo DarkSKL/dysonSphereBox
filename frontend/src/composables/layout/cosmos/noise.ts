@@ -26,7 +26,7 @@ const hashLattice = (x: number, y: number, seed: number): number => {
 }
 
 // 平滑插值的二维值噪声，输出约 [0, 1)。
-export const valueNoise = (x: number, y: number, seed: number): number => {
+const valueNoise = (x: number, y: number, seed: number): number => {
   const xi = Math.floor(x)
   const yi = Math.floor(y)
   const xf = x - xi

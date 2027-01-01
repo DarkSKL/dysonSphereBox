@@ -16,13 +16,10 @@ const splitterPortGeometryTolerance = .01
 // splitterPortPose 职责：向共同构造器提供原生槽点、外向方向与独立过渡点；使用：模型驱动接头；边界：point才是原生槽点，transition不是强制首带节点。
 type splitterPortPose struct {
 	point, forward, transition placement.Vector
-	// extensionMeters 职责：保存原生从槽口到过渡点的长度；使用：共同构造器；边界：不是建筑中心到首带的最小距离。
-	extensionMeters float64
 }
 
 // splitterPortProfile 职责：适配共同分流器构造器的几何查询；使用：原料和产物树共享；边界：clearanceMeters是水平槽方向的保守终点距离，不是原生碰撞半径。
 type splitterPortProfile struct {
-	model           int16
 	ports           [4]splitterPortPose
 	clearanceMeters float64
 }
@@ -37,9 +34,9 @@ func loadSplitterPortProfile(model int16) (splitterPortProfile, error) {
 	if err != nil {
 		return splitterPortProfile{}, err
 	}
-	result := splitterPortProfile{model: model, clearanceMeters: math.Max(float64(profile.Selection.Extents[0]), float64(profile.Selection.Extents[2])) + surfaceBeltNodeRadius + splitterPortGeometryTolerance}
+	result := splitterPortProfile{clearanceMeters: math.Max(float64(profile.Selection.Extents[0]), float64(profile.Selection.Extents[2])) + surfaceBeltNodeRadius + splitterPortGeometryTolerance}
 	for slot, port := range profile.Ports {
-		result.ports[slot] = splitterPortPose{point: port.Position, forward: port.Forward, transition: port.Position.Add(port.Forward.Scale(placement.SplitterTransitionLength)), extensionMeters: placement.SplitterTransitionLength}
+		result.ports[slot] = splitterPortPose{point: port.Position, forward: port.Forward, transition: port.Position.Add(port.Forward.Scale(placement.SplitterTransitionLength))}
 	}
 	return result, nil
 }

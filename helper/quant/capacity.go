@@ -5,10 +5,21 @@ package quant
 import (
 	"fmt"
 	"slices"
+	"sync"
 )
 
 // ProductionCapacityBasisConfiguredFullLoad 职责：标识能力来自原版配置推导；使用：前后端能力来源说明；边界：不等于实测产量或整线已验证吞吐。
 const ProductionCapacityBasisConfiguredFullLoad = "configured-full-load"
+
+// capacityRecipeKey 标识只读原版配方及规范工艺。使用：复核时缓存执行向量。边界：不缓存请求负荷与能力。
+type capacityRecipeKey struct {
+	dataset *Dataset
+	recipe  int
+	scheme  RecipeScheme
+}
+
+// capacityRecipes 仅复用内置原型的合法执行向量。使用：分块反复核验。边界：其他数据集及玩家提供的数量、净流始终独立验证。
+var capacityRecipes sync.Map
 
 // configuredRecipeFactForProduction 职责：由 Production 原型字段独立重建唯一精确配方事实；使用：capacity_verify 与统计回退；边界：仅依赖原版原型数据，不读取请求中可伪造的流量或能力字段。
 func configuredRecipeFactForProduction(d *Dataset, p Production) (*recipeFact, error) {
@@ -41,17 +52,27 @@ func configuredRecipeFactForProduction(d *Dataset, p Production) (*recipeFact, e
 	if building < 0 || !hasMain || typ < 0 || p.MachineType != typ || p.MachineLv != level || p.IncreaseLv != pointsLevel {
 		return nil, qerror("Q_E_BAD_REQUEST", "配置能力复核的机器或增产等级无效")
 	}
+	rs := RecipeScheme{Building: building, IncreasePoints: p.IncreasePoints, ProductionMode: p.ProliferatorMode}
+	key := capacityRecipeKey{d, index, rs}
+	embedded, _ := datasetCache.Load("Vanilla")
+	if embedded == d {
+		if cached, ok := capacityRecipes.Load(key); ok {
+			return cached.(*recipeFact), nil
+		}
+	}
 	settings, err := normalizeSettings(Settings{})
 	if err != nil {
 		return nil, err
 	}
-	rs := RecipeScheme{Building: building, IncreasePoints: p.IncreasePoints, ProductionMode: p.ProliferatorMode}
 	fact, err := buildRecipeFact(d, index, rs, settings)
 	if err != nil {
 		return nil, err
 	}
 	if fact.unsupportedFactory || fact.scheme.ProductionMode != p.ProliferatorMode || fact.scheme.IncreasePoints != p.IncreasePoints {
 		return nil, qerror("Q_E_BAD_REQUEST", fmt.Sprintf("配置能力复核未能恢复配方 %d 的一致执行向量", p.RecipeID))
+	}
+	if embedded == d {
+		capacityRecipes.Store(key, fact)
 	}
 	return fact, nil
 }

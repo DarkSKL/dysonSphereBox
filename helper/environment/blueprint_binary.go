@@ -271,25 +271,3 @@ func (reader *blueprintBinaryReader) readFloat32() (float32, error) {
 	}
 	return math.Float32frombits(binary.LittleEndian.Uint32(data)), nil
 }
-
-// read7BitEncodedInt 读取 C# BinaryWriter 写入的 7-bit LEB128 变长无符号整数。
-// 职责：解析 -102 建筑记录中 content 字段的 UTF-8 字节长度前缀。
-// 使用：readBlueprintBuildingCommon 在 declaredLength > 0 时调用。
-// 边界：超过 5 字节或数值溢出 int32 正范围时返回错误，防止损坏数据触发大内存分配。
-func (reader *blueprintBinaryReader) read7BitEncodedInt() (int, error) {
-	var value uint32
-	for shift := uint(0); shift < 35; shift += 7 {
-		b, err := reader.readUInt8()
-		if err != nil {
-			return 0, err
-		}
-		if shift == 28 && b > 7 {
-			return 0, fmt.Errorf("建筑内容变长长度前缀溢出")
-		}
-		value |= uint32(b&0x7F) << shift
-		if b&0x80 == 0 {
-			return int(value), nil
-		}
-	}
-	return 0, fmt.Errorf("建筑内容变长长度前缀未正常结束")
-}

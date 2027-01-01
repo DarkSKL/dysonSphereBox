@@ -82,9 +82,11 @@ func inputRequestIdentity(request Request) any {
 		BandSet, PolarRoot bool
 		AdjacentDepth      int                 `json:"adjacentDepth,omitempty"`
 		OffsetWindow       bool                `json:"offsetWindow,omitempty"`
+		CompactMachineRows bool                `json:"compactMachineRows,omitempty"`
+		AllowStationPair   bool                `json:"allowStationPair,omitempty"`
 		ShapePolicy        *LayoutShapePolicy  `json:"shapePolicy"`
 		SearchPolicy       *LayoutSearchPolicy `json:"searchPolicy"`
-	}{request, band, set, root, depth, offset, request.shape, request.search}
+	}{request, band, set, root, depth, offset, request.CompactMachineRows, request.AllowStationPair, request.shape, request.search}
 }
 
 // NormalizedInputRequest 职责：保存独立且已规范的请求/设置/能力选择；使用：数据事实和来源核对；边界：尚未信任生产计划。

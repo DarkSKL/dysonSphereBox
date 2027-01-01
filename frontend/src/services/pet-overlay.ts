@@ -4,7 +4,7 @@ import {isPetSize, type PetSize} from '../pet/size'
 
 // =============== 悬浮宠物事件契约 ===============
 // 说明：主窗与设置页共用完整快照。最小化、独立模式和临时隐藏由原生层统一处理。
-export interface PetOverlayState {
+interface PetOverlayState {
   readonly enabled: boolean
   readonly independent: boolean
   readonly passthrough: boolean

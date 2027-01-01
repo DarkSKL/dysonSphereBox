@@ -234,13 +234,16 @@ func AlignGeometryMonitors(ctx context.Context, draft GeometryDraft) (GeometryDr
 	return freezeGeometryWork(ctx, work, geometryMonitorsAligned)
 }
 
+// unchangedCargo 只识别没有任何重绑任务的完整实体图。
+// 缺目标的参考臂、空指针或记录数不一致必须交给正常校验，不能认作无变化。
+func unchangedCargo(evidence *finalizationEvidence, records []blueprint.Building) bool {
+	return evidence != nil && len(evidence.all) == len(records) && !hasReferenceCargo(evidence.all)
+}
+
 // BindGeometryCargo 职责：按实际表面重新绑定货物锚点；使用：监测方向固定后；边界：不改变生产需求或越过冻结内容写入。
 func BindGeometryCargo(ctx context.Context, draft GeometryDraft) (GeometryDraft, error) {
-	if draft.data != nil && draft.data.assembly.data != nil && draft.data.assembly.data.evidence != nil {
-		entities := draft.data.assembly.data.evidence.all
-		if len(entities) == len(draft.data.records) && !hasReferenceCargo(entities) {
-			return advanceUnchangedGeometry(ctx, draft, geometryMonitorsAligned, geometryCargoBound)
-		}
+	if data := draft.data; data != nil && data.assembly.data != nil && unchangedCargo(data.assembly.data.evidence, data.records) {
+		return advanceUnchangedGeometry(ctx, draft, geometryMonitorsAligned, geometryCargoBound)
 	}
 	work, err := restoreGeometry(ctx, draft, geometryMonitorsAligned)
 	if err != nil {
@@ -255,7 +258,7 @@ func BindGeometryCargo(ctx context.Context, draft GeometryDraft) (GeometryDraft,
 
 // ComputeGeometryRange 职责：计算固定内容的连续安全起点范围；使用：货物锚点固定后；边界：范围结果在文档冻结前写入，不替代最终规则。
 func ComputeGeometryRange(ctx context.Context, draft GeometryDraft) (GeometryDraft, error) {
-	if draft.data != nil && draft.data.assembly.data != nil && !requiresRelocationRange(draft.data.assembly.data.request, draft.data.surface) {
+	if data := draft.data; data != nil && data.assembly.data != nil && !requiresRelocationRange(data.assembly.data.request, data.surface) {
 		return advanceUnchangedGeometry(ctx, draft, geometryCargoBound, geometryRangeComputed)
 	}
 	work, err := restoreGeometry(ctx, draft, geometryCargoBound)

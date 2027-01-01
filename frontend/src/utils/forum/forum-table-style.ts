@@ -16,7 +16,7 @@ export interface ForumTableCellStyle {
   valign?: ForumTableCellValign
 }
 
-export interface ForumTableMeta {
+interface ForumTableMeta {
   colWidths?: number[]
   tableWidth?: number
 }
@@ -35,7 +35,7 @@ export const FORUM_TABLE_META_ATTRS = {
 export const FORUM_TABLE_MIN_WIDTH_PCT = 40
 export const FORUM_TABLE_MAX_WIDTH_PCT = 100
 export const FORUM_TABLE_MIN_COL_PCT = 6
-export const FORUM_TABLE_MAX_COLS = 20
+const FORUM_TABLE_MAX_COLS = 20
 
 const TABLE_META_LINE_PATTERN = /^\[\[table:([a-z0-9_,;=]{1,180})\]\]$/
 const CELL_PREFIX_PATTERN = /^\[\[cell:([a-z0-9_=;]{1,64})\]\](?: )?/
@@ -176,7 +176,7 @@ export function formatForumTableMetaToken(meta: ForumTableMeta): string {
   return parts.length ? `[[table:${parts.join(';')}]]` : ''
 }
 
-export function parseForumTableMetaToken(line: string): ForumTableMeta | undefined {
+function parseForumTableMetaToken(line: string): ForumTableMeta | undefined {
   const match = TABLE_META_LINE_PATTERN.exec(line.trim())
   if (!match) return undefined
   const seen = new Set<string>()
@@ -218,7 +218,7 @@ export function formatForumCellStyleToken(style: ForumTableCellStyle, columnAlig
   return parts.length ? `[[cell:${parts.join(';')}]]` : ''
 }
 
-export function parseForumCellStylePrefix(raw: string): {style: ForumTableCellStyle; rest: string} | undefined {
+function parseForumCellStylePrefix(raw: string): {style: ForumTableCellStyle; rest: string} | undefined {
   const match = CELL_PREFIX_PATTERN.exec(raw)
   if (!match) return undefined
   const seen = new Set<string>()

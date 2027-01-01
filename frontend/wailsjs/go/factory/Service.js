@@ -58,6 +58,10 @@ export function Generate(arg1) {
   return window['go']['factory']['Service']['Generate'](arg1);
 }
 
+export function GenerateObserved(arg1, arg2, arg3, arg4) {
+  return window['go']['factory']['Service']['GenerateObserved'](arg1, arg2, arg3, arg4);
+}
+
 export function GetWorkflowTask(arg1) {
   return window['go']['factory']['Service']['GetWorkflowTask'](arg1);
 }
@@ -68,6 +72,10 @@ export function Inspect(arg1) {
 
 export function ListDatasets() {
   return window['go']['factory']['Service']['ListDatasets']();
+}
+
+export function PrepareBlueprintPreview(arg1) {
+  return window['go']['factory']['Service']['PrepareBlueprintPreview'](arg1);
 }
 
 export function PreviewSphereBlueprint(arg1) {
@@ -84,6 +92,10 @@ export function ReadGenerationProgress(arg1, arg2) {
 
 export function ReadWorkflowEvents(arg1, arg2, arg3) {
   return window['go']['factory']['Service']['ReadWorkflowEvents'](arg1, arg2, arg3);
+}
+
+export function RenameBlueprint(arg1, arg2) {
+  return window['go']['factory']['Service']['RenameBlueprint'](arg1, arg2);
 }
 
 export function Solve(arg1) {

@@ -6,7 +6,7 @@ import type {useEnvironmentDialogs} from './useEnvironmentDialogs'
 import type {useEnvironmentState} from './useEnvironmentState'
 import type {useInstalledModState} from './useInstalledModState'
 
-export type EnvContextMenuKind =
+type EnvContextMenuKind =
   | 'mod-space'
   | 'mod'
   | 'market'
@@ -16,7 +16,7 @@ export type EnvContextMenuKind =
   | 'save-space'
   | 'save'
 
-export interface EnvContextMenuTarget {
+interface EnvContextMenuTarget {
   kind: EnvContextMenuKind
   mod?: environment.EnvironmentModItem
   pack?: contract.InstalledPackageSummary

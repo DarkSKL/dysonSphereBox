@@ -6,7 +6,7 @@ export type CommunityBannerKind = 'news' | 'event' | 'promotion' | 'featured'
 
 export type CommunityBannerActionType = 'post' | 'announcement' | 'activity' | 'url' | 'none'
 
-export interface CommunityBannerAction {
+interface CommunityBannerAction {
   type: CommunityBannerActionType
   postId?: number
   announcementId?: string

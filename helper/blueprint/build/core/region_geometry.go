@@ -58,7 +58,21 @@ func regionFailure(code, message string, args ...any) error {
 }
 
 // regionAreaID 职责：给真实Area建立稳定候选内ID；使用：枚举和边界报告；边界：不作为跨候选内容身份。
-func regionAreaID(index int) string { return fmt.Sprintf("area/%d", index) }
+func regionAreaID(index int) string {
+	if index >= 0 && index < len(surfaceAreaFrameIDs) {
+		return surfaceAreaFrameIDs[index]
+	}
+	return fmt.Sprintf("area/%d", index)
+}
+
+// surfaceAreaFrameIDs 预存非负 int8 建筑区域的框架名，供区域描述与跨区连接共用。
+var surfaceAreaFrameIDs = func() [128]string {
+	var ids [128]string
+	for i := range ids {
+		ids[i] = fmt.Sprintf("area/%d", i)
+	}
+	return ids
+}()
 
 // readRegionGeometry 职责：验证编号归属和Area父链并选择真实坐标适配；使用：区域入口；边界：不运行全图碰撞、物流证明或修改编码锚点。
 func readRegionGeometry(ctx context.Context, snapshot GeometrySnapshot) (*regionGeometryView, error) {

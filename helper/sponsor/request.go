@@ -29,18 +29,12 @@ type sponsorErrorPayload struct {
 	RetryAfterSeconds int64 `json:"retryAfterSeconds"`
 }
 
-// resolveRequestAdapter 返回赞助请求默认使用的盒子服务器请求适配器。
-// 职责：默认返回全局账号请求适配器，测试时可替换为隔离的本地模拟适配器。
-// 使用：DoJSON 发起请求时调用。
-// 边界：生产运行期不得修改该变量。
-var resolveRequestAdapter = account.ServerRequests
-
 // DoJSON 执行赞助接口描述并解码业务响应数据。
 // 职责：复用全局 ServerRequests 适配器完成鉴权、令牌续期、外壳校验与会话隔离。
 // 使用：helper/sponsor 内部 Verify、CreateCheckout、ClaimOrder 调用。
 // 边界：所有底层错误均经 sponsorRequestFailure 映射为稳定前端错误。
 func DoJSON[T any](ctx context.Context, desc *api.ApiDesc, input request.Input) (T, error) {
-	result, err := request.Do[T](ctx, resolveRequestAdapter(), desc, input)
+	result, err := request.Do[T](ctx, account.ServerRequests(), desc, input)
 	if err != nil {
 		return result, sponsorRequestFailure(err)
 	}

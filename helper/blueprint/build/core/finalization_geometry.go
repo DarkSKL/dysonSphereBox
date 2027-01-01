@@ -40,6 +40,7 @@ func freezeFinalGeometry(ctx context.Context, draft *geometryDraftData, document
 		return GeometrySnapshot{}, err
 	}
 	data.fingerprint = digest
+	data.ruleRemainder, _ = ruleRemainderFingerprint(data.document, data.request, data.rules)
 	return GeometrySnapshot{data: data}, nil
 }
 

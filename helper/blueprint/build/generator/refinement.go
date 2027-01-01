@@ -37,14 +37,22 @@ func (t *toolset) PrepareRefinement(ctx context.Context, s *workflow.StepContext
 	if !args.Enabled {
 		return workflow.Stage(s, t.keys.refinement, specs)
 	}
-	specs = append(specs, verified.StationFrameRefinements(choice.Station)...)
-	specs = append(specs, verified.StationIndependentSupplyRefinements(choice.Station)...)
+	pairOnly := core.StationPairOnly(verified)
+	if !pairOnly {
+		specs = append(specs, verified.StationFrameRefinements(choice.Station)...)
+		specs = append(specs, verified.StationIndependentSupplyRefinements(choice.Station)...)
+	}
 	if choice.Station.Kind == "blackbox" && !choice.Station.NearbyInputPorts {
-		spec, err := core.RefineStationCandidate(choice.Station)
-		if err != nil {
-			return domainFailure(ctx, s, err)
+		if !pairOnly {
+			spec, err := core.RefineStationCandidate(choice.Station)
+			if err != nil {
+				return domainFailure(ctx, s, err)
+			}
+			specs = append(specs, spec)
 		}
-		specs = append(specs, spec)
+		if pair, ok := core.StationPairRefinement(verified, choice.Station); ok {
+			specs = append(specs, pair)
+		}
 	}
 	return workflow.Stage(s, t.keys.refinement, specs)
 }
@@ -72,7 +80,7 @@ func (t *toolset) AssembleStationSpec(ctx context.Context, s *workflow.StepConte
 	}
 	ctx, err = core.WithCandidateObservation(ctx, s.Node(), s.Candidate())
 	if err != nil {
-		return err
+		return domainFailure(ctx, s, err)
 	}
 	if err = recordSpecification(s, "station-refinement", args.Specification); err != nil {
 		return err
@@ -118,6 +126,13 @@ func (r *runtime) refinementComparison(a, b *workflow.FrozenSnapshot) (int, erro
 	m, err := core.StationCandidateTowerCount(second.Geometry())
 	if err != nil {
 		return 0, err
+	}
+	choice, err := workflow.SnapshotRead(a, r.keys.choice, "")
+	if err != nil {
+		return 0, err
+	}
+	if choice.Station.PairInput != 0 && !core.StationPairImproves(first, second) {
+		return 0, nil
 	}
 	if core.BetterStationRefinement(n, first.Metrics(), m, second.Metrics()) {
 		return -1, nil

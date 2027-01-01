@@ -92,7 +92,7 @@ func (b *builder) preflightFixedRoutingGeometry(ctx context.Context, req Request
 	left, right := int(records[0].Index), int(records[1].Index)
 	return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf(
 		"静态建筑三维建造盒冲突：建筑 %d（%s）与建筑 %d（%s）（原型规则 %s；固定几何在路由前已无可用落点）",
-		left, describeStaticCollider(records, left), right, describeStaticCollider(records, right), catalog.Version())}
+		left, staticColliderDescription(records, left), right, staticColliderDescription(records, right), catalog.Version())}
 }
 
 // fixedPreflightPair 职责：为已知世界映射寻找一对具有数值裕量的静态冲突；使用：原生固定框架或单带见证；

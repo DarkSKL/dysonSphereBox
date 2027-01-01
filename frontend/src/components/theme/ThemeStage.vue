@@ -179,7 +179,7 @@ onBeforeUnmount(() => {
       </div>
       <!-- ~ 业务源码与设计画布分离，切换作品或账号时销毁所有旧实例 -->
       <template v-if="mode === 'live'">
-        <OfficialHost v-for="[id, host] in hosts" :key="id" :module="host.module" :slug="host.slug"
+        <OfficialHost v-for="[id, host] in hosts" :key="host.module + '/' + id" :module="host.module" :slug="host.slug"
           :parts="host.parts" :port="type => host.slots.get(type)" :first="host.first" :scene="host.scene"
           :popup="popup === id" :owns-keys="activeInstance === id" @close="popup = ''" @failed="emit('failed', $event)" />
       </template>

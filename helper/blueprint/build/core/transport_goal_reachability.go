@@ -61,16 +61,14 @@ func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, s
 	key := transportGoalProbeKey(goal, goal)
 	discovered[transportGoalProbeSlot(key, &discovered)] = key
 	count := 1
-	for head := 0; head < count; head++ {
+	// 以栈下标反查开放空间，原始发现顺序保留给跨前缀证明，不重写见证节点。
+	var pending [transportGoalProbeNodes]uint8
+	for size := 1; size > 0; {
 		if ctx.Err() != nil {
 			return false
 		}
-		current := visited[head]
-		// current 已经通过有向边接回 goal，其已知前驱也都能接回 goal。
-		if head > 0 && proofs[current] {
-			proofs.remember(goal, true)
-			return true
-		}
+		size--
+		current := visited[pending[size]]
 		for _, delta := range transportNeighborOffsets {
 			previous := vector{current.x + delta.x, current.y + delta.y, current.z + delta.z}
 			key := transportGoalProbeKey(goal, previous)
@@ -93,7 +91,8 @@ func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, s
 			if !env.denseTransportStepClear(previous, current) || !env.reservedSpanClear(previous, current, source, target) {
 				continue
 			}
-			if previous == start {
+			// 先核验占位与有向边，避免把仅能作为终点的旧带当作通行点。
+			if previous == start || proofs[previous] {
 				proofs.remember(goal, true)
 				return true
 			}
@@ -105,6 +104,8 @@ func (env *transportEnvironment) transportGoalHasApproach(ctx context.Context, s
 				proofs.remember(goal, true)
 				return true
 			}
+			pending[size] = uint8(count)
+			size++
 			visited[count] = previous
 			discovered[slot] = key
 			count++

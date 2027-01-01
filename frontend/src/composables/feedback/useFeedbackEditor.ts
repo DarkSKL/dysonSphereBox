@@ -10,7 +10,7 @@ import {
 } from '../../types/feedback'
 import {formatForumEmojiToken, type ForumEmojiItem} from '../../utils/forum/forum-emojis'
 
-export type EditorMode = 'publish' | 'edit' | 'supplement' | 'comment'
+type EditorMode = 'publish' | 'edit' | 'supplement' | 'comment'
 interface Editor {mode: EditorMode; starId: string}
 interface Draft {body: string; showName: boolean}
 interface Attempt {requestId: string; bodyVersion: string; fingerprint: string}

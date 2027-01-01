@@ -10,7 +10,7 @@ import type {ForumCodexKind} from '../../../types/forum'
 //       供正文渲染器、编辑器原子节点、图鉴插入弹窗与成就详情弹窗共同复用，避免重复定义或与本地离线数据脱节。
 // 边界：不自行发起网络请求；精灵图定位完全复用 encyclopediaManifest.sprite 参数。
 
-export interface ForumCodexTabItem {
+interface ForumCodexTabItem {
   readonly key: 'all' | ForumCodexKind
   readonly label: string
 }
@@ -30,7 +30,7 @@ export const FORUM_CODEX_KIND_LABELS: Record<ForumCodexKind, string> = {
   achievement: '成就',
 }
 
-export const FORUM_ACHIEVEMENT_GROUP_MAP: ReadonlyMap<string, string> = new Map(
+const FORUM_ACHIEVEMENT_GROUP_MAP: ReadonlyMap<string, string> = new Map(
   encyclopediaAchievementGroups.map((item) => [item.key, item.label]),
 )
 

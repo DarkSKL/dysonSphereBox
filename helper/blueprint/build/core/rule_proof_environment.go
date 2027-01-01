@@ -5,9 +5,7 @@ package build
 
 import (
 	"context"
-	"math"
 	"reflect"
-	"slices"
 
 	"DysonSphereBox/helper/blueprint"
 	"DysonSphereBox/helper/quant"
@@ -110,44 +108,28 @@ func (e *ruleEnvironment) entityView() *builder {
 
 // checkUnchanged 职责：拒绝单项检查误改文档或请求；使用：签发前；边界：不为新内容重签旧指纹。
 func (e *ruleEnvironment) checkUnchanged() error {
-	// 定稿摘要在首项检查前核对；用独占副本和定稿逐值比较，避免逐项重新编码并计算同一摘要。
-	if !sameRuleDocument(e.document, e.geometry.data.document) || !reflect.DeepEqual(e.request, ruleRequestInput(e.geometry.data.request, e.kind)) {
+	frozen := e.geometry.data
+	// 先按规则实际收到的请求视图检查改写。无量化依赖的规则没有复制整个计划，
+	// 复核正式摘要时只能使用定稿中同一份未投影计划。
+	if !reflect.DeepEqual(e.request, ruleRequestInput(frozen.request, e.kind)) {
+		return ruleProofError("单项规则意外修改冻结需求")
+	}
+	request := e.request
+	request.Plan = frozen.request.Plan
+	if frozen.ruleRemainder != ([32]byte{}) && sameRuleBuildings(e.document.Buildings, frozen.document.Buildings) {
+		remainder, err := ruleRemainderFingerprint(e.document, request, frozen.rules)
+		if err == nil && remainder == frozen.ruleRemainder {
+			return nil
+		}
+	}
+	fingerprint, err := finalGeometryFingerprint(e.document, request, frozen.rules)
+	if err != nil {
+		return err
+	}
+	if fingerprint != e.geometry.Fingerprint() {
 		return ruleProofError("单项规则意外修改冻结实体或需求")
 	}
 	return nil
-}
-
-// sameRuleDocument 职责：快速比较大量编码建筑及其余文档字段；使用：规则执行后的独占文档；边界：区分空数组和缺失数组，保留建筑数组顺序。
-func sameRuleDocument(left, right blueprint.Document) bool {
-	leftBuildings, rightBuildings := left.Buildings, right.Buildings
-	left.Buildings, right.Buildings = nil, nil
-	return (leftBuildings == nil) == (rightBuildings == nil) &&
-		slices.EqualFunc(leftBuildings, rightBuildings, sameRuleBuilding) &&
-		reflect.DeepEqual(left, right)
-}
-
-// sameRuleBuilding 职责：核对单个编码建筑的全部已定义字段；使用：文档批量比较；边界：浮点比较保留负零，参数和未知尾部以内容比较。
-func sameRuleBuilding(a, b blueprint.Building) bool {
-	return a.Num == b.Num && a.RecordLayout == b.RecordLayout && a.Index == b.Index &&
-		a.ItemID == b.ItemID && a.ModelIndex == b.ModelIndex && a.AreaIndex == b.AreaIndex &&
-		sameRulePoint(a.LocalOffset, b.LocalOffset) && sameRulePoint(a.LocalOffset2, b.LocalOffset2) &&
-		math.Float32bits(a.Yaw) == math.Float32bits(b.Yaw) && math.Float32bits(a.Yaw2) == math.Float32bits(b.Yaw2) &&
-		math.Float32bits(a.Tilt) == math.Float32bits(b.Tilt) && math.Float32bits(a.Tilt2) == math.Float32bits(b.Tilt2) &&
-		math.Float32bits(a.Pitch) == math.Float32bits(b.Pitch) && math.Float32bits(a.Pitch2) == math.Float32bits(b.Pitch2) &&
-		a.InputObjIdx == b.InputObjIdx && a.OutputObjIdx == b.OutputObjIdx &&
-		a.InputFromSlot == b.InputFromSlot && a.InputToSlot == b.InputToSlot &&
-		a.OutputFromSlot == b.OutputFromSlot && a.OutputToSlot == b.OutputToSlot &&
-		a.InputOffset == b.InputOffset && a.OutputOffset == b.OutputOffset &&
-		a.RecipeID == b.RecipeID && a.FilterID == b.FilterID && a.Content == b.Content &&
-		(a.Parameters == nil) == (b.Parameters == nil) && slices.Equal(a.Parameters, b.Parameters) &&
-		slices.Equal(a.RawTail, b.RawTail)
-}
-
-// sameRulePoint 职责：比较编码首端或次端的三个分量；使用：建筑内容核对；边界：按 IEEE 754 位模式区分包括负零在内的值。
-func sameRulePoint(a, b blueprint.Point) bool {
-	return math.Float32bits(a.X) == math.Float32bits(b.X) &&
-		math.Float32bits(a.Y) == math.Float32bits(b.Y) &&
-		math.Float32bits(a.Z) == math.Float32bits(b.Z)
 }
 
 // execute 职责：把一个固定ID交给同职责真实实现；使用：CheckRule；边界：一次只运行一项，不循环补齐其它证明。

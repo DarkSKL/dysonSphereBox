@@ -20,6 +20,7 @@ import {useModSourceSwitch} from '../composables/dysonSphere/useModSourceSwitch'
 import {useAppUpdateState} from '../composables/system/useAppUpdateState'
 import {useSponsorAccess} from '../composables/system/useSponsorAccess'
 import {useSponsorModal} from '../composables/system/useSponsorModal'
+import {provideIndustrySession} from '../composables/dysonSphere/industry-session'
 import {providePetDock} from '../composables/layout/usePetDock'
 import {useAppVersion} from '../composables/useAppVersion'
 import {useCreatorStudio} from '../composables/community/useCreatorStudio'
@@ -72,6 +73,7 @@ import {
   verifiedAccountSession,
 } from '../services/system/account'
 import {useAnnouncements} from '../composables/useAnnouncements'
+import {CONTROL_CHAT_PATH, CONTROL_HOME_PATH, controlSessionOpen} from '../services/control-navigation'
 import {serverAddressReady, serverEffectiveAddress} from '../services/system/server'
 
 const route = useRoute()
@@ -216,6 +218,7 @@ const {
   retryAppUpdateCheckIfNeeded,
   consumeAppUpdateAutoPrompt,
 } = useAppUpdateState()
+provideIndustrySession()
 const {isDarkMode, isSavingThemeMode, loadThemeMode, toggleThemeMode} = useThemeMode()
 // 个人主题的视口在工作区内，窗口控制、我的主题和账号门禁始终属于主程序。
 const ThemeLibrary = defineAsyncComponent(() => import('../components/theme/ThemeLibrary.vue'))
@@ -400,6 +403,13 @@ const activeNavIndex = computed(() => {
   const workspace = currentWorkspace.value
   return workspace ? findWorkspaceNavIndex(workspace, route.path) : -1
 })
+
+// =============== 工作区导航目标 ===============
+// 说明：主控入口按会话打开状态返回会话或首页。
+const workspaceNavigationTarget = (item: {readonly to: string}): string => {
+  if (item.to !== CONTROL_HOME_PATH) return item.to
+  return controlSessionOpen.value ? CONTROL_CHAT_PATH : CONTROL_HOME_PATH
+}
 
 // =============== 工作区选项收起状态 ===============
 // 说明：收起后只保留图标，状态保存在本地存储中，重启应用后沿用上次选择。
@@ -903,7 +913,7 @@ function runTitleCommand(type: TitleCommand, event: MouseEvent) {
             <RouterLink
               v-for="item in currentWorkspaceNavigation"
               :key="item.key"
-              :to="item.to"
+              :to="workspaceNavigationTarget(item)"
               class="app-nav-link"
               :class="{'is-locked': isEntryLocked(item)}"
               exact-active-class="app-nav-link-active"

@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math/big"
 	"strings"
 	"sync"
 
@@ -65,6 +64,8 @@ type Dataset struct {
 	Choices map[string][]int
 	// ExternalOnly 职责：标记没有真实生产配方的原料；使用：作为外部供应节点；边界：不以无中生有伪配方参与求解或菜单。
 	ExternalOnly map[string]bool
+	// GroundSources 标记允许地面采集的物品，供规划筛选直采和核算矿源下界。实际矿量由存档决定。
+	GroundSources map[int]bool
 	// Order 职责：产物首次出现顺序；使用：复刻 JS 对象顺序；边界：不使用 map 遍历替代。
 	Order []string
 	// ExactItems 职责：按物品 ID 保存从 JSON 原始词法提取的精确十进制文本；使用：零浮点读取设施速度与能耗；边界：导出以便 JSON 深拷贝完整保留。
@@ -117,71 +118,8 @@ func parseJSONNumberField(n json.Number) (string, float64, error) {
 	return text, f, nil
 }
 
-// ItemSpeedRat 职责：按原始词法精确读取设施工作倍率；使用：精确配方事实与蓝图反算；边界：若合成数据集缺少 ExactItems，自动回退有限浮点解析。
-func (d *Dataset) ItemSpeedRat(itemID int) (*big.Rat, error) {
-	if d != nil && d.ExactItems != nil {
-		if ex, ok := d.ExactItems[itemID]; ok && strings.TrimSpace(ex.Speed) != "" {
-			return parseExactRat(ex.Speed)
-		}
-	}
-	return ratFromFloat(d.ByID[itemID].Speed)
-}
-
-// ItemSpaceRat 职责：按原始词法精确读取设施占地；使用：LP 成本权重计算；边界：合成数据集缺省时回退有限浮点解析。
-func (d *Dataset) ItemSpaceRat(itemID int) (*big.Rat, error) {
-	if d != nil && d.ExactItems != nil {
-		if ex, ok := d.ExactItems[itemID]; ok && strings.TrimSpace(ex.Space) != "" {
-			return parseExactRat(ex.Space)
-		}
-	}
-	return ratFromFloat(d.ByID[itemID].Space)
-}
-
-// ItemWorkEnergyRat 职责：按原始词法精确读取设施每 tick 工作能耗；使用：精确功率计算；边界：合成数据集缺省时回退有限浮点解析。
-func (d *Dataset) ItemWorkEnergyRat(itemID int) (*big.Rat, error) {
-	if d != nil && d.ExactItems != nil {
-		if ex, ok := d.ExactItems[itemID]; ok && strings.TrimSpace(ex.WorkEnergyPerTick) != "" {
-			return parseExactRat(ex.WorkEnergyPerTick)
-		}
-	}
-	return ratFromFloat(d.ByID[itemID].WorkEnergyPerTick)
-}
-
-// RecipeTimeSpendRat 职责：按原始词法精确读取配方耗时 tick；使用：单机执行速率与蓝图反算；边界：合成数据集缺省时回退有限浮点解析。
-func (d *Dataset) RecipeTimeSpendRat(r Recipe) (*big.Rat, error) {
-	if d != nil && d.ExactRecipes != nil {
-		if ex, ok := d.ExactRecipes[r.ID]; ok && strings.TrimSpace(ex.TimeSpend) != "" {
-			return parseExactRat(ex.TimeSpend)
-		}
-	}
-	return ratFromFloat(r.TimeSpend)
-}
-
-// RecipeItemCountRat 职责：按原始词法精确读取配方第 index 项原料单次计量；使用：精确配方事实与蓝图反算；边界：索引越界报错，合成数据集缺省时回退有限浮点解析。
-func (d *Dataset) RecipeItemCountRat(r Recipe, index int) (*big.Rat, error) {
-	if index < 0 || index >= len(r.ItemCounts) {
-		return nil, qerror("Q_E_DATASET", fmt.Sprintf("配方 %d 原料下标 %d 越界", r.ID, index))
-	}
-	if d != nil && d.ExactRecipes != nil {
-		if ex, ok := d.ExactRecipes[r.ID]; ok && index < len(ex.ItemCounts) && strings.TrimSpace(ex.ItemCounts[index]) != "" {
-			return parseExactRat(ex.ItemCounts[index])
-		}
-	}
-	return ratFromFloat(r.ItemCounts[index])
-}
-
-// RecipeResultCountRat 职责：按原始词法精确读取配方第 index 项产物单次计量；使用：精确配方事实与蓝图反算；边界：索引越界报错，合成数据集缺省时回退有限浮点解析。
-func (d *Dataset) RecipeResultCountRat(r Recipe, index int) (*big.Rat, error) {
-	if index < 0 || index >= len(r.ResultCounts) {
-		return nil, qerror("Q_E_DATASET", fmt.Sprintf("配方 %d 产物下标 %d 越界", r.ID, index))
-	}
-	if d != nil && d.ExactRecipes != nil {
-		if ex, ok := d.ExactRecipes[r.ID]; ok && index < len(ex.ResultCounts) && strings.TrimSpace(ex.ResultCounts[index]) != "" {
-			return parseExactRat(ex.ResultCounts[index])
-		}
-	}
-	return ratFromFloat(r.ResultCounts[index])
-}
+// HasGroundSource 判断物品能否由原版矿机、抽水站或原油萃取站采集。使用：筛选直采来源。边界：不说明当前存档的矿量。
+func (d *Dataset) HasGroundSource(itemID int) bool { return d != nil && d.GroundSources[itemID] }
 
 // IsVanillaDatasetKey 职责：判断数据集键是否属于原版数据；使用：服务层阻断外部 Mod 进入蓝图工作流；边界：只按稳定键判断，不检查文件内容。
 func IsVanillaDatasetKey(key string) bool {
@@ -224,15 +162,16 @@ func LoadDataset(key string) (*Dataset, error) {
 	}
 	sum := sha256.Sum256(raw)
 	d := &Dataset{
-		Info:         DatasetInfo{Key: key, Name: "原版游戏", GameVersion: input.GameVersion, DataVersion: hex.EncodeToString(sum[:8]) + "-sources-v2", ItemCount: len(input.Items)},
-		Items:        make([]Item, 0, len(input.Items)),
-		ByID:         map[int]Item{},
-		ByName:       map[string]Item{},
-		RecipeByID:   map[int]int{},
-		Choices:      map[string][]int{},
-		ExternalOnly: map[string]bool{},
-		ExactItems:   make(map[int]ExactItemNumbers, len(input.Items)),
-		ExactRecipes: make(map[int]ExactRecipeNumbers, len(input.Recipes)),
+		Info:          DatasetInfo{Key: key, Name: "原版游戏", GameVersion: input.GameVersion, DataVersion: hex.EncodeToString(sum[:8]) + "-sources-v2", ItemCount: len(input.Items)},
+		Items:         make([]Item, 0, len(input.Items)),
+		ByID:          map[int]Item{},
+		ByName:        map[string]Item{},
+		RecipeByID:    map[int]int{},
+		Choices:       map[string][]int{},
+		ExternalOnly:  map[string]bool{},
+		GroundSources: map[int]bool{},
+		ExactItems:    make(map[int]ExactItemNumbers, len(input.Items)),
+		ExactRecipes:  make(map[int]ExactRecipeNumbers, len(input.Recipes)),
 	}
 	for _, ri := range input.Items {
 		speedText, speedF, err := parseJSONNumberField(ri.Speed)
@@ -277,6 +216,11 @@ func LoadDataset(key string) (*Dataset, error) {
 		if rr.Type == -1 {
 			for _, id := range rr.Results {
 				d.ExternalOnly[d.ByID[id].Name] = true
+				for _, facility := range rr.Factories {
+					if facility == 2301 || facility == 2316 || facility == 2306 || facility == 2307 {
+						d.GroundSources[id] = true
+					}
+				}
 			}
 			continue
 		}

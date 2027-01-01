@@ -1,4 +1,4 @@
-import { effects, particles } from './orb-effects'
+import { particles } from './orb-effects'
 import { eyes, type EyeTransition } from './orb-eyes'
 import { isSignalState } from './orb-signals'
 import { blend, blink, fallingAsleep, pose, type Pose } from './orb-motion'
@@ -15,6 +15,8 @@ export interface Appearance {
   outline: boolean
   excitation: number
   backingScale: number
+  dragX?: number
+  dragY?: number
 }
 
 /** 宿主管理画布尺寸和时间，主题只影响材质，切换时沿用当前姿态。 */
@@ -31,6 +33,7 @@ export function createRenderer(
   let lastReduced = false
   let started = 0
   let yaw = 0, pitch = 0
+  let dragX = 0, dragY = 0
 
   return (frame, appearance) => {
     if (!canvas.width || !canvas.height) return
@@ -75,19 +78,32 @@ export function createRenderer(
     const spin = reduced ? 0 : frame.spin * TAU
     const lift = Math.min(.222, face.lift + (reduced ? 0 : .176 * frame.bounce))
 
-    surface.begin(theme, lift, yaw + face.yaw + spin, pitch + face.nod,
-      face.roll + .059 * yaw, face.light, backingScale)
+    // 只旋转球面坐标，外轮廓与光源保持稳定。速度归零时平滑回正。
+    const response = reset ? 1 : 1 - Math.exp(-dt * 19)
+    dragX = mix(dragX, reduced ? 0 : appearance.dragX ?? 0, response)
+    dragY = mix(dragY, reduced ? 0 : appearance.dragY ?? 0, response)
+    const roll = face.roll + .059 * yaw + dragX * .26
+    surface.begin(theme, lift, yaw + face.yaw + spin + dragX * .11, pitch + face.nod + dragY * .12, roll, face.light, backingScale)
     try {
-      // 任务信号只绘制在眼睛里，避免装饰图形分散注意力。
-      if (!isSignalState(state)) {
-        if (shape !== 'auto' && shape !== 'none') drawShape(surface, face, shape, age, outline, reduced)
-        if (!reduced) {
-          effects(surface, face, state, age)
-          if (frame.burst >= 0) particles(surface, frame.burst)
+      // 睡眠仅保留呼吸与闭眼。问候和爆发沿用时间线传入的粒子相位。
+      const asleep = frame.sleepProgress !== undefined || state === 'sleeping' || state === 'snore'
+        || state === 'dreaming' || state === 'snooze' || state === 'powering-down'
+      if (!asleep && !isSignalState(state)) {
+        if (shape !== 'auto' && shape !== 'none') {
+          // 按屏幕上半球裁切，低头、侧倾时图形也停留在眼睛上方。
+          const c = surface.ctx
+          c.save()
+          surface.unroll()
+          c.beginPath()
+          c.rect(-1, -1, 2, .69)
+          c.clip()
+          c.rotate(roll)
+          drawShape(surface, face, shape, age, outline, reduced)
+          c.restore()
         }
+        if (!reduced) particles(surface, state === 'celebrate' ? age - .17 : frame.burst, face.power)
       }
-      // 仪表灯珠按面层覆盖绘制，镜片反光始终叠在点阵前面。
-      if (instrument) surface.ctx.globalCompositeOperation = 'source-over'
+      surface.ctx.globalCompositeOperation = 'source-over'
       eyes(surface, face, state, age, oldEyes, k, excitation)
       surface.reflect(face.light)
     } finally {

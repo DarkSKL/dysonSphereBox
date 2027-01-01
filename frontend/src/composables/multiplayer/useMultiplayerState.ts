@@ -61,7 +61,23 @@ async function restore(): Promise<void> {
   applyState(await api.getMultiplayerState())
 }
 
+// =============== 共享房间投影 ===============
+// 主控只旁听房间变化，不触发大厅订阅或主动连接。首读与事件按版本合并。
+export function useRoomProjection() {
+  onMounted(() => {
+    if (listenerCount++ === 0) disposeListener = api.onMultiplayerState(applyState)
+  })
+  onBeforeUnmount(() => {
+    if (--listenerCount === 0 && disposeListener) {
+      disposeListener()
+      disposeListener = null
+    }
+  })
+  return {state, restore}
+}
+
 export function useMultiplayerState() {
+  useRoomProjection()
   const lastAction = ref<{ok: boolean; text: string; moderation?: ModerationFeedback} | null>(null)
   // 说明：用户操作反馈使用统一码表，自动恢复不重复弹出错误。
   function report(result: MultiplayerActionResult, successText = ''): boolean {
@@ -305,7 +321,6 @@ export function useMultiplayerState() {
   })
 
   onMounted(() => {
-    if (listenerCount++ === 0) disposeListener = api.onMultiplayerState(applyState)
     void activate()
   })
   onActivated(() => { void activate() })
@@ -315,10 +330,6 @@ export function useMultiplayerState() {
     syncRevision++
     if (viewers.delete(viewer) && viewers.size === 0) void syncSubscription()
     clearResolved()
-    if (--listenerCount === 0 && disposeListener) {
-      disposeListener()
-      disposeListener = null
-    }
   })
 
   return {

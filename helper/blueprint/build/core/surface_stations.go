@@ -9,15 +9,13 @@ import (
 	"math"
 
 	"DysonSphereBox/helper/blueprint"
+	"DysonSphereBox/helper/blueprint/build/placement"
 	"DysonSphereBox/helper/transport"
 )
 
-// surfaceStationDistanceLimit 职责：返回已核对 TowerTooClose 的距离平方；使用：物流塔窄相位；边界：普通塔为225，任一星际塔为841，严格小于才冲突。
+// surfaceStationDistanceLimit 复核同张图两个端点的专用站距，适用于塔和大型采矿机。
 func surfaceStationDistanceLimit(left, right int16) float32 {
-	if left == 2104 || right == 2104 {
-		return 841
-	}
-	return 225
+	return placement.StationSpacingSquared(left, right, true)
 }
 
 // surfaceIsStation 职责：识别生成器支持的两种原版物流塔；使用：站点规则分派；边界：不覆盖采矿站或轨道采集器。
@@ -28,12 +26,12 @@ func surfaceStationConflict(ctx context.Context, records []blueprint.Building, p
 	if len(records) != len(positions) {
 		return -1, -1, fmt.Errorf("物流塔坐标数量不一致")
 	}
-	occupied := worldSpatialIndex{}
+	occupied := worldPointSpatialIndex{}
 	for i, record := range records {
 		if ctx.Err() != nil {
 			return -1, -1, ctx.Err()
 		}
-		if !surfaceIsStation(record.ItemID) {
+		if !placement.HasStationSpacing(record.ItemID) {
 			continue
 		}
 		point := positions[i]
@@ -64,6 +62,7 @@ func (encoding *surfaceEncoding) validateSurfaceStationSpacing(ctx context.Conte
 		return &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "物流塔间距检查已取消或超时"}
 	}
 	if left >= 0 {
+		encoding.placementConflict.remember(placementStation, records, left, right)
 		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("物流塔相隔太近：建筑 %d 与 %d，距离 %.3f 米，小于 %g 米", records[left].Index, records[right].Index, math.Sqrt(float64(surfacePowerDistanceSquared(positions[left], positions[right]))), math.Sqrt(float64(surfaceStationDistanceLimit(records[left].ItemID, records[right].ItemID))))}
 	}
 	return nil
@@ -146,11 +145,16 @@ func validateStationPorts(ctx context.Context, records []blueprint.Building, war
 				// 机器需求角色仍由validateStationLink校验，回收供货角色由独立实体链校验。
 				itemMatches = len(record.Parameters) > 0 && filter > 0 && int(filter) <= kinds && tower.Parameters[(filter-1)*6] == record.Parameters[0] && (tower.Parameters[(filter-1)*6+1] == 1 || tower.Parameters[(filter-1)*6+1] == 2)
 			} else if itemMatches {
-				// 产线向塔供货时端口不筛选，但塔内必须声明同物品的供给槽。
+				// 产线入带必须接入同物品的本地或星际供应槽。
 				itemMatches = false
-				if len(record.Parameters) > 0 {
+				if len(record.Parameters) > 0 && record.Parameters[0] > 0 {
 					for itemIndex := 0; itemIndex < kinds; itemIndex++ {
-						if tower.Parameters[itemIndex*6] == record.Parameters[0] && tower.Parameters[itemIndex*6+1] == 1 {
+						p := tower.Parameters[itemIndex*6:]
+						if p[0] != record.Parameters[0] {
+							continue
+						}
+						localStorage := tower.ItemID == 2104 && p[1] == 0 && p[3] > 0
+						if p[1] == 1 || localStorage && p[2] == 1 {
 							itemMatches = true
 							break
 						}

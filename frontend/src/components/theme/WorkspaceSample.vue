@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed} from 'vue'
 import {ArrowLeft, ChevronRight, Ellipsis, MessageSquare, RefreshCw, Search, Settings, Sparkles, SquarePen} from '@lucide/vue'
-import Composer from '../dysonSphere/control/composer.vue'
+import ControlComposerSample from './ControlComposerSample.vue'
 import ControlDialogueSample from './ControlDialogueSample.vue'
 import {useSurface} from '../../services/theme/surface'
 import type {Layer} from '../../services/theme/types'
@@ -28,21 +28,20 @@ const example = () => {
 <template>
   <!-- ~ 所有交互止于当前预览 -->
   <div class="workspace-sample" :inert="surface.mode==='design'" @click="example">
-    <ControlDialogueSample v-if="module==='game.control'" :title-visible="own('title')" :intro="own('intro')"
-      :composer="own('composer')" :suggestions="own('suggestions')" @example="example" />
-    <!-- ~ 只复用输入组件，不挂载会话记录、路由或对话服务 -->
+    <ControlDialogueSample v-if="module==='game.control'" :own="own" @example="example" />
+    <!-- ~ 会话页使用静态记录和输入栏，不加载模型或账户 -->
     <div v-else-if="module==='game.chat'" class="chat-demo">
-      <header class="line"><span class="line"><ArrowLeft :size="15" />主控</span><strong>新对话</strong><Ellipsis :size="15" /><Settings :size="16" /></header>
+      <header v-if="own('toolbar')" class="line"><span class="line"><ArrowLeft :size="15" />主控</span><strong>新对话</strong><Ellipsis :size="15" /><Settings :size="16" /></header>
       <div class="workspace-body">
-        <aside>
+        <aside v-if="own('history')">
           <strong>历史会话</strong>
           <div class="line"><SquarePen :size="15" />新对话</div>
           <div class="line"><Search :size="15" />搜索会话</div>
           <small>最近会话</small><div class="line"><MessageSquare :size="15" />新对话</div>
         </aside>
-        <p class="fill">工程师，想聊点什么？</p>
+        <p v-if="own('messages')" class="fill">工程师，想聊点什么？</p>
       </div>
-      <div @click.stop><Composer :busy="false" initial @send="example" /></div>
+      <ControlComposerSample v-if="own('composer')" :initial="false" :own="own" />
     </div>
     <div v-else-if="module==='community.activity'" class="activity-demo">
       <header v-if="own('tools')" class="line"><ArrowLeft :size="15" />返回<strong>共创计划</strong><span class="fill" /><RefreshCw :size="14" /></header>

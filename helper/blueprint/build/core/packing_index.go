@@ -63,6 +63,10 @@ type packingIndex struct {
 	ready        bool
 	// query 职责：复用所有宽相位共用的查询代次规则；使用：本候选串行查询；边界：不跨候选或协程共享。
 	query collisionQueryMarks
+	// 普通轮廓的相邻平移常被同一部件挡住。只复用下标，每次仍按当前姿态重验。
+	firstOrdinaryShape int
+	// 已登记的固定形状只追加，下标加一让零值表示没有阻挡记录。
+	ordinaryBlocker int
 	// infillAnchors 职责：保存已落位块的有限边缘候选；使用：水平行架回填旧空槽；边界：只尝试不扩展既有包络的全局落点。
 	infillAnchors []vector
 }
@@ -70,13 +74,39 @@ type packingIndex struct {
 // fits 职责：查询一条轮廓是否可平移到指定位置；使用：有界候选选择；边界：不把失败候选写入占位索引。
 func (packing *packingIndex) fits(ctx context.Context, contour packingContour, dx, dy float64) bool {
 	delta := placement.Vector{dx * planarGridLength, 0, dy * planarGridLength}
-	for i := range contour.shapes {
+	first := packing.firstOrdinaryShape
+	if packing.dense || first >= len(contour.shapes) {
+		first = 0
+	}
+	for offset := range contour.shapes {
+		i := first + offset
+		if i >= len(contour.shapes) {
+			i -= len(contour.shapes)
+		}
 		if ctx.Err() != nil {
 			return false
 		}
 		source := &contour.shapes[i]
 		var shape packingShape
 		shifted := source.gridPort
+		if !packing.dense {
+			shape = shiftPackingShape(*source, dx, dy)
+			if offset == 0 && packing.ordinaryBlocker > 0 {
+				fixed := &packing.shapes[packing.ordinaryBlocker-1]
+				// 旧实体所在桶不能封死远处的新轮廓。只有包围盒重叠才直接重查窄相位。
+				if shape.low[0] <= fixed.high[0] && shape.high[0] >= fixed.low[0] &&
+					shape.low[2] <= fixed.high[2] && shape.high[2] >= fixed.low[2] &&
+					shape.low[1] <= fixed.high[1] && shape.high[1] >= fixed.low[1] &&
+					packingShapesConflict(&shape, fixed) {
+					return false
+				}
+			}
+			if !packing.ordinaryShapeFits(&shape) {
+				packing.firstOrdinaryShape = i
+				return false
+			}
+			continue
+		}
 		var cells worldSpatialRange
 		if shifted {
 			// 整格接驳柱必须先按原规则吸附，才能得到实际桶范围。
@@ -93,36 +123,58 @@ func (packing *packingIndex) fits(ctx context.Context, contour packingContour, d
 			continue
 		}
 		packing.query.begin(len(packing.shapes))
-		var denseMask denseShapeClass
-		if packing.dense {
-			denseMask = denseShapeQueryMask(denseShapeKind(source.kind))
-		}
+		denseMask := denseShapeQueryMask(denseShapeKind(source.kind))
 		// 每个空间桶只查一次；有潜在冲突类别命中时才构造完整窄相位用形状。
 		for x := cells.low[0]; x <= cells.high[0]; x++ {
 			for y := cells.low[1]; y <= cells.high[1]; y++ {
 				for z := cells.low[2]; z <= cells.high[2]; z++ {
-					var indices []int
-					if packed := packing.compactCells; packed != nil {
-						indices = packed.indices(x, y, z)
-					} else {
-						indices = packing.cells[[3]int{x, y, z}]
-					}
-					for _, index := range indices {
+					for _, index := range packing.cells[[3]int{x, y, z}] {
 						other := &packing.shapes[index]
-						if packing.dense && other.denseClass&denseMask == 0 || packing.query.seen(index) {
+						if other.denseClass&denseMask == 0 || packing.query.seen(index) {
 							continue
 						}
 						if !shifted {
 							shape = shiftPackingShape(*source, dx, dy)
 							shifted = true
 						}
-						if packing.dense {
-							if denseSpatialConflict(&shape, other) {
-								return false
-							}
-						} else if packingShapesConflict(&shape, other) {
+						if denseSpatialConflict(&shape, other) {
 							return false
 						}
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+// ordinaryShapeFits 职责：按原顺序查询普通轮廓；使用：仅查询与登记范围相交的桶；边界：跨桶去重，已冻结小范围使用同序平铺表。
+func (packing *packingIndex) ordinaryShapeFits(shape *packingShape) bool {
+	cells := packingShapeCellRange(*shape)
+	for axis := range cells.low {
+		cells.low[axis] = max(cells.low[axis], packing.coveredCells.low[axis])
+		cells.high[axis] = min(cells.high[axis], packing.coveredCells.high[axis])
+		if cells.low[axis] > cells.high[axis] {
+			return true
+		}
+	}
+	spanning := cells.low != cells.high
+	if spanning {
+		packing.query.begin(len(packing.shapes))
+	}
+	for x := cells.low[0]; x <= cells.high[0]; x++ {
+		for y := cells.low[1]; y <= cells.high[1]; y++ {
+			for z := cells.low[2]; z <= cells.high[2]; z++ {
+				var indices []int
+				if packed := packing.compactCells; packed != nil {
+					indices = packed.indices(x, y, z)
+				} else {
+					indices = packing.cells[[3]int{x, y, z}]
+				}
+				for _, index := range indices {
+					if (!spanning || !packing.query.seen(index)) && packingShapesConflict(shape, &packing.shapes[index]) {
+						packing.ordinaryBlocker = index + 1
+						return false
 					}
 				}
 			}

@@ -11,7 +11,7 @@ import CommunityPlanetsIcon from './community-planets-icon.vue'
 import {gameNavigationIcons} from './game-icons'
 
 /** 描述可由侧边导航渲染的路由入口。 */
-export interface NavigationEntry {
+interface NavigationEntry {
   readonly key: string
   readonly label: string
   readonly to: string
@@ -21,7 +21,7 @@ export interface NavigationEntry {
 }
 
 /** 描述快捷栏中的工作区，以及该工作区的第二层选项。 */
-export interface WorkspaceNavigationDefinition {
+interface WorkspaceNavigationDefinition {
   readonly key: string
   readonly label: string
   readonly shortLabel: string
@@ -54,7 +54,9 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
       { key: 'mods', label: '模组', to: '/dysonSphere/mod', icon: gameNavigationIcons.mods },
       { key: 'resources', label: '资源', to: '/dysonSphere/environment', icon: gameNavigationIcons.resources },
       { key: 'factory', label: '量化与蓝图', to: '/dysonSphere/blueprint-generator', icon: gameNavigationIcons.factory },
+      { key: 'industry-planner', label: '特殊蓝图', to: '/dysonSphere/industry-planner', icon: gameNavigationIcons.planet },
       { key: 'encyclopedia', label: '图鉴', to: '/dysonSphere/encyclopedia', icon: gameNavigationIcons.encyclopedia },
+      { key: 'seed', label: '地图种子', to: '/dysonSphere/seed', icon: gameNavigationIcons.planet },
       { key: 'headless', label: '开服', to: '/dysonSphere/headless', icon: gameNavigationIcons.headless },
       { key: 'settings', label: '游戏设置', to: '/dysonSphere/settings', icon: gameNavigationIcons.settings },
     ],
@@ -75,7 +77,7 @@ export const workspaceNavigationRegistry: readonly WorkspaceNavigationDefinition
       { key: 'studio', label: '创作台', to: '/community/studio', icon: communityNavigationIcons.studio, requiresAuth: true },
       { key: 'profile', label: '个人', to: '/community/profile', icon: communityNavigationIcons.profile, requiresAuth: true },
     ],
-  },
+  }
 ]
 
 /** 根据实际匹配到的路由查找工作区，供侧栏和路由缓存共用。 */

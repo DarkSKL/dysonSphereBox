@@ -29,9 +29,6 @@ var gameProcesses = struct {
 	byDir map[string]gameProcessState
 }{byDir: make(map[string]gameProcessState)}
 
-// listGameProcesses 职责：提供占用检查专用的进程枚举入口。使用：测试时替换为本地样本。边界：不改变无头服务的实时查询。
-var listGameProcesses = ListProcesses
-
 // IsGameProcessRunning 职责：检查当前游戏本体或本地无头服务器是否占用同一目录。
 // 使用：模组文件变更前调用。边界：查询失败按未运行处理，两秒内按目录复用结果，不依赖启动参数。
 func IsGameProcessRunning(gameDir string) bool {
@@ -51,7 +48,7 @@ func IsGameProcessRunning(gameDir string) bool {
 		}
 	}
 	running := false
-	if processes, err := listGameProcesses(dysonsphere.ExeName); err == nil {
+	if processes, err := ListProcesses(dysonsphere.ExeName); err == nil {
 		for _, process := range processes {
 			if matchesGameExecutable(process, key, dysonsphere.ExeName) {
 				running = true

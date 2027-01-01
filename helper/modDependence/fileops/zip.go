@@ -30,7 +30,8 @@ const (
 // 使用：ExtractZipArchiveWithContext 的内部循环。
 // 边界：只在单次解压调用内使用，不跨 ZIP 包共享。
 type zipExtractionBudget struct {
-	total int64
+	total        int64
+	maxFileBytes int64
 }
 
 // ExtractZipArchiveWithContext 安全解压完整 ZIP 并响应取消。
@@ -39,12 +40,20 @@ type zipExtractionBudget struct {
 // 边界：按原始条目计预算，重复异内容在写入前中止；不套用普通模组的框架或上传限制。
 // 逻辑流：校验整包预算 => 预检同名并去重 => 按唯一条目报告进度与执行解压。
 func ExtractZipArchiveWithContext(ctx context.Context, zipPath string, destinationDir string, onEntry func(index int, total int) error) error {
+	return ExtractZipArchiveWithLimit(ctx, zipPath, destinationDir, MaxZipFileBytes, onEntry)
+}
+
+// ExtractZipArchiveWithLimit 职责：使用独立单文件预算解压大型运行库；使用：可信资源安装入口显式指定上限；边界：累计预算和路径校验沿用通用规则。
+func ExtractZipArchiveWithLimit(ctx context.Context, zipPath, destinationDir string, maxFileBytes int64, onEntry func(index int, total int) error) error {
+	if maxFileBytes <= 0 || maxFileBytes > MaxZipTotalBytes {
+		return fmt.Errorf("无效的 ZIP 单文件预算")
+	}
 	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return err
 	}
 	defer reader.Close()
-	if err := ValidateZipEntries(reader.File); err != nil {
+	if err := validateZipEntries(reader.File, maxFileBytes); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
@@ -54,7 +63,7 @@ func ExtractZipArchiveWithContext(ctx context.Context, zipPath string, destinati
 	if err != nil {
 		return err
 	}
-	budget := &zipExtractionBudget{}
+	budget := &zipExtractionBudget{maxFileBytes: maxFileBytes}
 	for index, file := range entries {
 		if ctx.Err() != nil {
 			return ErrInstallCancelled
@@ -76,6 +85,11 @@ func ExtractZipArchiveWithContext(ctx context.Context, zipPath string, destinati
 // 使用：完整 ZIP 解压入口打开中央目录后调用。
 // 边界：中央目录声明不可信，实际读取仍由写入预算再次限制。
 func ValidateZipEntries(files []*zip.File) error {
+	return validateZipEntries(files, MaxZipFileBytes)
+}
+
+// validateZipEntries 按调用方预算校验中央目录，保留累计限制。
+func validateZipEntries(files []*zip.File, maxFileBytes int64) error {
 	if len(files) > MaxZipEntries {
 		return fmt.Errorf("ZIP 条目数量超过上限 %d", MaxZipEntries)
 	}
@@ -87,8 +101,8 @@ func ValidateZipEntries(files []*zip.File) error {
 		if file.Flags&1 != 0 {
 			return fmt.Errorf("ZIP 包含加密条目，无法安全解压: %s", file.Name)
 		}
-		if file.UncompressedSize64 > uint64(MaxZipFileBytes) {
-			return fmt.Errorf("ZIP 单文件解压大小超过上限 512 MiB: %s", file.Name)
+		if file.UncompressedSize64 > uint64(maxFileBytes) {
+			return fmt.Errorf("ZIP 单文件解压大小超过上限 %d MiB: %s", maxFileBytes>>20, file.Name)
 		}
 		declared := int64(file.UncompressedSize64)
 		if declared > MaxZipTotalBytes-total {
@@ -177,13 +191,13 @@ type zipBudgetReader struct {
 // 使用：io.Copy 从条目读取时调用。
 // 边界：超限时不再向调用方交付额外字节。
 func (reader *zipBudgetReader) Read(p []byte) (int, error) {
-	if reader.fileWritten >= MaxZipFileBytes {
-		return 0, fmt.Errorf("ZIP 单文件解压大小超过上限 512 MiB")
+	if reader.fileWritten >= reader.budget.maxFileBytes {
+		return 0, fmt.Errorf("ZIP 单文件解压大小超过上限 %d MiB", reader.budget.maxFileBytes>>20)
 	}
 	if reader.budget.total >= MaxZipTotalBytes {
 		return 0, fmt.Errorf("ZIP 累计解压大小超过上限 2 GiB")
 	}
-	remainingFile := MaxZipFileBytes - reader.fileWritten
+	remainingFile := reader.budget.maxFileBytes - reader.fileWritten
 	remainingTotal := MaxZipTotalBytes - reader.budget.total
 	if int64(len(p)) > remainingFile {
 		p = p[:remainingFile]

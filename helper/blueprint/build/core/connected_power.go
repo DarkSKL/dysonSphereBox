@@ -328,7 +328,13 @@ func (index *connectedPowerIndex) withinCover(point vector, center placement.Vec
 	if err != nil {
 		return false, err
 	}
-	return world.Sub(center).Dot(world.Sub(center)) <= (index.coverRadius-1e-4)*(index.coverRadius-1e-4), nil
+	return index.covers(world, center), nil
+}
+
+// covers 按原版三维距离核验已投影的候选塔心和耗电中心。
+func (index *connectedPowerIndex) covers(world, center placement.Vector) bool {
+	delta := world.Sub(center)
+	return delta.Dot(delta) <= (index.coverRadius-1e-4)*(index.coverRadius-1e-4)
 }
 
 // insideArea 职责：拒绝超出候选边界或固定球面区域的塔位；使用：补电域枚举和提交。
@@ -543,7 +549,7 @@ func (index *connectedPowerIndex) availableWithShape(point vector, accepted *con
 	low, high := world, world
 	boxLow, boxHigh := placement.Vector{math.Inf(1), math.Inf(1), math.Inf(1)}, placement.Vector{math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 	for _, box := range boxes {
-		lo, hi := box.Bounds()
+		lo, hi := nativeStaticConstructionClearance(2201, box).Bounds()
 		for axis := range low {
 			low[axis], high[axis] = math.Min(low[axis], lo[axis]), math.Max(high[axis], hi[axis])
 			if accepted != nil {
@@ -565,6 +571,9 @@ func (index *connectedPowerIndex) availableWithShape(point vector, accepted *con
 					return false, &blueprint.Error{Code: "GEN_E_TIMEOUT", Message: "全局供电候选净空检查已取消或超时"}
 				}
 				obstacle := &index.obstacles[number]
+				if obstacle.radius > 0 && obstacle.segmentOutside(low, high) {
+					continue
+				}
 				if surfaceIsPowerNode(obstacle.entity.record.ItemID) {
 					other := index.poleWorlds[obstacle.entity]
 					delta := world.Sub(other)
@@ -584,7 +593,7 @@ func (index *connectedPowerIndex) availableWithShape(point vector, accepted *con
 						return false, nil
 					}
 					for _, other := range obstacle.boxes {
-						if box.Overlaps(other) {
+						if nativeStaticConstructionClearance(2201, box).Overlaps(other) {
 							index.rejected[point] = true
 							return false, nil
 						}
@@ -597,4 +606,15 @@ func (index *connectedPowerIndex) availableWithShape(point vector, accepted *con
 		*accepted = connectedPowerChoice{point: point, world: world, boxes: boxes, low: boxLow, high: boxHigh}
 	}
 	return true, nil
+}
+
+// segmentOutside 职责：用已算出的电塔包围盒排除远处的带或分拣器；使用：同桶候选；边界：两端须在同侧且超出半径，临界和跨盒线段仍做精确检查。
+func (o *connectedPowerObstacle) segmentOutside(low, high placement.Vector) bool {
+	for axis := range low {
+		if o.first[axis]+o.radius < low[axis] && o.second[axis]+o.radius < low[axis] ||
+			o.first[axis]-o.radius > high[axis] && o.second[axis]-o.radius > high[axis] {
+			return true
+		}
+	}
+	return false
 }

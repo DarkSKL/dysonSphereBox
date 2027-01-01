@@ -72,6 +72,8 @@ export function SaveResourceFile(arg1:string,arg2:number):Promise<string>;
 
 export function SaveShareCardImage(arg1:string,arg2:string):Promise<string>;
 
+export function SearchResources(arg1:market.ResourceQuery):Promise<market.ResourcePage>;
+
 export function SelectCoverImage():Promise<environment.LibraryCandidate>;
 
 export function SelectImages(arg1:string,arg2:string,arg3:number,arg4:Array<string>,arg5:Array<forum.DroppedImageFileInput>):Promise<Array<forum.SelectedLocalFile>>;

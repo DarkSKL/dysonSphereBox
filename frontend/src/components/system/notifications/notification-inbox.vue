@@ -12,6 +12,7 @@ import {
   Eraser,
   FilePlus2,
   Flag,
+  Gift,
   Heart,
   ListChecks,
   Mail,
@@ -36,6 +37,7 @@ import type {forum as forumModels} from '../../../../wailsjs/go/models'
 import appIconUrl from '../../../assets/images/appicon.png'
 import {openStudioEditPost, type StudioRevisionFeedback} from '../../../composables/community/useCreatorStudio'
 import {useForumTitleStylesheet} from '../../../composables/forum/useForumTitleStylesheet'
+import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
 import {useNotifications} from '../../../composables/useNotifications'
 import {usePageAnimations} from '../../../composables/usePageAnimations'
 import {accountSessionKey, defaultAvatarUrl, requestOpenAccountModal, resolveAvatarUrl} from '../../../services/system/account'
@@ -52,7 +54,10 @@ import {
   buildInboxOrbitView,
   formatInboxCompactTime as formatCompactTime,
   formatInboxFullTime as formatTime,
+  hasOpsGiftCard,
   isCoCreatorEntry,
+  isOpsGiftEntry,
+  isSponsorTokenEntry,
   isSponsorWelcomeEntry,
   parseFeedbackBizTarget,
   resolveInboxCategoryLabel as bizLabel,
@@ -64,6 +69,7 @@ import {
 } from '../../../utils/system/notification-inbox'
 import OrbitalLoader from '../../common/orbital-loader.vue'
 import UserTitleBadge from '../../common/user-title-badge.vue'
+import InboxGiftCard from './inbox-gift-card.vue'
 import NotificationFeed from './notification-feed.vue'
 
 interface InlineReviewState {
@@ -92,6 +98,8 @@ const targetForum = usePostTarget()
 const message = useMessage()
 const {pageAnimationsEnabled} = usePageAnimations()
 const {syncForumTitleStylesheet} = useForumTitleStylesheet()
+const {ledgers: accountAILedgers, refreshAccountLedgers, refreshAccountQuota} = useAccountAIQuota()
+const syncedSponsorTokenIDs = new Set<string>()
 const {
   inbox,
   listRevision,
@@ -342,6 +350,13 @@ const reviewIcon = (tone: InboxEntryTone, fallback: typeof Mail): typeof Mail =>
 const entryIcon = (entry: InboxEntry) => {
   if (entry.recalledAt) return MailX
   if (isSponsorWelcomeEntry(entry)) return Heart
+  if (isSponsorTokenEntry(entry)) {
+    return entry.detail?.action === 'revoke' ? ShieldAlert : Sparkles
+  }
+  if (isOpsGiftEntry(entry)) {
+    if (entry.detail?.action === 'revoke') return ShieldAlert
+    return entry.bizType === 'ops.gift' || entry.detail?.action === 'grant' ? Gift : Sparkles
+  }
   const tone = entryTone(entry)
   if (isCoCreatorEntry(entry)) {
     if (entry.detail?.action === 'update') return SlidersHorizontal
@@ -448,7 +463,8 @@ const hasOrbitTimeline = (entry: InboxEntry): boolean => {
     || orbitIssueTags(entry).length > 0
     || orbitSuggestions(entry).length > 0
     || orbit.hasSignoffNode
-    || canLoadReview(entry),
+    || canLoadReview(entry)
+    || hasOpsGiftCard(entry),
   )
 }
 
@@ -674,8 +690,16 @@ function handleRowClick(entry: InboxEntry, event: MouseEvent): void {
     expandedID.value = ''
     return
   }
+  const wasUnread = isUnread(entry)
   expandedID.value = entry.ID
-  if (isUnread(entry)) void markRead(entry)
+  if (wasUnread) void markRead(entry)
+  if (isSponsorTokenEntry(entry) && (wasUnread || !syncedSponsorTokenIDs.has(entry.ID))) {
+    syncedSponsorTokenIDs.add(entry.ID)
+    void refreshAccountQuota(true).catch(() => undefined)
+    if (accountAILedgers.loaded) {
+      void refreshAccountLedgers(1, accountAILedgers.pageSize).catch(() => undefined)
+    }
+  }
   if (canLoadReview(entry)) void loadReview(entry)
   scheduleScrollIntoView(entry.ID, event.currentTarget)
 }
@@ -794,6 +818,13 @@ function openProfileAvatarEdit(): void {
   emit('navigate')
 }
 
+// 礼包领取成功后补齐该条站内信已读状态，确保收件箱未读徽标与最新额度自然衔接。
+function handleGiftClaimed(entry: InboxEntry): void {
+  if (isUnread(entry)) {
+    void markRead(entry)
+  }
+}
+
 // =============== 会话与列表同步 ===============
 // 说明：切换账号或服务器地址时清空展开态、选中态、右键菜单、审核缓存与头像失败态；
 //       列表变化或进入批量模式时同步收敛展开态与已选集合。
@@ -811,6 +842,7 @@ watch(() => props.batchMode, (active) => {
 watch(accountSessionKey, () => {
   clearTimeout(scrollTimer)
   expandedID.value = ''
+  syncedSponsorTokenIDs.clear()
   clearSelection()
   closeContextMenu()
   clearReviewStates()
@@ -1104,6 +1136,16 @@ defineExpose({
                       :title="getOrbitView(entry).badge!.title"
                     >{{ getOrbitView(entry).badge!.label }}</span>
                   </div>
+                </div>
+
+                <div v-if="hasOpsGiftCard(entry)" class="inbox-orbit-node is-gift">
+                  <InboxGiftCard
+                    :recipient-id="entry.bizID"
+                    :gift-summary="entry.detail?.targetTitle"
+                    :expanded="isExpanded(entry)"
+                    :refresh-revision="listRevision"
+                    @claimed="handleGiftClaimed(entry)"
+                  />
                 </div>
 
                 <div v-if="canLoadReview(entry)" class="inbox-orbit-node is-review">

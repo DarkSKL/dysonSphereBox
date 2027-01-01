@@ -20,6 +20,20 @@ import (
 // 职责：创建环境操作记录，并在 AppData/blueprints 下创建真实目录。
 // 使用：蓝图标签点击“新建文件夹”时调用。
 // 边界：只创建客户端镜像目录，不写入游戏蓝图目录。
+// @MCP:tool
+// @MCP:name create_blueprint_folder
+// @MCP:group blueprint
+// @MCP:description 在本地蓝图资源库中创建文件夹；parentId 为空表示根目录，不会启用或删除现有蓝图
+// @MCP:displayName 创建蓝图文件夹
+// @MCP:prompt 适用场景：当用户需要「创建蓝图文件夹」相关能力时使用。
+// @MCP:prompt 使用规则：执行前确认必要参数与前置条件；按真实执行回执反馈结果，失败时说明原因，未获成功回执不得宣称完成。
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive false
+// @MCP:handler toolCreateBlueprintFolder
+// @MCP:param name {"maxLength":100,"minLength":1,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":120,"type":"string"}
+// @MCP:required name
 func (service *EnvironmentManagerService) CreateBlueprintFolder(parentId string, name string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("create_folder", "blueprint", parentId, map[string]interface{}{
 		"parentId": parentId,
@@ -152,6 +166,22 @@ func (service *EnvironmentManagerService) QuickImportBlueprint(parentId string, 
 // 职责：创建环境操作记录，并以覆盖方式写入同名 .txt 文件。
 // 使用：量化工作台「存入蓝图库」调用；同一方案反复生成后保存应更新原文件。
 // 边界：只写入客户端镜像目录，不自动启用到游戏蓝图目录；覆盖仅限同名文件，记录 overwrite 便于审计。
+// @MCP:tool
+// @MCP:name save_generated_blueprint
+// @MCP:group blueprint
+// @MCP:description 将已生成的蓝图任务保存到本地资源库；保存失败后可用同一 taskId 重试
+// @MCP:displayName 保存生成蓝图
+// @MCP:prompt 适用场景：当用户需要「保存生成蓝图」相关能力时使用。
+// @MCP:prompt 使用规则：只能在对应生成任务成功后保存；保存失败可使用同一 taskId 重试，未成功前不得宣称已保存到资源库。
+// @MCP:depends start_blueprint_generation
+// @MCP:domain blueprint
+// @MCP:access write
+// @MCP:destructive true
+// @MCP:handler toolSaveGeneratedBlueprint
+// @MCP:param name {"default":"","maxLength":100,"type":"string"}
+// @MCP:param parentId {"default":"","maxLength":200,"type":"string"}
+// @MCP:param taskId {"maxLength":80,"minLength":1,"type":"string"}
+// @MCP:required taskId
 func (service *EnvironmentManagerService) SaveGeneratedBlueprint(parentId string, name string, code string) (EnvironmentOperationResult, error) {
 	return service.runRecordedEnvironmentOperation("save_generated", "blueprint", parentId, map[string]interface{}{
 		"parentId":  parentId,

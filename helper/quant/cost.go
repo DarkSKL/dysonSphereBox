@@ -9,8 +9,6 @@ import (
 
 // parsedNaturalLine 职责：记录旧版已有固定产线的配方事实、主产物及精确预置执行量；使用：material_solver 将已有产线以零新建成本下界并入守恒账本；边界：同配方重复声明时要求配置一致。
 type parsedNaturalLine struct {
-	// recipeIndex 职责：保存数据集配方序号；使用：索引与排序；边界：有效索引。
-	recipeIndex int
 	// mainItemID 职责：保存已有产线声明的主产物编号；使用：产线展示归属；边界：存在于数据集。
 	mainItemID int
 	// runs 职责：保存已有产线提供的精确每分钟执行次数；使用：产线执行下界与守恒闭合；边界：严格为正。
@@ -54,10 +52,9 @@ func parseNaturalLinesExact(d *Dataset, s Settings) (map[int]parsedNaturalLine, 
 			continue
 		}
 		out[recipeIndex] = parsedNaturalLine{
-			recipeIndex: recipeIndex,
-			mainItemID:  targetItem.ID,
-			runs:        runsPerMin,
-			fact:        fact,
+			mainItemID: targetItem.ID,
+			runs:       runsPerMin,
+			fact:       fact,
 		}
 	}
 	return out, nil

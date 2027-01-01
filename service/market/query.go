@@ -49,7 +49,9 @@ func (s *MarketService) Limits(key string) (api.LimitsDTO, error) {
 	return h.Do[api.LimitsDTO](s.ctx(), api.LimitsAPI.For(key), in)
 }
 
-// MarketHome 职责：聚合资源分页与可选元数据；使用：游客或登录后的市场；边界：账号切换按服务端作用域处理。
+// MarketHome 职责：聚合资源分页与可选元数据。
+// 使用：资源市场首屏、资源页与模组页按筛选条件查询资源列表时调用。
+// 边界：空会话键按公开游客接口处理，登录态请求失败不会回落游客；账号切换由服务端作用域校验处理。
 func (s *MarketService) MarketHome(key string, q api.ResourceQuery, includeMeta, force, snapshotOnly bool) (api.Home, error) {
 	in, err := h.ResourceListInput(key, q)
 	if err != nil {
@@ -58,6 +60,50 @@ func (s *MarketService) MarketHome(key string, q api.ResourceQuery, includeMeta,
 	in.Query.Set("includeMeta", strconv.FormatBool(includeMeta))
 	in.Force, in.SnapshotOnly = force, snapshotOnly
 	return h.Do[api.Home](s.ctx(), api.HomeAPI.For(key), in)
+}
+
+// SearchResources 按筛选参数查询当前登录账号可见的资源市场资源分页。
+// 职责：校验筛选参数并调用登录态市场聚合接口，返回资源摘要分页。
+// 使用：search_market_resources MCP 工具与需要显式登录态筛选资源的调用方。
+// 边界：要求当前账号已在界面登录并完成验证，未登录直接拒绝，不回落公开游客接口；不返回详情正文与文件内容。
+// @MCP:tool
+// @MCP:name search_market_resources
+// @MCP:group community
+// @MCP:description 按关键词、资源类型、分类、作者与排序筛选查询资源市场资源摘要；需要先在界面登录并验证账号，未登录会被拒绝，不返回详情正文与文件内容
+// @MCP:displayName 搜索资源市场
+// @MCP:prompt 适用场景：当用户需要「搜索资源市场」相关能力时使用。
+// @MCP:prompt 使用规则：查询前需要用户已在界面登录并验证账号；未登录被拒绝时明确说明原因，不得编造资源列表。
+// @MCP:domain community
+// @MCP:access read
+// @MCP:handler toolSearchMarketResources
+// @MCP:param resourceType {"default":"","type":"string","description":"资源类型筛选，可用逗号分隔多个值：mod 模组、blueprint 蓝图、save 存档、mecha 机甲、shell 球壳"}
+// @MCP:param categoryId {"default":0,"minimum":0,"type":"integer","description":"资源分类编号，0 表示不限"}
+// @MCP:param modCategoryId {"default":0,"minimum":0,"type":"integer","description":"模组分类编号，0 表示不限"}
+// @MCP:param keyword {"default":"","maxLength":80,"type":"string","description":"标题或简介关键词，去除首尾空白后最多 80 个字符"}
+// @MCP:param sort {"default":"latest","enum":["latest","likes","downloads","rating"],"type":"string","description":"排序方式：latest 最新、likes 点赞、downloads 下载、rating 评分"}
+// @MCP:param authorId {"default":0,"minimum":0,"type":"integer","description":"作者账号编号，0 表示不限"}
+// @MCP:param page {"default":1,"minimum":1,"type":"integer","description":"页码，从 1 开始"}
+// @MCP:param pageSize {"default":20,"minimum":1,"maximum":100,"type":"integer","description":"每页条数，1 到 100，默认 20"}
+func (s *MarketService) SearchResources(q api.ResourceQuery) (api.ResourcePage, error) {
+	generation, subject, server, _, _, _, ok := account.VerifiedSession()
+	if !ok {
+		return api.ResourcePage{}, h.Failure("unauthorized", "请先登录账号")
+	}
+	key := account.ScopeKey(generation, subject, server)
+	in, err := h.ResourceListInput(key, q)
+	if err != nil {
+		return api.ResourcePage{}, err
+	}
+	in.Query.Set("includeMeta", "false")
+	home, err := h.Do[api.Home](s.ctx(), api.HomeAPI.For(key), in)
+	if err != nil {
+		return api.ResourcePage{}, err
+	}
+	page := home.Resources
+	if page.List == nil {
+		page.List = []api.ResourceSummaryDTO{}
+	}
+	return page, nil
 }
 
 // GetResourceDetail 职责：读取资源详情和本人审核状态；使用：资源市场和模组页；边界：空会话仅访问公开接口。

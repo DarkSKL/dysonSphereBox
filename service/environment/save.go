@@ -22,13 +22,29 @@ import (
 // 职责：扫描 SaveRoot 并返回当前存档文件摘要。
 // 使用：环境页存档标签初始化、搜索和刷新时调用。
 // 边界：目录未定位时返回空列表；不会复制、删除或重命名存档。
+// @MCP:tool
+// @MCP:name list_saves
+// @MCP:group system
+// @MCP:description 查询本机存档列表
+// @MCP:displayName 查询存档列表
+// @MCP:prompt 适用场景：当用户需要「查询存档列表」相关能力时使用。
+// @MCP:prompt 使用规则：根据真实返回结果回答，缺少必要参数先向用户询问；不得编造未返回的数据或将历史数据当作当前状态。
+// @MCP:domain read
+// @MCP:access read
+// @MCP:handler toolListSaves
+// @MCP:param query {"default":"","maxLength":100,"type":"string"}
 func (service *EnvironmentManagerService) ListSaves(query string) ([]EnvironmentSaveItem, error) {
 	resolver := environmentHelper.Resolver{}
 	saveRoot := resolver.ResolveSaveRoot()
 	if saveRoot.Path == "" || !saveRoot.Exists {
 		return []EnvironmentSaveItem{}, nil
 	}
-	resources, err := environmentHelper.ScanSaves(saveRoot.Path)
+	return service.listSavesAtRoot(saveRoot.Path, query)
+}
+
+// listSavesAtRoot 使用环境列表或已授权解析会话指定的目录，避免重新定位后扫描另一份存档。
+func (service *EnvironmentManagerService) listSavesAtRoot(root, query string) ([]EnvironmentSaveItem, error) {
+	resources, err := environmentHelper.ScanSaves(root)
 	if err != nil {
 		return nil, err
 	}

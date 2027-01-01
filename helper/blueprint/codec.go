@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -71,19 +72,39 @@ func (r *reader) read(values ...interface{}) {
 		if r.err != nil {
 			return
 		}
-		size := binary.Size(v)
-		b := r.take(size)
-		if r.err != nil {
+		n, err := binary.Decode(r.data[r.pos:], binary.LittleEndian, v)
+		if err != nil {
+			// 失败时按原字段宽度报告截断偏移；成功路径直接从负载取值。
+			r.take(binary.Size(v))
+			if r.err == nil {
+				r.err = fail("BP_E_RECORD", err.Error())
+			}
 			return
 		}
-		if err := binary.Read(bytes.NewReader(b), binary.LittleEndian, v); err != nil {
-			r.err = fail("BP_E_RECORD", err.Error())
-			return
-		}
+		r.pos += n
 	}
 }
 
-// content 职责：读取双长度 UTF-8 内容；使用：最新记录；边界：校验声明长度并拒绝错帧。
+// contentUnits 职责：计算游戏中 String.Length 的 UTF-16 代码单元数。使用：建筑文本读写。边界：调用方先校验 UTF-8，补充平面字符占两个单元。
+func contentUnits(s string) int32 {
+	var units int32
+	for _, ch := range s {
+		units += int32(utf16.RuneLen(ch))
+	}
+	return units
+}
+
+// ReadBuildingContent 职责：复用工厂的建筑文本读取规则。使用：蓝图库详情按返回字节数推进。边界：仅适用于 -102 及更新记录，失败不消耗输入。
+func ReadBuildingContent(data []byte) (string, int, error) {
+	r := reader{data: data}
+	content := r.content()
+	if r.err != nil {
+		return "", 0, r.err
+	}
+	return content, r.pos, nil
+}
+
+// content 职责：读取 UTF-16 单元数和带 7 位长度前缀的 UTF-8 文本。使用：新版建筑记录。边界：空文本只有四字节零值，非空按字节前缀定位下一条记录。
 func (r *reader) content() string {
 	var declared int32
 	r.read(&declared)
@@ -107,15 +128,25 @@ func (r *reader) content() string {
 		}
 		n |= uint32(b&127) << shift
 		if b&128 == 0 {
-			if n != uint32(declared) {
-				r.err = fail("BP_E_RECORD", "content 两个字节长度不一致")
+			if n == 0 || n > maxPayloadBytes {
+				r.err = fail("BP_E_RECORD", "content 字节长度无效")
 				return ""
 			}
 			data := r.take(int(n))
+			if r.err != nil {
+				return ""
+			}
 			if !utf8.Valid(data) {
 				r.err = fail("BP_E_RECORD", "content 不是合法 UTF-8")
+				return ""
 			}
-			return string(data)
+			content := string(data)
+			// 早期盒子在第一段也写了 UTF-8 字节数，仅兼容这两种可核对的长度。
+			if uint32(declared) != n && declared != contentUnits(content) {
+				r.err = fail("BP_E_RECORD", "content 声明长度与文本不一致")
+				return ""
+			}
+			return content
 		}
 	}
 	r.err = fail("BP_E_RECORD", "content 前缀未结束")
@@ -158,8 +189,8 @@ func (r *reader) building() Building {
 	}
 	if r.err == nil && int(count) <= (len(r.data)-r.pos)/4 {
 		b.Parameters = make([]int32, int(count))
-		for i := range b.Parameters {
-			r.read(&b.Parameters[i])
+		if count > 0 {
+			r.read(b.Parameters)
 		}
 	} else if r.err == nil {
 		r.err = fail("BP_E_TRUNCATED", "参数数量超过剩余负载")
@@ -199,16 +230,25 @@ func decodeBinary(data []byte) (Document, error) {
 		return d, fail("BP_E_TRUNCATED", "建筑数量超出负载或安全上限")
 	}
 	d.Buildings = make([]Building, 0, int(count))
-	seen := map[int32]bool{}
+	// 连续前缀 [0,prefix) 已由顺序证明唯一。仅对首个乱序编号及其后的记录建表。
+	var prefix int32
+	var seen map[int32]struct{}
 	for i := uint32(0); i < count; i++ {
 		b := r.building()
 		if r.err != nil {
 			return d, fmt.Errorf("建筑 %d: %w", i, r.err)
 		}
-		if seen[b.Index] {
-			return d, fail("BP_E_RECORD", "建筑记录 index 重复")
+		if seen == nil && b.Index == prefix {
+			prefix++
+		} else {
+			if seen == nil {
+				seen = make(map[int32]struct{})
+			}
+			if _, ok := seen[b.Index]; ok || b.Index >= 0 && b.Index < prefix {
+				return d, fail("BP_E_RECORD", "建筑记录 index 重复")
+			}
+			seen[b.Index] = struct{}{}
 		}
-		seen[b.Index] = true
 		if err := validateBuilding(b); err != nil {
 			return d, err
 		}
@@ -261,13 +301,33 @@ func decodeBinary(data []byte) (Document, error) {
 	return d, nil
 }
 
-// unzip 职责：限量解压；使用：信封输入；边界：拒绝损坏 gzip 与超过上限的内容。
-func unzip(data []byte) ([]byte, error) {
+// unzip 职责：限量解压并核验 gzip；使用：外部信封及编码自检。自检可逐块对照现有原文，避免再持有一份整星负载。
+func unzip(data, expected []byte) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fail("BP_E_PAYLOAD", "gzip 头无效")
 	}
 	defer gz.Close()
+	if expected != nil {
+		if len(expected) > maxPayloadBytes {
+			return nil, fail("BP_E_TOO_LARGE", "解压负载超过 64 MiB")
+		}
+		var chunk [32 << 10]byte
+		offset := 0
+		for {
+			n, err := gz.Read(chunk[:])
+			if n > len(expected)-offset || !bytes.Equal(chunk[:n], expected[offset:offset+n]) {
+				return nil, fail("BP_E_PAYLOAD", "解压负载与编码原文不一致")
+			}
+			offset += n
+			if err == io.EOF && offset == len(expected) {
+				return expected, nil
+			}
+			if err != nil {
+				return nil, fail("BP_E_PAYLOAD", "gzip 负载损坏或长度不符")
+			}
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(gz, maxPayloadBytes+1))
 	if err != nil {
 		return nil, fail("BP_E_PAYLOAD", "gzip 负载损坏")
@@ -299,6 +359,11 @@ func ticksTime(ticks string) string {
 
 // Decode 职责：严格解析内存蓝图串；使用：导入、检查、编码自检；边界：strict 仅控制 MD5F，结构错误始终失败。
 func Decode(text string, strict bool) (Document, error) {
+	return decodeEnvelope(text, strict, nil)
+}
+
+// decodeEnvelope 职责：读取信封、校验和及建筑记录；使用：公开解析和编码自检共用。只有本次编码生成的原文可参与流式对照。
+func decodeEnvelope(text string, strict bool, expected []byte) (Document, error) {
 	d := Document{}
 	text = strings.TrimSpace(text)
 	if len(text) > MaxTextBytes {
@@ -335,7 +400,7 @@ func Decode(text string, strict bool) (Document, error) {
 	if err != nil {
 		return d, fail("BP_E_BASE64", "负载 base64 无效")
 	}
-	raw, err := unzip(packed)
+	raw, err := unzip(packed, expected)
 	if err != nil {
 		return d, err
 	}

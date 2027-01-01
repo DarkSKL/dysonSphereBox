@@ -40,6 +40,7 @@ export interface RoomBannerNotice {
 }
 
 const props = defineProps<{
+  compact?: boolean
   state: MultiplayerState
   pending: Set<string>
   online: boolean
@@ -68,7 +69,7 @@ async function copy(text: string): Promise<void> {
 }
 
 const snapshot = computed(() => props.state.room?.snapshot)
-const roomMemberTotal = computed(() => (snapshot.value?.members.length ?? 0) + 1)
+const roomMemberTotal = computed(() => (snapshot.value?.members?.length ?? 0) + 1)
 const roomCreatedText = computed(() => snapshot.value?.createdAtMs
   ? new Date(snapshot.value.createdAtMs).toLocaleString('zh-CN', {hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'})
   : '—')
@@ -79,11 +80,21 @@ const linksByUser = computed(() => new Map((props.state?.links ?? []).map((link)
 const selfLink = computed<LinkView | undefined>(() => (!isHost.value ? props.state?.links?.[0] : undefined))
 const localPorts = computed(() => props.state?.localPorts ?? [])
 const targets = computed(() => props.state.network?.targets ?? [])
+const hostHint = computed(() => {
+  if (!props.online) return '大厅连接已中断，等待恢复后重新确认端口。'
+  const ports = snapshot.value?.ports ?? []
+  if (ports.length && ports.every((_, index) => targets.value[index]?.status === 'ok')) return '游戏端口已监听，可以邀请成员加入。'
+  return '先在游戏中开启联机，盒子会探测游戏是否正在监听。'
+})
 
 type LinkLike = Pick<LinkView, 'state' | 'path' | 'ipFamily' | 'rttMs' | 'error'>
 
 // 说明：房主侧优先用投影 links，其次用快照中成员最近一次 link.report。
-const memberLink = (member: RoomMember): LinkLike | undefined => linksByUser.value.get(member.userId) ?? member.link ?? undefined
+const memberLink = (member: RoomMember): LinkLike | undefined => {
+  // 成员本机链路的对端 ID 是房主，不能用本人的 ID 查找。
+  if (props.compact && member.userId === props.state.account.userId && selfLink.value) return selfLink.value
+  return linksByUser.value.get(member.userId) ?? member.link ?? undefined
+}
 
 // 说明：链路状态与路径分开呈现：状态决定颜色，路径/协议族/延迟作为次要信息。
 function linkTone(link?: LinkLike): string {
@@ -118,6 +129,7 @@ function targetText(status?: string, address?: string): string {
 const connectionHint = computed(() => {
   if (!props.online) return '大厅连接已中断，请等待恢复后再连接游戏。'
   if (selfLink.value?.state === 'connected') return '在游戏的联机界面填写下方地址，即可连接房主。'
+  if (props.compact && selfLink.value?.state === 'failed') return '尚未连通房主，请重试连接。'
   if (selfLink.value?.state === 'failed') return '尚未连通房主，请重试连接；仍有问题时可查看右上角诊断。'
   if (selfLink.value?.state === 'reconnecting') return '与房主的连接已中断，正在重新连接，请稍候。'
   return '正在连接房主，连接成功后再使用下方地址进入游戏。'
@@ -138,7 +150,8 @@ const seats = computed<Seat[]>(() => {
   if (!s) return []
   const selfId = props.state.account.userId
   const list: Seat[] = [{key: 'host', host: true, name: s.host.nickname, self: s.host.userId === selfId, headerImg: s.host.headerImg, userId: s.host.userId}]
-  for (const member of s.members) list.push({key: `m${member.userId}`, member, name: member.nickname, self: member.userId === selfId, headerImg: member.headerImg, userId: member.userId})
+  for (const member of s.members ?? []) list.push({key: `m${member.userId}`, member, name: member.nickname, self: member.userId === selfId, headerImg: member.headerImg, userId: member.userId})
+  if (props.compact) return list
   for (let i = list.length; i < s.maxMembers; i++) list.push({key: `empty${i}`})
   return list
 })
@@ -170,7 +183,7 @@ const flowTone = computed(() => {
 const connectedCount = computed(() => (snapshot.value?.members ?? []).filter((member) => memberLink(member)?.state === 'connected').length)
 const flowLabel = computed(() => {
   if (!props.online) return '等待大厅恢复'
-  if (isHost.value) return snapshot.value?.members.length ? `${connectedCount.value} / ${snapshot.value.members.length} 名成员已连通` : '等待成员加入'
+  if (isHost.value) return snapshot.value?.members?.length ? `${connectedCount.value} / ${snapshot.value.members.length} 名成员已连通` : '等待成员加入'
   return linkRoute(selfLink.value) || linkStateLabel(selfLink.value)
 })
 // 说明：生成 0~240 宽、周期 40 的正弦路径（共 6 个周期），供 CSS 平移一个视口宽度做无缝循环；振幅由 CSS scaleY 按状态控制。
@@ -192,7 +205,7 @@ const flowRtt = computed(() => {
   <!-- * 交互：房间变更通过事件交给页面；复制只写剪贴板，不启动游戏 -->
   <!-- * 依赖：Go 投影的 room.snapshot、links、localPorts 与 network.targets -->
   <!-- * 边界：大厅离线时状态统一显示为等待恢复，不展示旧会话推断的连接结果 -->
-  <div v-if="snapshot" class="room-shell">
+  <div v-if="snapshot" class="room-shell" :class="{compact}">
     <!-- ~ 房间页头：单行展示房间名、人数、可见性/密码、提示、连接状态与诊断/关闭入口 -->
     <header class="mp-header">
       <div class="title-block room-line">
@@ -226,7 +239,7 @@ const flowRtt = computed(() => {
         </n-tooltip>
         <span v-else class="state-label" :class="`state-${connectionState}`"><i />{{ connectionText }}</span>
 
-        <n-tooltip>
+        <n-tooltip v-if="!compact">
           <template #trigger>
             <n-button quaternary size="small" aria-label="诊断" aria-haspopup="dialog" @click="emit('diagnostics')">
               <template #icon><Activity :size="18" /></template>
@@ -235,7 +248,7 @@ const flowRtt = computed(() => {
           诊断
         </n-tooltip>
 
-        <n-tooltip v-if="isHost">
+        <n-tooltip v-if="isHost && !compact">
           <template #trigger>
             <n-button
               quaternary
@@ -261,11 +274,11 @@ const flowRtt = computed(() => {
         <section class="banner-connect" :aria-label="isHost ? '游戏端口' : '进入游戏'">
           <!-- * 左上角为自身角色/链路状态；右上角为监听端口：房主为游戏端口与监听探测，成员为本地转发地址（点击复制） -->
           <div class="connect-head">
-            <span class="connect-state" :class="`tone-${selfTone}`"><i />{{ selfStateText }}</span>
+            <span class="connect-state" :class="`tone-${selfTone}`"><i />{{ compact && !isHost ? '成员' : selfStateText }}</span>
             <ul class="port-chips" :aria-label="isHost ? '房主游戏端口' : '游戏连接地址'">
               <template v-if="isHost">
                 <li v-for="(decl, index) in snapshot.ports" :key="index" class="port-chip" :class="`tone-${targetTone(targets[index]?.status)}`" :title="`${decl.label || '游戏端口'} · ${targetText(targets[index]?.status, targets[index]?.address)}`">
-                  <i /><code class="type-mono">{{ portText(decl).replace(' ', '/') }}</code><small>{{ targets[index]?.status === 'ok' ? '监听中' : targets[index]?.status === 'refused' ? '未监听' : online ? '未探测' : '等待' }}</small>
+                  <i /><code class="type-mono">{{ portText(decl).replace(' ', '/') }}</code><small>{{ !online ? '等待同步' : targets[index]?.status === 'ok' ? '监听中' : targets[index]?.status === 'refused' ? '未监听' : '未探测' }}</small>
                 </li>
               </template>
               <template v-else>
@@ -278,7 +291,7 @@ const flowRtt = computed(() => {
               </template>
             </ul>
           </div>
-          <p class="connect-hint">{{ isHost ? '先在游戏中开启联机，盒子会探测游戏是否正在监听。' : connectionHint }}</p>
+          <p class="connect-hint">{{ isHost ? hostHint : connectionHint }}</p>
           <!-- * 链路流动线：本机与对端之间的数据流动画，颜色随链路状态变化；连通时粒子流动，连接中时脉冲，失败/离线时静止 -->
           <div class="link-flow" :class="`flow-${flowTone}`" role="img" :aria-label="`链路状态：${flowLabel}${flowRtt ? `，平均延迟 ${flowRtt} 毫秒` : ''}`">
             <span class="flow-node"><Monitor :size="16" /><small>本机</small></span>
@@ -290,7 +303,8 @@ const flowRtt = computed(() => {
             <span class="flow-node"><Server v-if="!isHost" :size="16" /><UserPlus v-else :size="16" /><small>{{ isHost ? '成员' : '房主' }}</small></span>
           </div>
           <!-- * 邀请码：仅房主可见，点击复制 -->
-          <div v-if="isHost" class="invite-row">
+          <slot v-if="compact && isHost" name="invite" />
+          <div v-else-if="isHost" class="invite-row">
             <button v-if="room?.invite" type="button" class="invite-code type-mono" :disabled="!online" :aria-label="`复制邀请码 ${room.invite.code}`" :title="`有效至 ${formatTime(room.invite.expiresAtMs)}`" @click="copy(room.invite.code)"><small>邀请码</small>{{ room.invite.code }}<Copy :size="14" /></button>
             <span v-else class="invite-code is-placeholder"><small>邀请码</small>尚未生成</span>
             <n-button size="small" :type="room?.invite ? 'default' : 'primary'" :secondary="!!room?.invite" :disabled="!online || busy" :loading="pending.has('invite')" @click="emit('invite')"><template #icon><Link2 :size="14" /></template>{{ room?.invite ? '更新' : '生成' }}</n-button>
@@ -309,8 +323,8 @@ const flowRtt = computed(() => {
       </details>
 
       <!-- * 座位网格：房主固定首位，自己高亮；空位显示虚线占位，占满整行宽度 -->
-      <section class="seats-section" aria-labelledby="seats-title">
-        <h3 id="seats-title" class="seats-title">房间成员</h3>
+      <section class="seats-section" aria-label="房间成员">
+        <h3 class="seats-title">房间成员</h3>
         <div class="seats">
           <article v-for="seat in seats" :key="seat.key" class="seat" :class="{'is-empty': !seat.name, 'is-host': seat.host, 'is-self': seat.self}">
             <template v-if="seat.name">
@@ -329,7 +343,7 @@ const flowRtt = computed(() => {
               <div v-if="seat.member && online && memberLink(seat.member)?.rttMs" class="seat-ping" :class="`ping-${rttLevel(memberLink(seat.member)?.rttMs)}`" :title="`延迟 ${memberLink(seat.member)?.rttMs} ms`">
                 <span class="bars" aria-hidden="true"><i /><i /><i /></span><span class="type-display">{{ memberLink(seat.member)?.rttMs }}</span>
               </div>
-              <n-tooltip v-if="isHost && seat.member"><template #trigger><n-button class="seat-kick" size="tiny" quaternary type="error" :aria-label="`移出 ${seat.name}`" :disabled="!online || busy" :loading="pending.has('kick')" @click="emit('kick', seat.member.userId)"><template #icon><UserX :size="14" /></template></n-button></template>移出房间</n-tooltip>
+              <n-tooltip v-if="!compact && isHost && seat.member"><template #trigger><n-button class="seat-kick" size="tiny" quaternary type="error" :aria-label="`移出 ${seat.name}`" :disabled="!online || busy" :loading="pending.has('kick')" @click="emit('kick', seat.member.userId)"><template #icon><UserX :size="14" /></template></n-button></template>移出房间</n-tooltip>
             </template>
             <template v-else>
               <div class="seat-avatar" aria-hidden="true"><UserPlus :size="16" /></div>
@@ -340,7 +354,8 @@ const flowRtt = computed(() => {
       </section>
 
       <!-- * 底部操作栏：左侧房间摘要，右侧重试与离开，危险操作始终在最右 -->
-      <footer class="room-bar">
+      <slot v-if="compact" name="actions" />
+      <footer v-else class="room-bar">
         <span class="bar-summary">房主 {{ snapshot.host.nickname }}<span class="sep">·</span>{{ snapshot.visibility === 'public' ? '公开大厅 / 邀请码加入' : '仅限邀请码加入' }}</span>
         <div class="bar-actions">
           <n-button v-if="!isHost && selfLink && selfLink.state !== 'connected' && !relayAdmission" secondary :disabled="!online || busy" :loading="pending.has('retry')" @click="emit('retry')"><template #icon><RotateCcw :size="15" /></template>重试连接</n-button>
@@ -520,4 +535,26 @@ code { font-family: var(--ds-font-mono); font-variant-numeric: tabular-nums; }
   .seats { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { .seat, .seat-kick, .invite-code { transition: none; } .tone-connecting i, .tone-reconnecting i { animation: none; } }
+// 主控内只列已入房成员，窄栏按容器宽度换行，保留联机页的端口和波形语义。
+.room-shell.compact {
+  padding: 12px 0 0;
+  margin-top: 12px;
+  border-top: 1px solid var(--ds-border-default);
+  overflow: visible;
+  font-size: 13px;
+  .mp-header { flex-flow: row wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .room-line { flex-wrap: wrap; gap: 9px; }
+  .room-title { font-size: 16px; max-width: 100%; }
+  .room-count { padding-left: 9px; }
+  .room-count strong { font-size: 15px; }
+  .banner-connect { padding: 12px; gap: 8px; }
+  .connect-head { flex-wrap: wrap; gap: 6px; }
+  .port-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .port-chips li { max-width: 100%; }
+  .seats-section { margin-top: 10px; }
+  .seats-title { margin-bottom: 6px; }
+  .seats { grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 6px; }
+  .seat { min-height: 54px; padding: 7px 9px; gap: 8px; }
+  .seat-avatar { width: 32px; height: 32px; }
+}
 </style>

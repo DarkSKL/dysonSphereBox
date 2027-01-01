@@ -9,7 +9,7 @@ import type { QuantWorkspace } from './useQuantWorkspace'
 // 使用：量化与蓝图页面在 setup 中调用，退订随组件卸载；返回的状态供调试侧栏观测。
 // 边界：仅在立体预览可见时收集和回放 v4 差量，离开时放行正式蓝图结果。
 
-export interface BlueprintPreviewTarget {
+interface BlueprintPreviewTarget {
   applyPreviewDelta(event: FactoryGenerationProgress): boolean
   getPreviewing(): boolean
   beginPreviewReplay(): void
@@ -18,9 +18,9 @@ export interface BlueprintPreviewTarget {
   getPreviewStats?(): unknown
 }
 
-export type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'replaying'
+type FeedPhase = 'idle' | 'wait-result' | 'buffering' | 'replaying'
 
-export interface BlueprintPreviewStats {
+interface BlueprintPreviewStats {
   events?: number
   operations?: number
   droppedEvents?: number

@@ -186,6 +186,13 @@ onBeforeUnmount(() => {
   > .layer-body, .theme-port { overflow: visible; }
   .theme-port { justify-content: flex-end; }
 }
+// 产业线表单拆出后仍按图层实际大小滚动。工具条允许在窄槽位换行。
+.theme-layer[data-control^="game.industry."] .theme-port {
+  > :deep(.controls) { height: 100%; max-height: none; border: 0; }
+  > :deep(.save-toolbar), > :deep(.run-bar) { min-height: 100%; flex-wrap: wrap; }
+  > :deep(.save-toolbar .save-select) { flex: 1 1 148px; min-width: 0; }
+}
+.theme-layer[data-control^="game.seed."] .theme-port { container-type: inline-size; }
 .theme-layer[data-control="game.mods.source"] .theme-port > :deep(button) { min-width: 0; }
 .theme-layer[data-control="encyclopedia.categories"] .theme-port {
   container: encyclopedia / inline-size; overflow: auto;

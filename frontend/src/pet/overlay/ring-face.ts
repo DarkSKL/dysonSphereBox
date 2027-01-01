@@ -1,6 +1,6 @@
 import { tools } from '../catalog'
 
-// 以球心为原点。六块扇区共用原版圆角轮廓，内沿贴球，外沿单独向外生长。
+// 以球心为原点。六块扇区与命中区共用展开后的圆角轮廓，只有球窝尺寸变化时才重算。
 export function sectorPath(inner: number, outer: number): string {
   const a = outer / 199
   const b = Math.min(inner / 97, outer / 111)
@@ -75,10 +75,18 @@ const ticks = Array.from({ length: 17 }, (_, i) => {
   return `<path d="M0 -189v${length}" transform="rotate(${step * 3.05})"/>`
 }).join('')
 
+// 刻度和指示灯随外圈一起缩放，球窝和盘面保留原尺寸。
+function edge(i: number): string {
+  return `<g class="orbit-edge" transform="rotate(${60 * i})">
+    <g class="orbit-ticks">${ticks}</g>
+    <path class="orbit-indicator" d="M0 -187v.01"/>
+    <path class="orbit-indicator-core orbit-power" d="M0 -187v.01"/>
+  </g>`
+}
+
 function tile(id: string, name: string, i: number) {
   const turn = `rotate(${60 * i})`
   const tileRef = `href="#${id}-tile" transform="${turn}"`
-  const glyph = `href="#${id}-glyph-${i}"`
   return `<g class="orbit-key">
     <g class="orbit-face" aria-hidden="true">
       <use ${tileRef} class="orbit-joint"/>
@@ -97,45 +105,60 @@ function tile(id: string, name: string, i: number) {
             <use href="#${id}-guide" class="orbit-core"/>
           </g>
         </g>
-        <g class="orbit-edge">
-          <g class="orbit-ticks">${ticks}</g>
-          <path class="orbit-indicator" d="M0 -187v.01"/>
-          <path class="orbit-indicator-core orbit-power" d="M0 -187v.01"/>
-        </g>
-      </g>
-      <g class="orbit-content">
-        <g class="orbit-symbol">
-          <use ${glyph} class="orbit-idle"/>
-          <g class="orbit-power">
-            <use ${glyph} class="orbit-bloom"/>
-            <use ${glyph} class="orbit-light"/>
-            <use ${glyph} class="orbit-hot"/>
-          </g>
-        </g>
-        <text class="orbit-name" text-anchor="middle" dominant-baseline="central">${name}</text>
-      </g>
-      <g mask="url(#${id}-emit)">
-        <g class="orbit-content">
-          <g class="orbit-symbol"><use ${glyph} class="orbit-diode"/></g>
-        </g>
       </g>
     </g>
     <use class="orbit-target" data-tool-id="${tools[i][2]}" ${tileRef} role="button" tabindex="0" aria-label="${name}" />
   </g>`
 }
 
+// 图标和点阵分层定位，整组淡入，光孔始终与底板对齐。
+function symbol(id: string, name: string, i: number): string {
+  const glyph = `href="#${id}-glyph-${i}"`
+  return `<g class="orbit-icon">
+    <g class="orbit-content">
+      <g class="orbit-symbol">
+        <use ${glyph} class="orbit-idle"/>
+        <g class="orbit-power">
+          <use ${glyph} class="orbit-bloom"/>
+          <use ${glyph} class="orbit-light"/>
+          <use ${glyph} class="orbit-hot"/>
+        </g>
+      </g>
+      <text class="orbit-name" text-anchor="middle" dominant-baseline="central">${name}</text>
+    </g>
+    <g mask="url(#${id}-emit)">
+      <g class="orbit-content">
+        <g class="orbit-symbol"><use ${glyph} class="orbit-diode"/></g>
+      </g>
+    </g>
+  </g>`
+}
+
 let nextId = 0
 export function ringFace(): string {
   const id = 'orb-wheel-' + ++nextId
-  return `<svg class="orbit-wheel" viewBox="-200 -200 400 400" xmlns="http://www.w3.org/2000/svg">
-    ${material(id)}
-    <circle class="orbit-base" fill="#030406"/>
-    <g clip-path="url(#${id}-shape)" aria-hidden="true">
-      <circle r="200" fill="url(#${id}-black)"/>
-      <circle r="200" fill="url(#${id}-board)"/>
-    </g>
-    <circle class="orbit-inner-rim" fill="none" stroke="url(#${id}-bevel)"/>
-    ${tools.map(([name], i) => tile(id, name, i)).join('')}
-    <circle class="orbit-cover" fill="url(#${id}-cover)" stroke="url(#${id}-bevel)" aria-hidden="true"/>
-  </svg>`
+  const view = 'viewBox="-200 -200 400 400" xmlns="http://www.w3.org/2000/svg"'
+  return `<div class="orbit-wheel">
+    <svg class="orbit-back" ${view} aria-hidden="true">
+      <circle class="orbit-base" r="198" fill="#030406"/>
+    </svg>
+    <div class="orbit-reveal">
+      <svg ${view}>
+        ${material(id)}
+        <g clip-path="url(#${id}-shape)" aria-hidden="true">
+          <circle r="200" fill="url(#${id}-black)"/>
+          <circle r="200" fill="url(#${id}-board)"/>
+        </g>
+        <circle class="orbit-inner-rim" fill="none" stroke="url(#${id}-bevel)"/>
+        ${tools.map(([name], i) => tile(id, name, i)).join('')}
+      </svg>
+      <svg class="orbit-ink" ${view} aria-hidden="true">
+        ${tools.map(([name], i) => symbol(id, name, i)).join('')}
+      </svg>
+    </div>
+    <svg class="orbit-bezel" ${view} aria-hidden="true">
+      <g class="orbit-edges">${tools.map((_, i) => edge(i)).join('')}</g>
+      <circle class="orbit-cover" r="198.5" fill="url(#${id}-cover)" stroke="url(#${id}-bevel)"/>
+    </svg>
+  </div>`
 }

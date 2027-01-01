@@ -14,7 +14,7 @@ import {useThemeMode} from './useThemeMode'
 
 // =============== 组件输入 ===============
 // 说明：与 viewer-panel 的 props 一一对应；用读取函数交给桥接，保证桥接读到的是最新响应式值。
-export interface UseBlueprintViewerOptions {
+interface UseBlueprintViewerOptions {
   container: Ref<HTMLElement | null>
   visible: () => boolean
   code: () => string

@@ -26,7 +26,7 @@ type Command =
   | {type: 'uninstall'; key: string};
 
 /** 供市场和已安装页读取的同一次模组写入。 */
-export interface ModOperation {
+interface ModOperation {
   readonly key: string;
   readonly kind: ModOperationKind;
   readonly previousKey?: string;
@@ -77,7 +77,7 @@ const now = (): ModProgressTime => ({milliseconds: Date.now(), nanoseconds: 0});
 const afterCurrentMillisecond = (): ModProgressTime => ({milliseconds: Date.now() + 1, nanoseconds: 0});
 
 /** 设备范围内的安装器读取、写入和监听接口。 */
-export interface ModOperations {
+interface ModOperations {
   readonly operations: ComputedRef<readonly ModOperation[]>;
   readonly busy: ComputedRef<boolean>;
   retain(): () => void;

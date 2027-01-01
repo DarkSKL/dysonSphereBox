@@ -21,7 +21,7 @@ export const RING_SCAN = 1.25
 const REACH = 1.28
 const HEADROOM = 0.92
 
-export interface RingFrame {
+interface RingFrame {
   /** 地面圆心（离地高度 0）的画面坐标 */
   readonly cx: number
   readonly cy: number
@@ -69,7 +69,7 @@ const capFace = (frame: RingFrame, angle: number, z: number): string =>
 const lambert = (nx: number, ny: number): number => Math.max(0, nx * -0.8 + ny * 0.6)
 
 // =============== 分块与面片 ===============
-export interface RingSpan {
+interface RingSpan {
   /** 绘制用起止方位角，已扣除块间缝隙 */
   readonly from: number
   readonly to: number
@@ -101,7 +101,7 @@ export interface RingBlock {
   /** 整圈单块：没有端面 */
   readonly whole: boolean
 }
-export interface RingFace {
+interface RingFace {
   readonly d: string
   /** 0–1 的受光系数 */
   readonly light: number

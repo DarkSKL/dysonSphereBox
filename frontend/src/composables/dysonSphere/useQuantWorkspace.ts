@@ -36,10 +36,10 @@ export const sprayTiers = [
   {label: '4 点', value: 4, icon: '增产剂 Mk.III'},
 ] as const
 export type WorkspaceTarget = {key: number; itemId: number | null; ratePerMinute: number | null; rateExact?: string}
-export type WorkspaceFixedSupply = {key: number; itemId: number; ratePerMinute: number; rateExact?: string; mode: 'exact' | 'cap'}
-export type WorkspacePinnedRecipe = {key: number; recipeId: number; mainItemId: number; machineCount?: number; ratePerMinute?: number; rateExact?: string; deliverProduct?: boolean}
-export type WorkspaceExtension = {key: number; recipeId: number; mainItemId: number; consumeItemId?: number; role: 'forward' | 'consume' | 'cycle'; deliverProduct: boolean}
-export interface PartialConsumeSpec {
+type WorkspaceFixedSupply = {key: number; itemId: number; ratePerMinute: number; rateExact?: string; mode: 'exact' | 'cap'}
+type WorkspacePinnedRecipe = {key: number; recipeId: number; mainItemId: number; machineCount?: number; ratePerMinute?: number; rateExact?: string; deliverProduct?: boolean}
+type WorkspaceExtension = {key: number; recipeId: number; mainItemId: number; consumeItemId?: number; role: 'forward' | 'consume' | 'cycle'; deliverProduct: boolean}
+interface PartialConsumeSpec {
   mode: 'machines' | 'consumeRate'
   machineCount?: number
   consumeRateText?: string

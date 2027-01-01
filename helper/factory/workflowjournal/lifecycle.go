@@ -4,6 +4,7 @@ package workflowjournal
 
 import (
 	"encoding/json"
+	"time"
 
 	"DysonSphereBox/helper/blueprint/build/workflow"
 )
@@ -79,7 +80,7 @@ func (w *Writer) FinishBeforeStart(code, message string) error {
 		return fault("conflict", "任务已经开始执行冻结方案")
 	}
 	entry.state = "failed-before-start"
-	entry.finished = s.now()
+	entry.finished = time.Now().UTC()
 	entry.code = bounded(code, 128)
 	entry.message = bounded(message, 2048)
 	entry.trackingCode = ""

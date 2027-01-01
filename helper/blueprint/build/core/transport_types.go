@@ -49,6 +49,8 @@ type BoundaryPort struct {
 	Kind string `json:"kind"`
 	// RatePerMinute 职责：记录该端口分配流量；使用：入口守恒；边界：总量严格匹配规范边。
 	RatePerMinute float64 `json:"ratePerMinute"`
+	// RatedPerMinute 保留制造端口限流前的额定速率，仅供逐塔充电复核，不能计为实际交付。
+	RatedPerMinute float64 `json:"-"`
 	// RatePerMinuteExact 职责：保存无损分数。使用：物流结算与回放。边界：旧报告可省略。
 	RatePerMinuteExact *quant.ExactNumber `json:"ratePerMinuteExact,omitempty"`
 	rate               materialRate

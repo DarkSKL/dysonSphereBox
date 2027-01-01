@@ -40,7 +40,7 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 			if err != nil {
 				return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: fmt.Sprintf("建筑 %d：%v", record.Index, err)}
 			}
-			boxes = append(boxes, placement.OwnedBox{Owner: int(record.Index), Geometry: box})
+			boxes = append(boxes, placement.OwnedBox{Owner: int(record.Index), Geometry: nativeStaticConstructionClearance(record.ItemID, box)})
 		}
 	}
 	left, right, statistics, err := placement.FirstConflictWithStatistics(ctx, boxes)
@@ -52,7 +52,9 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 		return &blueprint.Error{Code: "GEN_E_COLLISION_UNVERIFIED", Message: err.Error()}
 	}
 	if left >= 0 {
-		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("静态建筑三维建造盒冲突：建筑 %d（%s）与建筑 %d（%s）（原型规则 %s；检查覆盖原版静态建造盒，不含传送带/分拣器动态扫掠）", left, describeStaticCollider(records, left), right, describeStaticCollider(records, right), catalog.Version())}
+		encoding.placementConflict.remember(placementStatic, records, left, right)
+		reportPlanetStaticConflict(ctx, left, right)
+		return &blueprint.Error{Code: "GEN_E_COLLISION", Message: fmt.Sprintf("静态建筑三维建造盒冲突：建筑 %d（%s）与建筑 %d（%s）（原型规则 %s；检查覆盖原版静态建造盒，不含传送带/分拣器动态扫掠）", left, staticColliderDescription(records, left), right, staticColliderDescription(records, right), catalog.Version())}
 	}
 	encoding.plan.StaticCollidersChecked = true
 	encoding.plan.ColliderGameVersion = catalog.Version()
@@ -60,13 +62,14 @@ func (encoding *surfaceEncoding) validateStaticColliders(ctx context.Context, re
 	return nil
 }
 
-// describeStaticCollider 职责：仅为发生冲突的建筑生成诊断；使用：静态盒检查失败后；边界：重复编号取最后一条参与静态检查的记录，与原诊断映射一致。
-func describeStaticCollider(records []blueprint.Building, owner int) string {
+// staticColliderDescription 仅在碰撞时组装诊断，逆序匹配原先按编号覆盖的记录。
+func staticColliderDescription(records []blueprint.Building, owner int) string {
 	for i := len(records) - 1; i >= 0; i-- {
 		r := &records[i]
-		if int(r.Index) == owner && !surfaceIsBelt(r.ItemID) && !(r.ItemID >= 2011 && r.ItemID <= 2014) {
-			return fmt.Sprintf("物品 %d / 模型 %d / Area %d / 局部(%.3f,%.3f,%.3f)", r.ItemID, r.ModelIndex, r.AreaIndex, r.LocalOffset.X, r.LocalOffset.Y, r.LocalOffset.Z)
+		if int(r.Index) != owner || surfaceIsBelt(r.ItemID) || r.ItemID >= 2011 && r.ItemID <= 2014 {
+			continue
 		}
+		return fmt.Sprintf("物品 %d / 模型 %d / Area %d / 局部(%.3f,%.3f,%.3f)", r.ItemID, r.ModelIndex, r.AreaIndex, r.LocalOffset.X, r.LocalOffset.Y, r.LocalOffset.Z)
 	}
 	return ""
 }
@@ -110,4 +113,16 @@ func surfaceColliderBox(origin vector, yaw float32, collider placement.Collider)
 		return placement.Box{}, fmt.Errorf("原型碰撞盒尺寸或世界旋转无效")
 	}
 	return box, nil
+}
+
+// nativeStaticConstructionClearance 职责：给球面单精度粘贴后的感应塔预留接触余量；
+// 边界：仅扩张静态建造盒 0.1 毫米，不改变炮塔距离、带路、设备或供电覆盖。
+func nativeStaticConstructionClearance(item int16, box placement.Box) placement.Box {
+	if item == 2201 {
+		const clearance = .0001
+		for axis := range box.HalfSize {
+			box.HalfSize[axis] += clearance
+		}
+	}
+	return box
 }

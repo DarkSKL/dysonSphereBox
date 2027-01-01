@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rename, rmdir, unlink, writeFile } from 'node
 import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// 文件职责：把悬浮球、内置渲染器和 Vue 工具占位组件打成原生宿主可直接打开的单页。
+// 文件职责：把悬浮球、内置渲染器和 Vue 工具卡片打成原生宿主可直接打开的单页。
 // 使用：开发、独立验证与发布流程均以单独进程执行，主包完成清理后再写入。
 // 边界：开发外壳也不提供 Node 环境或热更新客户端，固定在本进程使用生产编译。
 // Vue 编译器在导入时读取环境，必须先确定模式，避免开发启动时内联调试分支。
@@ -51,7 +51,7 @@ if (output.length !== 2 || scripts.length !== 1 || styles.length !== 1
   throw new Error('悬浮宠物需要一个脚本和一个样式，且两者均须可内联')
 }
 
-// 占位页独立于主窗启动流程，检查是否误带路由或开发服务器运行时。
+// 悬浮页独立于主窗启动流程，检查是否误带路由或开发服务器运行时。
 const script = scripts[0]
 if (script.moduleIds.some(id => /\/(?:src\/(?:App\.vue|main\.ts|router\.ts)|node_modules\/vue-router\/)/.test(id.replaceAll('\\', '/')))
   || /\bprocess\.env\b|\b__VUE_HMR_RUNTIME__\b|\/@vite\/client|\bimport\.meta\b/.test(script.code)) {
