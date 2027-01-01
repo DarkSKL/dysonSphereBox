@@ -9,6 +9,8 @@ package model
 // 使用：AgentService 首次加载会话及创建、更新会话元数据时通过 agent/store 写入。
 // 边界：运行状态 running/status、取消上下文与自动恢复计数属于进程内状态，不写入本表。
 type Session struct {
+	// AssistantType 职责：固定工具边界；使用：会话恢复；边界：旧记录归入盒子。
+	AssistantType string `gorm:"column:assistant_type;type:varchar(16);not null;default:box" json:"assistantType"`
 	// ID 职责：保存会话标识；使用：消息关联与前端定位；边界：进程内生成后保持不变，作为主键。
 	ID string `gorm:"column:id;type:varchar(64);primaryKey" json:"id"`
 	// Generation 职责：隔离会话代次；使用：恢复后拒绝旧实例消息；边界：历史行从零迁移。

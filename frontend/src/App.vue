@@ -12,7 +12,7 @@ import { usePageAnimations } from './composables/usePageAnimations'
 import { usePetOverlaySync } from './composables/usePetOverlaySync'
 import { useThemeMode } from './composables/useThemeMode'
 import { findWorkspace } from './navigation/registry'
-import { CONTROL_CHAT_PATH, CONTROL_HOME_PATH } from './services/control-navigation'
+import { CONTROL_GAME_CHAT_PATH, CONTROL_GAME_PATH, CONTROL_CHAT_PATH, CONTROL_HOME_PATH } from './services/control-navigation'
 
 const route = useRoute()
 const router = useRouter()
@@ -32,7 +32,7 @@ const stopRouteTrack = router.beforeResolve((_to, from) => {
 onBeforeUnmount(stopRouteTrack)
 
 function isControlRoute(path: string): boolean {
-  return path === CONTROL_HOME_PATH || path === CONTROL_CHAT_PATH
+  return path === CONTROL_HOME_PATH || path === CONTROL_CHAT_PATH || path === CONTROL_GAME_PATH || path === CONTROL_GAME_CHAT_PATH
 }
 
 function isFadeOnlyTransition(target: RouteLocationNormalizedLoaded): boolean {

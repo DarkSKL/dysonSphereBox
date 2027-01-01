@@ -24,7 +24,8 @@ type sessionState struct {
 	boardRevision              uint64         // 单独跟踪黑板序列，拒绝迟到通知。
 	runs                       sync.WaitGroup // 在会话入口关闭前登记 Fast，删除与退出时等待。
 	// id 职责：会话标识；使用：映射 key；边界：创建后不变。
-	id string
+	id            string
+	assistantType string
 	// title 职责：会话标题；使用：列表展示；边界：创建时确定，空标题会话由首条用户任务自动命名。
 	title string
 	// autoTitle 职责：标识标题是否等待首条用户任务替换；使用：SendMessage 首次写入任务标题；边界：显式传入标题时为 false。
@@ -75,7 +76,7 @@ func (state *sessionState) toDTO() SessionDTO {
 		messages = append(messages, state.stream.message)
 	}
 	return SessionDTO{
-		ID:         state.id,
+		ID: state.id, AssistantType: state.assistantType,
 		Generation: state.generation,
 		Revision:   state.revision,
 		Title:      state.title,

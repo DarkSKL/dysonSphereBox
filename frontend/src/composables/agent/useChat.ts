@@ -37,6 +37,7 @@ import {
   type AgentSaveSettingsRequest,
   type AgentSeedTask,
   type AgentSession,
+  type AssistantType,
   type AgentSessionSummary,
   type AgentSettings,
   type AgentStatus,
@@ -45,7 +46,10 @@ import {
 
 const TASK_LIMIT = 8
 
-export function useAgentChat(takeOpening?: () => {question: string; origin?: DOMRect} | undefined) {
+// 两个缓存页共用前台切换队列，避免离开旧页的请求覆盖新页。
+let activation = Promise.resolve()
+
+export function useAgentChat(assistantType: AssistantType, takeOpening?: () => {question: string; origin?: DOMRect} | undefined) {
   const message = useMessage()
   const status = ref<AgentStatus | null>(null)
   const settings = ref<AgentSettings | null>(null)
@@ -132,7 +136,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
   let loadedOnce = false
   let visible = false
   let lifecycle = 0
-  let activation = Promise.resolve()
+
   let listSeq = 0
   let taskSeq = 0
   let seedTaskSeq = 0
@@ -143,6 +147,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
   let offSeedTaskUpdated: (() => void) | undefined
 
   const summaryFromSession = (session: AgentSession): AgentSessionSummary => ({
+    assistantType: session.assistantType,
     id: session.id,
     title: session.title,
     running: session.running,
@@ -191,7 +196,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     schedule: callback => window.requestAnimationFrame(callback),
     cancel: handle => window.cancelAnimationFrame(handle),
     render(session) {
-      if (disposed || !visible || session.id !== activeSessionId.value) return
+      if (disposed || !visible || session.id !== activeSessionId.value || session.assistantType !== assistantType) return
       const previous = activeSession.value
       activeSession.value = session
       if (!previous || previous.title !== session.title || previous.running !== session.running
@@ -230,7 +235,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
   async function refreshSessions(choose = true): Promise<void> {
     const seq = ++listSeq
     try {
-      const list = await listAgentSessions()
+      const list = (await listAgentSessions()).filter(item => item.assistantType === assistantType)
       if (disposed || seq !== listSeq) return
       sessions.value = list
       const activeStillExists = activeSessionId.value !== '' && list.some((item) => item.id === activeSessionId.value)
@@ -322,7 +327,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
   }
 
   async function selectSession(sessionId: string): Promise<void> {
-    if (!sessionId || sessionId === activeSessionId.value) return
+    if (!sessions.value.some(item => item.id === sessionId) || !sessionId || sessionId === activeSessionId.value) return
     error.value = ''
     await focusSession(sessionId)
   }
@@ -332,7 +337,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     creating.value = true
     error.value = ''
     try {
-      const session = await createAgentSession('')
+      const session = await createAgentSession('', assistantType)
       if (disposed || !visible) return null
       await focusSession(session.id, session)
       return session
@@ -384,7 +389,7 @@ export function useAgentChat(takeOpening?: () => {question: string; origin?: DOM
     try {
       let sessionId = activeSessionId.value
       if (!sessionId) {
-        const session = await createAgentSession('')
+        const session = await createAgentSession('', assistantType)
         drafts.value[session.id] = drafts.value[''] ?? text
         delete drafts.value['']
         if (disposed || !visible) return

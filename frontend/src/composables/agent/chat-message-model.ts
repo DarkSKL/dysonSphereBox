@@ -36,11 +36,11 @@ interface AgentToolStep {
   createdAt: number
 }
 
-interface AgentStepRound {
-  id: string
-  transition: string
-  steps: AgentToolStep[]
-}
+// 展示顺序沿用消息窗口。回执更新原调用，不额外插入一条工具消息。
+export type TimelineBlock =
+  | {id: string; kind: 'text' | 'reasoning'; message: AgentChatMessage}
+  | {id: string; kind: 'tools'; steps: AgentToolStep[]}
+  | {id: string; kind: 'notice'; event: AgentTaskEvent}
 
 interface AgentTaskEvent {
   messageId: string
@@ -136,7 +136,7 @@ export interface AgentChatGroup {
   id: string
   userMessage: AgentChatMessage | null
   finalMessage: AgentChatMessage | null
-  rounds: AgentStepRound[]
+  blocks: TimelineBlock[]
   steps: AgentToolStep[]
   taskEvents: AgentTaskEvent[]
   quants: AgentQuantSummary[]
@@ -911,20 +911,20 @@ function finalizeGroup(
     return matched
   }
 
-  const rounds: AgentStepRound[] = []
+  const blocks: TimelineBlock[] = []
   const events: AgentTaskEvent[] = []
   for (const message of orderedMessages) {
     if (message.role === 'notification' || message.kind === 'system_notice') {
-      events.push(buildTaskEvent(message))
+      const event = buildTaskEvent(message)
+      events.push(event)
+      blocks.push({kind: 'notice', id: 'notice:' + message.id, event})
       continue
     }
     if (message.role === 'assistant') {
+      if (message.reasoningContent?.trim()) blocks.push({kind: 'reasoning', id: 'reasoning:' + message.id, message})
+      if (message.content?.trim()) blocks.push({kind: 'text', id: 'text:' + message.id, message})
       if (message.toolCalls?.length) {
-        const round: AgentStepRound = {
-          id: message.id,
-          transition: message.content?.trim() ?? '',
-          steps: [],
-        }
+        const steps: AgentToolStep[] = []
         for (const call of message.toolCalls) {
           const resultMessage = takeToolMessage(call.id)
           const toolName = resultMessage?.toolName?.trim() || call.name?.trim() || '工具'
@@ -933,8 +933,8 @@ function finalizeGroup(
           const durationMs = resultMessage && resultMessage.createdAt >= message.createdAt
             ? resultMessage.createdAt - message.createdAt
             : undefined
-          round.steps.push({
-            id: resultMessage?.id || `${message.id}:${call.id}`,
+          steps.push({
+            id: `${message.id}:${call.id}`,
             callId: call.id,
             toolName,
             arguments: call.arguments || '{}',
@@ -946,11 +946,7 @@ function finalizeGroup(
             createdAt: message.createdAt,
           })
         }
-        rounds.push(round)
-        continue
-      }
-      if (message.id !== finalMessage?.id && (message.content?.trim() || message.toolCalls?.length)) {
-        rounds.push({id: message.id, transition: message.content?.trim() ?? '', steps: []})
+        blocks.push({kind: 'tools', id: 'tools:' + message.id, steps})
       }
       continue
     }
@@ -958,9 +954,9 @@ function finalizeGroup(
       if (usedToolMessageIds.has(message.id)) continue
       const toolName = message.toolName?.trim() || '工具'
       const taskId = stepTaskId(message, tasks, seedTasks)
-      rounds.push({
+      blocks.push({
         id: `orphan-${message.id}`,
-        transition: '',
+        kind: 'tools',
         steps: [{
           id: message.id,
           callId: message.toolCallId?.trim() || message.id,
@@ -977,13 +973,13 @@ function finalizeGroup(
     }
   }
 
-  const steps = rounds.flatMap((round) => round.steps)
+  const steps = blocks.flatMap(block => block.kind === 'tools' ? block.steps : [])
   const quants: AgentQuantSummary[] = []
   for (const step of steps) {
     const summary = parseQuantSummary(step)
     if (summary) quants.push(summary)
   }
-  group.rounds = rounds
+  group.blocks = blocks
   group.steps = steps
   group.taskEvents = events
   group.quants = quants
@@ -998,6 +994,25 @@ function finalizeGroup(
     || group.seedTasks.some((item) => item.status === 'failed' || Boolean(item.error))
   deriveGroupStatus(group, options, isLast)
   return group
+}
+
+// 部分本地模型将思考作为前缀写入正文。仅拆展示副本，避免影响增量拼接与模型历史。
+function displayMessage(message: AgentChatMessage): AgentChatMessage {
+  if (message.role !== 'assistant' || message.kind === 'system_notice') return message
+  const source = message.content ?? ''
+  const prefix = /^\s*<(think|thinking)>/i.exec(source)
+  if (!prefix) return message
+  const body = source.slice(prefix[0].length)
+  const endTag = '</' + prefix[1].toLowerCase() + '>'
+  const end = body.search(new RegExp(endTag, 'i'))
+  // 未闭合的终态保留原文，避免把实际回答误收进折叠区。
+  if (end < 0 && (message.status !== 'running' || message.toolCalls?.length)) return message
+  const reasoning = end < 0 ? body.replace(/<\/?[a-z]*$/i, '') : body.slice(0, end)
+  return {
+    ...message,
+    content: end < 0 ? '' : body.slice(end + endTag.length).replace(/^\s*\n/, ''),
+    reasoningContent: message.reasoningContent?.trim() || reasoning.trim(),
+  }
 }
 
 export function buildAgentChatGroups(
@@ -1017,7 +1032,7 @@ export function buildAgentChatGroups(
       id,
       userMessage: null,
       finalMessage: null,
-      rounds: [],
+      blocks: [],
       steps: [],
       taskEvents: [],
       quants: [],
@@ -1050,7 +1065,7 @@ export function buildAgentChatGroups(
     }
     if (isUser && !group.userMessage) group.userMessage = message
     if (group.createdAt === 0 && message.createdAt > 0) group.createdAt = message.createdAt
-    group.orderedMessages.push(message)
+    group.orderedMessages.push(displayMessage(message))
     current = group
   }
 

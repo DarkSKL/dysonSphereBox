@@ -77,6 +77,8 @@ type AgentService struct {
 	mu sync.Mutex
 	// sessions 职责：保存会话内存缓存；使用：按 ID 查询，首次访问由 ensureSessionsLoadedLocked 从 SQLite 恢复；边界：最多 DefaultMaxSessions 个。
 	sessions map[string]*sessionState
+	// assistantScopes 供插件无锁复核不可变会话归属，删除时同步撤销。
+	assistantScopes sync.Map
 	// sessionsLoaded 职责：标识内存会话是否已从 SQLite 恢复；使用：避免重复加载覆盖运行中状态；边界：由 mu 保护。
 	sessionsLoaded bool
 	// order 职责：保存会话创建顺序；使用：列表排序与上限淘汰；边界：不包含已删除会话。

@@ -90,7 +90,7 @@ func (b *batch) commit(tx *gorm.DB) error {
 	session := b.session
 	if err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"generation", "revision", "title", "auto_title", "updated_at", "system_prompt_sent"}),
+		DoUpdates: clause.AssignmentColumns([]string{"assistant_type", "generation", "revision", "title", "auto_title", "updated_at", "system_prompt_sent"}),
 		Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "excluded.generation > generation OR (excluded.generation = generation AND excluded.revision > revision)"}}},
 	}).Create(&session).Error; err != nil {
 		return err

@@ -123,7 +123,9 @@ export interface AgentChatMessage {
   createdAt: number
 }
 
+export type AssistantType = 'box' | 'game'
 export interface AgentSession {
+  assistantType: AssistantType
   id: string
   generation: number
   revision: number
@@ -136,6 +138,7 @@ export interface AgentSession {
 }
 
 export interface AgentSessionSummary {
+  assistantType: AssistantType
   id: string
   title: string
   running: boolean
@@ -341,6 +344,7 @@ interface AgentServiceBridge {
   ManageProvider: (action: 'create' | 'update' | 'delete', input: AgentProviderProfile, key: string) => Promise<AgentSettings>
   SelectModel: (provider: string, baseUrl: string, model: string, effort: string) => Promise<AgentSettings>
   ListTools: () => Promise<AgentToolInfo[]>
+  CreateAssistantSession: (title: string, kind: AssistantType) => Promise<AgentSession>
   CreateSession: (title: string) => Promise<AgentSession>
   ListSessions: () => Promise<AgentSessionSummary[]>
   GetSession: (sessionId: string) => Promise<AgentSession>
@@ -453,7 +457,7 @@ export const manageProvider = (...args: Parameters<AgentServiceBridge['ManagePro
 export const selectAgentModel = (provider: string, baseUrl: string, model: string, effort: string): Promise<AgentSettings> =>
   invoke('SelectModel', provider, baseUrl, model, effort)
 export const listAgentTools = (): Promise<AgentToolInfo[]> => invoke('ListTools')
-export const createAgentSession = (title = ''): Promise<AgentSession> => invoke('CreateSession', title)
+export const createAgentSession = (title = '', kind: AssistantType = 'box'): Promise<AgentSession> => invoke('CreateAssistantSession', title, kind)
 export const listAgentSessions = (): Promise<AgentSessionSummary[]> => invoke('ListSessions')
 export const getAgentSession = (sessionId: string): Promise<AgentSession> => invoke('GetSession', sessionId)
 export const setActiveAgentSession = (sessionId: string): Promise<void> => invoke('SetActiveSession', sessionId)

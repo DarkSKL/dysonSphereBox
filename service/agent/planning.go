@@ -29,6 +29,9 @@ func (s *AgentService) planningSession(id string, allowEmpty bool) (string, erro
 	if s.sessions[id] == nil && (!allowEmpty || id != "") {
 		return "", errors.New("会话不存在")
 	}
+	if !allowEmpty && s.sessions[id].assistantType != "game" {
+		return "", errors.New("请在游戏助手中使用规划")
+	}
 	s.planningCalls.Add(1)
 	return id, nil
 }
@@ -40,7 +43,7 @@ func (s *AgentService) SetActiveSession(sessionID string) error {
 		return err
 	}
 	defer s.planningCalls.Done()
-	if err := s.coord.Activate(id); err != nil {
+	if err := s.activatePlanner(id); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -135,4 +138,12 @@ func (s *AgentService) publishBoard(b coordinator.Blackboard) {
 	if ctx := core.GLOBAL.RuntimeContext; ctx != nil {
 		runtime.EventsEmit(ctx, a.EventBlackboardUpdated, SessionBlackboardDTO(b))
 	}
+}
+
+// activatePlanner 职责：同步规划归属；使用：主窗口和宠物；边界：盒子会话只解除旧规划。
+func (s *AgentService) activatePlanner(id string) error {
+	if kind, _ := s.assistantScopes.Load(id); kind != "game" {
+		id = ""
+	}
+	return s.coord.Activate(id)
 }

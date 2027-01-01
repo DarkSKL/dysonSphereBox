@@ -65,7 +65,8 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState, model r
 	turn := contextTurn{owner: s, state: state, rt: rt, provider: model.provider, replay: map[string]bool{}}
 	turn.scope = harness.ContextScope{SessionID: state.id, UserID: userID, Role: "fast", InstanceID: "fast"}
 	var settled []harness.ContextResult
-	err = agentRuntime.Run(ctx, llmCfg, agentConstant.MaxToolRounds, agentRuntime.Callbacks{
+	profile := agentRuntime.ProfileFor(state.assistantType)
+	err = agentRuntime.Run(ctx, llmCfg, profile.MaxToolRounds, agentRuntime.Callbacks{
 		Prepare: func(round int) (agentRuntime.Request, error) {
 			if e := s.refreshPolicy(rt); e != nil {
 				return agentRuntime.Request{}, fmt.Errorf("刷新工具权限失败：%w", e)
@@ -102,8 +103,8 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState, model r
 			messages := state.historySnapshotLocked()
 			s.unlockSessions()
 
-			if round >= agentConstant.MaxToolRounds-1 {
-				systemPrompt += fmt.Sprintf("\n当前第%d/%d轮。优先用文字交代已核实进度、待核实事项及阻塞。最后一轮调用后没有追加推理，避免开启新长任务。", round, agentConstant.MaxToolRounds)
+			if round > profile.MaxToolRounds-profile.WrapUpRounds {
+				systemPrompt += fmt.Sprintf("\n当前第%d/%d轮。优先用文字交代已核实进度、待核实事项及阻塞。最后一轮调用后没有追加推理，避免开启新长任务。", round, profile.MaxToolRounds)
 			}
 			if hint != "" {
 				systemPrompt += "\n" + hint
@@ -368,7 +369,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState, model r
 			}
 			var stalled bool
 			hint, stalled = progress.EndBatch()
-			if stalled && round < agentConstant.MaxToolRounds {
+			if stalled && round < profile.MaxToolRounds {
 				return false, s.completeBoundedRun(state, report.summary(hint))
 			}
 			return true, nil
@@ -378,7 +379,7 @@ func (s *AgentService) runLoop(ctx context.Context, state *sessionState, model r
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			s.cancelRun(state)
 		} else if errors.Is(err, agentRuntime.ErrToolRoundLimit) {
-			message := report.summary(fmt.Sprintf("已达到本次工具轮数上限（%d 轮），已停止。", agentConstant.MaxToolRounds))
+			message := report.summary(fmt.Sprintf("已达到本次工具轮数上限（%d 轮），已停止。", profile.MaxToolRounds))
 			if saveErr := s.completeBoundedRun(state, message); saveErr != nil {
 				s.failRun(state, saveErr.Error())
 			}

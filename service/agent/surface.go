@@ -45,7 +45,7 @@ func (g *ServiceGroup) SurfaceSnapshot(card string) (string, any, error) {
 		return "", nil, err
 	}
 	if card == "notes" {
-		if id == "" {
+		if kind, _ := s.assistantScopes.Load(id); kind != "game" {
 			return "", nil, nil
 		}
 		b, err := s.GetSessionBlackboard(id)
@@ -110,7 +110,11 @@ func (g *ServiceGroup) SurfaceCommand(ctx context.Context, action, value, sessio
 		if action != "chat-send" && action != "planning-toggle" {
 			return errors.New("请先打开聊天")
 		}
-		created, err := s.CreateSession("")
+		kind := "box"
+		if action == "planning-toggle" {
+			kind = "game"
+		}
+		created, err := s.CreateAssistantSession("", kind)
 		if err != nil {
 			return err
 		}
@@ -119,7 +123,7 @@ func (g *ServiceGroup) SurfaceCommand(ctx context.Context, action, value, sessio
 	}
 	switch action {
 	case "chat-send", "planning-toggle":
-		if err := s.coord.Activate(id); err != nil {
+		if err := s.activatePlanner(id); err != nil {
 			return err
 		}
 		if action == "chat-send" {

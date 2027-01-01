@@ -24,6 +24,7 @@ const ID = "gamebridge"
 
 // Deps 职责：提供游戏桥、动作仲裁与事件转发；使用：统一装配；边界：不能创建第二条连接。
 type Deps struct {
+	Visible func(string) bool                                                                            // 发现与执行共用宿主归属校验。
 	Manager *bridge.Manager                                                                              // 应用拥有连接。
 	Action  func(context.Context, harness.InvokeRequest, bridge.Capability, map[string]any) (any, error) // 授权回调。
 	OnEvent func(bridge.BridgeEvent)                                                                     // 业务回执和审批失效。
@@ -48,7 +49,7 @@ func (p *Plugin) Mount(ctx context.Context, rt *harness.Runtime) error {
 	if p.Manager == nil {
 		return errors.New("缺少游戏桥管理器")
 	}
-	if err := rt.RegisterHooks(ID, harness.HookPipeline{BeforeTurn: func(_ context.Context, q harness.InvokeRequest) string { return p.beforeTurn(rt, q) }}); err != nil {
+	if err := rt.RegisterHooks(ID, harness.HookPipeline{VisibleInSession: p.Visible, BeforeTurn: func(_ context.Context, q harness.InvokeRequest) string { return p.beforeTurn(rt, q) }}); err != nil {
 		return err
 	}
 	events, stop := p.subscribe()

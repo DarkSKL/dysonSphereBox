@@ -77,7 +77,11 @@ func (s *AgentService) ensureSessionsLoadedLocked() error {
 			}
 			rows = kept
 		}
+		if row.AssistantType == "" {
+			row.AssistantType = "box"
+		}
 		state := &sessionState{
+			assistantType:    row.AssistantType,
 			id:               row.ID,
 			generation:       s.nextGenerationLocked(row.Generation),
 			revision:         row.Revision,
@@ -108,8 +112,15 @@ func (s *AgentService) ensureSessionsLoadedLocked() error {
 		}
 		board := restored[state.id]
 		board.SessionID = state.id
+		// 旧混合会话保留规划记录，恢复到盒子时禁止重新调度。
+		if state.assistantType != "game" {
+			board.Enabled = false
+		}
 		state.boardRevision = board.Revision
 		s.coord.Open(board)
+	}
+	for id, st := range loadedSessions {
+		s.assistantScopes.Store(id, st.assistantType)
 	}
 	s.sessions = loadedSessions
 	s.order = loadedOrder
@@ -129,7 +140,7 @@ func (s *AgentService) nextGenerationLocked(previous uint64) uint64 {
 // 边界：不复制运行态、取消函数、待合并通知或自动恢复字段；updatedAt 由调用方按业务动作传入。
 func (state *sessionState) toModel(updatedAt int64) agentModel.Session {
 	return agentModel.Session{
-		ID:               state.id,
+		ID: state.id, AssistantType: state.assistantType,
 		Generation:       state.generation,
 		Revision:         state.revision,
 		Title:            state.title,

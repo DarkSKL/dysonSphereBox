@@ -98,6 +98,14 @@ func (s *AgentService) mountHarness() (*agentHarness, error) {
 	list := plugins.Build(plugins.Dependencies{
 		ContextEngine: s.contextEngineDeps(), Learner: s.contextLearnerDeps(),
 		Companion: companion.Deps{Read: s.companionSignals, Completed: s.completedTurn, Configured: s.companionConfigured, Borrow: s.borrowCompanionModel, Publish: s.emitCompanion},
+		Visible: func(id, kind string) bool {
+			// 全局设置查看完整目录。
+			if id == "" {
+				return true
+			}
+			actual, ok := s.assistantScopes.Load(id)
+			return ok && actual == kind
+		},
 		LoadSpecs: s.loadBoxSpecs, Manager: s.gameManager(), Action: s.invokeGameAction, OnEvent: s.handleGameEvent,
 		Coordination: coordinator.Deps{Sessions: &s.coord, BorrowModel: s.borrowPlanningModel, Publish: s.publishBoard},
 	})

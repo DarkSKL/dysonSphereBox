@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import {Activity, ChevronRight, Check, CircleAlert, Clock3, LoaderCircle, Ban, CircleMinus, CircleDashed, CircleHelp, ShieldQuestionMark} from '@lucide/vue'
+import {ChevronRight, Check, CircleAlert, Clock3, LoaderCircle, Ban, CircleMinus, CircleDashed, CircleHelp, ShieldQuestionMark} from '@lucide/vue'
 import {ref, computed} from 'vue'
 import {useControlChat} from '../../../composables/useControlChat'
 import {formatDuration, compactPreview, summarizeToolStep, toolDisplayName, STEP_STATUS_LABELS, type AgentChatGroup} from '../../../composables/agent/chat-message-model'
 
-// =============== 只读执行记录 ===============
-// 说明：折叠态退化为一行轻文字不抢产物卡权重，展开采用 CSS Grid 0fr → 1fr 平滑手风琴过渡。
-const props = defineProps<{turn: AgentChatGroup}>()
+// =============== 单个工具与连续调用 ===============
+const props = defineProps<{steps: AgentChatGroup['steps']; detail: number}>()
 const {game, chat} = useControlChat()
-const open = ref(false)
+const grouped = computed(() => props.detail === 3 && props.steps.length > 1)
+const opened = ref(false)
+const open = computed(() => !grouped.value || opened.value)
 // 联机原始参数可能含密码，历史回执可能含旧邀请码，仅展示步骤状态。
 const privateTools = new Set(['create_room', 'join_room', 'invite_room', 'resolve_room', 'get_multiplayer_state'])
 const payload = ref<{title: string; value: string}>()
@@ -26,12 +27,12 @@ const icons = {
 } satisfies Record<Step['status'], typeof Check>
 
 // 仅在展开后生成摘要，避免流式更新时反复解析折叠的长回执。
-const briefs = computed(() => new Map(open.value ? props.turn.steps.map(step => [
+const briefs = computed(() => new Map(open.value ? props.steps.map(step => [
   step.id, privateTools.has(step.toolName) ? '' : compactPreview(summarizeToolStep(step), 90),
 ] as const) : []))
 
 // 折叠时保留需要核对的结果，避免把未知状态当作成功。
-const attention = computed(() => props.turn.steps.findLast(step =>
+const attention = computed(() => props.steps.findLast(step =>
   ['pending', 'unknown', 'partial', 'approval_required', 'no_record'].includes(step.status),
 ))
 
@@ -60,64 +61,42 @@ function name(tool: string): string {
 </script>
 
 <template>
-  <!-- ~ 只读执行时间线 -->
-  <!-- * 说明：默认仅展示一行极简摘要；长载荷按需进入右侧抽屉，避免撑开长对话 -->
-  <section class="execution" :class="{'is-open': open}">
-    <button type="button" class="toggle" :aria-expanded="open" @click="open = !open">
-      <Activity :size="13" />
-      <span>执行记录</span>
-      <span v-if="turn.steps.length" class="count">· {{ turn.steps.length }} 次调用</span>
-      <span v-if="turn.stepsHaveError" class="error">含失败步骤</span>
-      <span v-if="attention" :class="attention.status">{{ STEP_STATUS_LABELS[attention.status] }}</span>
+  <!-- 工具分组与各次调用的展开状态相互独立 -->
+  <section class="execution">
+    <button v-if="grouped" type="button" class="toggle" :aria-expanded="open" @click="opened = !opened">
       <ChevronRight class="toggle-chev" :size="13" :class="{rotated: open}" />
+      <span>{{ steps.length }} 次工具调用</span>
+      <span v-if="steps.some(step => step.status === 'running')">执行中</span>
+      <span v-if="steps.some(step => step.isError)" class="error">含失败步骤</span>
+      <span v-if="attention" :class="attention.status">{{ STEP_STATUS_LABELS[attention.status] }}</span>
     </button>
-
-    <div class="accordion-body">
-      <div class="accordion-inner">
-        <div v-if="open" class="timeline">
-          <template v-for="round in turn.rounds" :key="round.id">
-            <p v-if="round.transition" class="round-note">{{ round.transition }}</p>
-            <details v-for="step in round.steps" :key="step.id" class="step-row">
-              <summary>
-                <component :is="icons[step.status]" :class="step.status" :size="13" aria-hidden="true" />
-                <strong>{{ name(step.toolName) }}</strong>
-                <span class="brief">
-                  <span :class="step.status">{{ STEP_STATUS_LABELS[step.status] }}</span><template v-if="briefs.get(step.id)"> · {{ briefs.get(step.id) }}</template>
-                </span>
-                <span class="time">{{ formatDuration(step.durationMs) }}</span>
-                <ChevronRight class="step-chev" :size="12" />
-              </summary>
-              <!-- ~ 只读回执详情，原始参数和回执只在展开后查看 -->
-              <div class="data">
-                <span v-if="briefs.get(step.id)" class="diagnostic">{{ briefs.get(step.id) }}</span>
-                <code>{{ step.toolName }} · {{ step.callId }}</code>
-                <code v-if="step.taskId">任务 ID　{{ step.taskId }}</code>
-                <span v-if="step.createdAt">{{ new Date(step.createdAt).toLocaleString() }}</span>
-                <template v-for="(value, title) in privateTools.has(step.toolName) ? {} : {调用参数: step.arguments, 返回结果: step.result}" :key="title">
-                  <template v-if="value">
-                    <n-button v-if="value.length > 500" text @click="payload = {title, value}">查看完整{{ title }}</n-button>
-                    <template v-else>{{ title }}<pre>{{ value }}</pre></template>
-                  </template>
-                </template>
-              </div>
+    <div v-show="open" class="timeline">
+      <details v-for="step in steps" :key="step.id" :open="detail === 5" class="step-row">
+        <summary>
+          <component :is="icons[step.status]" :class="step.status" :size="13" aria-hidden="true" />
+          <strong>{{ name(step.toolName) }}</strong>
+          <span class="brief">
+            <span :class="step.status">{{ STEP_STATUS_LABELS[step.status] }}</span><template v-if="briefs.get(step.id)"> · {{ briefs.get(step.id) }}</template>
+          </span>
+          <span class="time" title="从本批请求到收到回执的经过时间">{{ formatDuration(step.durationMs) }}</span>
+          <ChevronRight class="step-chev" :size="12" />
+        </summary>
+        <!-- ~ 只读回执详情，原始参数和回执只在展开后查看 -->
+        <div class="data">
+          <span v-if="briefs.get(step.id)" class="diagnostic">{{ briefs.get(step.id) }}</span>
+          <code>{{ step.toolName }} · {{ step.callId }}</code>
+          <code v-if="step.taskId">任务 ID　{{ step.taskId }}</code>
+          <span v-if="step.createdAt">{{ new Date(step.createdAt).toLocaleString() }}</span>
+          <template v-for="(value, title) in privateTools.has(step.toolName) ? {} : {调用参数: step.arguments, 返回结果: step.result}" :key="title">
+            <details v-if="value" :open="detail === 5">
+              <summary>{{ title }}</summary>
+              <pre>{{ value.slice(0, 500) }}</pre>
+              <n-button v-if="value.length > 500" text @click="payload = {title, value}">查看完整{{ title }}</n-button>
             </details>
           </template>
-          <details v-for="event in turn.taskEvents" :key="event.messageId" class="step-row">
-            <summary>
-              <Clock3 :size="13" />
-              <span>{{ event.label }}</span>
-              <span class="brief">{{ event.errorMessage || event.statusMessage }}</span>
-              <ChevronRight class="step-chev" :size="12" />
-            </summary>
-            <div class="data">
-              {{ event.errorMessage || event.statusMessage }}
-              <n-button v-if="event.raw" text @click="payload = {title: '任务通知', value: event.raw}">查看原始通知</n-button>
-            </div>
-          </details>
         </div>
-      </div>
+      </details>
     </div>
-
     <n-drawer v-model:show="visible" :width="'min(520px, 92vw)'">
       <n-drawer-content :title="payload?.title" closable><pre>{{ payload?.value }}</pre></n-drawer-content>
     </n-drawer>
@@ -164,44 +143,10 @@ details[open] > summary > .step-chev {
   transform: rotate(90deg);
 }
 
-.accordion-body {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.execution.is-open .accordion-body {
-  grid-template-rows: 1fr;
-}
-
-.accordion-inner {
-  overflow: hidden;
-}
-
-.timeline {
-  border-left: 1px solid var(--ds-border-subtle);
-  padding: 2px 0 4px 12px;
-  margin: 2px 0 4px 6px;
-  overflow-wrap: anywhere;
-  animation: timeline-in 180ms ease-out;
-}
-
-@keyframes timeline-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.round-note {
-  margin: 4px 0;
-  color: var(--ds-text-secondary);
-}
-
+.timeline { display: grid; gap: 3px; min-width: 0; }
+.step-row { min-width: 0; }
+.data details { min-width: 0; }
+.data summary { display: list-item; }
 .brief {
   flex: 1;
   min-width: 0;
@@ -291,15 +236,13 @@ code {
   user-select: text;
 }
 
-:global(.ds-page-animations-off) .execution *,
-:global(.ds-page-animations-off) .accordion-body {
+:global(.ds-page-animations-off) .execution * {
   animation: none !important;
   transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .execution *,
-  .accordion-body {
+  .execution * {
     animation: none !important;
     transition: none !important;
   }

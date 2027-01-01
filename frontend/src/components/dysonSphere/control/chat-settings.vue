@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TimelineSettings from './timeline-settings.vue'
 import {computed, nextTick, onBeforeUnmount, reactive, ref, watch, type ComponentPublicInstance} from 'vue'
 import {BookOpen, Boxes, Brain, Database, Orbit, Server, ShieldCheck, SlidersHorizontal, Sparkles, X} from '@lucide/vue'
 import {useMessage} from 'naive-ui'
@@ -18,7 +19,7 @@ import {sponsorModalOpen} from '../../../composables/system/useSponsorModal'
 
 // =============== 设置导航与保存 ===============
 // 说明：界面偏好立即写入本机；连接、密钥与权限统一由后端显式保存，各厂商连接配置分别保留。
-const {resetPreferences, chat, game, preferences, saveChats, storageFailed, sessions, current, conversation} = useControlChat()
+const {historyExpanded, resetPreferences, chat, game, preferences, saveChats, storageFailed, sessions, current, conversation} = useControlChat()
 const {settingsOpen, settingsReady, settingsForm, settingsSaving, settingsError, tools, closeSettings, saveSettings} = chat
 
 // 游戏免确认档位在修改草稿时同样提示真实风险，保存时复用后端校验。
@@ -259,8 +260,8 @@ async function exportChat(): Promise<void> {
         <template v-if="page.id === 'general'">
           <h3>对话显示</h3>
           <label>分段显示回复<n-switch v-model:value="preferences.stream" @update:value="saveChats" /></label>
-          <label>显示工具调用记录<n-switch v-model:value="preferences.toolLog" @update:value="saveChats" /></label>
-          <label>宽窗口展开历史会话<n-switch v-model:value="preferences.expanded" @update:value="saveChats" /></label>
+          <TimelineSettings />
+          <label>宽窗口展开历史会话<n-switch v-model:value="historyExpanded" @update:value="saveChats" /></label>
           <h3>键盘</h3>
           <div class="agent-permission-row">
             <div>

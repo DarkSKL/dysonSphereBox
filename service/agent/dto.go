@@ -182,6 +182,7 @@ type ChatMessage struct {
 // SessionDTO 描述完整会话快照。
 // 使用：GetSession 返回与事件刷新；边界：标题与消息异步写回，running/status 等运行态仅保留在内存。
 type SessionDTO struct {
+	AssistantType string `json:"assistantType"`
 	// Generation 职责：隔离同标识不同会话实例；使用：增量同步；边界：旧代次不可回放。
 	Generation uint64 `json:"generation"`
 	// Revision 职责：描述当前快照版本；使用：检测丢帧；边界：只在同代次内比较。
@@ -205,6 +206,7 @@ type SessionDTO struct {
 // SessionSummaryDTO 描述会话列表项。
 // 使用：ListSessions 返回；边界：不包含完整消息。
 type SessionSummaryDTO struct {
+	AssistantType string `json:"assistantType"`
 	// ID 职责：会话标识；使用：切换会话；边界：进程内唯一。
 	ID string `json:"id"`
 	// Title 职责：会话标题；使用：列表展示；边界：非空。

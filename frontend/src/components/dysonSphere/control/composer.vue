@@ -6,7 +6,8 @@ import {accountIsAuthenticated} from '../../../services/system/account'
 import {accountProviderId, findAgentProvider} from '../../../services/agent-providers'
 import {effortLabel} from '../../../composables/agent/model-effort'
 import {computed, onActivated, onDeactivated, onMounted, reactive, ref, toRefs, watch} from 'vue'
-import {preferences} from '../../../composables/useControlChat'
+import {preferences, useControlChat} from '../../../composables/useControlChat'
+const {assistantType} = useControlChat()
 import {modelCatalogKey, useModelCatalog} from '../../../composables/agent/useModelCatalog'
 import {useAccountAIQuota} from '../../../composables/agent/useAccountAIQuota'
 import {openSponsorModal} from '../../../composables/system/useSponsorModal'
@@ -83,7 +84,7 @@ onDeactivated(() => { open.value = false })
       v-model:value="draft"
       type="textarea"
       :bordered="false"
-      :placeholder="initial ? '想聊点什么？' : '继续对话…'"
+      :placeholder="initial ? (assistantType === 'game' ? '询问当前游戏状态或规划目标…' : '想聊点什么？') : '继续对话…'"
       :input-props="{'aria-label': '对话内容', spellcheck: false}"
       :autosize="{minRows: 2, maxRows: 4}"
       @focus="emit('focus')"

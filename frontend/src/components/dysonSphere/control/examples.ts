@@ -1,4 +1,4 @@
-import {Orbit, Boxes, FileWarning, Users, LogIn} from '@lucide/vue'
+import {Orbit, Boxes, FileWarning, Users, LogIn, Radar, Zap, FlaskConical, ListChecks} from '@lucide/vue'
 
 // =============== 主控快捷提问 ===============
 // 说明：点击后发送完整问题，助手按已授权的工具目录执行，快捷入口不直接写入游戏目录。
@@ -55,3 +55,33 @@ export const examples = {
     question: '列出我的本地蓝图',
   },
 } as const
+
+// =============== 游戏助手快捷提问 ===============
+// 说明：通过自然语言发起现场查询与规划，具体能力由当前连接的桥接目录决定。
+// 边界：不写死游戏能力名，也不直接修改游戏状态。
+export const gameExamples = [
+  {
+    label: '查看游戏状态',
+    icon: Radar,
+    summary: '查看当前位置、机甲与基地状态，确认是否有需要处理的问题。',
+    question: '查看当前游戏状态，简要说明我现在的位置、机甲和基地有没有需要处理的问题。',
+  },
+  {
+    label: '检查基地电力',
+    icon: Zap,
+    summary: '检查当前基地电力供需并指出缺口原因。',
+    question: '检查当前基地的电力供需情况，指出是否存在缺口以及可能的原因。',
+  },
+  {
+    label: '查看研究进展',
+    icon: FlaskConical,
+    summary: '查看当前科技研究进展并给出下一步建议。',
+    question: '当前科技研究进展如何？结合现在的基地情况，建议下一步研究什么。',
+  },
+  {
+    label: '规划下一步',
+    icon: ListChecks,
+    summary: '根据当前进度整理下一步行动建议。',
+    question: '根据当前游戏进度，帮我规划下一步该做什么。',
+  },
+] as const

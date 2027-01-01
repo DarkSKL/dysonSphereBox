@@ -15,6 +15,8 @@ export function ClaimOpsGift(arg1:string):Promise<agent.OpsGiftDTO>;
 
 export function CreateAccountAIAPIKey(arg1:string,arg2:number):Promise<agent.CreateAccountAIAPIKeyDTO>;
 
+export function CreateAssistantSession(arg1:string,arg2:string):Promise<agent.SessionDTO>;
+
 export function CreateSession(arg1:string):Promise<agent.SessionDTO>;
 
 export function DSHAccount(arg1:string):Promise<dsh.Account>;

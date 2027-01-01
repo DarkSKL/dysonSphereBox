@@ -2,7 +2,7 @@ import {computed, inject, provide, watch, type InjectionKey} from 'vue'
 import {useAgentChat} from './agent/useChat'
 import {useGameControl} from './agent/useGameControl'
 import {buildAgentChatGroups} from './agent/chat-message-model'
-import {getAgentSession, type AgentSessionSummary} from '../services/agent'
+import {getAgentSession, type AgentSessionSummary, type AssistantType} from '../services/agent'
 import {chatScope, defaults, labels, preferences, saveChats, storageFailed, type Labels} from '../services/control-preferences'
 export {chatScope, preferences} from '../services/control-preferences'
 
@@ -15,47 +15,58 @@ export interface ControlTransitionSnapshot {
   origin?: DOMRect
 }
 
-let opening: {question: string; origin?: DOMRect} | undefined
-let chatEntry: ControlTransitionSnapshot | undefined
-let homeReturnOrigin: DOMRect | undefined
+type AssistantTransition = {
+  opening?: {question: string; origin?: DOMRect}
+  chatEntry?: ControlTransitionSnapshot
+  homeReturnOrigin?: DOMRect
+}
+
+// 按助手隔离一次性的过渡快照，避免盒子与游戏会话互相消费提问或历史入口。
+const transitions: Record<AssistantType, AssistantTransition> = {box: {}, game: {}}
 
 watch(chatScope, () => {
-  opening = undefined
-  chatEntry = undefined
-  homeReturnOrigin = undefined
+  for (const state of Object.values(transitions)) {
+    state.opening = undefined
+    state.chatEntry = undefined
+    state.homeReturnOrigin = undefined
+  }
 }, {flush: 'sync'})
 
-/** 主控提交首条提问时记录问题与输入框起点，触发中心向底部的垂直因果落位。 */
-export function startChat(question: string, origin?: DOMRect): void {
-  opening = {question, origin}
-  chatEntry = {mode: 'prompt', question, origin}
+/** 助手主控提交首条提问时记录问题与输入框起点，交由对应助手的对话页消费。 */
+export function startChat(question: string, origin?: DOMRect, assistant: AssistantType = 'box'): void {
+  const state = transitions[assistant]
+  state.opening = {question, origin}
+  state.chatEntry = {mode: 'prompt', question, origin}
 }
 
-/** 主控首页点击会话列表入口时记录输入台起点，进入对话页后展开历史会话列表。 */
-export function openChatHistory(origin?: DOMRect): void {
-  chatEntry = {mode: 'history', origin}
+/** 助手主控点击会话列表入口时记录输入台起点，进入对应对话页后展开历史会话列表。 */
+export function openChatHistory(origin?: DOMRect, assistant: AssistantType = 'box'): void {
+  transitions[assistant].chatEntry = {mode: 'history', origin}
 }
 
-/** 对话页点击“返回主控”时记录底部输入框坐标，触发逆向抬升归位动画。 */
-export function returnToHome(origin?: DOMRect): void {
-  homeReturnOrigin = origin
+/** 对话页点击“返回主控”时记录底部输入框坐标，触发对应助手首页的逆向抬升归位动画。 */
+export function returnToHome(origin?: DOMRect, assistant: AssistantType = 'box'): void {
+  transitions[assistant].homeReturnOrigin = origin
 }
 
-export function takeOpening() {
-  const result = opening
-  opening = undefined
+export function takeOpening(assistant: AssistantType = 'box') {
+  const state = transitions[assistant]
+  const result = state.opening
+  state.opening = undefined
   return result
 }
 
-export function takeChatEntry(): ControlTransitionSnapshot | undefined {
-  const result = chatEntry
-  chatEntry = undefined
+export function takeChatEntry(assistant: AssistantType = 'box'): ControlTransitionSnapshot | undefined {
+  const state = transitions[assistant]
+  const result = state.chatEntry
+  state.chatEntry = undefined
   return result
 }
 
-export function takeHomeReturn(): DOMRect | undefined {
-  const result = homeReturnOrigin
-  homeReturnOrigin = undefined
+export function takeHomeReturn(assistant: AssistantType = 'box'): DOMRect | undefined {
+  const state = transitions[assistant]
+  const result = state.homeReturnOrigin
+  state.homeReturnOrigin = undefined
   return result
 }
 
@@ -64,9 +75,11 @@ export function takeHomeReturn(): DOMRect | undefined {
 export interface Session extends AgentSessionSummary { pinned: boolean }
 const key: InjectionKey<ReturnType<typeof provideControlChat>> = Symbol('control-chat')
 
-export function provideControlChat(mode: 'chat' | 'settings' = 'chat') {
-  const chat = useAgentChat(mode === 'chat' ? takeOpening : undefined)
-  const game = useGameControl(chat, mode === 'chat')
+export function provideControlChat(mode: 'chat' | 'settings' | 'game' | 'game-home' = 'chat') {
+  const assistantType: AssistantType = mode === 'game' || mode === 'game-home' ? 'game' : 'box'
+  const settingsOnly = mode === 'settings' || mode === 'game-home'
+  const chat = useAgentChat(assistantType, settingsOnly ? undefined : () => takeOpening(assistantType))
+  const game = useGameControl(chat, mode === 'chat' || mode === 'game', assistantType === 'game')
   function updateLabel(id: string, changes: Labels) {
     labels.value[id] = {...labels.value[id], ...changes}
     saveChats()
@@ -96,7 +109,18 @@ export function provideControlChat(mode: 'chat' | 'settings' = 'chat') {
     preferences.value = {...defaults}
     saveChats()
   }
-  const state = {resetPreferences, chat, game, preferences, sessions, current, turns, saveChats, updateLabel, removeChat, storageFailed, conversation}
+  // 两个缓存页面共享账号偏好，各自读写对应助手的显示设置。
+  const detailKey = assistantType === 'game' ? 'gameTimelineDetail' : 'timelineDetail'
+  const historyKey = assistantType === 'game' ? 'gameExpanded' : 'expanded'
+  const timelineDetail = computed({
+    get: () => preferences.value[detailKey],
+    set: value => { preferences.value[detailKey] = value },
+  })
+  const historyExpanded = computed({
+    get: () => preferences.value[historyKey],
+    set: value => { preferences.value[historyKey] = value },
+  })
+  const state = {assistantType, timelineDetail, historyExpanded, resetPreferences, chat, game, preferences, sessions, current, turns, saveChats, updateLabel, removeChat, storageFailed, conversation}
   provide(key, state)
   return state
 }

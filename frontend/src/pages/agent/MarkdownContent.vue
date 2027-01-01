@@ -26,11 +26,30 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     : self.renderToken(tokens, idx, options)
 }
 
+// 仅为渲染器生成的围栏代码添加复制入口，代码仍由 markdown-it 转义。
+const fence = md.renderer.rules.fence!
+md.renderer.rules.fence = (...args) =>
+  `<div class="code-frame"><button type="button" class="copy-code">复制代码</button>${fence(...args)}</div>`
+
+async function copyCode(event: MouseEvent) {
+  const button = event.target
+  if (!(button instanceof HTMLButtonElement) || !button.matches('.copy-code')) return
+  const code = button.nextElementSibling?.querySelector('code')
+  if (!code) return
+  try {
+    await navigator.clipboard.writeText(code.textContent ?? '')
+    button.textContent = '已复制'
+  } catch {
+    button.textContent = '复制失败'
+  }
+  window.setTimeout(() => { button.textContent = '复制代码' }, 1500)
+}
+
 const html = computed(() => md.render(props.content ?? ''))
 </script>
 
 <template>
-  <div class="markdown-body" v-html="html" />
+  <div class="markdown-body" @click="copyCode" v-html="html" />
 </template>
 
 <style scoped lang="scss">
@@ -53,9 +72,9 @@ const html = computed(() => md.render(props.content ?? ''))
     font-weight: 700;
     line-height: 1.4;
   }
-  :deep(h1) { font-size: 16px; }
-  :deep(h2) { font-size: 15px; }
-  :deep(h3) { font-size: 14px; }
+  :deep(h1) { font-size: 22px; }
+  :deep(h2) { font-size: 19px; }
+  :deep(h3) { font-size: 16px; }
   :deep(h4) { font-size: 13px; }
 
   :deep(ul),
@@ -83,9 +102,20 @@ const html = computed(() => md.render(props.content ?? ''))
     border-radius: 3px;
     background: var(--ds-bg-panel);
     font-family: var(--ds-font-mono);
-    font-size: 12px;
+    font-size: 13px;
   }
 
+  :deep(.copy-code) {
+    display: block;
+    margin-left: auto;
+    padding: 4px 8px;
+    border: 0;
+    background: transparent;
+    color: var(--ds-text-secondary);
+    cursor: pointer;
+    font-size: 12px;
+  }
+  :deep(.copy-code:hover) { color: var(--ds-text-primary); }
   :deep(pre) {
     margin: 0 0 8px;
     padding: 8px 10px;
@@ -94,7 +124,7 @@ const html = computed(() => md.render(props.content ?? ''))
     border-radius: 4px;
     background: var(--ds-bg-panel);
     font-family: var(--ds-font-mono);
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.6;
   }
 
@@ -105,10 +135,12 @@ const html = computed(() => md.render(props.content ?? ''))
   }
 
   :deep(table) {
+    display: block;
+    overflow-x: auto;
     width: 100%;
     margin: 0 0 8px;
     border-collapse: collapse;
-    font-size: 12px;
+    font-size: 13px;
   }
   :deep(th),
   :deep(td) {

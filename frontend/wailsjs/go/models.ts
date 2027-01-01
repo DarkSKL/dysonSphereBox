@@ -1082,6 +1082,7 @@ export namespace agent {
 		}
 	}
 	export class SessionDTO {
+	    assistantType: string;
 	    generation: number;
 	    revision: number;
 	    id: string;
@@ -1098,6 +1099,7 @@ export namespace agent {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.assistantType = source["assistantType"];
 	        this.generation = source["generation"];
 	        this.revision = source["revision"];
 	        this.id = source["id"];
@@ -1128,6 +1130,7 @@ export namespace agent {
 		}
 	}
 	export class SessionSummaryDTO {
+	    assistantType: string;
 	    id: string;
 	    title: string;
 	    running: boolean;
@@ -1141,6 +1144,7 @@ export namespace agent {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.assistantType = source["assistantType"];
 	        this.id = source["id"];
 	        this.title = source["title"];
 	        this.running = source["running"];

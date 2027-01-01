@@ -26,6 +26,10 @@ export function CreateAccountAIAPIKey(arg1, arg2) {
   return window['go']['agent']['AgentService']['CreateAccountAIAPIKey'](arg1, arg2);
 }
 
+export function CreateAssistantSession(arg1, arg2) {
+  return window['go']['agent']['AgentService']['CreateAssistantSession'](arg1, arg2);
+}
+
 export function CreateSession(arg1) {
   return window['go']['agent']['AgentService']['CreateSession'](arg1);
 }

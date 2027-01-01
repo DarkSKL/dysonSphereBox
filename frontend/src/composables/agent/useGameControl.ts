@@ -7,7 +7,7 @@ import type {useAgentChat} from './useChat'
 
 // =============== 主控游戏状态与权限 ===============
 // 说明：每个激活页面只订阅一次，切离后销毁监听，注册表和聊天回读均按来源过滤。
-export function useGameControl(chat: ReturnType<typeof useAgentChat>, conversation: boolean) {
+export function useGameControl(chat: ReturnType<typeof useAgentChat>, conversation: boolean, gameWorkspace: boolean) {
   const message = useMessage()
   const dialog = useDialog()
   const status = shallowRef<BridgeStatus>()
@@ -24,7 +24,7 @@ export function useGameControl(chat: ReturnType<typeof useAgentChat>, conversati
   const planningAvailable = computed(() => !!harness.value?.plugins?.some(p => p.id === 'coordinator' && p.enabled))
   const suggestions = computed(() => {
     const value = companion.value
-    return value && id.value && value.sessionId === id.value && !chat.activeRunning.value ? value.suggestions ?? [] : []
+    return gameWorkspace && value && id.value && value.sessionId === id.value && !chat.activeRunning.value ? value.suggestions ?? [] : []
   })
   let stop: (() => void) | undefined
   let scope = 0
@@ -68,7 +68,7 @@ export function useGameControl(chat: ReturnType<typeof useAgentChat>, conversati
     if (!stop || !conversation || !id.value) return
     const session = id.value
     const report = (error: unknown) => { if (token === scope) message.error(parseAgentError(error)) }
-    void control.GetSessionBlackboard(session).then(value => {
+    if (gameWorkspace) void control.GetSessionBlackboard(session).then(value => {
       if (token === scope) acceptBoard(value)
     }).catch(report)
     void control.ListGameActions(session).then(rows => {

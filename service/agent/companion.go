@@ -119,7 +119,7 @@ func (s *AgentService) completedTurn(id string, revision uint64) (string, string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.sessions[id]
-	if s.closed || st == nil || s.currentChatLocked() != id || st.answerRevision != revision {
+	if s.closed || st == nil || st.assistantType != "game" || s.currentChatLocked() != id || st.answerRevision != revision {
 		return "", "", false
 	}
 	var answer string

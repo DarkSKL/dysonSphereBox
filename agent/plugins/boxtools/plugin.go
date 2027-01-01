@@ -13,7 +13,10 @@ import (
 const ID = "box"
 
 // Deps 职责：输入业务工具表；使用：挂载时读取；边界：不在构造时执行。
-type Deps struct{ LoadSpecs func() []harness.Capability }
+type Deps struct {
+	Visible   func(string) bool
+	LoadSpecs func() []harness.Capability
+}
 
 // Plugin 职责：维护盒子能力生命周期；使用：统一装配；边界：不拥有业务服务。
 type Plugin struct{ deps Deps }
@@ -30,6 +33,9 @@ func (*Plugin) Manifest() harness.PluginMeta {
 func (p *Plugin) Mount(_ context.Context, rt *harness.Runtime) error {
 	if p.deps.LoadSpecs == nil {
 		return errors.New("缺少盒子工具表")
+	}
+	if err := rt.RegisterHooks(ID, harness.HookPipeline{VisibleInSession: p.deps.Visible}); err != nil {
+		return err
 	}
 	return rt.ReplaceCapabilities(ID, p.deps.LoadSpecs())
 }

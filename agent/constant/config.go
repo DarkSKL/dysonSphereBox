@@ -83,8 +83,10 @@ const (
 	DefaultMaxSessions = 20
 	// DefaultMaxMessages 职责：限制单会话消息数量；使用：追加时裁剪内存，写回时裁剪 SQLite 历史；边界：仅保留最近消息，更旧消息会被丢弃。
 	DefaultMaxMessages = 200
-	// MaxToolRounds 职责：限制单轮对话中的模型工具调用轮数；使用：会话循环；边界：超出后终止并提示。
-	MaxToolRounds = 16
+	// BoxMaxToolRounds ????????????????
+	BoxMaxToolRounds = 16
+	// GameMaxToolRounds ????????????????
+	GameMaxToolRounds = 32
 	// MaxToolResultBytes 职责：限制返回给模型的工具结果大小；使用：结果裁剪；边界：超出追加截断标记。
 	MaxToolResultBytes = 32 * 1024
 

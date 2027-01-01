@@ -15,14 +15,14 @@ import (
 
 // emptySessionLocked 查找最近更新的空白会话。
 // 使用：CreateSession 复用空白会话；边界：必须持有 s.mu，仅返回无消息、无待合并任务通知且未运行的会话。
-func (s *AgentService) emptySessionLocked() *sessionState {
+func (s *AgentService) emptySessionLocked(kind string) *sessionState {
 	var result *sessionState
 	for _, id := range s.order {
 		state, ok := s.sessions[id]
 		if !ok || state == nil {
 			continue
 		}
-		if state.running || len(state.messages) > 0 || len(state.pendingTaskNotices) > 0 {
+		if state.assistantType != kind || state.running || len(state.messages) > 0 || len(state.pendingTaskNotices) > 0 {
 			continue
 		}
 		if result == nil || state.updatedAt > result.updatedAt {
@@ -35,6 +35,14 @@ func (s *AgentService) emptySessionLocked() *sessionState {
 // CreateSession 创建空会话；已有空白会话时直接复用。
 // 使用：前端点击新建会话；边界：超过 DefaultMaxSessions 时拒绝，标题为空时先用占位标题并等待首条用户任务命名。
 func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
+	return s.CreateAssistantSession(title, "box")
+}
+
+// CreateAssistantSession 职责：建立固定归属的会话；使用：两个工作区；边界：仅复用同类空会话。
+func (s *AgentService) CreateAssistantSession(title, kind string) (SessionDTO, error) {
+	if kind != "game" && kind != "box" {
+		return SessionDTO{}, errors.New("未知助手类型")
+	}
 	s.mu.Lock()
 	defer s.unlockSessions()
 	if s.closed {
@@ -49,7 +57,7 @@ func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
 	trimmed := strings.TrimSpace(title)
 	// 未指定标题的新建请求复用已有空白会话，避免堆积多个空对话。
 	if trimmed == "" {
-		if existing := s.emptySessionLocked(); existing != nil {
+		if existing := s.emptySessionLocked(kind); existing != nil {
 			return existing.toDTO(), nil
 		}
 	}
@@ -65,21 +73,23 @@ func (s *AgentService) CreateSession(title string) (SessionDTO, error) {
 		trimmed = fmt.Sprintf("新对话 %d", len(s.order)+1)
 	}
 	state := &sessionState{
-		id:         s.nextID("session"),
-		generation: s.nextGenerationLocked(0),
-		revision:   1,
-		sent:       1,
-		title:      trimmed,
-		autoTitle:  autoTitle,
-		status:     agentConstant.StatusIdle,
-		createdAt:  now,
-		updatedAt:  now,
+		assistantType: kind,
+		id:            s.nextID("session"),
+		generation:    s.nextGenerationLocked(0),
+		revision:      1,
+		sent:          1,
+		title:         trimmed,
+		autoTitle:     autoTitle,
+		status:        agentConstant.StatusIdle,
+		createdAt:     now,
+		updatedAt:     now,
 	}
 	if err := s.writer.Open(state.id, state.generation); err != nil {
 		return SessionDTO{}, err
 	}
 	s.coord.Open(coordinator.Blackboard{SessionID: state.id})
 	s.changes = append(s.changes, sessionChange{row: state.toModel(now), listID: state.id})
+	s.assistantScopes.Store(state.id, kind)
 	s.sessions[state.id] = state
 	s.order = append(s.order, state.id)
 	return state.toDTO(), nil
@@ -101,7 +111,7 @@ func (s *AgentService) ListSessions() []SessionSummaryDTO {
 			continue
 		}
 		result = append(result, SessionSummaryDTO{
-			ID:           state.id,
+			ID: state.id, AssistantType: state.assistantType,
 			Title:        state.title,
 			Running:      state.running,
 			Status:       state.status,
@@ -178,6 +188,7 @@ func (s *AgentService) DeleteSession(sessionID string) error {
 	state.stopStreamTimerLocked()
 	cancel := state.cancel
 	state.cancel = nil
+	s.assistantScopes.Delete(id)
 	delete(s.sessions, id)
 	if s.activeChat == id {
 		s.activeChat = ""

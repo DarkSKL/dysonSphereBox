@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import {computed, onDeactivated} from 'vue'
-import {ChevronDown, ChevronUp, ListTree, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
+import {PanelRight, ChevronDown, ChevronUp, ListTree, PanelLeftOpen, Settings, SquarePen} from '@lucide/vue'
 import {useControlChat} from '../../../composables/useControlChat'
 import ChatSettings from './chat-settings.vue'
+import AssistantSwitcher from './assistant-switcher.vue'
 import GameControls from './game-controls.vue'
 import PlanningDrawer from './planning-drawer.vue'
 import ChatActions from './chat-actions.vue'
 
-const {current, chat} = useControlChat()
+const {current, chat, assistantType} = useControlChat()
 
 // =============== 统一轻悬浮会话顶栏 ===============
 // 说明：与主控首页保持同一套 46px 透明无边框悬浮顶栏与 32px 轻图标按钮语言；
@@ -24,6 +25,7 @@ const props = defineProps<{
 
 defineEmits<{
   create: []
+  status: []
   expand: []
   toggleTrace: []
   stepPrev: []
@@ -51,6 +53,7 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
   <!-- * 边界：窄屏自动隐藏溯源文字标签，仅保留图标与标题 -->
   <header class="chat-toolbar">
     <div class="bar-left">
+      <AssistantSwitcher />
       <template v-if="!expanded">
         <button
           type="button"
@@ -64,8 +67,8 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
         <button
           type="button"
           class="icon-action"
-          title="新对话（返回主控）"
-          aria-label="新对话（返回主控）"
+          title="新对话"
+          aria-label="新对话"
           @click="$emit('create')"
         >
           <SquarePen :size="16" />
@@ -88,7 +91,10 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
     </div>
 
     <div class="bar-right">
-      <GameControls conversation />
+      <template v-if="assistantType === 'game'">
+        <GameControls conversation />
+        <button type="button" class="icon-action" title="游戏状态面板" aria-label="游戏状态面板" @click="$emit('status')"><PanelRight :size="16" /></button>
+      </template>
       <button
         v-if="turnCount >= 1 || traceOpen"
         type="button"
@@ -108,7 +114,7 @@ const canStepNext = computed(() => props.turnCount > 1 && props.activeTurnIndex 
       </button>
     </div>
   </header>
-  <PlanningDrawer />
+  <PlanningDrawer v-if="assistantType === 'game'" />
   <ChatSettings />
 </template>
 

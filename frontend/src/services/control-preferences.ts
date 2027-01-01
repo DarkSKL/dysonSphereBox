@@ -10,7 +10,7 @@ export const chatScope = computed(() => {
 
 export interface Labels {title?: string; pinned?: boolean}
 // 主控和会话共用显示偏好，避免缓存页面保留上个账号的称呼。
-export const defaults = {stream: true, toolLog: true, expanded: true, ctrlEnter: false, name: '工程师', assistant: 'AI 助手', wake: true, listen: true, idle: 90}
+export const defaults = {stream: true, timelineDetail: 3, gameTimelineDetail: 4, gameExpanded: false, expanded: true, ctrlEnter: false, name: '工程师', assistant: 'AI 助手', wake: true, listen: true, idle: 90}
 export const preferences = ref({...defaults})
 export const labels = ref<Record<string, Labels>>({})
 export const storageFailed = ref(false)
@@ -22,7 +22,13 @@ watch(storageKey, name => {
   try {
     const saved = JSON.parse(localStorage.getItem(name) || '{}')
     labels.value = saved.labels ?? {}
-    Object.assign(preferences.value, saved.preferences)
+    // 旧版关闭工具记录的用户沿用极简展示，正文始终保留。
+    const {toolLog, timelineDetail, gameTimelineDetail, ...rest} = saved.preferences ?? {}
+    Object.assign(preferences.value, rest)
+    preferences.value.timelineDetail = [1, 2, 3, 4, 5].includes(timelineDetail)
+      ? timelineDetail : toolLog === false ? 1 : defaults.timelineDetail
+    preferences.value.gameTimelineDetail = [1, 2, 3, 4, 5].includes(gameTimelineDetail)
+      ? gameTimelineDetail : toolLog === false || timelineDetail === 1 ? 1 : defaults.gameTimelineDetail
   } catch { storageFailed.value = true }
 }, {immediate: true, flush: 'sync'})
 

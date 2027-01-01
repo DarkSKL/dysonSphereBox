@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import GameAction from './game-action.vue'
 import {useOrbAvatar} from '../../../composables/useOrbAvatar'
-import {Check, ChevronDown, ChevronUp, CircleAlert, Copy, LoaderCircle} from '@lucide/vue'
-import {computed, onActivated, reactive, ref, watch} from 'vue'
+import {Check, CircleAlert, Copy, LoaderCircle} from '@lucide/vue'
+import {computed, onActivated, ref, watch} from 'vue'
 import {usePreloadedAvatar} from '../../../composables/usePreloadedAvatar'
 import {accountIsAuthenticated, accountUser, resolveAvatarUrl} from '../../../services/system/account'
 import {serverAddressReady, serverEffectiveAddress} from '../../../services/system/server'
 import {useControlChat} from '../../../composables/useControlChat'
 import {useRouter} from 'vue-router'
 import {requestBlueprintLibrary} from '../../../services/dysonSphere/blueprint-navigation'
-import MarkdownContent from '../../../pages/agent/MarkdownContent.vue'
-import ExecutionLog from './execution-log.vue'
+import MessageTimeline from './message-timeline.vue'
 import ReplyResults from './reply-results.vue'
 import JoinRoomTask from './join-room-task.vue'
 import RoomTask from './room-task.vue'
@@ -40,7 +39,7 @@ function openLibrary(): void {
   void router.push('/dysonSphere/environment')
 }
 
-const {preferences, turns, chat, game} = useControlChat()
+const {assistantType, preferences, turns, chat, game} = useControlChat()
 const {actions: gameActions} = game
 
 // =============== 联机任务 ===============
@@ -91,7 +90,7 @@ const syntheticLaunchTurn = computed<AgentChatGroup | null>(() => {
       createdAt: Date.now(),
     },
     finalMessage: null,
-    rounds: [],
+    blocks: [],
     steps: [],
     taskEvents: [],
     quants: [],
@@ -134,19 +133,12 @@ function hasTaskCards(turn: AgentChatGroup, index: number): boolean {
 }
 
 // =============== 悬停微操作（置于回复底部，零遮挡气泡） ===============
-const foldedIds = reactive(new Set<string>())
 const copiedId = ref<string | null>(null)
 let copyTimer: number | undefined
 
 watch(() => chat.activeSessionId.value, () => {
-  foldedIds.clear()
   copiedId.value = null
 })
-
-function toggleFold(id: string): void {
-  if (foldedIds.has(id)) foldedIds.delete(id)
-  else foldedIds.add(id)
-}
 
 async function copyReply(turn: AgentChatGroup): Promise<void> {
   const text = turn.finalMessage?.content?.trim()
@@ -183,7 +175,6 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
       :data-turn-id="turn?.id"
       :class="{
         'is-selected': !turn || turn.id === activeTurnId,
-        'is-folded': !!turn && foldedIds.has(turn.id),
         'has-deliverable': !!turn && hasTaskCards(turn, i),
         'has-error': !!turn && (turn.hasError || turn.stepsHaveError),
       }"
@@ -198,16 +189,7 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
         <img class="user-avatar" :src="displayedUrl" alt="我" @error="handleRenderError" />
       </div>
 
-      <button
-        v-if="turn && foldedIds.has(turn.id)"
-        type="button"
-        class="folded-hint"
-        @click.stop="toggleFold(turn.id)"
-      >
-        已收起本轮回复{{ hasTaskCards(turn, i) ? '（含任务/产物卡）' : '' }} · 点击展开
-      </button>
-
-      <div v-else class="assistant-row" :class="{empty: !turn}" :aria-label="turn ? 'AI 回复' : '新对话'">
+      <div class="assistant-row" :class="{empty: !turn}" :aria-label="turn ? 'AI 回复' : '新对话'">
         <!-- 唯一悬浮球槽位：只有当前高亮轮（或空白首屏）承载插槽，其余轮次仅留轨道微点 -->
         <div
           v-if="!turn || turn.id === activeTurnId"
@@ -227,7 +209,7 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
           <span class="rail-dot" aria-hidden="true" />
         </button>
 
-        <strong v-if="!turn" class="empty-name">{{ preferences.assistant.trim() || 'AI 助手' }}</strong>
+        <strong v-if="!turn" class="empty-name">{{ assistantType === 'game' ? '游戏助手' : preferences.assistant.trim() || '盒子助手' }}</strong>
         <p v-if="!turn" class="empty-prompt">{{ preferences.name.trim() || '工程师' }}，想聊点什么？</p>
 
         <div v-else :key="turn.id" class="answer">
@@ -238,8 +220,7 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
           <div v-else-if="turn.status === 'error' && !turn.finalMessage?.content && !turn.blueprints.length && !turn.seedTasks.length" class="tool-log failed">
             <CircleAlert :size="14" />{{ turn.taskEvents.find(e => e.isError)?.errorMessage || '执行失败，请检查任务条件后重试' }}
           </div>
-          <ExecutionLog v-if="preferences.toolLog && (turn.rounds.length || turn.taskEvents.length)" :turn="turn" />
-          <!-- ~ 真实审批卡片与模型文本分离，按原请求组归位 -->
+          <MessageTimeline :turn="turn" :partial="i === rows.length - 1 ? partial : null" />
           <GameAction v-for="action in gameActions.filter(row => row.groupId === turn.id)" :key="action.id" :row="action" />
           <div v-if="hasTaskCards(turn, i)" class="sticky-tasks">
             <JoinRoomTask v-if="i === rows.length - 1 && joinReady(turn)" :key="turn.id" />
@@ -257,26 +238,8 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
               @retry="emit('retry', $event)"
             />
           </div>
-          <details
-            v-if="turn.finalMessage?.reasoningContent?.trim()"
-            class="reasoning-block"
-            :open="turn.running && !turn.finalMessage?.content"
-          >
-            <summary class="reasoning-summary">
-              <span>{{ turn.running && !turn.finalMessage?.content ? '正在深度思考…' : '思考过程' }}</span>
-            </summary>
-            <p class="reasoning-body">{{ turn.finalMessage.reasoningContent }}</p>
-          </details>
-          <MarkdownContent
-            v-if="turn.finalMessage?.content"
-            :class="{failed: turn.finalMessage.isError || turn.finalMessage.status === 'error'}"
-            :content="i === rows.length - 1 && partial !== null ? partial : turn.finalMessage.content"
-          />
-
-          <!-- 回复底部轻操作：平时隐身，悬停本轮时淡现，绝不遮挡用户气泡 -->
-          <div v-if="turn.id !== '__launching__' && (turn.finalMessage?.content || (turns.length > 1 && i < rows.length - 1))" class="answer-ops">
+          <div v-if="turn.finalMessage?.content" class="answer-ops">
             <button
-              v-if="turn.finalMessage?.content"
               type="button"
               class="turn-op-btn"
               :class="{'is-copied': copiedId === turn.id}"
@@ -288,17 +251,6 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
                 <Copy v-else :size="12" />
                 <span>{{ copiedId === turn.id ? '已复制' : '复制' }}</span>
               </span>
-            </button>
-            <button
-              v-if="turns.length > 1 && i < rows.length - 1"
-              type="button"
-              class="turn-op-btn"
-              :title="foldedIds.has(turn.id) ? '展开回答' : '收起回答'"
-              @click.stop="toggleFold(turn.id)"
-            >
-              <ChevronDown v-if="foldedIds.has(turn.id)" :size="12" />
-              <ChevronUp v-else :size="12" />
-              <span>{{ foldedIds.has(turn.id) ? '展开' : '收起' }}</span>
             </button>
           </div>
         </div>
@@ -524,25 +476,6 @@ function handleTurnClick(event: MouseEvent, turn: AgentChatGroup | null): void {
   border-color: var(--ds-border-strong);
 }
 
-.folded-hint {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 48px;
-  padding: 4px 10px;
-  border: 1px dashed var(--ds-border-default);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ds-text-muted);
-  font-size: 12px;
-  cursor: pointer;
-  transition: color 140ms ease-out, border-color 140ms ease-out;
-
-  &:hover {
-    color: var(--ds-text-primary);
-    border-color: var(--ds-border-strong);
-  }
-}
-
 p {
   margin: 0;
   white-space: pre-wrap;
@@ -587,40 +520,6 @@ p {
 .answer :deep(.markdown-body) {
   font-size: 15px;
   line-height: 1.8;
-}
-
-.reasoning-block {
-  margin-bottom: 10px;
-  padding: 6px 10px;
-  border: 1px solid var(--ds-border-subtle);
-  border-left: 2px solid var(--ds-border-strong);
-  border-radius: 4px;
-  background: var(--ds-bg-panel);
-  font-size: 12.5px;
-  color: var(--ds-text-secondary);
-}
-
-.reasoning-summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ds-text-muted);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  user-select: none;
-
-  &:hover {
-    color: var(--ds-text-primary);
-  }
-}
-
-.reasoning-body {
-  margin-top: 6px;
-  line-height: 1.65;
-  color: var(--ds-text-secondary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .answer :deep(.markdown-body.failed),
